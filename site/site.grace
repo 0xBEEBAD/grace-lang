@@ -1279,7 +1279,8 @@ fn build_ichor_page(css: str) -> str {
                     }
                 }
                 p.band-sub(style: "margin-top:16px;font-family:var(--mono);font-size:13px;color:var(--ink-3)") {
-                    "* Note: Ichor 0.1.0's SHA-256 and Base64 hardware intrinsics are ARM64-only (falling back to scalar on x86_64), just as Grace 0.2.5's were x86_64-only. Grace 0.2.10 now ships full hardware acceleration on BOTH architectures."
+                    "* Note: Ichor 0.1.0's SHA-256 and Base64 hardware intrinsics are ARM64-only (falling back to scalar on x86_64), just as Grace 0.2.5's were x86_64-only. Grace 0.2.10 now ships full hardware acceleration on BOTH architectures. "
+                    a(href: "./bench-ichor.png", style: "color:var(--ink);text-decoration:underline;margin-left:6px") { "1600×2000 shareable poster ↗" }
                 }
             }
         }
@@ -1508,6 +1509,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     assert fs.write_text(fs.path_join(out_dir, "404.html"), build_404_page(css))
     assert fs.write_text(fs.path_join(out_dir, "grace-islands.js"), web.islands_runtime_js())
     let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", fs.path_join(out_dir, "bench-stdlib.png"))
+    let _ = fs.copy_file("bench/grace_vs_ichor.png", fs.path_join(out_dir, "bench-ichor.png"))
 
     // Build all 8 user documentation pages (Getting Started, single-page Language Tour, 6 Guides)
     var d_slugs   = StrVec.with_capacity(10)
