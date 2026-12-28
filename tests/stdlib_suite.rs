@@ -34,25 +34,20 @@ fn assert_vm_and_native_parity(name: &str, src: &str, expected_stdout: &str) {
         "VM stdout mismatch on {name} (ret={vm_res:?})"
     );
 
-    // 2. Compile to native LLVM -O3 x86_64 binary & execute
-    let bin = std::env::temp_dir().join(format!(
-        "grace_stdlib_test_{}_{}",
-        name,
-        std::process::id()
-    ));
+    // 2. Compile to native LLVM -O3 binary (using cached runtime/binary) & execute
     let mut cg = LlvmCodegen::new(&unit.proofs);
     let opts = LlvmBuildOptions {
         opt_level: 3,
         keep_ir: false,
         checked_arith: false,
     };
-    cg.compile_to_binary(&unit.ast, &bin, &opts)
+    let (bin, _) = cg
+        .compile_to_cached_binary(&unit.ast, &opts)
         .unwrap_or_else(|e| panic!("LLVM build failed on {name}:\n{e}"));
 
     let out = Command::new(&bin)
         .output()
         .unwrap_or_else(|e| panic!("failed to run native {name}: {e}"));
-    let _ = std::fs::remove_file(&bin);
     assert!(
         out.status.success(),
         "native {name} exited with {:?}\nstderr: {}",

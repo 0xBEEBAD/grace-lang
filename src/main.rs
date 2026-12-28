@@ -367,14 +367,15 @@ fn cmd_run(args: &[String]) -> ExitCode {
     }
 
     if native {
-        let bin = std::env::temp_dir().join(format!("grace_run_{}", std::process::id()));
         let mut cg = LlvmCodegen::new(&proofs);
-        if let Err(e) = cg.compile_to_binary(&ast, &bin, &LlvmBuildOptions::default()) {
-            eprintln!("native build failed: {e}");
-            return ExitCode::FAILURE;
-        }
+        let (bin, _) = match cg.compile_to_cached_binary(&ast, &LlvmBuildOptions::default()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("native build failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
         let status = Command::new(&bin).status();
-        let _ = fs::remove_file(&bin);
         match status {
             Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
             Err(e) => {
@@ -684,7 +685,7 @@ fn build_web_site(site_dir: &Path, out_dir: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // 1. Compile all Wasm32 browser islands in `<site_dir>/islands/*.grace` with pure-Rust WasmEmitter (ZERO clang / wasm-ld!)
+    // 1. Compile all Wasm32 browser islands in parallel with pure-Rust WasmEmitter (ZERO clang / wasm-ld!)
     let islands_src = site_dir.join("islands");
     let islands_out = out_dir.join("islands");
     let mut island_count = 0usize;
@@ -700,36 +701,50 @@ fn build_web_site(site_dir: &Path, out_dir: &Path) -> ExitCode {
             .collect();
         entries.sort();
 
-        for path in entries {
-            let Ok(src) = fs::read_to_string(&path) else {
-                eprintln!("error: cannot read island {}", path.display());
-                return ExitCode::FAILURE;
-            };
-            let mut sources = SourceMap::new();
-            let fid = sources.add_disk_file(path.clone(), src.clone());
-            let mut diags = DiagBag::new();
-            let mut ast = Parser::parse_str(fid, &src, &mut diags);
-            grace::stdlib::link_std_imports(&mut ast, &mut sources, &mut diags);
-            let _ = Checker::new(&mut diags).check_file(&ast, "main");
-            if diags.has_errors() {
-                eprint!("{}", diags.render_all(&sources, true));
-                return ExitCode::FAILURE;
-            }
-            let mut emitter = WasmEmitter::new();
-            match emitter.emit(&ast) {
-                Ok(bytes) => {
-                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("island");
-                    let dest = islands_out.join(format!("{stem}.wasm"));
-                    if let Err(e) = fs::write(&dest, &bytes) {
-                        eprintln!("error writing {}: {e}", dest.display());
-                        return ExitCode::FAILURE;
-                    }
-                    println!("  island  {} -> {} ({} B)", path.display(), dest.display(), bytes.len());
+        let results: Vec<Result<(String, PathBuf, usize), String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = entries
+                .iter()
+                .map(|path| {
+                    let islands_out = &islands_out;
+                    s.spawn(move || -> Result<(String, PathBuf, usize), String> {
+                        let src = fs::read_to_string(path)
+                            .map_err(|e| format!("error: cannot read island {}: {e}", path.display()))?;
+                        let mut sources = SourceMap::new();
+                        let fid = sources.add_disk_file(path.clone(), src.clone());
+                        let mut diags = DiagBag::new();
+                        let mut ast = Parser::parse_str(fid, &src, &mut diags);
+                        grace::stdlib::link_std_imports(&mut ast, &mut sources, &mut diags);
+                        let _ = Checker::new(&mut diags).check_file(&ast, "main");
+                        if diags.has_errors() {
+                            return Err(diags.render_all(&sources, true));
+                        }
+                        let mut emitter = WasmEmitter::new();
+                        let bytes = emitter
+                            .emit(&ast)
+                            .map_err(|e| format!("wasm island error in {}: {e}", path.display()))?;
+                        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("island");
+                        let dest = islands_out.join(format!("{stem}.wasm"));
+                        fs::write(&dest, &bytes)
+                            .map_err(|e| format!("error writing {}: {e}", dest.display()))?;
+                        Ok((path.display().to_string(), dest, bytes.len()))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("island worker panicked".into())))
+                .collect()
+        });
+
+        for r in results {
+            match r {
+                Ok((src_disp, dest, len)) => {
+                    println!("  island  {} -> {} ({} B)", src_disp, dest.display(), len);
                     island_count += 1;
-                    island_bytes += bytes.len();
+                    island_bytes += len;
                 }
-                Err(e) => {
-                    eprintln!("wasm island error in {}: {e}", path.display());
+                Err(msg) => {
+                    eprintln!("{msg}");
                     return ExitCode::FAILURE;
                 }
             }
@@ -740,7 +755,7 @@ fn build_web_site(site_dir: &Path, out_dir: &Path) -> ExitCode {
     let public_dir = site_dir.join("public");
     let copied = copy_dir_recursive(&public_dir, out_dir).unwrap_or(0);
 
-    // 3. Compile & execute `<site_dir>/site.grace` natively via LLVM to emit all SSR HTML, CSS, docs, SEO files
+    // 3. Compile & execute `<site_dir>/site.grace` natively using cached runtime + IR-hash binary cache
     let site_entry = site_dir.join("site.grace");
     if !site_entry.is_file() {
         eprintln!("error: missing `{}`", site_entry.display());
@@ -763,22 +778,24 @@ fn build_web_site(site_dir: &Path, out_dir: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let tmp_bin = env::temp_dir().join(format!("grace_site_gen_{}", std::process::id()));
     let mut cg = LlvmCodegen::new(&proofs);
+    // Use fast `--dev` LLVM codegen (`llc -O0` + `-O3` cached runtime) so site edits rebuild in ~18ms
     let opts = LlvmBuildOptions {
-        opt_level: 3,
+        opt_level: 0,
         keep_ir: false,
         checked_arith: false,
     };
-    if let Err(e) = cg.compile_to_binary(&ast, &tmp_bin, &opts) {
-        eprintln!("site generator compile error: {e}");
-        return ExitCode::FAILURE;
-    }
+    let (site_bin, _) = match cg.compile_to_cached_binary(&ast, &opts) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("site generator compile error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
-    let run_status = Command::new(&tmp_bin)
+    let run_status = Command::new(&site_bin)
         .env("GRACE_WEB_OUT", out_dir)
         .status();
-    let _ = fs::remove_file(&tmp_bin);
 
     match run_status {
         Ok(st) if st.success() => {

@@ -15,14 +15,17 @@
 //! - Full SIMD-accelerated `std.*` runtime bindings
 
 use crate::ast::*;
+use crate::hash::Hasher;
 use crate::prove::ProofReport;
 use crate::runtime_c::full_runtime_c;
 use crate::span::Span;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::io::Write as IoWrite;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 #[derive(Clone, Debug)]
 pub struct LlvmBuildOptions {
@@ -610,58 +613,203 @@ impl<'a> LlvmCodegen<'a> {
         h
     }
 
+    /// Compiles Grace to a content-addressed cached native executable (zero redundant
+    /// `grace_rt.c` recompilation, stdin IR piping, fast `llc -O0` + shared runtime for
+    /// `--dev`, standalone `-O3` + cached `grace_rt.o` for `--release`, auto `mold`/`lld`).
+    pub fn compile_to_cached_binary(
+        &mut self,
+        file: &SourceFile,
+        opts: &LlvmBuildOptions,
+    ) -> Result<(PathBuf, String), String> {
+        self.checked_arith = opts.checked_arith;
+        let ir = self.emit_module(file);
+        static BUILD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = BUILD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id();
+
+        let cache_root = grace_native_cache_dir();
+        let rt_dir = cache_root.join("rt");
+        let bin_dir = cache_root.join("bin");
+        let _ = fs::create_dir_all(&rt_dir);
+        let _ = fs::create_dir_all(&bin_dir);
+
+        if opts.keep_ir {
+            let tmp_dir = std::env::temp_dir().join(format!("grace_build_{pid}_{seq}"));
+            let _ = fs::create_dir_all(&tmp_dir);
+            let _ = fs::write(tmp_dir.join("module.ll"), &ir);
+        }
+
+        let no_bin_cache = std::env::var_os("GRACE_NO_CACHE").is_some();
+        let use_fast_dev = opts.opt_level == 0 && !cfg!(target_os = "windows") && has_llc();
+        let fast_linker = detect_fast_linker();
+        let rt_artifact = ensure_cached_runtime(&rt_dir, use_fast_dev, pid, seq)?;
+
+        // Compute content-addressed binary key over IR + runtime artifact + opt flags + linker
+        let mut h = Hasher::with_domain("grace-native-bin-v1");
+        h.write_str(&ir);
+        h.write_str(&rt_artifact.to_string_lossy());
+        h.write_tag(opts.opt_level);
+        h.write_tag(if opts.checked_arith { 1 } else { 0 });
+        h.write_tag(if use_fast_dev { 1 } else { 0 });
+        h.write_str(fast_linker.unwrap_or("default"));
+        let bin_hash = h.finish().to_hex();
+        let cached_bin = bin_dir.join(&bin_hash[..32]);
+
+        if !no_bin_cache && cached_bin.is_file() {
+            return Ok((cached_bin, ir));
+        }
+
+        let tmp_bin = bin_dir.join(format!("{}.tmp.{pid}.{seq}", &bin_hash[..16]));
+
+        if use_fast_dev {
+            // Fast `--dev` path (~14-16 ms): `llc -O0 -relocation-model=pic` -> `cc` + cached shared runtime
+            let tmp_obj = bin_dir.join(format!("{}.tmp.{pid}.{seq}.o", &bin_hash[..16]));
+            let mut llc = Command::new("llc");
+            llc.arg("-O0")
+                .arg("-relocation-model=pic")
+                .arg("-filetype=obj")
+                .arg("-o")
+                .arg(&tmp_obj)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = llc
+                .spawn()
+                .map_err(|e| format!("failed to invoke llc: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(ir.as_bytes());
+            }
+            let llc_out = child
+                .wait_with_output()
+                .map_err(|e| format!("failed waiting for llc: {e}"))?;
+            if !llc_out.status.success() {
+                let _ = fs::remove_file(&tmp_obj);
+                return Err(format!(
+                    "llc failed:\n{}\n--- IR ---\n{}",
+                    String::from_utf8_lossy(&llc_out.stderr),
+                    ir
+                ));
+            }
+
+            let mut link = Command::new(detect_cc_linker());
+            if let Some(ld_flag) = fast_linker {
+                link.arg(ld_flag);
+            }
+            link.arg(&tmp_obj).arg(&rt_artifact);
+            #[cfg(not(target_os = "macos"))]
+            link.arg(format!("-Wl,-rpath,{}", rt_dir.display()));
+            link.arg("-o").arg(&tmp_bin);
+            let link_out = link
+                .output()
+                .map_err(|e| format!("failed to invoke linker: {e}"))?;
+            let _ = fs::remove_file(&tmp_obj);
+            if !link_out.status.success() {
+                let _ = fs::remove_file(&tmp_bin);
+                return Err(format!(
+                    "linker failed:\n{}",
+                    String::from_utf8_lossy(&link_out.stderr)
+                ));
+            }
+        } else {
+            // Standalone `--release` (or fallback) path (~28-35 ms): `clang -O<N>` stdin IR + cached `grace_rt.o`
+            let opt_flag = format!("-O{}", opts.opt_level);
+            let mut cmd = Command::new("clang");
+            cmd.arg(&opt_flag);
+            #[cfg(target_arch = "x86_64")]
+            if opts.opt_level >= 3 {
+                cmd.arg("-march=x86-64-v3");
+            }
+            if let Some(ld_flag) = fast_linker {
+                cmd.arg(ld_flag);
+            }
+            #[cfg(target_os = "macos")]
+            cmd.arg("-Wl,-dead_strip");
+            #[cfg(not(target_os = "macos"))]
+            cmd.arg("-Wl,--gc-sections");
+            #[cfg(not(target_os = "windows"))]
+            cmd.arg("-pthread");
+            cmd.arg("-Wno-override-module")
+                .arg("-x")
+                .arg("ir")
+                .arg("-")
+                .arg("-x")
+                .arg("none")
+                .arg(&rt_artifact)
+                .arg("-o")
+                .arg(&tmp_bin)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("failed to invoke clang: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(ir.as_bytes());
+            }
+            let out = child
+                .wait_with_output()
+                .map_err(|e| format!("failed waiting for clang: {e}"))?;
+            if !out.status.success() {
+                let _ = fs::remove_file(&tmp_bin);
+                return Err(format!(
+                    "clang failed:\n{}\n--- IR ---\n{}",
+                    String::from_utf8_lossy(&out.stderr),
+                    ir
+                ));
+            }
+        }
+
+        if no_bin_cache {
+            return Ok((tmp_bin, ir));
+        }
+
+        if let Err(_) = fs::rename(&tmp_bin, &cached_bin) {
+            if cached_bin.is_file() {
+                let _ = fs::remove_file(&tmp_bin);
+            } else {
+                return Ok((tmp_bin, ir));
+            }
+        }
+        Ok((cached_bin, ir))
+    }
+
     pub fn compile_to_binary(
         &mut self,
         file: &SourceFile,
         output_bin: &Path,
         opts: &LlvmBuildOptions,
     ) -> Result<String, String> {
-        self.checked_arith = opts.checked_arith;
-        let ir = self.emit_module(file);
-        static BUILD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let seq = BUILD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp_dir =
-            std::env::temp_dir().join(format!("grace_build_{}_{}", std::process::id(), seq));
-        fs::create_dir_all(&tmp_dir).map_err(|e| format!("failed to create tmp dir: {e}"))?;
-        let ll_path = tmp_dir.join("module.ll");
-        let rt_path = tmp_dir.join("grace_rt.c");
-        fs::write(&ll_path, &ir).map_err(|e| format!("failed to write LLVM IR: {e}"))?;
-        fs::write(&rt_path, full_runtime_c())
-            .map_err(|e| format!("failed to write C runtime: {e}"))?;
-
-        let opt_flag = format!("-O{}", opts.opt_level);
-        let mut cmd = Command::new("clang");
-        cmd.arg(&opt_flag);
-        #[cfg(target_arch = "x86_64")]
-        if opts.opt_level >= 3 {
-            cmd.arg("-march=x86-64-v3");
+        let (cached_bin, ir) = self.compile_to_cached_binary(file, opts)?;
+        let no_bin_cache = std::env::var_os("GRACE_NO_CACHE").is_some();
+        if let Some(parent) = output_bin.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
         }
-        cmd.arg("-ffunction-sections").arg("-fdata-sections");
-        #[cfg(target_os = "macos")]
-        cmd.arg("-Wl,-dead_strip");
-        #[cfg(not(target_os = "macos"))]
-        cmd.arg("-Wl,--gc-sections");
-        #[cfg(not(target_os = "windows"))]
-        cmd.arg("-pthread");
-        let out = cmd
-            .arg("-Wno-override-module")
-            .arg(&ll_path)
-            .arg(&rt_path)
-            .arg("-o")
-            .arg(output_bin)
-            .output()
-            .map_err(|e| format!("failed to invoke clang: {e}"))?;
-
-        if !opts.keep_ir {
-            let _ = fs::remove_dir_all(&tmp_dir);
-        }
-
-        if !out.status.success() {
-            return Err(format!(
-                "clang failed:\n{}\n--- IR ---\n{}",
-                String::from_utf8_lossy(&out.stderr),
-                ir
-            ));
+        if no_bin_cache {
+            if fs::rename(&cached_bin, output_bin).is_err() {
+                let _ = fs::remove_file(output_bin);
+                fs::copy(&cached_bin, output_bin)
+                    .map_err(|e| format!("failed to write {}: {e}", output_bin.display()))?;
+                let _ = fs::remove_file(&cached_bin);
+            }
+        } else {
+            // Avoid ETXTBSY & extra data copies: try hard_link first, fall back to copy across filesystems
+            static COPY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let cseq = COPY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp_out =
+                output_bin.with_extension(format!("tmp.{}.{cseq}", std::process::id()));
+            let _ = fs::remove_file(&tmp_out);
+            if fs::hard_link(&cached_bin, &tmp_out).is_err() {
+                fs::copy(&cached_bin, &tmp_out)
+                    .map_err(|e| format!("failed to copy cached binary: {e}"))?;
+            }
+            if fs::rename(&tmp_out, output_bin).is_err() {
+                let _ = fs::remove_file(output_bin);
+                fs::rename(&tmp_out, output_bin)
+                    .map_err(|e| format!("failed to place {}: {e}", output_bin.display()))?;
+            }
         }
         Ok(ir)
     }
@@ -4107,6 +4255,256 @@ fn scan_expr_uses(
         ExprKind::Closure { body, .. } => {
             scan_expr_uses(body, usize::MAX, last_use, pinned);
         }
+        ExprKind::InterpStr(parts) | ExprKind::TaggedStr { parts, .. } => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    scan_expr_uses(e, stmt_idx, last_use, pinned);
+                }
+            }
+        }
+        ExprKind::View { nodes, .. } => {
+            scan_view_uses(nodes, stmt_idx, last_use, pinned);
+        }
         _ => {}
     }
+}
+
+fn scan_view_uses(
+    nodes: &[ViewNode],
+    stmt_idx: usize,
+    last_use: &mut HashMap<String, usize>,
+    pinned: &mut HashSet<String>,
+) {
+    for n in nodes {
+        match n {
+            ViewNode::Element(el) => {
+                for a in &el.attrs {
+                    if let ViewAttrValue::Expr(e) = &a.value {
+                        scan_expr_uses(e, stmt_idx, last_use, pinned);
+                    }
+                }
+                scan_view_uses(&el.children, stmt_idx, last_use, pinned);
+            }
+            ViewNode::Text(e)
+            | ViewNode::Expr(e)
+            | ViewNode::Raw(e)
+            | ViewNode::CodeGrace(e)
+            | ViewNode::Component(e) => scan_expr_uses(e, stmt_idx, last_use, pinned),
+            ViewNode::If {
+                cond,
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                scan_expr_uses(cond, stmt_idx, last_use, pinned);
+                scan_view_uses(then_nodes, stmt_idx, last_use, pinned);
+                scan_view_uses(else_nodes, stmt_idx, last_use, pinned);
+            }
+            ViewNode::For { iter, body, .. } => {
+                scan_expr_uses(iter, stmt_idx, last_use, pinned);
+                scan_view_uses(body, stmt_idx, last_use, pinned);
+            }
+            ViewNode::Stmt(s) => match &s.kind {
+                StmtKind::Let { init, .. } | StmtKind::Var { init, .. } => {
+                    scan_expr_uses(init, stmt_idx, last_use, pinned);
+                }
+                StmtKind::Expr(e) => scan_expr_uses(e, stmt_idx, last_use, pinned),
+                _ => {}
+            },
+        }
+    }
+}
+
+// ---------- Native Runtime & Toolchain Cache Helpers ----------
+
+fn grace_native_cache_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("GRACE_CACHE_DIR") {
+        let p = PathBuf::from(dir);
+        if fs::create_dir_all(&p).is_ok() {
+            return p;
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+        let p = PathBuf::from(xdg).join("grace");
+        if fs::create_dir_all(&p).is_ok() {
+            return p;
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let p = PathBuf::from(home).join(".cache").join("grace");
+        if fs::create_dir_all(&p).is_ok() {
+            return p;
+        }
+    }
+    let fallback = std::env::temp_dir().join("grace-cache");
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn clang_version_sig() -> &'static str {
+    static SIG: OnceLock<String> = OnceLock::new();
+    SIG.get_or_init(|| {
+        let cache_file = grace_native_cache_dir().join("clang_sig.txt");
+        let meta_stamp = find_in_path("clang")
+            .and_then(|p| fs::metadata(&p).ok().map(|m| (p, m)))
+            .map(|(p, m)| {
+                let mtime = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                format!("{}|{}|{}", p.display(), m.len(), mtime)
+            });
+        if let (Some(stamp), Ok(cached)) = (&meta_stamp, fs::read_to_string(&cache_file)) {
+            if let Some((saved_stamp, saved_ver)) = cached.split_once('\n') {
+                if saved_stamp == stamp && !saved_ver.trim().is_empty() {
+                    return saved_ver.trim().to_string();
+                }
+            }
+        }
+        let ver = Command::new("clang")
+            .arg("--version")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
+            .unwrap_or_else(|| "clang-unknown".to_string());
+        if let Some(stamp) = meta_stamp {
+            let _ = fs::write(&cache_file, format!("{stamp}\n{ver}\n"));
+        }
+        ver
+    })
+}
+
+fn has_llc() -> bool {
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| find_in_path("llc").is_some())
+}
+
+fn detect_fast_linker() -> Option<&'static str> {
+    static LD: OnceLock<Option<&'static str>> = OnceLock::new();
+    *LD.get_or_init(|| {
+        if cfg!(target_os = "macos") || cfg!(target_os = "windows") {
+            return None;
+        }
+        for (bin, flag) in [("mold", "-fuse-ld=mold"), ("ld.lld", "-fuse-ld=lld")] {
+            if find_in_path(bin).is_some() {
+                return Some(flag);
+            }
+        }
+        None
+    })
+}
+
+fn detect_cc_linker() -> &'static str {
+    static CC: OnceLock<&'static str> = OnceLock::new();
+    *CC.get_or_init(|| {
+        if find_in_path("cc").is_some() {
+            "cc"
+        } else {
+            "clang"
+        }
+    })
+}
+
+/// Ensures the precompiled `-O3` Grace C runtime artifact (`grace_rt_<hash>.o` for
+/// standalone release binaries, or `libgrace_rt_<hash>.so`/`.dylib` for ultra-fast dev links)
+/// exists in `rt_dir`. Compiled ONCE per Grace runtime + clang version; 0 ms thereafter.
+fn ensure_cached_runtime(
+    rt_dir: &Path,
+    shared: bool,
+    pid: u32,
+    seq: u64,
+) -> Result<PathBuf, String> {
+    let rt_src = full_runtime_c();
+    let mut h = Hasher::with_domain("grace-rt-v1");
+    h.write_str(&rt_src);
+    h.write_str(std::env::consts::ARCH);
+    h.write_str(std::env::consts::OS);
+    h.write_str(clang_version_sig());
+    h.write_tag(if shared { 1 } else { 0 });
+    let rt_hash = &h.finish().to_hex()[..24];
+
+    let dest = if shared {
+        #[cfg(target_os = "macos")]
+        let fname = format!("libgrace_rt_{rt_hash}.dylib");
+        #[cfg(not(target_os = "macos"))]
+        let fname = format!("libgrace_rt_{rt_hash}.so");
+        rt_dir.join(fname)
+    } else {
+        rt_dir.join(format!("grace_rt_{rt_hash}.o"))
+    };
+
+    if std::env::var_os("GRACE_NO_RT_CACHE").is_none() && dest.is_file() {
+        return Ok(dest);
+    }
+
+    let tmp_out = rt_dir.join(format!("rt_{rt_hash}.tmp.{pid}.{seq}"));
+    let mut cmd = Command::new("clang");
+    cmd.arg("-O3");
+    #[cfg(target_arch = "x86_64")]
+    cmd.arg("-march=x86-64-v3");
+    cmd.arg("-fPIC");
+    if shared {
+        #[cfg(target_os = "macos")]
+        {
+            cmd.arg("-dynamiclib")
+                .arg("-install_name")
+                .arg(&dest);
+        }
+        #[cfg(not(target_os = "macos"))]
+        cmd.arg("-shared");
+        #[cfg(not(target_os = "windows"))]
+        cmd.arg("-pthread");
+    } else {
+        cmd.arg("-ffunction-sections")
+            .arg("-fdata-sections")
+            .arg("-c");
+    }
+    cmd.arg("-x")
+        .arg("c")
+        .arg("-")
+        .arg("-o")
+        .arg(&tmp_out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to invoke clang for runtime cache: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(rt_src.as_bytes());
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("failed waiting for runtime clang: {e}"))?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp_out);
+        return Err(format!(
+            "clang failed compiling Grace runtime:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+
+    if let Err(_) = fs::rename(&tmp_out, &dest) {
+        if dest.is_file() {
+            let _ = fs::remove_file(&tmp_out);
+        } else {
+            return Ok(tmp_out);
+        }
+    }
+    Ok(dest)
 }

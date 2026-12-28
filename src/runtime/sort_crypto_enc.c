@@ -580,14 +580,30 @@ static void sha256_compress_shani(uint32_t state[8], const uint8_t *data, size_t
 }
 #endif
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+static int grace_has_shani(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    int ok = 0;
+    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & (1u << 19))) {
+        if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) && (ebx & (1u << 29))) {
+            ok = 1;
+        }
+    }
+    cached = ok;
+    return ok;
+}
+#endif
+
 static void grace_sha256_digest(const uint8_t *data, size_t len, uint8_t out[32]) {
     uint32_t state[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
     };
     int use_shani = 0;
-#if defined(__x86_64__)
-    use_shani = __builtin_cpu_supports("sha") ? 1 : 0;
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    use_shani = grace_has_shani();
 #endif
     size_t full_blocks = len >> 6;
     if (full_blocks > 0) {
