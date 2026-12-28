@@ -908,12 +908,14 @@ fn infer_expr_kind(e: i64) -> i64 {
             g_infer_owned = 1; return LK_JSON
         }
         if (lk_is_str(rk) && (str.eq(mth, "split") || str.eq(mth, "lines"))) ||
-            (rk == LK_DICT && str.eq(mth, "keys")) ||
+            ((rk == LK_DICT || rk == LK_TOML || rk == LK_YAML) && str.eq(mth, "keys")) ||
             (rk == LK_REGEX && str.eq(mth, "find_all"))
         {
             g_infer_owned = 1; return LK_STRVEC
         }
-        if lk_is_str(rk) && (str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or")) {
+        if (lk_is_str(rk) && (str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or"))) ||
+            ((rk == LK_TOML || rk == LK_YAML) && (str.eq(mth, "get_f64") || str.eq(mth, "get_path_f64")))
+        {
             g_infer_owned = 0; return LK_FLOAT
         }
         if str.eq(mth, "finish") || str.eq(mth, "get_str") || str.eq(mth, "at_str") ||
@@ -944,9 +946,9 @@ fn infer_expr_kind(e: i64) -> i64 {
         }
         if str.eq(mth, "is_empty") || str.eq(mth, "contains") || str.eq(mth, "starts_with") ||
             str.eq(mth, "ends_with") || str.eq(mth, "has_prop") || str.eq(mth, "is_valid") ||
-            str.eq(mth, "is_match") || str.eq(mth, "has_key") || str.eq(mth, "has") ||
+            str.eq(mth, "is_match") || str.eq(mth, "has_key") || str.eq(mth, "has_path") || str.eq(mth, "has") ||
             str.eq(mth, "wants_help") || str.eq(mth, "wants_version") || str.eq(mth, "ok") ||
-            str.eq(mth, "get_bool") || str.eq(mth, "test")
+            str.eq(mth, "get_bool") || str.eq(mth, "get_path_bool") || str.eq(mth, "test")
         {
             g_infer_owned = 0; return LK_BOOL
         }

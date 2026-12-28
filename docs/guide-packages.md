@@ -96,7 +96,7 @@ use mathkit.{Vec2}
 
 Given `use foo` or `use foo.bar` inside a file:
 
-1. **`std.*`** — resolved from the compiler's embedded 24-module standard library.
+1. **`std.*`** — resolved from the compiler's embedded 26-module standard library.
 2. **Declared `package.grace` dependencies** — if `foo` matches a key in the nearest `package.grace`'s `deps`, resolves inside that dependency's directory (`entry` / `src/lib.grace` / `lib.grace` for root; `src/bar.grace` / `src/bar/mod.grace` / `bar.grace` for submodules). Dependencies can have their own `package.grace` for transitive imports!
 3. **Project modules** — `<pkg_root>/src/foo/bar.grace` or `<pkg_root>/foo/bar.grace`, then paths relative to the current file.
 

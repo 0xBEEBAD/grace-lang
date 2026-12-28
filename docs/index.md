@@ -15,7 +15,7 @@ grace --version
 
 ### Prebuilt Binaries (Linux, macOS, Windows)
 
-Download the latest standalone archive from [GitHub Releases](https://github.com/egoist/grace/releases/latest) (all 8 targets embed the 24-module standard library and native C runtime — no external runtime files required):
+Download the latest standalone archive from [GitHub Releases](https://github.com/egoist/grace/releases/latest) (all 8 targets embed the 26-module standard library and native C runtime — no external runtime files required):
 
 | Platform | Target Archive |
 |---|---|

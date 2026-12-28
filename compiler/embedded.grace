@@ -1,11 +1,11 @@
-// compiler/embedded.grace — Self-contained embedded stdlib (24 modules) & native C runtime (6 files).
+// compiler/embedded.grace — Self-contained embedded stdlib (26 modules) & native C runtime (7 files).
 //
 // Embedded at compile time via `include_str(...)` directly into `.rodata`, so the
 // self-hosted `grace` binary runs standalone from any directory with zero external files.
 
 use std.str
 
-pub const GRACE_VERSION: str = "0.2.10"
+pub const GRACE_VERSION: str = "0.2.11"
 
 pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "prelude")     { return include_str("std/prelude.grace") }
@@ -21,6 +21,8 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "crypto")      { return include_str("std/crypto.grace") }
     if str.eq(name, "enc")         { return include_str("std/enc.grace") }
     if str.eq(name, "json")        { return include_str("std/json.grace") }
+    if str.eq(name, "toml")        { return include_str("std/toml.grace") }
+    if str.eq(name, "yaml")        { return include_str("std/yaml.grace") }
     if str.eq(name, "io")          { return include_str("std/io.grace") }
     if str.eq(name, "fs")          { return include_str("std/fs.grace") }
     if str.eq(name, "time")        { return include_str("std/time.grace") }
@@ -52,6 +54,8 @@ pub fn embedded_full_runtime_c() -> str {
     sb.push_str(include_str("runtime/web_http.c"))
     sb.push_byte(10)
     sb.push_str(include_str("runtime/sys_cli.c"))
+    sb.push_byte(10)
+    sb.push_str(include_str("runtime/toml_yaml.c"))
     sb.push_byte(10)
     sb.finish()
 }

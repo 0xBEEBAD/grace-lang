@@ -26,12 +26,13 @@ use std.cli.*                   // glob import (only public items)
    - **SHA-NI** runtime-dispatched SHA-256 & HMAC-SHA256 (`std.crypto`) + RFC 8439 ChaCha20 + constant-time equality.
    - **SSE4.2** hardware CRC-32C (`_mm_crc32_u64`), WyHash, SipHash-1-3, and FNV-1a (`std.hash`).
    - **Muła & Lemire AVX2** Base64 encoder & decoder (`std.enc`).
-   - **8-byte Compact Flat-Tape Iterative SSE2 RFC 8259 JSON Parser** (`std.json`) with register-cached tape state and zero source copying.
+   - **8-byte Compact Flat-Tape Iterative SSE2/NEON RFC 8259 JSON Parser** (`std.json`) with register-cached tape state and zero source copying.
+   - **16-byte Flat-Node Zero-Copy SIMD TOML v1.0.0 & YAML 1.2 Parsers** (`std.toml`, `std.yaml`) with AVX2/SSE2 + ARM64 NEON lexing, lazy O(1) large-table indexing, streaming builders, and `> 1.2–1.55 GB/s` pure parse throughput (`2.48×` input RSS).
    - **Transparent Huge Page Hints (`MADV_HUGEPAGE`)** on interior 2 MiB-aligned spans of large buffers (`>= 2 MiB`) with zero RSS rounding overhead.
 
 ---
 
-## Module Catalog (24 Embedded Modules)
+## Module Catalog (26 Embedded Modules)
 
 | Module | File | Key Types & APIs | Notes |
 |---|---|---|---|
@@ -47,7 +48,9 @@ use std.cli.*                   // glob import (only public items)
 | `std.hash` | [std/hash.grace](std/hash.grace) | `hash.wyhash_u64/bytes/str`, `hash.crc32c_bytes/str`, `hash.siphash13_bytes`, `hash.fnv1a_bytes` | SSE4.2 hardware CRC-32C + DoS-safe SipHash-1-3 |
 | `std.crypto` | [std/crypto.grace](std/crypto.grace) | `crypto.sha256_str/bytes/raw`, `crypto.hmac_sha256_str`, `crypto.chacha20_xor`, `crypto.ct_eq_bytes/str` | NIST FIPS 180-4 / RFC 4231 / RFC 8439 verified |
 | `std.enc` | [std/enc.grace](std/enc.grace) | `enc.hex_encode_bytes/str`, `enc.hex_decode`, `enc.base64_encode_bytes/str`, `enc.base64url_encode_bytes`, `enc.base64_decode` | Muła-Lemire AVX2 24↔32B codecs |
-| `std.json` | [std/json.grace](std/json.grace) | `JsonDoc` (`parse`, `is_valid`, `has_key`, `get_i64/bool/str`, `get_path`, `get_path_i64`, `at_i64/str`), `JsonBuilder` (`begin_obj/arr`, `kv_str/i64/f64/bool/null/raw`, `push_*`, `finish`), `json.parse`, `json.validate`, `json.minify`, `json.builder` | 8B flat-tape iterative SSE2 RFC 8259 parser + streaming escaped builder |
+| `std.json` | [std/json.grace](std/json.grace) | `JsonDoc` (`parse`, `is_valid`, `has_key`, `get_i64/bool/str`, `get_path`, `get_path_i64`, `at_i64/str`), `JsonBuilder` (`begin_obj/arr`, `kv_str/i64/f64/bool/null/raw`, `push_*`, `finish`), `json.parse`, `json.validate`, `json.minify`, `json.builder` | 8B flat-tape iterative SSE2/NEON RFC 8259 parser + streaming escaped builder |
+| `std.toml` | [std/toml.grace](std/toml.grace) | `TomlDoc` (`parse`, `is_valid`, `has_key`, `get_str/i64/f64/bool`, `get_path*`, `path_len/kind`, `keys`, `to_json`), `TomlBuilder` (`table`, `array_table`, `kv_*`, `comment`, `finish`), `toml.parse`, `toml.validate`, `toml.to_json`, `toml.builder` | 16B flat-node zero-copy SIMD TOML v1.0.0 parser (`1.55 GB/s`, `2.49×` RSS) + streaming builder |
+| `std.yaml` | [std/yaml.grace](std/yaml.grace) | `YamlDoc` (`parse`, `is_valid`, `root_kind`, `has_key`, `get_str/i64/f64/bool`, `get_path*`, `at_i64/str`, `keys`, `to_json`), `YamlBuilder` (`begin_map/seq`, `kv_*`, `item_*`, `finish`), `yaml.parse`, `yaml.validate`, `yaml.to_json`, `yaml.builder` | 16B flat-node zero-copy SIMD YAML 1.2 parser (`1.21 GB/s`, `2.49×` RSS, anchors/merges/blocks) + builder |
 | `std.io` | [std/io.grace](std/io.grace) | `io.print`, `io.println`, `io.eprint`, `io.eprintln`, `io.flush` + built-in `print`/`println`/`eprint`/`eprintln` | Capability-checked stdio |
 | `std.fs` | [std/fs.grace](std/fs.grace) | `fs.read_text/bytes/lines`, `fs.write_text/bytes`, `fs.append_text`, `fs.walk_dir`, `fs.list_dir`, `fs.glob_match`, `fs.abs_path`, `fs.mkdir_all`, `fs.copy_file`, `fs.rename`, `fs.remove_all`, `fs.path_join/parent/stem/ext` | Direct POSIX FS + recursive walker & glob matcher |
 | `std.sys` | [std/sys.grace](std/sys.grace) | `sys.argc/arg`, `sys.env/has_env/set_env/unset_env`, `sys.cwd/chdir/home_dir/temp_dir`, `sys.find_in_path`, `sys.exec_argv/capture/capture_stdin`, `sys.read_stdin_line/bytes/all`, `sys.pid/arch/os/exit` | Full POSIX OS, process capture, and stdio |
@@ -81,6 +84,21 @@ Measured on **AMD Ryzen 7 9700X (Linux x86_64)** using `bench/run_stdlib.py`:
 | **`Vec` 4.0 GB Heap Churn** (500 × 1M push) | **259.08 ms** | 319.19 ms *(257.66 ms `@overflow(wrap)`)* | **1.23× faster** *(1.00× vs wrap)* | **9.37 MiB** | 9.57 MiB |
 
 > **Honest note on `churn`**: Blood enables signed integer overflow checks by default (`319.19 ms`); when opting out via `@overflow(wrap)`, Blood achieves `257.66 ms` (`9.54 MiB`) — virtually identical to Grace's `259.08 ms` (`9.37 MiB`), while Grace also supports `--checked-arith` when overflow trapping is desired.
+
+## Verified `std.toml` & `std.yaml` Benchmarks (Ryzen 7 9700X, End-to-End `wait4()`)
+
+7.17 MiB TOML (50,000 `[[services]]` tables) and 7.12 MiB YAML (50,000 service entries), isolated C `vfork()+execvp()+wait4()` harness including full file read, strict validation, DOM build, and path query:
+
+| Parser | End-to-End (median) | Pure Parse | Speedup | Peak RSS | Memory vs Grace |
+|---|---:|---:|---:|---:|---:|
+| **Grace `std.toml` (`-O3`)** | **6.77 ms** (1,058 MiB/s) | **4.84 ms (1.55 GB/s)** | **1.00×** | **17.86 MiB** (2.49×) | **1.00×** |
+| Bun `Bun.TOML.parse` (Zig) | 81.33 ms (88 MiB/s) | — | **12.01× faster** | 145.08 MiB (20.25×) | **8.12× less RAM** |
+| Python 3.14 `tomllib` | 783.40 ms (9 MiB/s) | — | **115.6× faster** | 77.50 MiB (10.81×) | **4.34× less RAM** |
+| **Grace `std.yaml` (`-O3`)** | **7.62 ms** (934 MiB/s) | **6.15 ms (1.21 GB/s)** | **1.00×** | **17.73 MiB** (2.49×) | **1.00×** |
+| Bun `Bun.YAML.parse` (Zig) | 99.44 ms (72 MiB/s) | — | **13.05× faster** | 147.98 MiB (20.79×) | **8.35× less RAM** |
+| Pure C `libyaml` (`clang -O3`) | 130.90 ms (54 MiB/s) | — | **17.18× faster** | 155.25 MiB (21.81×) | **8.76× less RAM** |
+| Pure C++ `yaml-cpp` (`clang++ -O3`) | 879.09 ms (8 MiB/s) | — | **115.4× faster** | 415.76 MiB (58.4×) | **23.45× less RAM** |
+| Python `yaml.CSafeLoader` | 2,628.10 ms (3 MiB/s) | — | **344.9× faster** | 421.30 MiB (59.2×) | **23.76× less RAM** |
 
 ### Reproduce Benchmarks
 
