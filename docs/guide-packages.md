@@ -1,0 +1,121 @@
+# Guide: Packages & Third-Party Dependencies
+
+Grace packages are described by a declarative `package.grace` manifest at the project root, locked reproducibly in `grace.lock`, and resolved automatically by the compiler alongside the `.gmeta` + `.o` cache.
+
+## Creating an App or Library Package
+
+Scaffold an executable application or reusable library package with `grace new`:
+
+```bash
+# Executable app (creates package.grace + src/main.grace)
+grace new my_app
+cd my_app
+grace run
+
+# Reusable library package (creates package.grace + src/lib.grace)
+grace new --lib mathkit
+```
+
+When you run `grace check`, `grace run`, or `grace build` inside a package directory without passing a file path, Grace automatically reads `entry:` from `package.grace` (defaulting to `src/main.grace`).
+
+## Anatomy of `package.grace`
+
+Every Grace package lives in a directory containing `package.grace`:
+
+```grace
+Package {
+    name: "my_app"
+    version: "0.1.0"
+    entry: "src/main.grace"
+    deps: {
+        "std": Dep { source: .Std, caps: [] }
+        "mathkit": Dep { path: "../mathkit" }
+        "slug": Dep { github: "egoist/grace-slug", tag: "v0.1.0" }
+        "extra": Dep { git: "https://example.com/grace/extra.git", rev: "9f8e7d6c5b" }
+    }
+}
+```
+
+| Field | Description |
+|---|---|
+| `name` | Package name |
+| `version` | Semantic version string |
+| `entry` | Default entry file (`"src/main.grace"` for apps, `"src/lib.grace"` for libraries) |
+| `deps` | Map of local import alias (`"slug"`) to `Dep { ... }` source specification |
+
+> Local aliases prevent global name collisions: if two dependencies share a repo name, give each its own alias in `deps` (or pass `--as <alias>` to `grace add`).
+
+## Adding Local Path Dependencies
+
+For monorepos, workspaces, or sibling libraries on disk, add a relative or absolute path dependency:
+
+```bash
+grace add ../mathkit
+# or with a custom import alias:
+grace add ../mathkit --as mk
+```
+
+Grace records `"mathkit": Dep { path: "../mathkit" }` in `package.grace`, verifies the directory exists, and updates `grace.lock`. Changes you make inside `../mathkit` take effect immediately on the next `grace run` / `grace build` (with `.gmeta` early-cutoff caching!).
+
+## Adding Third-Party Git & GitHub Packages
+
+Any public or private Git repository containing a `package.grace` (or `src/lib.grace` / `lib.grace`) is a valid Grace package — zero central registry required:
+
+```bash
+# GitHub shorthand (expands to https://github.com/owner/repo.git)
+grace add github:owner/grace-slug --tag v0.2.0
+
+# Pin to a branch, commit SHA, or custom alias
+grace add github:owner/grace-http-router --branch main --as router
+grace add https://git.example.com/team/crypto-extra.git --rev a1b2c3d4 --as cextra
+```
+
+### How Fetching & `grace.lock` Work
+
+1. `grace add` appends the dependency to `package.grace` and runs `grace install`.
+2. `grace install` clones each Git dependency into `$GRACE_CACHE_DIR/pkgs/<alias>-<hash>`, checks out the requested `--tag` / `--branch` / `--rev` (or the exact commit already pinned in `grace.lock`), and writes the full resolved commit SHA to `grace.lock`.
+3. Commit both `package.grace` and `grace.lock` to version control. On another machine or in CI, running `grace install` checks out the **exact pinned commits** recorded in `grace.lock`.
+
+## Importing From Packages
+
+Once declared in `package.grace` (and installed via `grace install` / `grace add`), import a package root or any of its submodules directly by its alias:
+
+```grace
+// Root module (`<dep>/src/lib.grace` or `entry` from dep's `package.grace`)
+use mathkit
+
+// Submodule (`<dep>/src/stats.grace` or `<dep>/src/stats/mod.grace`)
+use mathkit.stats
+
+// Selective & aliased imports work identically to `std.*`
+use slug.{slugify as to_slug}
+use mathkit.{Vec2}
+```
+
+### Module Resolution Order
+
+Given `use foo` or `use foo.bar` inside a file:
+
+1. **`std.*`** — resolved from the compiler's embedded 24-module standard library.
+2. **Declared `package.grace` dependencies** — if `foo` matches a key in the nearest `package.grace`'s `deps`, resolves inside that dependency's directory (`entry` / `src/lib.grace` / `lib.grace` for root; `src/bar.grace` / `src/bar/mod.grace` / `bar.grace` for submodules). Dependencies can have their own `package.grace` for transitive imports!
+3. **Project modules** — `<pkg_root>/src/foo/bar.grace` or `<pkg_root>/foo/bar.grace`, then paths relative to the current file.
+
+All third-party package modules are compiled separately with canonical mangled symbols and cached in `.gmeta` + `.o` — so editing your app's `src/main.grace` never recompiles unchanged dependencies.
+
+## Managing Dependencies CLI Reference
+
+| Command | Action |
+|---|---|
+| `grace new [--lib] <name>` | Scaffold a new app (`src/main.grace`) or library (`src/lib.grace`) with `package.grace` |
+| `grace add <spec> [--as a] [--tag t \| --branch b \| --rev sha]` | Add a path, `github:owner/repo`, or Git URL dependency, fetch it, and update `grace.lock` |
+| `grace install` | Fetch & verify all dependencies from `package.grace` honoring pinned commits in `grace.lock` |
+| `grace remove <alias>` | Remove a dependency from `package.grace` and update `grace.lock` |
+| `grace pkg list` | Display all declared dependencies, sources, refs, and pinned commit SHAs |
+
+## Publishing Your Own Grace Package
+
+Publishing a package takes 30 seconds:
+
+1. Run `grace new --lib my_pkg` and export your public API from `src/lib.grace` (and optional submodules under `src/*.grace`) using `pub` + `//!` / `///` doc comments.
+2. Verify with `grace test src/lib.grace` and preview docs with `grace doc src --serve`.
+3. Push to GitHub and tag a release (`git tag v0.1.0 && git push --tags`). Anyone can now install it with `grace add github:you/my_pkg --tag v0.1.0`.

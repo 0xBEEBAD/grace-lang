@@ -11,6 +11,7 @@ use compiler.tokens.*
 use compiler.lexer.*
 use compiler.ast.*
 use compiler.gmeta.*
+use compiler.pkg.*
 
 // Parser cursor & state
 static mut g_p_pos: i64 = 0
@@ -2416,6 +2417,11 @@ fn item_def_name(id: i64) -> str {
 }
 
 fn resolve_local_module_path(use_path: str, entry_dir: str) -> str with fs.Read {
+    // 1. Check `package.grace` dependencies (`use dep` / `use dep.submod`) and project `src/`
+    let pkg_p = pkg_resolve_module_path(use_path, entry_dir)
+    if str.len(pkg_p) > 0 { return pkg_p }
+
+    // 2. Fallback to direct relative filesystem paths
     let rel_slashes = str.replace_all(use_path, ".", "/")
     let cand1 = str.concat(rel_slashes, ".grace")
     if fs.exists(cand1) { return cand1 }
@@ -2577,7 +2583,9 @@ fn ensure_module_loaded(mod_path: str, entry_dir: str) -> i64 with fs.Read {
     if !is_std { expand_include_strs_range(sub_st, g_n_kind.len(), fdir) }
     g_cur_parse_mod = saved_mod
     g_mod_root[mid] = sub
-    load_module_deps(mid, entry_dir)
+    var dep_dir: str = entry_dir
+    if !is_std && str.len(fdir) > 0 { dep_dir = fdir }
+    load_module_deps(mid, dep_dir)
     link_set_visiting(mid, 2)
     mid
 }

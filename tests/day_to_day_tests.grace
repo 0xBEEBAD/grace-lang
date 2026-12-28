@@ -1147,4 +1147,138 @@ test "module-owned stdlib types support selective, aliased, and module-qualified
     assert(sys.exec_capture(run_argv) == 0)
 }
 
+struct RefPair {
+    pub x: i64,
+    pub y: i64,
+}
+
+fn ref_swap(mut a: i64, mut b: i64) {
+    let t = a
+    a = b
+    b = t
+}
+
+fn ref_pick(a: ref i64, b: ref i64, first: bool) -> ref i64 of(a, b) {
+    if first { a } else { b }
+}
+
+fn ref_pick_mut(mut a: i64, mut b: i64, first: bool) -> ref mut i64 of(a, b) {
+    if first { a } else { b }
+}
+
+test "true references, mutable aliases, scalar mut pass-by-ref, and provenance returns" {
+    var x: i64 = 10
+    let &ro = x
+    assert(ro == 10)
+    var &rw = mut x
+    rw += 5
+    assert(x == 15 && rw == 15)
+
+    var p = RefPair { x: 1, y: 2 }
+    var &fx = mut p.x
+    fx = 99
+    assert(p.x == 99 && p.y == 2)
+
+    var v = Vec.new()
+    v.push(10)
+    v.push(20)
+    var &e1 = mut v[1]
+    e1 += 7
+    assert(v[1] == 27)
+
+    var a: i64 = 3
+    var b: i64 = 9
+    ref_swap(mut a, mut b)
+    assert(a == 9 && b == 3)
+    ref_swap(mut p.x, mut p.y)
+    assert(p.x == 2 && p.y == 99)
+
+    let &chosen = ref_pick(a, b, true)
+    assert(chosen == 9)
+    assert(ref_pick(a, b, false) == 3)
+
+    var &slot = mut ref_pick_mut(mut a, mut b, false)
+    slot = 77
+    assert(b == 77 && a == 9)
+}
+
+test "package.grace manifest, local path deps, git third-party deps, and grace.lock" {
+    let base = fs.path_join(sys.temp_dir(), "grace_pkg_e2e_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    assert(fs.mkdir_all(base))
+    let cdir = fs.path_join(base, "cache")
+    let grace_bin = fs.abs_path(sys.env("GRACE_TEST_BIN") ?? "./build/grace")
+    let old_cwd = sys.cwd()
+    let had_cache = sys.has_env("GRACE_CACHE_DIR")
+    let old_cache = sys.env("GRACE_CACHE_DIR")
+    let _ = sys.set_env("GRACE_CACHE_DIR", cdir)
+    defer {
+        let _ = sys.chdir(old_cwd)
+        if had_cache { let _ = sys.set_env("GRACE_CACHE_DIR", old_cache) }
+        else { let _ = sys.unset_env("GRACE_CACHE_DIR") }
+    }
+
+    assert(sys.chdir(base))
+
+    // 1. Local path library package `mathkit` with root + submodule
+    var v_new_lib = StrVec.new()
+    v_new_lib.push(grace_bin); v_new_lib.push("new"); v_new_lib.push("--lib"); v_new_lib.push("mathkit")
+    assert(sys.exec_capture(v_new_lib) == 0)
+    assert(fs.write_text(fs.path_join(base, "mathkit/src/stats.grace"), "pub fn dbl(x: i64) -> i64 { x * 2 }\n"))
+
+    // 2. Local bare-like git third-party package `greeter` tagged v1.0.0
+    var v_new_git = StrVec.new()
+    v_new_git.push(grace_bin); v_new_git.push("new"); v_new_git.push("--lib"); v_new_git.push("greeter")
+    assert(sys.exec_capture(v_new_git) == 0)
+    let g_dir = fs.path_join(base, "greeter")
+    assert(fs.write_text(fs.path_join(g_dir, "src/lib.grace"), "use std.str\npub fn hi(s: str) -> str { \"HI:\" + str.to_upper(s) }\n"))
+    assert(sys.chdir(g_dir))
+    var g1 = StrVec.new(); g1.push("git"); g1.push("init"); g1.push("-q"); assert(sys.exec_capture(g1) == 0)
+    var g2 = StrVec.new(); g2.push("git"); g2.push("config"); g2.push("user.email"); g2.push("t@g.dev"); assert(sys.exec_capture(g2) == 0)
+    var g3 = StrVec.new(); g3.push("git"); g3.push("config"); g3.push("user.name"); g3.push("Grace"); assert(sys.exec_capture(g3) == 0)
+    var g4 = StrVec.new(); g4.push("git"); g4.push("add"); g4.push("."); assert(sys.exec_capture(g4) == 0)
+    var g5 = StrVec.new(); g5.push("git"); g5.push("commit"); g5.push("-q"); g5.push("-m"); g5.push("v1"); assert(sys.exec_capture(g5) == 0)
+    var g6 = StrVec.new(); g6.push("git"); g6.push("tag"); g6.push("v1.0.0"); assert(sys.exec_capture(g6) == 0)
+
+    // 3. Consumer app `my_app` adding both deps & running with default package.grace entry
+    assert(sys.chdir(base))
+    var v_new_app = StrVec.new()
+    v_new_app.push(grace_bin); v_new_app.push("new"); v_new_app.push("my_app")
+    assert(sys.exec_capture(v_new_app) == 0)
+    let app_dir = fs.path_join(base, "my_app")
+    assert(sys.chdir(app_dir))
+
+    var v_add1 = StrVec.new()
+    v_add1.push(grace_bin); v_add1.push("add"); v_add1.push("../mathkit")
+    assert(sys.exec_capture(v_add1) == 0)
+
+    var v_add2 = StrVec.new()
+    v_add2.push(grace_bin); v_add2.push("add"); v_add2.push("file://" + g_dir); v_add2.push("--as"); v_add2.push("greeter"); v_add2.push("--tag"); v_add2.push("v1.0.0")
+    assert(sys.exec_capture(v_add2) == 0)
+
+    assert(fs.is_file(fs.path_join(app_dir, "grace.lock")))
+    assert(fs.read_text(fs.path_join(app_dir, "grace.lock")).contains("greeter\tgit\t"))
+
+    assert(fs.write_text(fs.path_join(app_dir, "src/main.grace"),
+        "use mathkit\nuse mathkit.stats\nuse greeter.{hi}\n" +
+        "fn main() -> i64 {\n" +
+        "    assert mathkit.add(20, 22) == 42\n" +
+        "    assert stats.dbl(21) == 42\n" +
+        "    println(hi(\"grace\"))\n" +
+        "    0\n" +
+        "}\n"
+    ))
+
+    var v_run = StrVec.new()
+    v_run.push(grace_bin); v_run.push("run")
+    assert(sys.exec_capture(v_run) == 0)
+    assert(sys.last_stdout().trim() == "HI:GRACE")
+
+    // 4. `grace remove` cleanly removes dep from package.grace
+    var v_rm = StrVec.new()
+    v_rm.push(grace_bin); v_rm.push("remove"); v_rm.push("mathkit")
+    assert(sys.exec_capture(v_rm) == 0)
+    assert(!fs.read_text(fs.path_join(app_dir, "package.grace")).contains("\"mathkit\""))
+}
+
 

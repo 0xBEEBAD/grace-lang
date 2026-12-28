@@ -143,6 +143,7 @@ test "negative compiler safety diagnostics (immutability, move, must, escape, bo
     if str.len(gbin) == 0 { return }
 
     assert check_must_fail(gbin, "immut", "fn f() { let x = 1; x = 2 }", "cannot_mutate_immutable")
+    assert check_must_fail(gbin, "mut_ref", "fn f() { var x = 1; let &r = x; r = 2 }", "cannot_mutate_ref")
     assert check_must_fail(gbin, "move", "fn eat(take x: i64) -> i64 { x }\nfn f() { let a = 5; let _ = eat(take a); println(a) }", "use_after_move")
     assert check_must_fail(gbin, "must", "must fn token() -> i64 { 1 }\nfn f() { token() }", "unused_must")
     assert check_must_fail(gbin, "escape", "fn bad() -> ref i64 { let x = 1; let &r = x; return r }", "dangling_ref_escape")

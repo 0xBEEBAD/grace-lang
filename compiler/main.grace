@@ -21,6 +21,7 @@ use compiler.wasm_codegen.*
 use compiler.build_pipe.*
 use compiler.fmt_lint_lsp.*
 use compiler.docgen.*
+use compiler.pkg.*
 
 fn print_version() {
     println(str.concat("grace ", str.concat(GRACE_VERSION, " (self-hosted, llvm, wasm32, dbm-verifier, algebraic-effects)")))
@@ -33,11 +34,15 @@ fn print_help() {
     println("  grace <command> [options] [args...]")
     println("")
     println("COMMANDS:")
-    println("  new <name>               Create a new Grace project")
-    println("  check <file>             Parse, type/borrow/effect check & DBM verify")
+    println("  new [--lib] <name>       Create a new Grace app or library package (`package.grace`)")
+    println("  add <spec> [flags]       Add local path, `github:owner/repo`, or git dependency")
+    println("  install                  Install & lock all dependencies from `package.grace`")
+    println("  remove <alias>           Remove a dependency from `package.grace` & `grace.lock`")
+    println("  pkg <add|install|rm|ls>  Manage package dependencies")
+    println("  check [file]             Parse, type/borrow/effect check & DBM verify")
     println("  test <file>              Compile & run all `test \"...\"` blocks natively")
-    println("  run <file> [flags]       Compile & run a Grace program natively")
-    println("  build <file> [flags]     Compile to native binary, cross-target, LLVM IR, or Wasm32")
+    println("  run [file] [flags]       Compile & run a Grace program natively")
+    println("  build [file] [flags]     Compile to native binary, cross-target, LLVM IR, or Wasm32")
     println("    --dev / -O0              Fast dev build (~15 ms via llc -O0 + shared runtime)")
     println("    --release / -O3          Standalone optimized binary (~30 ms)")
     println("    --target <target>        Cross-target: linux-x64, linux-arm64, linux-x64-musl,")
@@ -78,20 +83,6 @@ fn format_ms_tenths(ns: i64) -> str {
     sb.push_i64(frac)
     sb.push_str("ms")
     sb.finish()
-}
-
-fn cmd_new(name: str) -> i64 with fs.Write {
-    let src_dir = fs.path_join(name, "src")
-    if !fs.mkdir_all(src_dir) {
-        io.eprintln(str.concat("error: cannot create directory ", src_dir))
-        return 1
-    }
-    let toml = str.concat("[package]\nname = \"", str.concat(name, "\"\nversion = \"0.1.0\"\nedition = \"2026\"\n"))
-    let _ = fs.write_text(fs.path_join(name, "grace.toml"), toml)
-    let hello = "use std.io\n\nfn main() {\n    println(\"Hello from Grace!\")\n}\n"
-    let _ = fs.write_text(fs.path_join(src_dir, "main.grace"), hello)
-    println(str.concat("created Grace project `", str.concat(name, "`")))
-    0
 }
 
 fn cmd_check(path: str) -> i64 with fs.Read {
@@ -191,9 +182,9 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write {
     }
 
     if str.len(path) == 0 {
-        if fs.is_file("src/main.grace") { path = "src/main.grace" }
-        else {
-            io.eprintln("error: missing source file for `grace run`")
+        path = pkg_resolve_default_entry(sys.cwd())
+        if str.len(path) == 0 {
+            io.eprintln("error: missing source file for `grace run` (no `package.grace` entry or `src/main.grace`)")
             return 1
         }
     }
@@ -272,9 +263,9 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     }
 
     if str.len(path) == 0 {
-        if fs.is_file("src/main.grace") { path = "src/main.grace" }
-        else {
-            io.eprintln("error: missing source file for `grace build`")
+        path = pkg_resolve_default_entry(sys.cwd())
+        if str.len(path) == 0 {
+            io.eprintln("error: missing source file for `grace build` (no `package.grace` entry or `src/main.grace`)")
             return 1
         }
     }
@@ -593,12 +584,27 @@ fn main() -> i64 with fs.Read + fs.Write + net.Listen {
         return 0
     }
     if str.eq(cmd, "new") {
-        if argc < 3 { io.eprintln("usage: grace new <name>"); return 1 }
-        return cmd_new(sys.arg(2))
+        return cmd_pkg_new(argc)
+    }
+    if str.eq(cmd, "add") {
+        return cmd_pkg_add(argc, 2)
+    }
+    if str.eq(cmd, "install") {
+        return cmd_pkg_install(sys.cwd())
+    }
+    if str.eq(cmd, "remove") {
+        if argc < 3 { io.eprintln("usage: grace remove <alias>"); return 1 }
+        return cmd_pkg_remove(sys.arg(2))
+    }
+    if str.eq(cmd, "pkg") {
+        return cmd_pkg(argc)
     }
     if str.eq(cmd, "check") {
-        if argc < 3 { io.eprintln("usage: grace check <file>"); return 1 }
-        return cmd_check(sys.arg(2))
+        var cpath: str = ""
+        if argc >= 3 { cpath = sys.arg(2) }
+        else { cpath = pkg_resolve_default_entry(sys.cwd()) }
+        if str.len(cpath) == 0 { io.eprintln("usage: grace check [file]"); return 1 }
+        return cmd_check(cpath)
     }
     if str.eq(cmd, "test") {
         if argc < 3 { io.eprintln("usage: grace test <file>"); return 1 }

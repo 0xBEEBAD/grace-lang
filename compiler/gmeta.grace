@@ -192,7 +192,7 @@ pub fn gmeta_unescape(s: str) -> str {
 pub fn gmeta_ty_tag_of_type_node(ty: i64) -> i64 {
     if ty < 0 { return 0 }
     let k: i64 = g_n_kind[ty]
-    if k == NK_TY_REF { return gmeta_ty_tag_of_type_node(g_n_i1[ty]) }
+    if k == NK_TY_REF { return 10 + gmeta_ty_tag_of_type_node(g_n_i1[ty]) }
     if k == NK_TY_REFINED { return gmeta_ty_tag_of_type_node(g_n_i0[ty]) }
     if k == NK_TY_FN { return 5 }
     if k == NK_TY_SLICE || k == NK_TY_ARRAY || k == NK_TY_TUPLE { return 6 }
@@ -213,6 +213,9 @@ pub fn gmeta_ty_tag_of_type_node(ty: i64) -> i64 {
 }
 
 fn gmeta_stub_ty_node(ty_tag: i64) -> i64 {
+    if ty_tag >= 10 {
+        return ast_new(NK_TY_REF, 0, 0, 0, gmeta_stub_ty_node(ty_tag - 10), 0, 0, "", "")
+    }
     if ty_tag == 1 { return ast_new(NK_TY_PATH, 0, 0, 0, 0, 0, 0, "i64", "i64") }
     if ty_tag == 2 { return ast_new(NK_TY_PATH, 0, 0, 0, 0, 0, 0, "f64", "f64") }
     if ty_tag == 3 { return ast_new(NK_TY_PATH, 0, 0, 0, 0, 0, 0, "bool", "bool") }

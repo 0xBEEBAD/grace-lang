@@ -51,6 +51,8 @@ static mut g_fn_ret_kind: StrMap    = 0 // mangled -> LocalKind
 static mut g_fn_ret_stype: Dict     = 0 // mangled -> mangled struct type name
 static mut g_fn_ret_tkinds: Dict    = 0 // mangled -> comma-separated tuple elem kinds
 static mut g_fn_param_count: StrMap = 0 // mangled -> param count
+static mut g_fn_ref_mask: StrMap    = 0 // mangled -> bitmask of pass-by-address params (ref T / mut scalar)
+static mut g_fn_ret_is_ref: StrMap  = 0 // mangled -> 1 if returns `ref T`
 static mut g_fn_thunk_emitted: StrMap = 0 // mangled -> 1 if closure thunk emitted
 static mut g_throwing_fns: StrMap   = 0 // mangled -> 1
 static mut g_tail_fns: StrMap       = 0 // mangled -> 1
@@ -78,6 +80,7 @@ static mut g_cg_loc_slot: StrVec    = 0
 static mut g_cg_loc_kind: Vec       = 0
 static mut g_cg_loc_stype: StrVec   = 0 // mangled struct type name if known, else ""
 static mut g_cg_loc_tkinds: StrVec  = 0 // comma-separated tuple element kinds if tuple, else ""
+static mut g_cg_loc_is_ptr: Vec     = 0 // 1 if slot stores ptr-to-target (`ref` / `mut` scalar), else 0
 static mut g_cg_loc_base: i64       = 0
 
 // Per-function RAII drop stack
@@ -103,6 +106,8 @@ static mut g_ret_vars: StrMap   = 0
 // Current function state
 static mut g_cur_fn_throws: i64 = 0
 static mut g_cur_fn_fastcc: i64 = 0
+static mut g_cur_fn_ret_is_ref: i64 = 0
+static mut g_want_raw_ref: i64  = 0
 static mut g_cur_fn_name: str   = ""
 static mut g_arena_depth: i64   = 0
 static mut g_terminated: i64    = 0
@@ -131,6 +136,8 @@ fn cg_init() {
         g_fn_ret_stype.clear()
         g_fn_ret_tkinds.clear()
         g_fn_param_count.clear()
+        g_fn_ref_mask.clear()
+        g_fn_ret_is_ref.clear()
         g_fn_thunk_emitted.clear()
         g_throwing_fns.clear()
         g_tail_fns.clear()
@@ -151,6 +158,7 @@ fn cg_init() {
         g_cg_loc_kind.clear()
         g_cg_loc_stype.clear()
         g_cg_loc_tkinds.clear()
+        g_cg_loc_is_ptr.clear()
         g_drop_name.clear()
         g_drop_kind.clear()
         g_drop_slot.clear()
@@ -174,6 +182,8 @@ fn cg_init() {
     g_fn_ret_stype     = Dict.with_capacity(128)
     g_fn_ret_tkinds    = Dict.with_capacity(64)
     g_fn_param_count   = StrMap.with_capacity(512)
+    g_fn_ref_mask      = StrMap.with_capacity(64)
+    g_fn_ret_is_ref    = StrMap.with_capacity(32)
     g_fn_thunk_emitted = StrMap.with_capacity(64)
     g_throwing_fns     = StrMap.with_capacity(32)
     g_tail_fns         = StrMap.with_capacity(32)
@@ -194,6 +204,7 @@ fn cg_init() {
     g_cg_loc_kind      = Vec.with_capacity(128)
     g_cg_loc_stype     = StrVec.with_capacity(128)
     g_cg_loc_tkinds    = StrVec.with_capacity(128)
+    g_cg_loc_is_ptr    = Vec.with_capacity(128)
     g_drop_name        = StrVec.with_capacity(128)
     g_drop_kind        = Vec.with_capacity(128)
     g_drop_slot        = StrVec.with_capacity(128)
@@ -232,6 +243,16 @@ fn cg_loc_push_full(name: str, slot: str, kind: i64, stype: str, tkinds: str) {
     g_cg_loc_kind.push(kind)
     g_cg_loc_stype.push(stype)
     g_cg_loc_tkinds.push(tkinds)
+    g_cg_loc_is_ptr.push(0)
+}
+
+fn cg_loc_push_ref(name: str, slot: str, kind: i64, stype: str, tkinds: str) {
+    g_cg_loc_name.push(name)
+    g_cg_loc_slot.push(slot)
+    g_cg_loc_kind.push(kind)
+    g_cg_loc_stype.push(stype)
+    g_cg_loc_tkinds.push(tkinds)
+    g_cg_loc_is_ptr.push(1)
 }
 
 fn cg_loc_push(name: str, slot: str, kind: i64, stype: str) {
@@ -245,6 +266,7 @@ fn cg_loc_truncate(mark: i64) {
         let _ = g_cg_loc_kind.pop()
         let _ = g_cg_loc_stype.pop()
         let _ = g_cg_loc_tkinds.pop()
+        let _ = g_cg_loc_is_ptr.pop()
     }
 }
 
@@ -2461,8 +2483,31 @@ fn emit_stmt(s: i64) {
     if k == NK_STMT_LET || k == NK_STMT_VAR {
         let ty: i64 = g_n_i0[s]
         let init_e: i64 = g_n_i1[s]
+        let is_ref_bind: i64 = g_n_i2[s]
         let pat_node: i64 = g_n_i3[s]
         let bname = g_n_s0.get(s)
+
+        // True reference binding: `let &r = place` / `var &r = mut place` / `let r: ref T = ...`
+        if str.len(bname) > 0 && !str.eq(bname, "_") && init_e >= 0 &&
+            (is_ref_bind != 0 || (ty >= 0 && g_n_kind[ty] == NK_TY_REF))
+        {
+            var kind = infer_expr_kind(init_e)
+            var stype: str = ""
+            if ty >= 0 {
+                let tyk = infer_type_node_kind(ty)
+                if tyk != LK_SCALAR { kind = tyk }
+                stype = infer_type_node_struct(ty)
+            }
+            if str.len(stype) == 0 { stype = infer_expr_stype(init_e) }
+            if kind == LK_OWNED_STR { kind = LK_STR }
+            let tk = encode_tuple_type_kinds(ty)
+            let addr_i64 = emit_ref_expr(init_e)
+            if g_terminated != 0 { return }
+            let slot = alloc_i64_slot()
+            ir_s("  store i64 "); ir_s(addr_i64); ir_s(", ptr "); ir_ln(slot)
+            cg_loc_push_ref(bname, slot, kind, stype, tk)
+            return
+        }
 
         // Tuple destructuring: `let (a, b) = expr` / `var (a, b) = expr`
         if pat_node >= 0 && g_n_kind[pat_node] == NK_PAT_TUPLE {
@@ -2990,6 +3035,12 @@ fn emit_expr(e: i64) -> str {
         if lidx >= 0 {
             let r = next_tmp()
             ir_s("  "); ir_s(r); ir_s(" = load i64, ptr "); ir_ln(g_cg_loc_slot.get(lidx))
+            if g_cg_loc_is_ptr[lidx] != 0 {
+                let rp = to_ptr(r)
+                let dv = next_tmp()
+                ir_s("  "); ir_s(dv); ir_s(" = load i64, ptr "); ir_ln(rp)
+                return dv
+            }
             return r
         }
         let nid = mod_resolve_local(g_cur_cg_mod, nm)
@@ -3518,7 +3569,13 @@ fn emit_expr(e: i64) -> str {
             var ptr_sym: str = ""
             let lidx = cg_loc_find(nm)
             if lidx >= 0 {
-                ptr_sym = g_cg_loc_slot.get(lidx)
+                if g_cg_loc_is_ptr[lidx] != 0 {
+                    let raw_p = next_tmp()
+                    ir_s("  "); ir_s(raw_p); ir_s(" = load i64, ptr "); ir_ln(g_cg_loc_slot.get(lidx))
+                    ptr_sym = to_ptr(raw_p)
+                } else {
+                    ptr_sym = g_cg_loc_slot.get(lidx)
+                }
             } else {
                 let nid = mod_resolve_local(g_cur_cg_mod, nm)
                 if nid >= 0 && g_n_kind[nid] == NK_STATIC {
@@ -3765,7 +3822,7 @@ fn emit_expr(e: i64) -> str {
             var vals = StrVec.with_capacity(nargs)
             var i: i64 = 0
             while i < nargs {
-                vals.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                vals.push(emit_call_arg(ms, i, g_n_i0[ast_child(e, i)]))
                 if g_terminated != 0 { return "0" }
                 i += 1
             }
@@ -3809,7 +3866,11 @@ fn emit_expr(e: i64) -> str {
                         var av = StrVec.with_capacity(nargs)
                         var i: i64 = 0
                         while i < nargs {
-                            av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                            if g_defined_fns.contains(full_sym) {
+                                av.push(emit_call_arg(full_sym, i, g_n_i0[ast_child(e, i)]))
+                            } else {
+                                av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                            }
                             if g_terminated != 0 { return "0" }
                             i += 1
                         }
@@ -3837,7 +3898,11 @@ fn emit_expr(e: i64) -> str {
                         var av = StrVec.with_capacity(nargs)
                         var i: i64 = 0
                         while i < nargs {
-                            av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                            if g_n_kind[nid] == NK_STATIC {
+                                av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                            } else {
+                                av.push(emit_call_arg(ms, i, g_n_i0[ast_child(e, i)]))
+                            }
                             if g_terminated != 0 { return "0" }
                             i += 1
                         }
@@ -3877,7 +3942,7 @@ fn emit_expr(e: i64) -> str {
                             var av = StrVec.with_capacity(nargs)
                             var i: i64 = 0
                             while i < nargs {
-                                av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                                av.push(emit_call_arg(full_sym, i, g_n_i0[ast_child(e, i)]))
                                 if g_terminated != 0 { return "0" }
                                 i += 1
                             }
@@ -3927,7 +3992,14 @@ fn emit_expr(e: i64) -> str {
                 var all = StrVec.with_capacity(nargs + 1)
                 all.push(rv)
                 i = 0
-                while i < nargs { all.push(av.get(i)); i += 1 }
+                while i < nargs {
+                    if ((g_fn_ref_mask.get_or(msym, 0) >> (i + 1)) & 1) != 0 {
+                        all.push(emit_call_arg(msym, i + 1, g_n_i0[ast_child(e, i)]))
+                    } else {
+                        all.push(av.get(i))
+                    }
+                    i += 1
+                }
                 return emit_direct_fn_call(msym, all)
             }
         }
@@ -4222,7 +4294,8 @@ fn emit_expr(e: i64) -> str {
         var rv: str = "0"
         if rv_e >= 0 {
             if g_n_kind[rv_e] == NK_PATH { skip = g_n_s0.get(rv_e) }
-            rv = emit_expr(rv_e)
+            if g_cur_fn_ret_is_ref != 0 { rv = emit_ref_expr(rv_e) }
+            else { rv = emit_expr(rv_e) }
             if g_terminated != 0 { return "0" }
         }
         emit_defers_from(g_defer_base, false)
@@ -4447,6 +4520,205 @@ fn emit_expr(e: i64) -> str {
 }
 
 // ---------------------------------------------------------------------------
+// True Reference / Lvalue Address Helpers (`let &r`, `var &r = mut`, `ref T`, `mut` scalars)
+// ---------------------------------------------------------------------------
+fn emit_place_addr(e: i64) -> str {
+    if e < 0 { return "" }
+    let k: i64 = g_n_kind[e]
+    if k == NK_UNARY && g_n_i0[e] == UOP_MUT {
+        return emit_place_addr(g_n_i1[e])
+    }
+    if k == NK_PATH {
+        let nm = g_n_s0.get(e)
+        let lidx = cg_loc_find(nm)
+        if lidx >= 0 {
+            if g_cg_loc_is_ptr[lidx] != 0 {
+                let raw_p = next_tmp()
+                ir_s("  "); ir_s(raw_p); ir_s(" = load i64, ptr "); ir_ln(g_cg_loc_slot.get(lidx))
+                return to_ptr(raw_p)
+            }
+            return g_cg_loc_slot.get(lidx)
+        }
+        let nid = mod_resolve_local(g_cur_cg_mod, nm)
+        if nid >= 0 && g_n_kind[nid] == NK_STATIC {
+            return str.concat("@gstatic_", mod_mangle(g_res_mod, g_res_name))
+        }
+        return ""
+    }
+    if k == NK_FIELD_ACCESS {
+        let base: i64 = g_n_i0[e]
+        let fname = g_n_s0.get(e)
+        if base >= 0 && g_n_kind[base] == NK_PATH && cg_loc_find(g_n_s0.get(base)) < 0 {
+            let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(base))
+            if tmod >= 0 {
+                let nid = mod_resolve_member(tmod, fname)
+                if nid >= 0 && g_n_kind[nid] == NK_STATIC {
+                    return str.concat("@gstatic_", mod_mangle(tmod, fname))
+                }
+            }
+        }
+        let st = infer_expr_stype(base)
+        let bv = emit_expr(base)
+        if g_terminated != 0 { return "" }
+        var fidx: i64 = -1
+        if str.len(st) > 0 {
+            fidx = g_struct_fidx.get_or(str.concat(st, str.concat(".", fname)), -1)
+        }
+        if fidx < 0 { fidx = g_any_fidx.get_or(fname, 0) }
+        let bp = to_ptr(bv)
+        let gep = next_tmp()
+        ir_s("  "); ir_s(gep); ir_s(" = getelementptr i64, ptr "); ir_s(bp); ir_s(", i64 "); ir_i(fidx); ir_nl()
+        return gep
+    }
+    if k == NK_INDEX {
+        let base_e: i64 = g_n_i0[e]
+        let idx_e: i64 = g_n_i1[e]
+        if lk_is_vec(infer_expr_kind(base_e)) {
+            return emit_index_addr(e, base_e, idx_e)
+        }
+    }
+    ""
+}
+
+fn emit_ref_expr(e: i64) -> str {
+    if e < 0 || g_terminated != 0 { return "0" }
+    let k: i64 = g_n_kind[e]
+    if k == NK_UNARY && g_n_i0[e] == UOP_MUT { return emit_ref_expr(g_n_i1[e]) }
+    if k == NK_IF {
+        let cv = emit_expr(g_n_i0[e])
+        if g_terminated != 0 { return "0" }
+        let b = to_i1(cv)
+        let slot = alloc_i64_slot()
+        ir_s("  store i64 0, ptr "); ir_ln(slot)
+        let tl = next_lbl("rif.then")
+        let el = next_lbl("rif.else")
+        let dl = next_lbl("rif.end")
+        ir_s("  br i1 "); ir_s(b); ir_s(", label %"); ir_s(tl); ir_s(", label %"); ir_ln(el)
+        ir_s(tl); ir_ln(":")
+        g_terminated = 0
+        let tv = emit_ref_expr(g_n_i1[e])
+        let then_term = g_terminated
+        if then_term == 0 {
+            ir_s("  store i64 "); ir_s(tv); ir_s(", ptr "); ir_ln(slot)
+            ir_s("  br label %"); ir_ln(dl)
+        }
+        ir_s(el); ir_ln(":")
+        g_terminated = 0
+        let ee: i64 = g_n_i2[e]
+        if ee >= 0 {
+            let ev = emit_ref_expr(ee)
+            if g_terminated == 0 {
+                ir_s("  store i64 "); ir_s(ev); ir_s(", ptr "); ir_ln(slot)
+                ir_s("  br label %"); ir_ln(dl)
+            }
+        } else {
+            ir_s("  br label %"); ir_ln(dl)
+        }
+        let else_term = g_terminated
+        if then_term != 0 && else_term != 0 { g_terminated = 1; return "0" }
+        g_terminated = 0
+        ir_s(dl); ir_ln(":")
+        let out = next_tmp()
+        ir_s("  "); ir_s(out); ir_s(" = load i64, ptr "); ir_ln(slot)
+        return out
+    }
+    if k == NK_BLOCK {
+        let lmark = g_cg_loc_kind.len()
+        let dmark = g_drop_kind.len()
+        let defmark = g_defer_expr.len()
+        let n = ast_clen(e)
+        var i: i64 = 0
+        while i < n {
+            emit_stmt(ast_child(e, i))
+            if g_terminated != 0 { break }
+            i += 1
+        }
+        var res: str = "0"
+        if g_terminated == 0 && g_n_i0[e] >= 0 {
+            res = emit_ref_expr(g_n_i0[e])
+        }
+        if g_terminated == 0 {
+            emit_defers_from(defmark, false)
+            emit_drops_from(dmark, "")
+        }
+        cg_defer_truncate(defmark)
+        cg_drop_truncate(dmark)
+        cg_loc_truncate(lmark)
+        return res
+    }
+    let addr = emit_place_addr(e)
+    if str.len(addr) > 0 {
+        let ri = next_tmp()
+        ir_s("  "); ir_s(ri); ir_s(" = ptrtoint ptr "); ir_s(addr); ir_ln(" to i64")
+        return ri
+    }
+    // Call to a `ref`-returning function returns raw pointer when `g_want_raw_ref == 1`
+    if k == NK_CALL || k == NK_METHOD_CALL {
+        let saved = g_want_raw_ref
+        g_want_raw_ref = 1
+        let rv = emit_expr(e)
+        g_want_raw_ref = saved
+        return rv
+    }
+    // Spill non-addressable rvalue into a temp stack slot and return its address
+    let rv = emit_expr(e)
+    if g_terminated != 0 { return "0" }
+    let tmp_slot = alloc_i64_slot()
+    ir_s("  store i64 "); ir_s(rv); ir_s(", ptr "); ir_ln(tmp_slot)
+    let ri = next_tmp()
+    ir_s("  "); ir_s(ri); ir_s(" = ptrtoint ptr "); ir_s(tmp_slot); ir_ln(" to i64")
+    ri
+}
+
+fn emit_call_arg(ms: str, arg_idx: i64, arg_expr: i64) -> str {
+    let rmask = g_fn_ref_mask.get_or(ms, 0)
+    if arg_idx < 62 && ((rmask >> arg_idx) & 1) != 0 {
+        let saved = g_want_raw_ref
+        g_want_raw_ref = 0
+        let res = emit_ref_expr(arg_expr)
+        g_want_raw_ref = saved
+        return res
+    }
+    let saved = g_want_raw_ref
+    g_want_raw_ref = 0
+    let res = emit_expr(arg_expr)
+    g_want_raw_ref = saved
+    res
+}
+
+fn param_is_ref_slot(ch: i64) -> bool {
+    if g_n_i2[ch] != 0 { return false } // `self` always passes struct/container pointer directly
+    let pty: i64 = g_n_i1[ch]
+    if pty >= 0 && g_n_kind[pty] == NK_TY_REF { return true }
+    if g_n_i0[ch] == PM_MUT && pty >= 0 {
+        let pk = infer_type_node_kind(pty)
+        let pst = infer_type_node_struct(pty)
+        if str.len(pst) == 0 && (pk == LK_SCALAR || pk == LK_BOOL || pk == LK_FLOAT || lk_is_str(pk)) {
+            if g_n_kind[pty] == NK_TY_PATH && str.eq(g_n_s1.get(pty), "__named") { return false }
+            return true
+        }
+    }
+    false
+}
+
+fn compute_fn_ref_mask(f: i64) -> i64 {
+    var mask: i64 = 0
+    var pidx: i64 = 0
+    var i: i64 = 0
+    while i < ast_clen(f) {
+        let ch = ast_child(f, i)
+        if g_n_kind[ch] == NK_PARAM {
+            if pidx < 62 && param_is_ref_slot(ch) {
+                mask = mask | (1 << pidx)
+            }
+            pidx += 1
+        }
+        i += 1
+    }
+    mask
+}
+
+// ---------------------------------------------------------------------------
 // Direct Calls, Indirect Calls & Real Capturing Closures (`GraceClosure`)
 // ---------------------------------------------------------------------------
 fn emit_direct_fn_call(ms: str, vals: StrVec) -> str {
@@ -4478,10 +4750,22 @@ fn emit_direct_fn_call(ms: str, vals: StrVec) -> str {
         emit_ret_err(val)
         g_terminated = 0
         ir_s(ok_l); ir_ln(":")
+        if g_want_raw_ref == 0 && g_fn_ret_is_ref.contains(ms) {
+            let rp = to_ptr(val)
+            let dv = next_tmp()
+            ir_s("  "); ir_s(dv); ir_s(" = load i64, ptr "); ir_ln(rp)
+            return dv
+        }
         return val
     }
     let r = next_tmp()
     ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(cc); ir_s("i64 @grace_fn_"); ir_s(ms); ir_s("("); ir_s(plist); ir_ln(")")
+    if g_want_raw_ref == 0 && g_fn_ret_is_ref.contains(ms) {
+        let rp = to_ptr(r)
+        let dv = next_tmp()
+        ir_s("  "); ir_s(dv); ir_s(" = load i64, ptr "); ir_ln(rp)
+        return dv
+    }
     r
 }
 
@@ -4921,6 +5205,7 @@ fn emit_fn_item(f: i64, owner: str) {
     g_cg_loc_kind.clear()
     g_cg_loc_stype.clear()
     g_cg_loc_tkinds.clear()
+    g_cg_loc_is_ptr.clear()
     g_drop_name.clear()
     g_drop_kind.clear()
     g_drop_slot.clear()
@@ -4944,6 +5229,9 @@ fn emit_fn_item(f: i64, owner: str) {
     if g_throwing_fns.contains(sym_name) { g_cur_fn_throws = 1 }
     g_cur_fn_fastcc = 0
     if g_tail_fns.contains(sym_name) { g_cur_fn_fastcc = 1 }
+    g_cur_fn_ret_is_ref = 0
+    if g_fn_ret_is_ref.contains(sym_name) { g_cur_fn_ret_is_ref = 1 }
+    g_want_raw_ref = 0
 
     scan_returned_vars(body)
 
@@ -4966,14 +5254,20 @@ fn emit_fn_item(f: i64, owner: str) {
             if g_n_i2[ch] != 0 && str.len(owner) > 0 { pstype = owner }
             let slot = alloc_i64_slot()
             ir_s("  store i64 %arg."); ir_i(pidx); ir_s(", ptr "); ir_ln(slot)
-            cg_loc_push_full(pname, slot, pkind, pstype, ptk)
+            if param_is_ref_slot(ch) {
+                cg_loc_push_ref(pname, slot, pkind, pstype, ptk)
+            } else {
+                cg_loc_push_full(pname, slot, pkind, pstype, ptk)
+            }
             pidx += 1
         }
         i += 1
     }
 
     var res: str = "0"
-    if (g_n_i0[f] & FN_EXPR_BODY) != 0 {
+    if g_cur_fn_ret_is_ref != 0 {
+        res = emit_ref_expr(body)
+    } else if (g_n_i0[f] & FN_EXPR_BODY) != 0 {
         res = emit_expr(body)
     } else {
         res = emit_block(body)
@@ -5127,6 +5421,9 @@ fn prescan_module(mod_node: i64, emit_static_defs: bool) {
                 g_tail_fns.insert(fname, 1)
             }
             g_fn_param_count.insert(fname, count_fn_params(it))
+            let rmask = compute_fn_ref_mask(it)
+            if rmask != 0 { g_fn_ref_mask.insert(fname, rmask) }
+            if g_n_i1[it] >= 0 && g_n_kind[g_n_i1[it]] == NK_TY_REF { g_fn_ret_is_ref.insert(fname, 1) }
             if is_stub {
                 g_fn_ret_kind.insert(fname, g_gmeta_fn_ret_lk.get_or(fname, LK_SCALAR))
             } else {
@@ -5151,6 +5448,9 @@ fn prescan_module(mod_node: i64, emit_static_defs: bool) {
                         g_tail_fns.insert(msym, 1)
                     }
                     g_fn_param_count.insert(msym, count_fn_params(m))
+                    let rmask = compute_fn_ref_mask(m)
+                    if rmask != 0 { g_fn_ref_mask.insert(msym, rmask) }
+                    if g_n_i1[m] >= 0 && g_n_kind[g_n_i1[m]] == NK_TY_REF { g_fn_ret_is_ref.insert(msym, 1) }
                     if is_stub {
                         g_fn_ret_kind.insert(msym, g_gmeta_fn_ret_lk.get_or(msym, LK_SCALAR))
                     } else {
@@ -5645,6 +5945,7 @@ pub fn cg_emit_one_module(mod_node: i64, target_mid: i64, checked_arith: bool, i
             g_cg_loc_kind.clear()
             g_cg_loc_stype.clear()
             g_cg_loc_tkinds.clear()
+            g_cg_loc_is_ptr.clear()
             g_drop_name.clear()
             g_drop_kind.clear()
             g_drop_slot.clear()
@@ -5664,6 +5965,8 @@ pub fn cg_emit_one_module(mod_node: i64, target_mid: i64, checked_arith: bool, i
             g_arena_depth = 0
             g_terminated = 0
             g_cur_fn_throws = 0
+            g_cur_fn_ret_is_ref = 0
+            g_want_raw_ref = 0
             g_cur_fn_fastcc = 0
 
             let _ = emit_block(g_n_i0[tn])
@@ -5834,6 +6137,7 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
         g_cg_loc_kind.clear()
         g_cg_loc_stype.clear()
         g_cg_loc_tkinds.clear()
+        g_cg_loc_is_ptr.clear()
         g_drop_name.clear()
         g_drop_kind.clear()
         g_drop_slot.clear()
@@ -5854,6 +6158,8 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
         g_terminated = 0
         g_cur_fn_throws = 0
         g_cur_fn_fastcc = 0
+        g_cur_fn_ret_is_ref = 0
+        g_want_raw_ref = 0
 
         let _ = emit_block(g_n_i0[tn])
         if g_terminated == 0 { ir_ln("  ret i64 0") }

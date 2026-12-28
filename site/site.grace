@@ -38,7 +38,7 @@ fn render_page(title: str, desc: str, css: str, body: str, scripts: str, base: s
 fn top_bar(show_home: bool, base: str, active: str) -> str {
     let idx_href  = str.concat(base, "index.html")
     let docs_href = str.concat(base, "docs/index.html")
-    let tour_href = str.concat(base, "docs/tour-basics.html")
+    let tour_href = str.concat(base, "docs/tour.html")
     let std_href  = str.concat(base, "stdlib.html")
     let api_href  = str.concat(base, "std/index.html")
     let spc_href  = str.concat(base, "spec.html")
@@ -52,7 +52,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
                 if show_home {
                     a.brand(href: idx_href) {
                         span { "← GRACE" }
-                        span.brand-ver { "0.2.6" }
+                        span.brand-ver { "0.2.7" }
                     }
                 } else {
                     a.brand(href: idx_href) {
@@ -60,7 +60,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
                             "GRACE"
                             span.dot { "." }
                         }
-                        span.brand-ver { "0.2.6" }
+                        span.brand-ver { "0.2.7" }
                     }
                 }
                 nav.nav-links {
@@ -78,7 +78,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
 
 fn footer(base: str) -> str {
     let docs_href = str.concat(base, "docs/index.html")
-    let tour_href = str.concat(base, "docs/tour-basics.html")
+    let tour_href = str.concat(base, "docs/tour.html")
     let std_href  = str.concat(base, "stdlib.html")
     let spc_href  = str.concat(base, "spec.html")
     let png_href  = str.concat(base, "bench-stdlib.png")
@@ -86,7 +86,7 @@ fn footer(base: str) -> str {
     html {
         .wrap {
             footer.colophon {
-                span { "Grace 0.2.6 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
+                span { "Grace 0.2.7 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
                 .colophon-links {
                     a(href: docs_href) { "Docs" }
                     a(href: tour_href) { "Tour" }
@@ -423,7 +423,7 @@ fn build_home_body() -> str {
                             button.tab(type: "button", data-tour: "tail") { "musttail" }
                             button.tab(type: "button", data-tour: "web") { "html & ui dsl" }
                         }
-                        span.stage-hint { "grace 0.2.6 · syntax highlighted at build time" }
+                        span.stage-hint { "grace 0.2.7 · syntax highlighted at build time" }
                     }
 
                     .tour-pane.active(data-pane: "arenas") {
@@ -455,7 +455,7 @@ fn build_home_body() -> str {
                 .cta-list {
                     a.cta-row(href: "./docs/index.html") {
                         span.cta-label { "Documentation & Tour" }
-                        span.cta-desc { "Installation, 5-part Language Tour, CLI / HTTP / UI / Build guides" }
+                        span.cta-desc { "Installation, Language Tour, Packages, CLI / HTTP / UI / Build guides" }
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "./std/index.html") {
@@ -521,18 +521,6 @@ fn docs_sidebar_groups(
             ul.docs-nav-list {
                 for i in 0..n {
                     if groups.get(i) == "start" {
-                        let sl = slugs.get(i)
-                        let cls = if sl == active_slug { "active" } else { "" }
-                        li { a(href: str.concat("./", str.concat(sl, ".html")), class: cls) { { labels.get(i) } } }
-                    }
-                }
-            }
-        }
-        .docs-nav-group {
-            .docs-nav-title { "Language Tour" }
-            ul.docs-nav-list {
-                for i in 0..n {
-                    if groups.get(i) == "tour" {
                         let sl = slugs.get(i)
                         let cls = if sl == active_slug { "active" } else { "" }
                         li { a(href: str.concat("./", str.concat(sl, ".html")), class: cls) { { labels.get(i) } } }
@@ -612,7 +600,7 @@ fn build_user_doc_page(
     let rendered = web.markdown_to_html(md)
     let toc = docs_toc_html(md)
     let nav_inner = docs_sidebar_groups(slug, slugs, labels, groups)
-    let top_active = if grp == "tour" { "tour" } else { "docs" }
+    let top_active = if slug == "tour" { "tour" } else { "docs" }
     let has_prev = idx > 0
     let has_next = idx + 1 < slugs.len()
     let prev_href = if has_prev { str.concat("./", str.concat(slugs.get(idx - 1), ".html")) } else { "" }
@@ -711,6 +699,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     }
     let std_out  = fs.path_join(out_dir, "std")
     let docs_out = fs.path_join(out_dir, "docs")
+    let _ = fs.remove_all(docs_out)
     let _ = fs.mkdir_all(out_dir)
     let _ = fs.mkdir_all(std_out)
     let _ = fs.mkdir_all(docs_out)
@@ -760,7 +749,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
         fs.path_join(out_dir, "index.html"),
         render_page(
             "Grace — A systems language that proves its own code",
-            "Grace 0.2.6: 100% self-hosted, zero-GC systems and web language with DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
+            "Grace 0.2.7: 100% self-hosted, zero-GC systems and web language with true references, package manager (`package.grace` + `grace.lock`), DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
             css,
             build_home_body(),
             ui_script_html(),
@@ -773,24 +762,21 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     assert fs.write_text(fs.path_join(out_dir, "grace-islands.js"), web.islands_runtime_js())
     let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", fs.path_join(out_dir, "bench-stdlib.png"))
 
-    // Build all 11 user documentation pages (Getting Started, 5-part Language Tour, 5 Guides)
-    var d_slugs   = StrVec.with_capacity(12)
-    var d_labels  = StrVec.with_capacity(12)
-    var d_groups  = StrVec.with_capacity(12)
-    var d_kickers = StrVec.with_capacity(12)
-    var d_descs   = StrVec.with_capacity(12)
+    // Build all 8 user documentation pages (Getting Started, single-page Language Tour, 6 Guides)
+    var d_slugs   = StrVec.with_capacity(10)
+    var d_labels  = StrVec.with_capacity(10)
+    var d_groups  = StrVec.with_capacity(10)
+    var d_kickers = StrVec.with_capacity(10)
+    var d_descs   = StrVec.with_capacity(10)
 
-    d_slugs.push("index");         d_labels.push("Overview & Install");        d_groups.push("start"); d_kickers.push("GETTING STARTED");       d_descs.push("Install Grace via mise, prebuilt binaries, or zero-Rust bootstrap and run your first native program.")
-    d_slugs.push("tour-basics");   d_labels.push("1. Values, Types & Flow");   d_groups.push("tour");  d_kickers.push("LANGUAGE TOUR · 01/05");   d_descs.push("Bindings, primitive types, strings, loops, match, tuples, closures, and guaranteed become tail calls.")
-    d_slugs.push("tour-types");    d_labels.push("2. Structs, Enums & Errors");d_groups.push("tour");  d_kickers.push("LANGUAGE TOUR · 02/05");   d_descs.push("Structs, impl methods, niche-optimized enums, typed throws/catch error handling, and defer/errdefer.")
-    d_slugs.push("tour-memory");   d_labels.push("3. Ownership, Arenas & Proofs"); d_groups.push("tour"); d_kickers.push("LANGUAGE TOUR · 03/05"); d_descs.push("Zero-GC RAII, mut/take borrows, lifetime-free provenance, scoped arenas, and the DBM static prover.")
-    d_slugs.push("tour-effects");  d_labels.push("4. Effects & Capabilities"); d_groups.push("tour");  d_kickers.push("LANGUAGE TOUR · 04/05");   d_descs.push("Typed algebraic effect rows, zero ambient authority, deterministic virtual-time races, and grace audit.")
-    d_slugs.push("tour-modules");  d_labels.push("5. Modules, Imports & Prelude"); d_groups.push("tour"); d_kickers.push("LANGUAGE TOUR · 05/05"); d_descs.push("File-based modules, pub visibility, selective/aliased/qualified imports, prelude, and include_str.")
-    d_slugs.push("guide-cli");     d_labels.push("Building CLI Tools");        d_groups.push("guide"); d_kickers.push("GUIDE · CLI TOOLS");       d_descs.push("Build fast native CLIs with std.cli, std.regex, std.fs walk/glob, ANSI colors, and unit tests.")
-    d_slugs.push("guide-http");    d_labels.push("HTTP/1.1, JSON & Clients");  d_groups.push("guide"); d_kickers.push("GUIDE · HTTP & JSON");     d_descs.push("Build multi-route REST APIs and SSR web apps with std.http, std.json, capturing closures, and loopback tests.")
-    d_slugs.push("guide-web-ui");  d_labels.push("HTML / UI DSL & Islands");   d_groups.push("guide"); d_kickers.push("GUIDE · WEB & UI DSL");    d_descs.push("Compile-time html {} SSR markup, retained native ui {} UiNode trees, and zero-Node Wasm32 islands.")
-    d_slugs.push("guide-testing"); d_labels.push("Testing, Tooling & Docs");   d_groups.push("guide"); d_kickers.push("GUIDE · TOOLING & DOCS");  d_descs.push("Run native grace test suites, generate searchable API docs with grace doc, and use fmt, lint, audit, and lsp.")
-    d_slugs.push("guide-build");   d_labels.push("Builds, Cache & Cross-Compile"); d_groups.push("guide"); d_kickers.push("GUIDE · BUILD & CROSS"); d_descs.push("Separate compilation with .gmeta + .o early-cutoff caching and cross-compiling to Linux, macOS, Windows, and Wasm32.")
+    d_slugs.push("index");          d_labels.push("Overview & Install");           d_groups.push("start"); d_kickers.push("GETTING STARTED");       d_descs.push("Install Grace via mise, prebuilt binaries, or zero-Rust bootstrap and run your first native program.")
+    d_slugs.push("tour");           d_labels.push("Language Tour");                d_groups.push("start"); d_kickers.push("LANGUAGE TOUR");         d_descs.push("Complete single-page tour of Grace: types, control flow, structs, enums, errors, true references & borrows, arenas, DBM proofs, effects, and modules.")
+    d_slugs.push("guide-packages"); d_labels.push("Packages & Dependencies");      d_groups.push("guide"); d_kickers.push("GUIDE · PACKAGES");      d_descs.push("Manage packages with package.grace, grace.lock, local path dependencies, third-party Git/GitHub packages, and grace add/install.")
+    d_slugs.push("guide-cli");      d_labels.push("Building CLI Tools");           d_groups.push("guide"); d_kickers.push("GUIDE · CLI TOOLS");     d_descs.push("Build fast native CLIs with std.cli, std.regex, std.fs walk/glob, ANSI colors, and unit tests.")
+    d_slugs.push("guide-http");     d_labels.push("HTTP/1.1, JSON & Clients");     d_groups.push("guide"); d_kickers.push("GUIDE · HTTP & JSON");   d_descs.push("Build multi-route REST APIs and SSR web apps with std.http, std.json, capturing closures, and loopback tests.")
+    d_slugs.push("guide-web-ui");   d_labels.push("HTML / UI DSL & Islands");      d_groups.push("guide"); d_kickers.push("GUIDE · WEB & UI DSL");  d_descs.push("Compile-time html {} SSR markup, retained native ui {} UiNode trees, and zero-Node Wasm32 islands.")
+    d_slugs.push("guide-testing");  d_labels.push("Testing, Tooling & Docs");      d_groups.push("guide"); d_kickers.push("GUIDE · TOOLING & DOCS"); d_descs.push("Run native grace test suites, generate searchable API docs with grace doc, and use fmt, lint, audit, and lsp.")
+    d_slugs.push("guide-build");    d_labels.push("Builds, Cache & Cross-Compile"); d_groups.push("guide"); d_kickers.push("GUIDE · BUILD & CROSS"); d_descs.push("Separate compilation with .gmeta + .o early-cutoff caching and cross-compiling to Linux, macOS, Windows, and Wasm32.")
 
     var di: i64 = 0
     while di < d_slugs.len() {
@@ -825,7 +811,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     sitemap.push_str("</urlset>\n")
     assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
 
-    let llms = "# Grace v0.2.6 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - tour 1 (basics): https://grace.egoist.dev/docs/tour-basics.html\n  - tour 2 (structs, enums, errors): https://grace.egoist.dev/docs/tour-types.html\n  - tour 3 (ownership, arenas, DBM proofs): https://grace.egoist.dev/docs/tour-memory.html\n  - tour 4 (algebraic effects): https://grace.egoist.dev/docs/tour-effects.html\n  - tour 5 (modules & imports): https://grace.egoist.dev/docs/tour-modules.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- searchable stdlib API reference: https://grace.egoist.dev/std/\n"
+    let llms = "# Grace v0.2.7 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- searchable stdlib API reference: https://grace.egoist.dev/std/\n"
     assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
 
     println(str.concat("built grace site -> ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(d_slugs.len()), str.concat(" user doc pages + ", str.concat(str.from_i64(std_mods.len()), " stdlib API doc pages)")))))))
