@@ -1,0 +1,600 @@
+//! `grace` CLI driver: new, check, test, run, build, fmt, lint, audit, repl, lsp.
+
+use grace::checker::Checker;
+use grace::comptime::run_comptime_pass;
+use grace::diag::DiagBag;
+use grace::fmt::format_source;
+use grace::hash::IncrementalCache;
+use grace::lint::lint_file;
+use grace::llvm_codegen::{LlvmBuildOptions, LlvmCodegen};
+use grace::manifest::PackageManifest;
+use grace::parser::Parser;
+use grace::prove::Verifier;
+use grace::span::SourceMap;
+use grace::vm::Vm;
+use grace::wasm_codegen::WasmEmitter;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::Instant;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+
+    match args[0].as_str() {
+        "--version" | "-V" | "version" => {
+            println!("grace 0.1.0 (llvm-23, wasm32, dbm-verifier, algebraic-effects)");
+            ExitCode::SUCCESS
+        }
+        "new" => cmd_new(&args[1..]),
+        "check" => cmd_check(&args[1..]),
+        "test" => cmd_test(&args[1..]),
+        "run" => cmd_run(&args[1..]),
+        "build" => cmd_build(&args[1..]),
+        "fmt" => cmd_fmt(&args[1..]),
+        "lint" => cmd_lint(&args[1..]),
+        "audit" => cmd_audit(&args[1..]),
+        "repl" => {
+            let _ = grace::repl::run_repl();
+            ExitCode::SUCCESS
+        }
+        "lsp" => {
+            let _ = grace::lsp::run_lsp_stdio();
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("error: unknown command `{other}` (run `grace --help`)");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        r#"Grace 0.1.0 — Effortless speed. Modular safety. Unified effects.
+
+USAGE:
+    grace <COMMAND> [OPTIONS]
+
+COMMANDS:
+    new [PATH] [--lib]                    Create a new least-privilege Grace project
+    check <FILE> [--json]                 Type, provenance, must, effect & DBM proof check
+    test <FILE> [-k STR] [--replay TOK]   Run tests with incremental skipping & shrinking
+    run <FILE> [--native]                 Run `main()` (VM or compiled native LLVM binary)
+    build <FILE> [-o OUT] [--dev|--release] [--emit-ir] [--target wasm32]
+                                          Compile to native x86_64 ELF, LLVM IR, or Wasm32
+    fmt <FILE> [--check]                  Canonical AST source formatter
+    lint <FILE> [--json]                  Run static style & zero-clone lints
+    audit [DIR]                           Print package capability & FFI trust audit
+    repl                                  Start interactive Grace REPL
+    lsp                                   Start JSON-RPC 2.0 Language Server on stdio"#
+    );
+}
+
+fn cmd_new(args: &[String]) -> ExitCode {
+    let is_lib = args.iter().any(|a| a == "--lib");
+    let dir = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("hello"));
+    let name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("app")
+        .to_string();
+
+    if let Err(e) = fs::create_dir_all(dir.join("src")) {
+        eprintln!("error creating project: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    let manifest = format!(
+        "Package {{\n    name: \"{name}\"\n    version: \"0.1.0\"\n    caps: []\n    test_caps: []\n}}\n"
+    );
+    let _ = fs::write(dir.join("package.grace"), manifest);
+
+    if is_lib {
+        let _ = fs::write(
+            dir.join("src/lib.grace"),
+            "pub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n\ntest \"adds two numbers\" {\n    assert add(2, 3) == 5\n}\n",
+        );
+    } else {
+        let _ = fs::write(
+            dir.join("src/main.grace"),
+            "pub fn greet(who: str) -> str {\n    \"Hello, $who!\"\n}\n\npub fn main() -> i64 {\n    println(greet(\"Grace\"))\n    0\n}\n\ntest \"greets cleanly\" {\n    assert greet(\"Grace\") == \"Hello, Grace!\"\n}\n",
+        );
+    }
+
+    println!("Created Grace project `{name}` in {}", dir.display());
+    ExitCode::SUCCESS
+}
+
+fn load_nearest_manifest(file: &Path) -> Option<PackageManifest> {
+    let mut cur = if file.is_file() {
+        file.parent()?.to_path_buf()
+    } else {
+        file.to_path_buf()
+    };
+    for _ in 0..8 {
+        let cand = cur.join("package.grace");
+        if cand.is_file() {
+            if let Ok(src) = fs::read_to_string(&cand) {
+                let mut sm = SourceMap::new();
+                let fid = sm.add_disk_file(cand, src.clone());
+                let mut d = DiagBag::new();
+                let m = PackageManifest::parse(fid, &src, &mut d);
+                if !d.has_errors() {
+                    return Some(m);
+                }
+            }
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn resolve_entry_path(arg: Option<&str>) -> Option<PathBuf> {
+    if let Some(a) = arg {
+        let p = PathBuf::from(a);
+        if p.is_file() {
+            return Some(p);
+        }
+        if p.is_dir() {
+            for cand in [p.join("src/main.grace"), p.join("src/lib.grace"), p.join("main.grace")] {
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        return Some(p);
+    }
+    // Default project discovery from current directory (`grace check`, `grace test`, `grace run`)
+    if let Some(m) = load_nearest_manifest(Path::new(".")) {
+        if let Some(entry) = m.entry {
+            let ep = PathBuf::from(&entry);
+            if ep.is_file() {
+                return Some(ep);
+            }
+        }
+    }
+    for cand in ["src/main.grace", "src/lib.grace", "main.grace"] {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn cmd_check(args: &[String]) -> ExitCode {
+    let json = args.iter().any(|a| a == "--json");
+    let Some(path) = resolve_entry_path(args.iter().find(|a| !a.starts_with('-')).map(|s| s.as_str())) else {
+        eprintln!("usage: grace check [FILE.grace | DIR] [--json]");
+        return ExitCode::from(2);
+    };
+    let Ok(src) = fs::read_to_string(&path) else {
+        eprintln!("error: cannot read `{}`", path.display());
+        return ExitCode::FAILURE;
+    };
+
+    let t0 = Instant::now();
+    let manifest = load_nearest_manifest(&path);
+    let mut sources = SourceMap::new();
+    let fid = sources.add_disk_file(path.clone(), src.clone());
+    let mut diags = DiagBag::new();
+    let mut ast = Parser::parse_str(fid, &src, &mut diags);
+    grace::stdlib::link_std_imports(&mut ast, &mut sources, &mut diags);
+
+    // Incremental query plan
+    let cache_dir = path.parent().map(|p| p.join(".grace-cache"));
+    let mut cache = IncrementalCache::open(cache_dir);
+    let fps = IncrementalCache::fingerprint_file(&ast);
+    let plan = cache.plan_incremental(&fps);
+
+    let _ = run_comptime_pass(&ast, &mut diags);
+    let mut checker = Checker::new(&mut diags);
+    if let Some(ref m) = manifest {
+        checker = checker.with_manifest(m);
+    }
+    let _ = checker.check_file(&ast, "main");
+    let proofs = Verifier::new(&mut diags).verify_file(&ast);
+
+    if !diags.has_errors() {
+        for (name, fp) in &fps {
+            cache.record_check(name, fp.body_hash, true, String::new());
+        }
+        cache.commit(fps);
+    }
+
+    if json {
+        println!("{}", diags.to_json(&sources));
+    } else if diags.has_errors() {
+        eprint!("{}", diags.render_all(&sources, true));
+    } else {
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "ok: {} checked in {:.2}ms ({} rechecked, {} cached | DBM proved: {} bounds, {} div0, {} preconditions, {} refinements)",
+            path.display(),
+            ms,
+            plan.defs_to_recheck.len(),
+            plan.unchanged_defs.len(),
+            proofs.discharged_bounds.len(),
+            proofs.discharged_div0.len(),
+            proofs.discharged_preconditions,
+            proofs.discharged_refinements,
+        );
+    }
+
+    if diags.has_errors() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn cmd_test(args: &[String]) -> ExitCode {
+    let mut filter: Option<String> = None;
+    let mut replay: Option<String> = None;
+    let mut file_arg: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-k" => {
+                i += 1;
+                if i < args.len() {
+                    filter = Some(args[i].clone());
+                }
+            }
+            "--replay" => {
+                i += 1;
+                if i < args.len() {
+                    replay = Some(args[i].clone());
+                }
+            }
+            other if !other.starts_with('-') => file_arg = Some(other.to_string()),
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let Some(path) = resolve_entry_path(file_arg.as_deref()) else {
+        eprintln!("usage: grace test [FILE.grace | DIR] [-k FILTER] [--replay TOKEN]");
+        return ExitCode::from(2);
+    };
+    let Ok(src) = fs::read_to_string(&path) else {
+        eprintln!("error: cannot read `{}`", path.display());
+        return ExitCode::FAILURE;
+    };
+
+    let t0 = Instant::now();
+    let mut sources = SourceMap::new();
+    let fid = sources.add_disk_file(path.clone(), src.clone());
+    let mut diags = DiagBag::new();
+    let mut ast = Parser::parse_str(fid, &src, &mut diags);
+    grace::stdlib::link_std_imports(&mut ast, &mut sources, &mut diags);
+    let _ = run_comptime_pass(&ast, &mut diags);
+    let _ = Checker::new(&mut diags).check_file(&ast, "test");
+    let _ = Verifier::new(&mut diags).verify_file(&ast);
+
+    if diags.has_errors() {
+        eprint!("{}", diags.render_all(&sources, true));
+        return ExitCode::FAILURE;
+    }
+
+    let mut vm = Vm::new(&ast);
+    let results = if let Some(ref tok) = replay {
+        ast.items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                grace::ast::ItemKind::Test(t) => Some(vm.run_single_test(t, Some(tok))),
+                _ => None,
+            })
+            .collect()
+    } else {
+        vm.run_all_tests(filter.as_deref())
+    };
+
+    if results.is_empty() {
+        eprintln!("no matching tests found");
+        return ExitCode::from(2);
+    }
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    for r in &results {
+        if r.passed {
+            passed += 1;
+            println!("  \x1b[32mPASS\x1b[0m  {}", r.name);
+        } else {
+            failed += 1;
+            println!("  \x1b[31mFAIL\x1b[0m  {}", r.name);
+            if let Some(m) = &r.message {
+                println!("        {m}");
+            }
+            if let Some(tok) = &r.replay_token {
+                println!("        replay: grace test {} --replay {tok}", path.display());
+            }
+        }
+    }
+
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!("\n{} passed, {} failed in {:.2}ms", passed, failed, ms);
+    if failed > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn cmd_run(args: &[String]) -> ExitCode {
+    let native = args.iter().any(|a| a == "--native");
+    let Some(path) = resolve_entry_path(args.iter().find(|a| !a.starts_with('-')).map(|s| s.as_str())) else {
+        eprintln!("usage: grace run [FILE.grace | DIR] [--native]");
+        return ExitCode::from(2);
+    };
+    let Ok(src) = fs::read_to_string(&path) else {
+        eprintln!("error: cannot read `{}`", path.display());
+        return ExitCode::FAILURE;
+    };
+
+    let mut sources = SourceMap::new();
+    let fid = sources.add_disk_file(path.clone(), src.clone());
+    let mut diags = DiagBag::new();
+    let mut ast = Parser::parse_str(fid, &src, &mut diags);
+    grace::stdlib::link_std_imports(&mut ast, &mut sources, &mut diags);
+    let _ = run_comptime_pass(&ast, &mut diags);
+    let _ = Checker::new(&mut diags).check_file(&ast, "main");
+    let proofs = Verifier::new(&mut diags).verify_file(&ast);
+
+    if diags.has_errors() {
+        eprint!("{}", diags.render_all(&sources, true));
+        return ExitCode::FAILURE;
+    }
+
+    if native {
+        let bin = std::env::temp_dir().join(format!("grace_run_{}", std::process::id()));
+        let mut cg = LlvmCodegen::new(&proofs);
+        if let Err(e) = cg.compile_to_binary(&ast, &bin, &LlvmBuildOptions::default()) {
+            eprintln!("native build failed: {e}");
+            return ExitCode::FAILURE;
+        }
+        let status = Command::new(&bin).status();
+        let _ = fs::remove_file(&bin);
+        match status {
+            Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+            Err(e) => {
+                eprintln!("failed to run binary: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    } else {
+        let mut vm = Vm::new(&ast);
+        match vm.run_main() {
+            Ok(val) => {
+                let out = vm.stdout.lock().unwrap().clone();
+                if !out.is_empty() {
+                    print!("{out}");
+                }
+                if let grace::vm::Value::Int(code) = val {
+                    ExitCode::from((code as i32 & 0xFF) as u8)
+                } else {
+                    ExitCode::SUCCESS
+                }
+            }
+            Err(e) => {
+                eprintln!("grace runtime error: {e:?}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+fn cmd_build(args: &[String]) -> ExitCode {
+    let mut file_arg: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut opt_level = 2u8;
+    let mut emit_ir = false;
+    let mut target_wasm = false;
+    let mut checked_arith = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                i += 1;
+                if i < args.len() {
+                    out_path = Some(PathBuf::from(&args[i]));
+                }
+            }
+            "--dev" => opt_level = 0,
+            "--release" => opt_level = 3,
+            "--emit-ir" => emit_ir = true,
+            "--checked-arith" => checked_arith = true,
+            "--target" => {
+                i += 1;
+                if i < args.len() && args[i].contains("wasm") {
+                    target_wasm = true;
+                }
+            }
+            other if !other.starts_with('-') => file_arg = Some(other.to_string()),
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let Some(path) = resolve_entry_path(file_arg.as_deref()) else {
+        eprintln!("usage: grace build [FILE.grace | DIR] [-o OUT] [--dev|--release] [--emit-ir] [--target wasm32]");
+        return ExitCode::from(2);
+    };
+    let Ok(src) = fs::read_to_string(&path) else {
+        eprintln!("error: cannot read `{}`", path.display());
+        return ExitCode::FAILURE;
+    };
+
+    let mut sources = SourceMap::new();
+    let fid = sources.add_disk_file(path.clone(), src.clone());
+    let mut diags = DiagBag::new();
+    let mut ast = Parser::parse_str(fid, &src, &mut diags);
+    grace::stdlib::link_std_imports(&mut ast, &mut sources, &mut diags);
+    let _ = run_comptime_pass(&ast, &mut diags);
+    let _ = Checker::new(&mut diags).check_file(&ast, "main");
+    let proofs = Verifier::new(&mut diags).verify_file(&ast);
+
+    if diags.has_errors() {
+        eprint!("{}", diags.render_all(&sources, true));
+        return ExitCode::FAILURE;
+    }
+
+    if target_wasm {
+        let mut emitter = WasmEmitter::new();
+        match emitter.emit(&ast) {
+            Ok(bytes) => {
+                let out = out_path.unwrap_or_else(|| path.with_extension("wasm"));
+                if let Err(e) = fs::write(&out, &bytes) {
+                    eprintln!("error writing {}: {e}", out.display());
+                    return ExitCode::FAILURE;
+                }
+                println!("built wasm32 module: {} ({} bytes)", out.display(), bytes.len());
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("wasm codegen error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let mut cg = LlvmCodegen::new(&proofs).with_checked_arith(checked_arith);
+    if emit_ir {
+        let ir = cg.emit_module(&ast);
+        if let Some(out) = out_path {
+            let _ = fs::write(&out, &ir);
+            println!("wrote LLVM IR to {}", out.display());
+        } else {
+            print!("{ir}");
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let out = out_path.unwrap_or_else(|| path.with_extension(""));
+    let opts = LlvmBuildOptions {
+        opt_level,
+        keep_ir: false,
+        checked_arith,
+    };
+    match cg.compile_to_binary(&ast, &out, &opts) {
+        Ok(_) => {
+            println!(
+                "built native binary: {} (-O{}, DBM elided {} bounds + {} div0 checks)",
+                out.display(),
+                opt_level,
+                cg.elided_bounds_checks,
+                cg.elided_div0_checks
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("build error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_fmt(args: &[String]) -> ExitCode {
+    let check_only = args.iter().any(|a| a == "--check");
+    let Some(path_str) = args.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("usage: grace fmt <FILE.grace> [--check]");
+        return ExitCode::from(2);
+    };
+    let path = PathBuf::from(path_str);
+    let Ok(src) = fs::read_to_string(&path) else {
+        eprintln!("error: cannot read `{}`", path.display());
+        return ExitCode::FAILURE;
+    };
+    let mut sources = SourceMap::new();
+    let fid = sources.add_disk_file(path.clone(), src.clone());
+    let mut diags = DiagBag::new();
+    let ast = Parser::parse_str(fid, &src, &mut diags);
+    if diags.has_errors() {
+        eprint!("{}", diags.render_all(&sources, true));
+        return ExitCode::FAILURE;
+    }
+    let formatted = format_source(&ast);
+    if check_only {
+        if formatted != src {
+            eprintln!("{} is not formatted", path.display());
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+    if let Err(e) = fs::write(&path, formatted) {
+        eprintln!("error writing {}: {e}", path.display());
+        return ExitCode::FAILURE;
+    }
+    println!("formatted {}", path.display());
+    ExitCode::SUCCESS
+}
+
+fn cmd_lint(args: &[String]) -> ExitCode {
+    let json = args.iter().any(|a| a == "--json");
+    let Some(path_str) = args.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("usage: grace lint <FILE.grace> [--json]");
+        return ExitCode::from(2);
+    };
+    let path = PathBuf::from(path_str);
+    let Ok(src) = fs::read_to_string(&path) else {
+        eprintln!("error: cannot read `{}`", path.display());
+        return ExitCode::FAILURE;
+    };
+    let mut sources = SourceMap::new();
+    let fid = sources.add_disk_file(path.clone(), src.clone());
+    let mut diags = DiagBag::new();
+    let ast = Parser::parse_str(fid, &src, &mut diags);
+    lint_file(&ast, &mut diags);
+    if json {
+        println!("{}", diags.to_json(&sources));
+    } else if !diags.diags.is_empty() {
+        eprint!("{}", diags.render_all(&sources, true));
+    } else {
+        println!("lint ok: {} (0 findings)", path.display());
+    }
+    if diags.has_errors() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn cmd_audit(args: &[String]) -> ExitCode {
+    let dir = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let manifest_path = if dir.is_file() {
+        dir
+    } else {
+        dir.join("package.grace")
+    };
+    let Ok(src) = fs::read_to_string(&manifest_path) else {
+        eprintln!("error: no `package.grace` found at {}", manifest_path.display());
+        return ExitCode::FAILURE;
+    };
+    let mut sources = SourceMap::new();
+    let fid = sources.add_disk_file(manifest_path, src.clone());
+    let mut diags = DiagBag::new();
+    let m = PackageManifest::parse(fid, &src, &mut diags);
+    if diags.has_errors() {
+        eprint!("{}", diags.render_all(&sources, true));
+        return ExitCode::FAILURE;
+    }
+    print!("{}", m.render_audit());
+    ExitCode::SUCCESS
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "blood_bench"
+    entry: "blood_bench.collatz.main"
+}

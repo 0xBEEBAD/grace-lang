@@ -1,0 +1,169 @@
+{
+  "meta": {
+    "grace": "grace 0.1.0 (llvm-23, wasm32, dbm-verifier, algebraic-effects)",
+    "blood": "blood 0.0.25 (store vintage #e480e909)",
+    "clang": "clang version 23.1.5",
+    "cpu": "AMD Ryzen 7 9700X 8-Core Processor"
+  },
+  "compute": {
+    "collatz": {
+      "checksum": "131434424",
+      "grace_ms": 75.456,
+      "blood_default_ms": 120.062,
+      "blood_wrap_ms": 74.996,
+      "c_o3_ms": 75.191,
+      "details": {
+        "grace": {
+          "median_ms": 75.456,
+          "min_ms": 75.299,
+          "max_ms": 75.922,
+          "output": "131434424"
+        },
+        "blood_default": {
+          "median_ms": 120.062,
+          "min_ms": 119.402,
+          "max_ms": 121.912,
+          "output": "131434424"
+        },
+        "blood_wrap": {
+          "median_ms": 74.996,
+          "min_ms": 74.96,
+          "max_ms": 75.485,
+          "output": "131434424"
+        },
+        "c_o3": {
+          "median_ms": 75.191,
+          "min_ms": 74.993,
+          "max_ms": 76.1,
+          "output": "131434424"
+        }
+      }
+    },
+    "vec_sum": {
+      "checksum": "248998078500",
+      "grace_ms": 33.011,
+      "blood_default_ms": 93.21,
+      "blood_wrap_ms": 32.624,
+      "c_o3_ms": 32.264,
+      "details": {
+        "grace": {
+          "median_ms": 33.011,
+          "min_ms": 29.464,
+          "max_ms": 33.697,
+          "output": "248998078500"
+        },
+        "blood_default": {
+          "median_ms": 93.21,
+          "min_ms": 92.982,
+          "max_ms": 93.517,
+          "output": "248998078500"
+        },
+        "blood_wrap": {
+          "median_ms": 32.624,
+          "min_ms": 29.332,
+          "max_ms": 33.091,
+          "output": "248998078500"
+        },
+        "c_o3": {
+          "median_ms": 32.264,
+          "min_ms": 29.543,
+          "max_ms": 32.601,
+          "output": "248998078500"
+        }
+      }
+    },
+    "tail_lcg": {
+      "checksum": "1042931114",
+      "grace_ms": 4.708,
+      "blood_default_ms": 4.862,
+      "blood_wrap_ms": 4.699,
+      "c_o3_ms": 5.924,
+      "details": {
+        "grace": {
+          "median_ms": 4.708,
+          "min_ms": 4.672,
+          "max_ms": 5.27,
+          "output": "1042931114"
+        },
+        "blood_default": {
+          "median_ms": 4.862,
+          "min_ms": 4.68,
+          "max_ms": 5.203,
+          "output": "1042931114"
+        },
+        "blood_wrap": {
+          "median_ms": 4.699,
+          "min_ms": 4.675,
+          "max_ms": 5.061,
+          "output": "1042931114"
+        },
+        "c_o3": {
+          "median_ms": 5.924,
+          "min_ms": 5.785,
+          "max_ms": 6.014,
+          "output": "1042931114"
+        }
+      }
+    },
+    "tailcall_50m": {
+      "checksum": "1250000025000000",
+      "grace_ms": 0.208,
+      "blood_default_ms": 9.23,
+      "blood_wrap_ms": 0.229,
+      "c_o3_ms": 0.16,
+      "details": {
+        "grace": {
+          "median_ms": 0.208,
+          "min_ms": 0.161,
+          "max_ms": 0.341,
+          "output": "1250000025000000"
+        },
+        "blood_default": {
+          "median_ms": 9.23,
+          "min_ms": 9.195,
+          "max_ms": 9.457,
+          "output": "1250000025000000"
+        },
+        "blood_wrap": {
+          "median_ms": 0.229,
+          "min_ms": 0.173,
+          "max_ms": 0.294,
+          "output": "1250000025000000"
+        },
+        "c_o3": {
+          "median_ms": 0.16,
+          "min_ms": 0.154,
+          "max_ms": 0.28,
+          "output": "1250000025000000"
+        }
+      }
+    }
+  },
+  "deterministic_sim": {
+    "grace_native_ms": 0.867,
+    "grace_vm_test_ms": 55.444,
+    "blood_vm_test_ms": 448.692,
+    "note": "Blood Tasks.Deterministic virtual-time race requires --engine vm; Grace compiles deterministic fibers natively to x86_64."
+  },
+  "dev_loop": {
+    "grace_check_warm_ms": 0.49,
+    "blood_check_warm_ms": 2.204,
+    "grace_build_release_ms": 58.931,
+    "blood_build_release_ms": 9.779
+  },
+  "binary_size": {
+    "grace_native": {
+      "unstripped_bytes": 17872,
+      "stripped_bytes": 14608
+    },
+    "blood_native": {
+      "unstripped_bytes": 207176,
+      "stripped_bytes": 207176
+    },
+    "c_native": {
+      "unstripped_bytes": 15984,
+      "stripped_bytes": 14488
+    },
+    "grace_wasm_math_bytes": 232
+  }
+}

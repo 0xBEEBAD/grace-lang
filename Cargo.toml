@@ -1,0 +1,20 @@
+[package]
+name = "grace"
+version = "0.1.0"
+edition = "2024"
+description = "The Grace programming language — modular ownership, unified algebraic effects, static relational verification, native LLVM & Wasm32 backends."
+
+[lib]
+name = "grace"
+path = "src/lib.rs"
+
+[[bin]]
+name = "grace"
+path = "src/main.rs"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"

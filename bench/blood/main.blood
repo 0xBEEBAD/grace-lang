@@ -1,0 +1,550 @@
+namespace blood_bench.collatz
+
+pub fn collatz_steps(start: i64) -> i64 {
+    let n: i64 = start
+    let steps: i64 = 0
+    while n != 1 {
+        if n % 2 == 0 {
+            n = n / 2
+        } else {
+            n = n * 3 + 1
+        }
+        steps += 1
+    }
+    steps
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let total: i64 = 0
+    for i in 1i64..=1_000_000i64 {
+        total += collatz_steps(i)
+    }
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.collatz_wrap
+
+@overflow(wrap)
+pub fn collatz_steps_wrap(start: i64) -> i64 {
+    let n: i64 = start
+    let steps: i64 = 0
+    while n != 1 {
+        if n % 2 == 0 {
+            n = n / 2
+        } else {
+            n = n * 3 + 1
+        }
+        steps += 1
+    }
+    steps
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let total: i64 = 0
+    for i in 1i64..=1_000_000i64 {
+        total += collatz_steps_wrap(i)
+    }
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.vec_sum
+
+pub fn sum_passes(v: [i64], passes: i64) -> i64 {
+    let acc: i64 = 0
+    let p: i64 = 0
+    while p < passes {
+        for i in 0u64..v.len() {
+            acc += v[i]
+        }
+        p += 1
+    }
+    acc
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let v: Vec<i64> = Vec.with_capacity<i64>(1_000_000)
+    for i in 0i64..1_000_000i64 {
+        v.push((i * 17 + 3) % 997)
+    }
+    let total = sum_passes(v, 500)
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.vec_sum_wrap
+
+@overflow(wrap)
+pub fn sum_passes_wrap(v: [i64], passes: i64) -> i64 {
+    let acc: i64 = 0
+    let p: i64 = 0
+    while p < passes {
+        for i in 0u64..v.len() {
+            acc += v[i]
+        }
+        p += 1
+    }
+    acc
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let v: Vec<i64> = Vec.with_capacity<i64>(1_000_000)
+    for i in 0i64..1_000_000i64 {
+        v.push((i * 17 + 3) % 997)
+    }
+    let total = sum_passes_wrap(v, 500)
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.sieve_50m
+
+pub fn run_sieve(n: u64) -> i64 {
+    let is_comp: Vec<u8> = Vec.zeroed_u8(n)
+    let p: u64 = 2u64
+    while p * p < n {
+        if is_comp[p] == 0u8 {
+            let j: u64 = p * p
+            while j < n {
+                is_comp[j] = 1u8
+                j += p
+            }
+        }
+        p += 1u64
+    }
+    let count: i64 = 0
+    let sum: i64 = 0
+    for i in 2u64..n {
+        if is_comp[i] == 0u8 {
+            count += 1
+            sum += i.to_i64()
+        }
+    }
+    count ^ sum
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let res = run_sieve(50_000_000u64)
+    std.sys.Stdio.write_out("${res}\n")?
+    0
+}
+
+namespace blood_bench.sieve_50m_wrap
+
+@overflow(wrap)
+pub fn run_sieve_wrap(n: u64) -> i64 {
+    let is_comp: Vec<u8> = Vec.zeroed_u8(n)
+    let p: u64 = 2u64
+    while p * p < n {
+        if is_comp[p] == 0u8 {
+            let j: u64 = p * p
+            while j < n {
+                is_comp[j] = 1u8
+                j += p
+            }
+        }
+        p += 1u64
+    }
+    let count: i64 = 0
+    let sum: i64 = 0
+    for i in 2u64..n {
+        if is_comp[i] == 0u8 {
+            count += 1
+            sum += i.to_i64()
+        }
+    }
+    count ^ sum
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let res = run_sieve_wrap(50_000_000u64)
+    std.sys.Stdio.write_out("${res}\n")?
+    0
+}
+
+namespace blood_bench.vec_churn
+
+pub fn run_churn() -> i64 {
+    let n: i64 = 1_000_000
+    let total: i64 = 0
+    for r in 0i64..500i64 {
+        let v: Vec<i64> = Vec.with_capacity<i64>(1_000_000u64)
+        for i in 0i64..n {
+            v.push((i * 17 + r) % 997)
+        }
+        let s: i64 = 0
+        for i in 0u64..v.len() {
+            s += v[i]
+        }
+        total += s
+    }
+    total
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let total = run_churn()
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.vec_churn_wrap
+
+@overflow(wrap)
+pub fn run_churn_wrap() -> i64 {
+    let n: i64 = 1_000_000
+    let total: i64 = 0
+    for r in 0i64..500i64 {
+        let v: Vec<i64> = Vec.with_capacity<i64>(1_000_000u64)
+        for i in 0i64..n {
+            v.push((i * 17 + r) % 997)
+        }
+        let s: i64 = 0
+        for i in 0u64..v.len() {
+            s += v[i]
+        }
+        total += s
+    }
+    total
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let total = run_churn_wrap()
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.quicksort_2m
+
+pub fn qsort(mut a: [i64], lo0: i64, hi0: i64) {
+    let lo: i64 = lo0
+    let hi: i64 = hi0
+    while lo < hi {
+        let mid: i64 = lo + ((hi - lo) >> 1)
+        let pivot: i64 = a[mid.to_u64()]
+        let i: i64 = lo
+        let j: i64 = hi
+        while i <= j {
+            while a[i.to_u64()] < pivot {
+                i += 1
+            }
+            while a[j.to_u64()] > pivot {
+                j -= 1
+            }
+            if i <= j {
+                let tmp: i64 = a[i.to_u64()]
+                a[i.to_u64()] = a[j.to_u64()]
+                a[j.to_u64()] = tmp
+                i += 1
+                j -= 1
+            }
+        }
+        if j - lo < hi - i {
+            if lo < j {
+                qsort(mut a, lo, j)
+            }
+            lo = i
+        } else {
+            if i < hi {
+                qsort(mut a, i, hi)
+            }
+            hi = j
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: i64 = 2_000_000
+    let a: Vec<i64> = Vec.with_capacity<i64>(2_000_000u64)
+    let state: i64 = 42
+    for _ in 0i64..n {
+        state = (state * 1103515245 + 12345) & 2147483647
+        a.push(state)
+    }
+    qsort(mut a.view_of_mut(), 0, n - 1)
+    let checksum: i64 = 0
+    for i in 0u64..a.len() {
+        if i > 0u64 && a[i - 1u64] > a[i] {
+            return 2
+        }
+        checksum = (checksum * 31 + a[i]) & 2147483647
+    }
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.quicksort_2m_wrap
+
+@overflow(wrap)
+pub fn qsort_wrap(mut a: [i64], lo0: i64, hi0: i64) {
+    let lo: i64 = lo0
+    let hi: i64 = hi0
+    while lo < hi {
+        let mid: i64 = lo + ((hi - lo) >> 1)
+        let pivot: i64 = a[mid.to_u64()]
+        let i: i64 = lo
+        let j: i64 = hi
+        while i <= j {
+            while a[i.to_u64()] < pivot {
+                i += 1
+            }
+            while a[j.to_u64()] > pivot {
+                j -= 1
+            }
+            if i <= j {
+                let tmp: i64 = a[i.to_u64()]
+                a[i.to_u64()] = a[j.to_u64()]
+                a[j.to_u64()] = tmp
+                i += 1
+                j -= 1
+            }
+        }
+        if j - lo < hi - i {
+            if lo < j {
+                qsort_wrap(mut a, lo, j)
+            }
+            lo = i
+        } else {
+            if i < hi {
+                qsort_wrap(mut a, i, hi)
+            }
+            hi = j
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: i64 = 2_000_000
+    let a: Vec<i64> = Vec.with_capacity<i64>(2_000_000u64)
+    let state: i64 = 42
+    for _ in 0i64..n {
+        state = (state * 1103515245 + 12345) & 2147483647
+        a.push(state)
+    }
+    qsort_wrap(mut a.view_of_mut(), 0, n - 1)
+    let checksum: i64 = 0
+    for i in 0u64..a.len() {
+        if i > 0u64 && a[i - 1u64] > a[i] {
+            return 2
+        }
+        checksum = (checksum * 31 + a[i]) & 2147483647
+    }
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.binary_trees
+
+pub enum Tree {
+    Leaf,
+    Node { left: Tree, right: Tree },
+}
+
+pub fn make_tree(depth: i64) -> Tree {
+    if depth <= 0 {
+        Tree.Leaf
+    } else {
+        Tree.Node { left: make_tree(depth - 1), right: make_tree(depth - 1) }
+    }
+}
+
+pub fn check_tree(t: Tree) -> i64 {
+    match t {
+        Tree.Leaf => 1,
+        Tree.Node { left, right } => 1 + check_tree(left) + check_tree(right),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let min_depth: i64 = 4
+    let max_depth: i64 = 18
+    let total: i64 = 0
+
+    let stretch = make_tree(max_depth + 1)
+    total += check_tree(stretch)
+
+    let long_lived = make_tree(max_depth)
+
+    let depth: i64 = min_depth
+    while depth <= max_depth {
+        let iters: i64 = 1i64 << (max_depth - depth + min_depth)
+        let check: i64 = 0
+        for _ in 0i64..iters {
+            let t = make_tree(depth)
+            check += check_tree(t)
+        }
+        total += check
+        depth += 2
+    }
+
+    total += check_tree(long_lived)
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.binary_trees_wrap
+
+pub enum TreeW {
+    Leaf,
+    Node { left: TreeW, right: TreeW },
+}
+
+@overflow(wrap)
+pub fn make_tree_w(depth: i64) -> TreeW {
+    if depth <= 0 {
+        TreeW.Leaf
+    } else {
+        TreeW.Node { left: make_tree_w(depth - 1), right: make_tree_w(depth - 1) }
+    }
+}
+
+@overflow(wrap)
+pub fn check_tree_w(t: TreeW) -> i64 {
+    match t {
+        TreeW.Leaf => 1,
+        TreeW.Node { left, right } => 1 + check_tree_w(left) + check_tree_w(right),
+    }
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let min_depth: i64 = 4
+    let max_depth: i64 = 18
+    let total: i64 = 0
+
+    let stretch = make_tree_w(max_depth + 1)
+    total += check_tree_w(stretch)
+
+    let long_lived = make_tree_w(max_depth)
+
+    let depth: i64 = min_depth
+    while depth <= max_depth {
+        let iters: i64 = 1i64 << (max_depth - depth + min_depth)
+        let check: i64 = 0
+        for _ in 0i64..iters {
+            let t = make_tree_w(depth)
+            check += check_tree_w(t)
+        }
+        total += check
+        depth += 2
+    }
+
+    total += check_tree_w(long_lived)
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.binary_trees_pool
+
+@derive(std.Copy)
+pub struct PoolNode {
+    pub left: i32,
+    pub right: i32,
+}
+
+@overflow(wrap)
+pub fn make_pool_tree(mut pool: Vec<PoolNode>, depth: i64) -> i32 {
+    if depth <= 0 {
+        return -1i32
+    }
+    let l = make_pool_tree(mut pool, depth - 1)
+    let r = make_pool_tree(mut pool, depth - 1)
+    let id = pool.len().to_i32()
+    pool.push(PoolNode { left: l, right: r })
+    id
+}
+
+@overflow(wrap)
+pub fn check_pool_tree(pool: [PoolNode], id: i32) -> i64 {
+    if id < 0i32 {
+        return 1
+    }
+    let n = pool[id.to_u64()]
+    1 + check_pool_tree(pool, n.left) + check_pool_tree(pool, n.right)
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let min_depth: i64 = 4
+    let max_depth: i64 = 18
+    let total: i64 = 0
+
+    let stretch_pool: Vec<PoolNode> = Vec.with_capacity<PoolNode>(1_048_576u64)
+    let stretch = make_pool_tree(mut stretch_pool, max_depth + 1)
+    total += check_pool_tree(stretch_pool, stretch)
+
+    let long_pool: Vec<PoolNode> = Vec.with_capacity<PoolNode>(524_288u64)
+    let long_lived = make_pool_tree(mut long_pool, max_depth)
+
+    let depth: i64 = min_depth
+    while depth <= max_depth {
+        let iters: i64 = 1i64 << (max_depth - depth + min_depth)
+        let check: i64 = 0
+        let pool: Vec<PoolNode> = Vec.new<PoolNode>()
+        for _ in 0i64..iters {
+            pool.clear()
+            let t = make_pool_tree(mut pool, depth)
+            check += check_pool_tree(pool, t)
+        }
+        total += check
+        depth += 2
+    }
+
+    total += check_pool_tree(long_pool, long_lived)
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.tail_lcg
+
+pub fn lcg_loop(n0: i64, s0: i64) -> i64 {
+    loop (n: i64 = n0, state: i64 = s0) {
+        if n <= 0 { break state }
+        let next = (state * 1103515245 + 12345) & 2147483647
+        continue(n - 1, next)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = lcg_loop(50_000_000, 42)
+    std.sys.Stdio.write_out("${out}\n")?
+    0
+}
+
+namespace blood_bench.tail_lcg_wrap
+
+@overflow(wrap)
+pub fn lcg_loop_wrap(n0: i64, s0: i64) -> i64 {
+    loop (n: i64 = n0, state: i64 = s0) {
+        if n <= 0 { break state }
+        let next = (state * 1103515245 + 12345) & 2147483647
+        continue(n - 1, next)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = lcg_loop_wrap(50_000_000, 42)
+    std.sys.Stdio.write_out("${out}\n")?
+    0
+}
+
+namespace blood_bench.sim
+
+test "1000 deterministic virtual-time races" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let wins: i64 = 0
+        for _ in 0u64..1000u64 {
+            let w: i64 = race {
+                { std.tasks.sleep(std.time.millis(40))?; 1i64 },
+                { std.tasks.sleep(std.time.millis(10))?; 2i64 },
+            }
+            wins += w
+        }
+        assert wins == 2000
+    }
+}

@@ -1,0 +1,16 @@
+// bench/std_grace/sha256.grace — Runtime CPUID SHA-NI SHA-256 over 64 MiB buffer
+
+use std.crypto
+
+pub fn main() -> i64 {
+    let n: i64 = 67_108_864
+    var b = Bytes.zeroed(n)
+    var i: i64 = 0
+    while i < n {
+        b[i] = (i * 31 + 17) & 255
+        i += 4096
+    }
+    let hex = sha256_bytes(b)
+    println(hex)
+    0
+}

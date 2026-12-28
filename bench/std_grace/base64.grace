@@ -1,0 +1,23 @@
+// bench/std_grace/base64.grace — AVX2 Muła-Lemire Base64 encode + decode of 32 MiB buffer
+
+use std.enc
+
+pub fn main() -> i64 {
+    let n: i64 = 33_554_432
+    var b = Bytes.zeroed(n)
+    var i: i64 = 0
+    while i < n {
+        b[i] = (i * 13 + 5) & 255
+        i += 4096
+    }
+    let enc = base64_encode_bytes(b)
+    let dec = base64_decode(enc)
+    var sum: i64 = dec.len()
+    var j: i64 = 0
+    while j < dec.len() {
+        sum += dec[j]
+        j += 4096
+    }
+    println(sum)
+    0
+}

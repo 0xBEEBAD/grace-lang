@@ -1,0 +1,14 @@
+// bench/std_grace/json.grace — Flat-Tape SSE2 RFC 8259 JSON parser on 100,000-record (~8.5 MB) payload
+
+use std.json
+use std.fs
+
+pub fn main() -> i64 with fs.Read {
+    let raw = fs_read_text("/tmp/grace_std_bench/payload.json")
+    let doc = json_parse(raw)
+    if !doc.is_valid() {
+        return 2
+    }
+    println(doc.len())
+    0
+}

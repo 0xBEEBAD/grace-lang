@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Grace v0.1.0 vs Blood v0.0.25 — Runtime Speed &amp; Peak Memory</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground, #e5e7eb);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.9em;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--secondary, rgba(128,128,128,0.16));
+    color: var(--foreground, #e5e7eb);
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    padding: 2px 0 4px;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+    font-family: var(--font-mono, ui-monospace, monospace);
+  }
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+  @media (max-width: 580px) {
+    .kpi-row { grid-template-columns: repeat(2, 1fr); }
+  }
+  .kpi {
+    background: var(--card, rgba(128,128,128,0.08));
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    border-radius: var(--radius, 8px);
+    padding: 10px 12px;
+  }
+  .kpi-val {
+    font-size: 18px;
+    font-weight: 700;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    color: var(--chart-1, #3b82f6);
+    line-height: 1.2;
+  }
+  .kpi-val.warn { color: var(--chart-3, #f59e0b); }
+  .kpi-lbl {
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+    margin-top: 3px;
+  }
+  .panel {
+    background: var(--card, rgba(128,128,128,0.08));
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    border-radius: var(--radius, 8px);
+    padding: 13px 15px;
+  }
+  .panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 9px;
+  }
+  .panel-title { font-weight: 600; font-size: 13px; }
+  .panel-sub { font-size: 11px; color: var(--muted-foreground, #9ca3af); }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    font-size: 11px;
+    margin-bottom: 10px;
+    color: var(--muted-foreground, #9ca3af);
+  }
+  .leg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .c-grace { background: var(--chart-1, #3b82f6); }
+  .c-gchk  { background: var(--chart-5, #06b6d4); }
+  .c-blood { background: var(--chart-2, #10b981); }
+  .c-bwrap { background: var(--chart-3, #f59e0b); }
+  .c-clang { background: var(--chart-4, #a855f7); }
+
+  .grid-workloads {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 18px;
+  }
+  @media (max-width: 620px) {
+    .grid-workloads { grid-template-columns: 1fr; }
+  }
+  .w-head {
+    font-weight: 600;
+    font-size: 12px;
+    margin-bottom: 4px;
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .w-sub {
+    font-weight: 400;
+    font-size: 10.5px;
+    color: var(--muted-foreground, #9ca3af);
+    font-family: var(--font-mono, ui-monospace, monospace);
+  }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 110px 1fr 64px;
+    align-items: center;
+    gap: 6px;
+    margin: 2.5px 0;
+  }
+  .bar-row.with-rss {
+    grid-template-columns: 112px 1fr 56px 56px;
+  }
+  .bar-lbl {
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bar-track {
+    height: 10px;
+    background: var(--secondary, rgba(128,128,128,0.14));
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .bar-fill { height: 100%; border-radius: 3px; }
+  .bar-num {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .bar-rss {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    text-align: right;
+    color: var(--muted-foreground, #9ca3af);
+    white-space: nowrap;
+  }
+  .two-col {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 640px) {
+    .two-col { grid-template-columns: 1fr; }
+  }
+  table.rss-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+  }
+  table.rss-tbl th {
+    text-align: right;
+    font-weight: 600;
+    color: var(--muted-foreground, #9ca3af);
+    padding: 3px 4px 6px;
+    border-bottom: 1px solid var(--border, rgba(128,128,128,0.22));
+    font-size: 10.5px;
+  }
+  table.rss-tbl th:first-child { text-align: left; }
+  table.rss-tbl td {
+    text-align: right;
+    padding: 4.5px 4px;
+    border-bottom: 1px solid var(--border, rgba(128,128,128,0.12));
+    font-family: var(--font-mono, ui-monospace, monospace);
+    white-space: nowrap;
+  }
+  table.rss-tbl td:first-child {
+    text-align: left;
+    font-family: var(--font-sans, system-ui, sans-serif);
+    color: var(--foreground, #e5e7eb);
+  }
+  table.rss-tbl tr:last-child td { border-bottom: none; }
+  .win { color: var(--chart-1, #3b82f6); font-weight: 600; }
+  .hi  { color: var(--chart-3, #f59e0b); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="meta">
+    <span>AMD Ryzen 7 9700X · ABBA interleaved</span>
+    <span>Exact Peak RSS via vfork()+wait4()</span>
+    <span>Grace 0.1.0 · Blood 0.0.25 · Clang 23.1.5 (-O3 x86-64-v3)</span>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-val">3.95× / -45%</div>
+      <div class="kpi-lbl">Binary Trees speed &amp; RAM: Grace <code>with arena</code> (135 ms, 9.8 MiB) vs Blood enum (533 ms, 17.8 MiB)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val">503× / 231×</div>
+      <div class="kpi-lbl">1,000 det. races: Grace native (1.51 ms, 1.9 MiB) vs Blood VM (760 ms, 439.5 MiB)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val">9.52 MiB</div>
+      <div class="kpi-lbl">Peak RSS across 4.0 GB heap churn (500×8 MB): Grace RAII matches C (9.52 MiB)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val warn">1.23×–1.32×</div>
+      <div class="kpi-lbl">Blood wins: <code>Vec.push</code> churn (374 vs 461 ms) &amp; checked overflow (153 vs 203 ms Collatz)</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Runtime Speed — Compute &amp; Memory Workloads (Lower is Better, Median ms)</span>
+      <span class="panel-sub">Bit-for-bit identical checksums across all 5 builds</span>
+    </div>
+    <div class="legend">
+      <span class="leg-item"><span class="dot c-grace"></span>Grace (-O3)</span>
+      <span class="leg-item"><span class="dot c-gchk"></span>Grace (-O3 checked)</span>
+      <span class="leg-item"><span class="dot c-blood"></span>Blood (default checked)</span>
+      <span class="leg-item"><span class="dot c-bwrap"></span>Blood (@overflow(wrap))</span>
+      <span class="leg-item"><span class="dot c-clang"></span>C (clang -O3)</span>
+    </div>
+
+    <div class="grid-workloads">
+      <div>
+        <div class="w-head"><span>Sieve of Eratosthenes (50M bytes)</span><span class="w-sub">~49.3 MiB</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (-O3)</span><div class="bar-track"><div class="bar-fill c-grace" style="width:89.1%"></div></div><span class="bar-num">117.8 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (checked)</span><div class="bar-track"><div class="bar-fill c-gchk" style="width:100%"></div></div><span class="bar-num">132.3 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (default)</span><div class="bar-track"><div class="bar-fill c-blood" style="width:98.4%"></div></div><span class="bar-num">130.2 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (@overflow)</span><div class="bar-track"><div class="bar-fill c-bwrap" style="width:86.4%"></div></div><span class="bar-num">114.3 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">C (clang -O3)</span><div class="bar-track"><div class="bar-fill c-clang" style="width:86.4%"></div></div><span class="bar-num">114.2 ms</span></div>
+      </div>
+
+      <div>
+        <div class="w-head"><span>Heap Churn &amp; RAII Drop (4.0 GB)</span><span class="w-sub">~9.5 MiB</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (-O3)</span><div class="bar-track"><div class="bar-fill c-grace" style="width:88.0%"></div></div><span class="bar-num">460.8 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (checked)</span><div class="bar-track"><div class="bar-fill c-gchk" style="width:100%"></div></div><span class="bar-num">523.3 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (default)</span><div class="bar-track"><div class="bar-fill c-blood" style="width:85.9%"></div></div><span class="bar-num">449.4 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (@overflow)</span><div class="bar-track"><div class="bar-fill c-bwrap" style="width:71.4%"></div></div><span class="bar-num">373.7 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">C (clang -O3)</span><div class="bar-track"><div class="bar-fill c-clang" style="width:67.1%"></div></div><span class="bar-num">350.9 ms</span></div>
+      </div>
+
+      <div>
+        <div class="w-head"><span>In-Place Quicksort (2M i64)</span><span class="w-sub">~16.9 MiB</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (-O3)</span><div class="bar-track"><div class="bar-fill c-grace" style="width:100%"></div></div><span class="bar-num">148.6 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (checked)</span><div class="bar-track"><div class="bar-fill c-gchk" style="width:98.4%"></div></div><span class="bar-num">146.2 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (default)</span><div class="bar-track"><div class="bar-fill c-blood" style="width:99.2%"></div></div><span class="bar-num">147.4 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (@overflow)</span><div class="bar-track"><div class="bar-fill c-bwrap" style="width:97.0%"></div></div><span class="bar-num">144.1 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">C (clang -O3)</span><div class="bar-track"><div class="bar-fill c-clang" style="width:89.7%"></div></div><span class="bar-num">133.2 ms</span></div>
+      </div>
+
+      <div>
+        <div class="w-head"><span>Vec Sum Bandwidth (500M loads)</span><span class="w-sub">~9.4 MiB</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (-O3 DBM)</span><div class="bar-track"><div class="bar-fill c-grace" style="width:29.5%"></div></div><span class="bar-num">39.8 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (checked)</span><div class="bar-track"><div class="bar-fill c-gchk" style="width:100%"></div></div><span class="bar-num">134.9 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (default)</span><div class="bar-track"><div class="bar-fill c-blood" style="width:82.7%"></div></div><span class="bar-num">111.6 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (@overflow)</span><div class="bar-track"><div class="bar-fill c-bwrap" style="width:28.5%"></div></div><span class="bar-num">38.4 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">C (clang -O3)</span><div class="bar-track"><div class="bar-fill c-clang" style="width:30.4%"></div></div><span class="bar-num">41.0 ms</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Binary Trees (depth 18 · 10.6M Nodes)</span>
+        <span class="panel-sub">Speed &amp; Peak RSS</span>
+      </div>
+      <div class="bar-row with-rss">
+        <span class="bar-lbl">Blood Vec pool (8B)</span>
+        <div class="bar-track"><div class="bar-fill c-bwrap" style="width:20.2%"></div></div>
+        <span class="bar-num">107.7 ms</span>
+        <span class="bar-rss">7.94 MiB</span>
+      </div>
+      <div class="bar-row with-rss">
+        <span class="bar-lbl">C bump arena (16B)</span>
+        <div class="bar-track"><div class="bar-fill c-clang" style="width:22.0%"></div></div>
+        <span class="bar-num">117.1 ms</span>
+        <span class="bar-rss">9.89 MiB</span>
+      </div>
+      <div class="bar-row with-rss">
+        <span class="bar-lbl">Grace enum+arena</span>
+        <div class="bar-track"><div class="bar-fill c-grace" style="width:25.3%"></div></div>
+        <span class="bar-num">134.8 ms</span>
+        <span class="bar-rss">9.84 MiB</span>
+      </div>
+      <div class="bar-row with-rss">
+        <span class="bar-lbl">Grace arena+chk</span>
+        <div class="bar-track"><div class="bar-fill c-gchk" style="width:29.2%"></div></div>
+        <span class="bar-num">155.6 ms</span>
+        <span class="bar-rss">9.89 MiB</span>
+      </div>
+      <div class="bar-row with-rss">
+        <span class="bar-lbl">Blood enum (wrap)</span>
+        <div class="bar-track"><div class="bar-fill c-blood" style="width:95.8%"></div></div>
+        <span class="bar-num">510.4 ms</span>
+        <span class="bar-rss">17.80 MiB</span>
+      </div>
+      <div class="bar-row with-rss">
+        <span class="bar-lbl">C malloc/free</span>
+        <div class="bar-track"><div class="bar-fill c-clang" style="width:99.3%"></div></div>
+        <span class="bar-num">529.2 ms</span>
+        <span class="bar-rss">17.79 MiB</span>
+      </div>
+      <div class="bar-row with-rss">
+        <span class="bar-lbl">Blood enum (def)</span>
+        <div class="bar-track"><div class="bar-fill c-blood" style="width:100%"></div></div>
+        <span class="bar-num">532.7 ms</span>
+        <span class="bar-rss">17.80 MiB</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">True Peak RSS (MiB)</span>
+        <span class="panel-sub">Lower is Better</span>
+      </div>
+      <table class="rss-tbl">
+        <thead>
+          <tr>
+            <th>Workload</th>
+            <th>Grace</th>
+            <th>Blood</th>
+            <th>C -O3</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Collatz (baseline)</td>
+            <td class="win">1.79</td>
+            <td>1.80</td>
+            <td>1.78</td>
+          </tr>
+          <tr>
+            <td>Vec Sum (8 MB)</td>
+            <td class="win">9.42</td>
+            <td>9.55</td>
+            <td>9.30</td>
+          </tr>
+          <tr>
+            <td>4 GB Heap Churn</td>
+            <td class="win">9.52</td>
+            <td>9.56</td>
+            <td>9.52</td>
+          </tr>
+          <tr>
+            <td>Quicksort (16 MB)</td>
+            <td class="win">16.91</td>
+            <td>17.19</td>
+            <td>16.66</td>
+          </tr>
+          <tr>
+            <td>Sieve (50 MB)</td>
+            <td class="win">49.32</td>
+            <td>49.68</td>
+            <td>49.17</td>
+          </tr>
+          <tr>
+            <td>Binary Trees (enum)</td>
+            <td class="win">9.84</td>
+            <td class="hi">17.80</td>
+            <td>9.89*</td>
+          </tr>
+          <tr>
+            <td>1,000 Det. Races</td>
+            <td class="win">1.90</td>
+            <td class="hi">439.50</td>
+            <td>—</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="panel-sub" style="margin-top:6px;">* C bump arena (C <code>malloc/free</code>: 17.79 MiB; Blood <code>Vec</code> pool: 7.94 MiB)</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

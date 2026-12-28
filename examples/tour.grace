@@ -63,7 +63,7 @@ pub fn tokenize(mut arena: Arena, src: str) -> [Token[of(src)]] of(arena) {
 }
 
 test "caller arena allocation with zero heap copies" {
-    let input = "let x = 42 # comment"
+    let input = "let x = 42 #comment"
     var arena = Arena.new()
     let toks = tokenize(mut arena, input)
     assert toks.len() == 4
@@ -197,7 +197,7 @@ pub struct Order {
 }
 
 // Pure `comptime` reflection — no AST-quoting deriver plugin needed!
-pub fn field_names[T]() -> [str] {
+pub fn field_names[T]() -> [str] of(static) {
     comptime [field.name for field in Type.fields(T)]
 }
 

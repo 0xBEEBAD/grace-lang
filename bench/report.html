@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Grace v0.1.0 vs Blood v0.0.25 Benchmarks</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground, #e5e7eb);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.92em;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--secondary, rgba(128,128,128,0.16));
+    color: var(--foreground, #e5e7eb);
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    padding: 2px 0 4px;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    font-size: 11.5px;
+    color: var(--muted-foreground, #9ca3af);
+    font-family: var(--font-mono, ui-monospace, monospace);
+  }
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+  @media (max-width: 560px) {
+    .kpi-row { grid-template-columns: repeat(2, 1fr); }
+  }
+  .kpi {
+    background: var(--card, rgba(128,128,128,0.08));
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    border-radius: var(--radius, 8px);
+    padding: 11px 13px;
+  }
+  .kpi-val {
+    font-size: 20px;
+    font-weight: 700;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    color: var(--chart-1, #3b82f6);
+    line-height: 1.2;
+  }
+  .kpi-val.warn { color: var(--chart-3, #f59e0b); }
+  .kpi-lbl {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #9ca3af);
+    margin-top: 4px;
+  }
+  .panel {
+    background: var(--card, rgba(128,128,128,0.08));
+    border: 1px solid var(--border, rgba(128,128,128,0.22));
+    border-radius: var(--radius, 8px);
+    padding: 14px 16px;
+  }
+  .panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .panel-title {
+    font-weight: 600;
+    font-size: 13.5px;
+  }
+  .panel-sub {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #9ca3af);
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 11.5px;
+    margin-bottom: 10px;
+    color: var(--muted-foreground, #9ca3af);
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  .bars {
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }
+  .group-title {
+    font-weight: 600;
+    font-size: 12.5px;
+    margin-bottom: 4px;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .group-sub {
+    font-weight: 400;
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+    font-family: var(--font-mono, ui-monospace, monospace);
+  }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 148px 1fr 76px;
+    align-items: center;
+    gap: 8px;
+    margin: 3px 0;
+  }
+  .bar-row.compact {
+    grid-template-columns: 114px 1fr 72px;
+  }
+  .bar-lbl {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #9ca3af);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bar-track {
+    height: 11px;
+    background: var(--secondary, rgba(128,128,128,0.14));
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 3px;
+  }
+  .bar-num {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11.5px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .c-grace { background: var(--chart-1, #3b82f6); }
+  .c-blood { background: var(--chart-2, #10b981); }
+  .c-bwrap { background: var(--chart-3, #f59e0b); }
+  .c-clang { background: var(--chart-4, #a855f7); }
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 600px) {
+    .two-col { grid-template-columns: 1fr; }
+  }
+  .sub-sep {
+    border-top: 1px solid var(--border, rgba(128,128,128,0.2));
+    margin: 10px 0 8px;
+    padding-top: 8px;
+  }
+  .mini-head {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted-foreground, #9ca3af);
+    margin-bottom: 4px;
+    display: flex;
+    justify-content: space-between;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="meta">
+    <span>CPU: AMD Ryzen 7 9700X</span>
+    <span>Grace 0.1.0 (LLVM 23 -O3)</span>
+    <span>Blood 0.0.25 (--release)</span>
+    <span>Clang 23.1.5 (-O3 x86-64-v3)</span>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-val">516×</div>
+      <div class="kpi-lbl">Faster deterministic race (0.87 ms native vs 448.7 ms Blood VM)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val">14.2×</div>
+      <div class="kpi-lbl">Smaller stripped native ELF (14.3 KiB vs 202.3 KiB)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val">4.5×</div>
+      <div class="kpi-lbl">Faster warm <code>check</code> (0.49 ms vs 2.20 ms)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val warn">6.0×</div>
+      <div class="kpi-lbl">Blood wins warm <code>build</code> (9.78 ms objcache vs 58.93 ms)</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Native Compute Throughput (Lower is Better, Median of 7 Runs)</span>
+      <span class="panel-sub">Identical verified checksums across all 4 targets</span>
+    </div>
+    <div class="legend">
+      <span class="leg-item"><span class="dot c-grace"></span>Grace (-O3)</span>
+      <span class="leg-item"><span class="dot c-blood"></span>Blood (default checked)</span>
+      <span class="leg-item"><span class="dot c-bwrap"></span>Blood (@overflow(wrap))</span>
+      <span class="leg-item"><span class="dot c-clang"></span>C (clang -O3)</span>
+    </div>
+    <div class="bars">
+      <div>
+        <div class="group-title"><span>Collatz 1..=1,000,000</span><span class="group-sub">checksum 131434424</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (-O3)</span><div class="bar-track"><div class="bar-fill c-grace" style="width:62.9%"></div></div><span class="bar-num">75.46 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (default)</span><div class="bar-track"><div class="bar-fill c-blood" style="width:100%"></div></div><span class="bar-num">120.06 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (@overflow)</span><div class="bar-track"><div class="bar-fill c-bwrap" style="width:62.5%"></div></div><span class="bar-num">75.00 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">C (clang -O3)</span><div class="bar-track"><div class="bar-fill c-clang" style="width:62.6%"></div></div><span class="bar-num">75.19 ms</span></div>
+      </div>
+
+      <div>
+        <div class="group-title"><span>Vec Sum — 500M Indexed Loads</span><span class="group-sub">DBM bounds-check elided · checksum 248998078500</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (-O3 DBM)</span><div class="bar-track"><div class="bar-fill c-grace" style="width:35.4%"></div></div><span class="bar-num">33.01 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (default)</span><div class="bar-track"><div class="bar-fill c-blood" style="width:100%"></div></div><span class="bar-num">93.21 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (@overflow)</span><div class="bar-track"><div class="bar-fill c-bwrap" style="width:35.0%"></div></div><span class="bar-num">32.62 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">C (clang -O3)</span><div class="bar-track"><div class="bar-fill c-clang" style="width:34.6%"></div></div><span class="bar-num">32.26 ms</span></div>
+      </div>
+
+      <div>
+        <div class="group-title"><span>Tail-Call LCG State Machine — 50M Steps</span><span class="group-sub">Grace become vs Blood loop/continue</span></div>
+        <div class="bar-row"><span class="bar-lbl">Grace (become)</span><div class="bar-track"><div class="bar-fill c-grace" style="width:79.6%"></div></div><span class="bar-num">4.71 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (default)</span><div class="bar-track"><div class="bar-fill c-blood" style="width:82.1%"></div></div><span class="bar-num">4.86 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">Blood (@overflow)</span><div class="bar-track"><div class="bar-fill c-bwrap" style="width:79.4%"></div></div><span class="bar-num">4.70 ms</span></div>
+        <div class="bar-row"><span class="bar-lbl">C (noinline tail)</span><div class="bar-track"><div class="bar-fill c-clang" style="width:100%"></div></div><span class="bar-num">5.92 ms</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Deterministic Concurrency</span>
+        <span class="panel-sub">1,000 virtual-time races</span>
+      </div>
+      <div class="bar-row compact">
+        <span class="bar-lbl">Grace native</span>
+        <div class="bar-track"><div class="bar-fill c-grace" style="width:1.5%"></div></div>
+        <span class="bar-num">0.87 ms</span>
+      </div>
+      <div class="bar-row compact">
+        <span class="bar-lbl">Grace VM test</span>
+        <div class="bar-track"><div class="bar-fill c-clang" style="width:12.4%"></div></div>
+        <span class="bar-num">55.44 ms</span>
+      </div>
+      <div class="bar-row compact">
+        <span class="bar-lbl">Blood VM test</span>
+        <div class="bar-track"><div class="bar-fill c-blood" style="width:100%"></div></div>
+        <span class="bar-num">448.69 ms</span>
+      </div>
+
+      <div class="sub-sep">
+        <div class="mini-head"><span>Warm CLI Dev Loop</span><span>lower is better</span></div>
+        <div class="bar-row compact">
+          <span class="bar-lbl">Grace check</span>
+          <div class="bar-track"><div class="bar-fill c-grace" style="width:22.2%"></div></div>
+          <span class="bar-num">0.49 ms</span>
+        </div>
+        <div class="bar-row compact">
+          <span class="bar-lbl">Blood check</span>
+          <div class="bar-track"><div class="bar-fill c-blood" style="width:100%"></div></div>
+          <span class="bar-num">2.20 ms</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Binary Size &amp; Build Cache</span>
+        <span class="panel-sub">Stripped x86_64 ELF</span>
+      </div>
+      <div class="bar-row compact">
+        <span class="bar-lbl">Grace ELF</span>
+        <div class="bar-track"><div class="bar-fill c-grace" style="width:7.1%"></div></div>
+        <span class="bar-num">14.3 KiB</span>
+      </div>
+      <div class="bar-row compact">
+        <span class="bar-lbl">C -O3 ELF</span>
+        <div class="bar-track"><div class="bar-fill c-clang" style="width:7.0%"></div></div>
+        <span class="bar-num">14.1 KiB</span>
+      </div>
+      <div class="bar-row compact">
+        <span class="bar-lbl">Blood ELF</span>
+        <div class="bar-track"><div class="bar-fill c-blood" style="width:100%"></div></div>
+        <span class="bar-num">202.3 KiB</span>
+      </div>
+
+      <div class="sub-sep">
+        <div class="mini-head"><span>Warm Release Build</span><span>Blood objcache wins</span></div>
+        <div class="bar-row compact">
+          <span class="bar-lbl">Blood build</span>
+          <div class="bar-track"><div class="bar-fill c-bwrap" style="width:16.6%"></div></div>
+          <span class="bar-num">9.78 ms</span>
+        </div>
+        <div class="bar-row compact">
+          <span class="bar-lbl">Grace build</span>
+          <div class="bar-track"><div class="bar-fill c-grace" style="width:100%"></div></div>
+          <span class="bar-num">58.93 ms</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
