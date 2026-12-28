@@ -16,7 +16,7 @@ use std.collections.{StrMap}
 use compiler.embedded.*
 use compiler.ast.*
 
-pub const GMETA_SCHEMA: str = "1"
+pub const GMETA_SCHEMA: str = "2"
 
 pub fn gmeta_cache_root_ro() -> str {
     if sys.has_env("GRACE_CACHE_DIR") {
@@ -207,6 +207,13 @@ pub fn gmeta_ty_tag_of_type_node(ty: i64) -> i64 {
         if str.eq(nm, "f64") || str.eq(nm, "f32") { return 2 }
         if str.eq(nm, "bool") { return 3 }
         if str.eq(nm, "str") { return 4 }
+        if str.eq(nm, "u8x16") || str.eq(nm, "u8x32") || str.eq(nm, "i32x4") || str.eq(nm, "i32x8") ||
+            str.eq(nm, "i64x2") || str.eq(nm, "i64x4") || str.eq(nm, "f32x4") || str.eq(nm, "f32x8") ||
+            str.eq(nm, "f64x2") || str.eq(nm, "f64x4") || str.eq(nm, "m8x16") || str.eq(nm, "m8x32") ||
+            str.eq(nm, "m32x4") || str.eq(nm, "m32x8") || str.eq(nm, "m64x2") || str.eq(nm, "m64x4")
+        {
+            return 7
+        }
         return 6
     }
     0
@@ -222,6 +229,7 @@ fn gmeta_stub_ty_node(ty_tag: i64) -> i64 {
     if ty_tag == 4 { return ast_new(NK_TY_PATH, 0, 0, 0, 0, 0, 0, "str", "str") }
     if ty_tag == 5 { return ast_new(NK_TY_FN, 0, 0, -1, 0, 0, 0, "", "") }
     if ty_tag == 6 { return ast_new(NK_TY_PATH, 0, 0, 0, 0, 0, 0, "__named", "__named") }
+    if ty_tag == 7 { return ast_new(NK_TY_PATH, 0, 0, 0, 0, 0, 0, "u8x32", "u8x32") }
     -1
 }
 
@@ -311,7 +319,8 @@ pub fn gmeta_dep_abis_match(gmeta_txt: str) -> bool {
 fn gmeta_build_fn_stub(
     mid: i64, owner: str, fname: str, is_pub: i64, is_must: i64,
     is_thr: i64, tailcc: i64, ret_lk: i64, ret_ty: i64, ret_stype: str,
-    ret_tkinds: str, nreqs: i64, params_csv: str, effs_csv: str
+    ret_tkinds: str, nreqs: i64, params_csv: str, effs_csv: str,
+    ret_velem: str, param_lks: str
 ) -> i64 {
     var flags: i64 = 0
     if is_pub != 0 { flags = flags | FN_PUB }
@@ -368,6 +377,8 @@ fn gmeta_build_fn_stub(
     if is_thr != 0 { g_gmeta_fn_throws.insert(ms, 1) }
     if str.len(ret_stype) > 0 { g_gmeta_fn_ret_stype.insert(ms, gmeta_pool_put(ret_stype)) }
     if str.len(ret_tkinds) > 0 { g_gmeta_fn_ret_tkinds.insert(ms, gmeta_pool_put(ret_tkinds)) }
+    if str.len(ret_velem) > 0 { g_gmeta_fn_ret_velem.insert(ms, gmeta_pool_put(ret_velem)) }
+    if str.len(param_lks) > 0 { g_gmeta_fn_param_lks.insert(ms, gmeta_pool_put(param_lks)) }
     fn_id
 }
 
@@ -434,12 +445,16 @@ pub fn gmeta_hydrate_module(mid: i64, gmeta_txt: str) -> i64 {
             let nreqs = str.parse_i64_or(gmeta_tab_field(ln, 10), 0)
             let params_csv = gmeta_tab_field(ln, 11)
             let effs_csv = gmeta_tab_field(ln, 12)
-            items.push(gmeta_build_fn_stub(mid, "", fname, is_pub, is_must, is_thr, tailcc, ret_lk, ret_ty, ret_stype, ret_tkinds, nreqs, params_csv, effs_csv))
+            let ret_velem = gmeta_tab_field(ln, 13)
+            let param_lks = gmeta_tab_field(ln, 14)
+            items.push(gmeta_build_fn_stub(mid, "", fname, is_pub, is_must, is_thr, tailcc, ret_lk, ret_ty, ret_stype, ret_tkinds, nreqs, params_csv, effs_csv, ret_velem, param_lks))
         } else if str.eq(tag, "STRUCT") {
             let sname = gmeta_tab_field(ln, 1)
-            let is_pub = str.parse_i64_or(gmeta_tab_field(ln, 2), 1)
+            let sflags = str.parse_i64_or(gmeta_tab_field(ln, 2), 1)
             let fields_csv = gmeta_tab_field(ln, 3)
-            let sid = ast_new(NK_STRUCT, 0, 0, is_pub, 0, 0, 0, sname, "")
+            let s_size = str.parse_i64_or(gmeta_tab_field(ln, 4), -1)
+            let s_align = str.parse_i64_or(gmeta_tab_field(ln, 5), 8)
+            let sid = ast_new(NK_STRUCT, 0, 0, sflags, 0, 0, 0, sname, "")
             let mangled_s = mod_mangle(mid, sname)
             var fkids = Vec.with_capacity(8)
             if str.len(fields_csv) > 0 {
@@ -447,27 +462,32 @@ pub fn gmeta_hydrate_module(mid: i64, gmeta_txt: str) -> i64 {
                 var fi: i64 = 0
                 while fi < fparts.len() {
                     let fp = fparts.get(fi)
-                    let c1 = str.find(fp, ":")
-                    if c1 >= 0 {
-                        let fnm = str.slice(fp, 0, c1)
-                        let rest = str.slice(fp, c1 + 1, str.len(fp))
-                        let c2 = str.find(rest, ":")
-                        var flk: i64 = 0
+                    let cols = str.split(fp, "|")
+                    if cols.len() >= 2 {
+                        let fnm = cols.get(0)
+                        let flk = str.parse_i64_or(cols.get(1), 0)
                         var fst: str = ""
-                        if c2 >= 0 {
-                            flk = str.parse_i64_or(str.slice(rest, 0, c2), 0)
-                            fst = str.slice(rest, c2 + 1, str.len(rest))
-                        } else {
-                            flk = str.parse_i64_or(rest, 0)
-                        }
+                        var foff: i64 = fi * 8
+                        var ftag: i64 = 0
+                        var fve: str = ""
+                        if cols.len() >= 3 { fst = cols.get(2) }
+                        if cols.len() >= 4 { foff = str.parse_i64_or(cols.get(3), fi * 8) }
+                        if cols.len() >= 5 { ftag = str.parse_i64_or(cols.get(4), 0) }
+                        if cols.len() >= 6 { fve = cols.get(5) }
                         let fkey = str.concat(mangled_s, str.concat(".", fnm))
                         g_gmeta_struct_flk.insert(fkey, flk)
+                        g_gmeta_struct_foff.insert(fkey, foff)
+                        g_gmeta_struct_ftag.insert(fkey, ftag)
                         if str.len(fst) > 0 { g_gmeta_struct_fstype.insert(fkey, gmeta_pool_put(fst)) }
+                        if str.len(fve) > 0 { g_gmeta_struct_fvelem.insert(fkey, gmeta_pool_put(fve)) }
                         fkids.push(ast_new(NK_FIELD, 0, 0, -1, 1, 0, 0, fnm, ""))
                     }
                     fi += 1
                 }
             }
+            if s_size >= 0 { g_gmeta_struct_size.insert(mangled_s, s_size) }
+            else { g_gmeta_struct_size.insert(mangled_s, fkids.len() * 8) }
+            g_gmeta_struct_align.insert(mangled_s, s_align)
             ast_set_children(sid, fkids)
             items.push(sid)
         } else if str.eq(tag, "ENUM") {
@@ -506,8 +526,10 @@ pub fn gmeta_hydrate_module(mid: i64, gmeta_txt: str) -> i64 {
             let nreqs = str.parse_i64_or(gmeta_tab_field(ln, 11), 0)
             let params_csv = gmeta_tab_field(ln, 12)
             let effs_csv = gmeta_tab_field(ln, 13)
+            let ret_velem = gmeta_tab_field(ln, 14)
+            let param_lks = gmeta_tab_field(ln, 15)
 
-            let mf = gmeta_build_fn_stub(mid, tmangled, mname, is_pub, 0, is_thr, tailcc, ret_lk, ret_ty, ret_stype, ret_tkinds, nreqs, params_csv, effs_csv)
+            let mf = gmeta_build_fn_stub(mid, tmangled, mname, is_pub, 0, is_thr, tailcc, ret_lk, ret_ty, ret_stype, ret_tkinds, nreqs, params_csv, effs_csv, ret_velem, param_lks)
             var idx = impl_map.get_or(tmangled, -1)
             if idx < 0 {
                 idx = impl_nodes.len()
@@ -539,9 +561,11 @@ pub fn gmeta_hydrate_module(mid: i64, gmeta_txt: str) -> i64 {
             let slk = str.parse_i64_or(gmeta_tab_field(ln, 4), 0)
             let sty = str.parse_i64_or(gmeta_tab_field(ln, 5), 0)
             let sstype = gmeta_tab_field(ln, 6)
+            let svelem = gmeta_tab_field(ln, 7)
             let ms = mod_mangle(mid, snm)
             g_gmeta_static_lk.insert(ms, slk)
             if str.len(sstype) > 0 { g_gmeta_static_stype.insert(ms, gmeta_pool_put(sstype)) }
+            if str.len(svelem) > 0 { g_gmeta_static_velem.insert(ms, gmeta_pool_put(svelem)) }
             let ty_n = gmeta_stub_ty_node(sty)
             items.push(ast_new(NK_STATIC, 0, 0, ty_n, -1, is_mut, is_pub, snm, ""))
         } else if str.eq(tag, "EFFECT") {

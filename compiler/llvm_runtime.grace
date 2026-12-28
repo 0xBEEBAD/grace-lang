@@ -45,15 +45,144 @@ pub const LK_TOML: i64             = 33
 pub const LK_TOML_BUILDER: i64     = 34
 pub const LK_YAML: i64             = 35
 pub const LK_YAML_BUILDER: i64     = 36
+pub const LK_FLAT_VEC: i64         = 37
+pub const LK_STACK_FLAT_VEC: i64   = 38
+
+// First-class portable LLVM SIMD vector & mask LocalKinds
+pub const LK_U8X16: i64            = 40
+pub const LK_U8X32: i64            = 41
+pub const LK_I32X4: i64            = 42
+pub const LK_I32X8: i64            = 43
+pub const LK_I64X2: i64            = 44
+pub const LK_I64X4: i64            = 45
+pub const LK_F32X4: i64            = 46
+pub const LK_F32X8: i64            = 47
+pub const LK_F64X2: i64            = 48
+pub const LK_F64X4: i64            = 49
+pub const LK_M8X16: i64            = 50
+pub const LK_M8X32: i64            = 51
+pub const LK_M32X4: i64            = 52
+pub const LK_M32X8: i64            = 53
+pub const LK_M64X2: i64            = 54
+pub const LK_M64X4: i64            = 55
 
 pub fn lk_is_bytes(k: i64) -> bool { k == LK_BYTES || k == LK_STACK_BYTES }
 pub fn lk_is_vec(k: i64) -> bool { k == LK_VEC || k == LK_STACK_VEC }
+pub fn lk_is_flat_vec(k: i64) -> bool { k == LK_FLAT_VEC || k == LK_STACK_FLAT_VEC }
+pub fn lk_is_any_vec(k: i64) -> bool { lk_is_vec(k) || lk_is_flat_vec(k) }
 pub fn lk_is_str(k: i64) -> bool { k == LK_STR || k == LK_OWNED_STR }
+pub fn lk_is_simd_vec(k: i64) -> bool { k >= LK_U8X16 && k <= LK_F64X4 }
+pub fn lk_is_simd_mask(k: i64) -> bool { k >= LK_M8X16 && k <= LK_M64X4 }
+pub fn lk_is_simd(k: i64) -> bool { k >= LK_U8X16 && k <= LK_M64X4 }
+pub fn lk_is_simd_float(k: i64) -> bool { k >= LK_F32X4 && k <= LK_F64X4 }
+pub fn lk_is_simd_unsigned(k: i64) -> bool { k == LK_U8X16 || k == LK_U8X32 }
+
+pub fn lk_simd_lanes(k: i64) -> i64 {
+    if k == LK_U8X16 || k == LK_M8X16 { return 16 }
+    if k == LK_U8X32 || k == LK_M8X32 { return 32 }
+    if k == LK_I32X4 || k == LK_F32X4 || k == LK_M32X4 { return 4 }
+    if k == LK_I32X8 || k == LK_F32X8 || k == LK_M32X8 { return 8 }
+    if k == LK_I64X2 || k == LK_F64X2 || k == LK_M64X2 { return 2 }
+    if k == LK_I64X4 || k == LK_F64X4 || k == LK_M64X4 { return 4 }
+    0
+}
+
+pub fn lk_simd_elem_bytes(k: i64) -> i64 {
+    if k == LK_U8X16 || k == LK_U8X32 { return 1 }
+    if k == LK_I32X4 || k == LK_I32X8 || k == LK_F32X4 || k == LK_F32X8 { return 4 }
+    if k == LK_I64X2 || k == LK_I64X4 || k == LK_F64X2 || k == LK_F64X4 { return 8 }
+    0
+}
+
+pub fn lk_simd_byte_width(k: i64) -> i64 {
+    lk_simd_lanes(k) * lk_simd_elem_bytes(k)
+}
+
+pub fn lk_simd_elem_ty(k: i64) -> str {
+    if k == LK_U8X16 || k == LK_U8X32 { return "i8" }
+    if k == LK_I32X4 || k == LK_I32X8 { return "i32" }
+    if k == LK_I64X2 || k == LK_I64X4 { return "i64" }
+    if k == LK_F32X4 || k == LK_F32X8 { return "float" }
+    if k == LK_F64X2 || k == LK_F64X4 { return "double" }
+    if lk_is_simd_mask(k) { return "i1" }
+    "i64"
+}
+
+pub fn lk_simd_mask_of(k: i64) -> i64 {
+    if k == LK_U8X16 { return LK_M8X16 }
+    if k == LK_U8X32 { return LK_M8X32 }
+    if k == LK_I32X4 || k == LK_F32X4 { return LK_M32X4 }
+    if k == LK_I32X8 || k == LK_F32X8 { return LK_M32X8 }
+    if k == LK_I64X2 || k == LK_F64X2 { return LK_M64X2 }
+    if k == LK_I64X4 || k == LK_F64X4 { return LK_M64X4 }
+    LK_BOOL
+}
+
+pub fn lk_llvm_ty(k: i64) -> str {
+    if k == LK_U8X16 { return "<16 x i8>" }
+    if k == LK_U8X32 { return "<32 x i8>" }
+    if k == LK_I32X4 { return "<4 x i32>" }
+    if k == LK_I32X8 { return "<8 x i32>" }
+    if k == LK_I64X2 { return "<2 x i64>" }
+    if k == LK_I64X4 { return "<4 x i64>" }
+    if k == LK_F32X4 { return "<4 x float>" }
+    if k == LK_F32X8 { return "<8 x float>" }
+    if k == LK_F64X2 { return "<2 x double>" }
+    if k == LK_F64X4 { return "<4 x double>" }
+    if k == LK_M8X16 { return "<16 x i1>" }
+    if k == LK_M8X32 { return "<32 x i1>" }
+    if k == LK_M32X4 { return "<4 x i1>" }
+    if k == LK_M32X8 { return "<8 x i1>" }
+    if k == LK_M64X2 { return "<2 x i1>" }
+    if k == LK_M64X4 { return "<4 x i1>" }
+    "i64"
+}
+
+pub fn lk_simd_from_name(name: str) -> i64 {
+    if str.eq(name, "u8x16") { return LK_U8X16 }
+    if str.eq(name, "u8x32") { return LK_U8X32 }
+    if str.eq(name, "i32x4") { return LK_I32X4 }
+    if str.eq(name, "i32x8") { return LK_I32X8 }
+    if str.eq(name, "i64x2") { return LK_I64X2 }
+    if str.eq(name, "i64x4") { return LK_I64X4 }
+    if str.eq(name, "f32x4") { return LK_F32X4 }
+    if str.eq(name, "f32x8") { return LK_F32X8 }
+    if str.eq(name, "f64x2") { return LK_F64X2 }
+    if str.eq(name, "f64x4") { return LK_F64X4 }
+    if str.eq(name, "m8x16") { return LK_M8X16 }
+    if str.eq(name, "m8x32") { return LK_M8X32 }
+    if str.eq(name, "m32x4") { return LK_M32X4 }
+    if str.eq(name, "m32x8") { return LK_M32X8 }
+    if str.eq(name, "m64x2") { return LK_M64X2 }
+    if str.eq(name, "m64x4") { return LK_M64X4 }
+    0
+}
+
+pub fn lk_simd_reduce_suffix(k: i64) -> str {
+    if k == LK_U8X16 { return "v16i8" }
+    if k == LK_U8X32 { return "v32i8" }
+    if k == LK_I32X4 { return "v4i32" }
+    if k == LK_I32X8 { return "v8i32" }
+    if k == LK_I64X2 { return "v2i64" }
+    if k == LK_I64X4 { return "v4i64" }
+    if k == LK_F32X4 { return "v4f32" }
+    if k == LK_F32X8 { return "v8f32" }
+    if k == LK_F64X2 { return "v2f64" }
+    if k == LK_F64X4 { return "v4f64" }
+    if k == LK_M8X16 { return "v16i1" }
+    if k == LK_M8X32 { return "v32i1" }
+    if k == LK_M32X4 || k == LK_M64X4 { return "v4i1" }
+    if k == LK_M32X8 { return "v8i1" }
+    if k == LK_M64X2 { return "v2i1" }
+    "v4i64"
+}
 
 pub fn lk_drop_fn(k: i64) -> str {
     if k == LK_OWNED_STR        { return "@grace_str_free" }
     if k == LK_VEC              { return "@grace_vec_free" }
     if k == LK_STACK_VEC        { return "@grace_vec_drop_buf" }
+    if k == LK_FLAT_VEC         { return "@grace_bytes_free" }
+    if k == LK_STACK_FLAT_VEC   { return "@grace_bytes_drop_buf" }
     if k == LK_BYTES            { return "@grace_bytes_free" }
     if k == LK_STACK_BYTES      { return "@grace_bytes_drop_buf" }
     if k == LK_ARENA            { return "@grace_arena_free" }
@@ -116,12 +245,16 @@ pub fn lk_from_type_name(name: str) -> i64 {
     if str.eq(name, "Request")     { return LK_HTTP_REQ }
     if str.eq(name, "Response")    { return LK_HTTP_RESP }
     if str.eq(name, "HttpResp")    { return LK_HTTP_CLIENT_RESP }
+    let sk = lk_simd_from_name(name)
+    if sk != 0 { return sk }
     LK_SCALAR
 }
 
 pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
     if str.eq(tname, "Vec") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { return LK_VEC }
-    if str.eq(tname, "Bytes") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { return LK_BYTES }
+    if str.eq(tname, "Bytes") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed") || str.eq(mth, "from_str")) { return LK_BYTES }
+    let sk = lk_simd_from_name(tname)
+    if sk != 0 && (str.eq(mth, "splat") || str.eq(mth, "zero") || str.eq(mth, "load") || str.eq(mth, "load_vec") || str.eq(mth, "load_str")) { return sk }
     if str.eq(tname, "Arena") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_ARENA }
     if (str.eq(tname, "HashMap") || str.eq(tname, "SecureMap")) && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_HASHMAP }
     if str.eq(tname, "HashSet") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_HASHSET }
@@ -308,6 +441,14 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @grace_vec_get_checked(ptr, i64)\n")
     h.push_str("declare i64 @grace_vec_get_unchecked(ptr, i64)\n")
     h.push_str("declare void @grace_vec_free(ptr)\n")
+    // Stride-typed unboxed Vec[T]
+    h.push_str("declare void @grace_buf_init_cap(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_buf_init_zeroed(ptr, i64, i64)\n")
+    h.push_str("declare noalias ptr @grace_buf_with_capacity(i64, i64)\n")
+    h.push_str("declare noalias ptr @grace_buf_zeroed(i64, i64)\n")
+    h.push_str("declare void @grace_buf_grow(ptr, i64)\n")
+    h.push_str("declare void @grace_buf_reserve(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_buf_resize_zeroed(ptr, i64, i64)\n")
     // Bytes
     h.push_str("declare void @grace_bytes_init(ptr)\n")
     h.push_str("declare void @grace_bytes_init_cap(ptr, i64)\n")
@@ -316,6 +457,16 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare noalias ptr @grace_bytes_new()\n")
     h.push_str("declare noalias ptr @grace_bytes_with_capacity(i64)\n")
     h.push_str("declare noalias ptr @grace_bytes_zeroed(i64)\n")
+    h.push_str("declare noalias ptr @grace_bytes_from_str(ptr)\n")
+    h.push_str("declare void @grace_bytes_grow(ptr, i64)\n")
+    h.push_str("declare void @grace_bytes_reserve(ptr, i64)\n")
+    h.push_str("declare void @grace_bytes_set_len(ptr, i64)\n")
+    h.push_str("declare void @grace_bytes_copy_from(ptr, i64, ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_bytes_slice_eq(ptr, i64, i64, ptr, i64)\n")
+    h.push_str("declare i64 @grace_bytes_slice_eq_str(ptr, i64, i64, ptr)\n")
+    h.push_str("declare ptr @grace_bytes_slice_str(ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_bytes_slice_hash(ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_bytes_slice_parse_i64(ptr, i64, i64)\n")
     h.push_str("declare void @grace_bytes_push(ptr, i64)\n")
     h.push_str("declare void @grace_bytes_push_str(ptr, ptr)\n")
     h.push_str("declare void @grace_bytes_push_u32_le(ptr, i64)\n")
@@ -833,6 +984,86 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @grace_sim_race2(ptr, ptr)\n")
     h.push_str("declare i64 @grace_opt_affine_pow(i64, i64, i64, i64, i64)\n")
     h.push_str("declare noalias ptr @malloc(i64)\n")
+    // Portable LLVM hardware bit-ops, branch hints, memory, and SIMD intrinsics
+    h.push_str("declare i64 @llvm.cttz.i64(i64, i1 immarg)\n")
+    h.push_str("declare i64 @llvm.ctlz.i64(i64, i1 immarg)\n")
+    h.push_str("declare i64 @llvm.ctpop.i64(i64)\n")
+    h.push_str("declare i64 @llvm.fshl.i64(i64, i64, i64)\n")
+    h.push_str("declare i64 @llvm.fshr.i64(i64, i64, i64)\n")
+    h.push_str("declare i64 @llvm.bswap.i64(i64)\n")
+    h.push_str("declare i32 @llvm.bswap.i32(i32)\n")
+    h.push_str("declare i16 @llvm.bswap.i16(i16)\n")
+    h.push_str("declare i64 @llvm.sadd.sat.i64(i64, i64)\n")
+    h.push_str("declare i64 @llvm.ssub.sat.i64(i64, i64)\n")
+    h.push_str("declare i1 @llvm.expect.i1(i1, i1)\n")
+    h.push_str("declare void @llvm.assume(i1)\n")
+    h.push_str("declare void @llvm.prefetch.p0(ptr, i32 immarg, i32 immarg, i32 immarg)\n")
+    h.push_str("declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)\n")
+    h.push_str("declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.or.v16i1(<16 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.or.v32i1(<32 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.or.v4i1(<4 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.or.v8i1(<8 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.or.v2i1(<2 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.and.v16i1(<16 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.and.v32i1(<32 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.and.v4i1(<4 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.and.v8i1(<8 x i1>)\n")
+    h.push_str("declare i1 @llvm.vector.reduce.and.v2i1(<2 x i1>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.add.v32i32(<32 x i32>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.add.v4i32(<4 x i32>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.add.v8i32(<8 x i32>)\n")
+    h.push_str("declare i64 @llvm.vector.reduce.add.v2i64(<2 x i64>)\n")
+    h.push_str("declare i64 @llvm.vector.reduce.add.v4i64(<4 x i64>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fadd.v4f32(float, <4 x float>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fadd.v8f32(float, <8 x float>)\n")
+    h.push_str("declare double @llvm.vector.reduce.fadd.v2f64(double, <2 x double>)\n")
+    h.push_str("declare double @llvm.vector.reduce.fadd.v4f64(double, <4 x double>)\n")
+    h.push_str("declare i8 @llvm.vector.reduce.umin.v16i8(<16 x i8>)\n")
+    h.push_str("declare i8 @llvm.vector.reduce.umin.v32i8(<32 x i8>)\n")
+    h.push_str("declare i8 @llvm.vector.reduce.umax.v16i8(<16 x i8>)\n")
+    h.push_str("declare i8 @llvm.vector.reduce.umax.v32i8(<32 x i8>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.smin.v4i32(<4 x i32>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.smin.v8i32(<8 x i32>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.smax.v4i32(<4 x i32>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.smax.v8i32(<8 x i32>)\n")
+    h.push_str("declare i64 @llvm.vector.reduce.smin.v2i64(<2 x i64>)\n")
+    h.push_str("declare i64 @llvm.vector.reduce.smin.v4i64(<4 x i64>)\n")
+    h.push_str("declare i64 @llvm.vector.reduce.smax.v2i64(<2 x i64>)\n")
+    h.push_str("declare i64 @llvm.vector.reduce.smax.v4i64(<4 x i64>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fmin.v4f32(<4 x float>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fmin.v8f32(<8 x float>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fmax.v4f32(<4 x float>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fmax.v8f32(<8 x float>)\n")
+    h.push_str("declare double @llvm.vector.reduce.fmin.v2f64(<2 x double>)\n")
+    h.push_str("declare double @llvm.vector.reduce.fmin.v4f64(<4 x double>)\n")
+    h.push_str("declare double @llvm.vector.reduce.fmax.v2f64(<2 x double>)\n")
+    h.push_str("declare double @llvm.vector.reduce.fmax.v4f64(<4 x double>)\n")
+    h.push_str("declare <16 x i8> @llvm.umin.v16i8(<16 x i8>, <16 x i8>)\n")
+    h.push_str("declare <32 x i8> @llvm.umin.v32i8(<32 x i8>, <32 x i8>)\n")
+    h.push_str("declare <16 x i8> @llvm.umax.v16i8(<16 x i8>, <16 x i8>)\n")
+    h.push_str("declare <32 x i8> @llvm.umax.v32i8(<32 x i8>, <32 x i8>)\n")
+    h.push_str("declare <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8>, <16 x i8>)\n")
+    h.push_str("declare <32 x i8> @llvm.uadd.sat.v32i8(<32 x i8>, <32 x i8>)\n")
+    h.push_str("declare <16 x i8> @llvm.usub.sat.v16i8(<16 x i8>, <16 x i8>)\n")
+    h.push_str("declare <32 x i8> @llvm.usub.sat.v32i8(<32 x i8>, <32 x i8>)\n")
+    h.push_str("declare <4 x i32> @llvm.smin.v4i32(<4 x i32>, <4 x i32>)\n")
+    h.push_str("declare <8 x i32> @llvm.smin.v8i32(<8 x i32>, <8 x i32>)\n")
+    h.push_str("declare <4 x i32> @llvm.smax.v4i32(<4 x i32>, <4 x i32>)\n")
+    h.push_str("declare <8 x i32> @llvm.smax.v8i32(<8 x i32>, <8 x i32>)\n")
+    h.push_str("declare <2 x i64> @llvm.smin.v2i64(<2 x i64>, <2 x i64>)\n")
+    h.push_str("declare <4 x i64> @llvm.smin.v4i64(<4 x i64>, <4 x i64>)\n")
+    h.push_str("declare <2 x i64> @llvm.smax.v2i64(<2 x i64>, <2 x i64>)\n")
+    h.push_str("declare <4 x i64> @llvm.smax.v4i64(<4 x i64>, <4 x i64>)\n")
+    h.push_str("declare <4 x float> @llvm.minnum.v4f32(<4 x float>, <4 x float>)\n")
+    h.push_str("declare <8 x float> @llvm.minnum.v8f32(<8 x float>, <8 x float>)\n")
+    h.push_str("declare <4 x float> @llvm.maxnum.v4f32(<4 x float>, <4 x float>)\n")
+    h.push_str("declare <8 x float> @llvm.maxnum.v8f32(<8 x float>, <8 x float>)\n")
+    h.push_str("declare <2 x double> @llvm.minnum.v2f64(<2 x double>, <2 x double>)\n")
+    h.push_str("declare <4 x double> @llvm.minnum.v4f64(<4 x double>, <4 x double>)\n")
+    h.push_str("declare <2 x double> @llvm.maxnum.v2f64(<2 x double>, <2 x double>)\n")
+    h.push_str("declare <4 x double> @llvm.maxnum.v4f64(<4 x double>, <4 x double>)\n")
     if checked_arith {
         h.push_str("declare %OverflowI64 @llvm.sadd.with.overflow.i64(i64, i64)\n")
         h.push_str("declare %OverflowI64 @llvm.ssub.with.overflow.i64(i64, i64)\n")
@@ -896,6 +1127,7 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "new") { return emit_rt_call("@grace_bytes_new", 2, "", av) }
         if str.eq(method, "with_capacity") { return emit_rt_call("@grace_bytes_with_capacity", 2, "i", av) }
         if str.eq(method, "zeroed") { return emit_rt_call("@grace_bytes_zeroed", 2, "i", av) }
+        if str.eq(method, "from_str") { return emit_rt_call("@grace_bytes_from_str", 2, "p", av) }
     } else if str.eq(m, "Arena") {
         if str.eq(method, "new") || str.eq(method, "with_capacity") { return emit_rt_call("@grace_arena_new", 2, "", av) }
     } else if str.eq(m, "HashMap") {
@@ -1003,17 +1235,115 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         }
     } else if str.eq(m, "__rt") {
         // Private runtime intrinsic bridge — called only by `std.*` modules!
-        if str.eq(method, "math_popcnt") { return emit_rt_call("@grace_math_popcnt", 1, "i", av) }
-        if str.eq(method, "math_clz") { return emit_rt_call("@grace_math_clz", 1, "i", av) }
-        if str.eq(method, "math_ctz") { return emit_rt_call("@grace_math_ctz", 1, "i", av) }
-        if str.eq(method, "math_rotl") { return emit_rt_call("@grace_math_rotl", 1, "ii", av) }
-        if str.eq(method, "math_rotr") { return emit_rt_call("@grace_math_rotr", 1, "ii", av) }
-        if str.eq(method, "math_saturating_add") { return emit_rt_call("@grace_math_saturating_add", 1, "ii", av) }
-        if str.eq(method, "math_saturating_sub") { return emit_rt_call("@grace_math_saturating_sub", 1, "ii", av) }
+        // Zero-overhead inline LLVM hardware bit-ops & branch hints!
+        if str.eq(method, "math_popcnt") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.ctpop.i64(i64 "); ir_s(av.get(0)); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "math_clz") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.ctlz.i64(i64 "); ir_s(av.get(0)); ir_ln(", i1 false)")
+            return r
+        }
+        if str.eq(method, "math_ctz") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.cttz.i64(i64 "); ir_s(av.get(0)); ir_ln(", i1 false)")
+            return r
+        }
+        if str.eq(method, "math_rotl") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.fshl.i64(i64 "); ir_s(av.get(0)); ir_s(", i64 "); ir_s(av.get(0)); ir_s(", i64 "); ir_s(av.get(1)); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "math_rotr") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.fshr.i64(i64 "); ir_s(av.get(0)); ir_s(", i64 "); ir_s(av.get(0)); ir_s(", i64 "); ir_s(av.get(1)); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "math_saturating_add") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.sadd.sat.i64(i64 "); ir_s(av.get(0)); ir_s(", i64 "); ir_s(av.get(1)); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "math_saturating_sub") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.ssub.sat.i64(i64 "); ir_s(av.get(0)); ir_s(", i64 "); ir_s(av.get(1)); ir_ln(")")
+            return r
+        }
         if str.eq(method, "bits_zigzag_decode") { return emit_rt_call("@grace_bits_zigzag_decode", 1, "i", av) }
         if str.eq(method, "bits_varint_len") { return emit_rt_call("@grace_bits_varint_len", 1, "i", av) }
-        if str.eq(method, "bits_bswap64") { return emit_rt_call("@grace_bits_bswap64", 1, "i", av) }
-        if str.eq(method, "bits_bswap32") { return emit_rt_call("@grace_bits_bswap32", 1, "i", av) }
+        if str.eq(method, "bits_bswap64") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.bswap.i64(i64 "); ir_s(av.get(0)); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "bits_bswap32") {
+            let t32 = next_tmp()
+            let bs = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(t32); ir_s(" = trunc i64 "); ir_s(av.get(0)); ir_ln(" to i32")
+            ir_s("  "); ir_s(bs); ir_s(" = call i32 @llvm.bswap.i32(i32 "); ir_s(t32); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = zext i32 "); ir_s(bs); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "bits_bswap16") {
+            let t16 = next_tmp()
+            let bs = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(t16); ir_s(" = trunc i64 "); ir_s(av.get(0)); ir_ln(" to i16")
+            ir_s("  "); ir_s(bs); ir_s(" = call i16 @llvm.bswap.i16(i16 "); ir_s(t16); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = zext i16 "); ir_s(bs); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "hint_likely") {
+            let b = to_i1(av.get(0))
+            let ex = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(ex); ir_s(" = call i1 @llvm.expect.i1(i1 "); ir_s(b); ir_ln(", i1 true)")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(ex); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "hint_unlikely") {
+            let b = to_i1(av.get(0))
+            let ex = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(ex); ir_s(" = call i1 @llvm.expect.i1(i1 "); ir_s(b); ir_ln(", i1 false)")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(ex); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "hint_assume") {
+            let b = to_i1(av.get(0))
+            ir_s("  call void @llvm.assume(i1 "); ir_s(b); ir_ln(")")
+            return "0"
+        }
+        if str.eq(method, "hint_black_box") {
+            let slot = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(slot); ir_ln(" = alloca i64")
+            ir_s("  store volatile i64 "); ir_s(av.get(0)); ir_s(", ptr "); ir_ln(slot)
+            ir_s("  "); ir_s(r); ir_s(" = load volatile i64, ptr "); ir_ln(slot)
+            return r
+        }
+        if str.eq(method, "hint_prefetch_read") {
+            let vp = to_ptr(av.get(0))
+            let dp = next_tmp()
+            let ep = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+            ir_s("  "); ir_s(ep); ir_s(" = getelementptr i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(av.get(1))
+            ir_s("  call void @llvm.prefetch.p0(ptr "); ir_s(ep); ir_ln(", i32 0, i32 3, i32 1)")
+            return "0"
+        }
+        if str.eq(method, "hint_prefetch_write") {
+            let vp = to_ptr(av.get(0))
+            let dp = next_tmp()
+            let ep = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+            ir_s("  "); ir_s(ep); ir_s(" = getelementptr i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(av.get(1))
+            ir_s("  call void @llvm.prefetch.p0(ptr "); ir_s(ep); ir_ln(", i32 1, i32 3, i32 1)")
+            return "0"
+        }
+        if str.eq(method, "hint_spin_loop") { return "0" }
         if str.eq(method, "bytes_find_byte") { return emit_rt_call("@grace_bytes_find_byte", 1, "pii", av) }
         if str.eq(method, "bytes_count_byte") { return emit_rt_call("@grace_bytes_count_byte", 1, "pi", av) }
         if str.eq(method, "bytes_eq") { return emit_rt_call("@grace_bytes_eq", 1, "pp", av) }
@@ -1031,7 +1361,7 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "str_to_ascii_lower") { return emit_rt_call("@grace_str_to_ascii_lower", 2, "p", av) }
         if str.eq(method, "str_to_ascii_upper") { return emit_rt_call("@grace_str_to_ascii_upper", 2, "p", av) }
         if str.eq(method, "str_from_i64") { return emit_rt_call("@grace_str_from_i64", 2, "i", av) }
-        if str.eq(method, "str_byte_at") { return emit_rt_call("@grace_str_byte_at", 1, "pi", av) }
+        if str.eq(method, "str_byte_at") { return emit_inline_str_byte_at(av.get(0), av.get(1), false) }
         if str.eq(method, "str_slice") { return emit_rt_call("@grace_str_slice", 2, "pii", av) }
         if str.eq(method, "str_concat") { return emit_rt_call("@grace_str_concat", 2, "pp", av) }
         if str.eq(method, "str_from_byte") { return emit_rt_call("@grace_str_from_byte", 2, "i", av) }
@@ -1239,7 +1569,8 @@ pub fn rt_return_kind(method: str) -> i64 {
         str.eq(method, "sys_has_env") || str.eq(method, "sys_stdin_eof") ||
         str.eq(method, "sys_set_env") || str.eq(method, "sys_unset_env") || str.eq(method, "sys_chdir") ||
         str.eq(method, "cli_term_is_tty") || str.eq(method, "cli_term_color_enabled") ||
-        str.eq(method, "cli_confirm") || str.eq(method, "regex_is_match")
+        str.eq(method, "cli_confirm") || str.eq(method, "regex_is_match") ||
+        str.eq(method, "hint_likely") || str.eq(method, "hint_unlikely")
     {
         return LK_BOOL
     }
@@ -1309,10 +1640,58 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
             ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(z); ir_ln(" to i64")
             return r
         }
+        if str.eq(method, "cap") {
+            let vp = to_ptr(rv)
+            let cp = next_tmp()
+            let cv = next_tmp()
+            ir_s("  "); ir_s(cp); ir_s(" = getelementptr i64, ptr "); ir_s(vp); ir_ln(", i64 2")
+            ir_s("  "); ir_s(cv); ir_s(" = load i64, ptr "); ir_ln(cp)
+            return cv
+        }
+        if str.eq(method, "reserve") {
+            let vp = to_ptr(rv)
+            ir_s("  call void @grace_buf_reserve(ptr "); ir_s(vp); ir_s(", i64 "); ir_s(av.get(0)); ir_ln(", i64 8)")
+            return "0"
+        }
         if str.eq(method, "pop") { return emit_rt_call("@grace_vec_pop", 1, "p", all) }
         if str.eq(method, "clear") { return emit_rt_call("@grace_vec_clear", 0, "p", all) }
     } else if lk_is_bytes(rk) {
-        if str.eq(method, "push") || str.eq(method, "push_byte") { return emit_rt_call("@grace_bytes_push", 0, "pi", all) }
+        // Inline 6-instruction fast-path Bytes.push / push_byte!
+        if str.eq(method, "push") || str.eq(method, "push_byte") {
+            let vp = to_ptr(rv)
+            let val = av.get(0)
+            let len_p = next_tmp()
+            let cap_p = next_tmp()
+            let len_v = next_tmp()
+            let cap_v = next_tmp()
+            let need = next_tmp()
+            let grow_l = next_lbl("bytes.grow")
+            let store_l = next_lbl("bytes.store")
+            let done_l = next_lbl("bytes.done")
+            ir_s("  "); ir_s(len_p); ir_s(" = getelementptr inbounds i64, ptr "); ir_s(vp); ir_ln(", i64 1")
+            ir_s("  "); ir_s(cap_p); ir_s(" = getelementptr inbounds i64, ptr "); ir_s(vp); ir_ln(", i64 2")
+            ir_s("  "); ir_s(len_v); ir_s(" = load i64, ptr "); ir_ln(len_p)
+            ir_s("  "); ir_s(cap_v); ir_s(" = load i64, ptr "); ir_ln(cap_p)
+            ir_s("  "); ir_s(need); ir_s(" = icmp eq i64 "); ir_s(len_v); ir_s(", "); ir_ln(cap_v)
+            ir_s("  br i1 "); ir_s(need); ir_s(", label %"); ir_s(grow_l); ir_s(", label %"); ir_s(store_l); ir_ln(", !prof !0")
+            ir_s(grow_l); ir_ln(":")
+            ir_s("  call void @grace_bytes_grow(ptr "); ir_s(vp); ir_s(", i64 "); ir_s(val); ir_ln(")")
+            ir_s("  br label %"); ir_ln(done_l)
+            ir_s(store_l); ir_ln(":")
+            let data_v = next_tmp()
+            let slot = next_tmp()
+            let tr = next_tmp()
+            let nlen = next_tmp()
+            ir_s("  "); ir_s(data_v); ir_s(" = load ptr, ptr "); ir_ln(vp)
+            ir_s("  "); ir_s(slot); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(data_v); ir_s(", i64 "); ir_ln(len_v)
+            ir_s("  "); ir_s(tr); ir_s(" = trunc i64 "); ir_s(val); ir_ln(" to i8")
+            ir_s("  store i8 "); ir_s(tr); ir_s(", ptr "); ir_ln(slot)
+            ir_s("  "); ir_s(nlen); ir_s(" = add nuw i64 "); ir_s(len_v); ir_ln(", 1")
+            ir_s("  store i64 "); ir_s(nlen); ir_s(", ptr "); ir_ln(len_p)
+            ir_s("  br label %"); ir_ln(done_l)
+            ir_s(done_l); ir_ln(":")
+            return "0"
+        }
         if str.eq(method, "len") {
             let vp = to_ptr(rv)
             let lp = next_tmp()
@@ -1321,16 +1700,51 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
             ir_s("  "); ir_s(lv); ir_s(" = load i64, ptr "); ir_ln(lp)
             return lv
         }
+        if str.eq(method, "cap") {
+            let vp = to_ptr(rv)
+            let cp = next_tmp()
+            let cv = next_tmp()
+            ir_s("  "); ir_s(cp); ir_s(" = getelementptr i64, ptr "); ir_s(vp); ir_ln(", i64 2")
+            ir_s("  "); ir_s(cv); ir_s(" = load i64, ptr "); ir_ln(cp)
+            return cv
+        }
+        if str.eq(method, "is_empty") {
+            let vp = to_ptr(rv)
+            let lp = next_tmp()
+            let lv = next_tmp()
+            let z = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(vp); ir_ln(", i64 1")
+            ir_s("  "); ir_s(lv); ir_s(" = load i64, ptr "); ir_ln(lp)
+            ir_s("  "); ir_s(z); ir_s(" = icmp eq i64 "); ir_s(lv); ir_ln(", 0")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(z); ir_ln(" to i64")
+            return r
+        }
         if str.eq(method, "clear") { return emit_rt_call("@grace_bytes_clear", 0, "p", all) }
+        if str.eq(method, "reserve") { return emit_rt_call("@grace_bytes_reserve", 0, "pi", all) }
+        if str.eq(method, "set_len") { return emit_rt_call("@grace_bytes_set_len", 0, "pi", all) }
+        if str.eq(method, "copy_from") { return emit_rt_call("@grace_bytes_copy_from", 0, "pipii", all) }
+        if str.eq(method, "slice_eq") { return emit_rt_call("@grace_bytes_slice_eq", 1, "piipi", all) }
+        if str.eq(method, "slice_eq_str") { return emit_rt_call("@grace_bytes_slice_eq_str", 1, "piip", all) }
+        if str.eq(method, "slice_str") { return emit_rt_call("@grace_bytes_slice_str", 2, "pii", all) }
+        if str.eq(method, "slice_hash") { return emit_rt_call("@grace_bytes_slice_hash", 1, "pii", all) }
+        if str.eq(method, "slice_parse_i64") { return emit_rt_call("@grace_bytes_slice_parse_i64", 1, "pii", all) }
         if str.eq(method, "push_str") { return emit_rt_call("@grace_bytes_push_str", 0, "pp", all) }
         if str.eq(method, "push_u32_le") { return emit_rt_call("@grace_bytes_push_u32_le", 0, "pi", all) }
         if str.eq(method, "push_u32_be") { return emit_rt_call("@grace_bytes_push_u32_be", 0, "pi", all) }
         if str.eq(method, "push_u64_le") { return emit_rt_call("@grace_bytes_push_u64_le", 0, "pi", all) }
         if str.eq(method, "push_u64_be") { return emit_rt_call("@grace_bytes_push_u64_be", 0, "pi", all) }
-        if str.eq(method, "read_u32_le") { return emit_rt_call("@grace_bytes_read_u32_le", 1, "pi", all) }
-        if str.eq(method, "read_u32_be") { return emit_rt_call("@grace_bytes_read_u32_be", 1, "pi", all) }
-        if str.eq(method, "read_u64_le") { return emit_rt_call("@grace_bytes_read_u64_le", 1, "pi", all) }
-        if str.eq(method, "read_u64_be") { return emit_rt_call("@grace_bytes_read_u64_be", 1, "pi", all) }
+        if str.eq(method, "read_u16_le") { return emit_bytes_wide_load(rv, av.get(0), 2, false, false, false) }
+        if str.eq(method, "read_u16_be") { return emit_bytes_wide_load(rv, av.get(0), 2, true, false, false) }
+        if str.eq(method, "read_u32_le") { return emit_bytes_wide_load(rv, av.get(0), 4, false, false, false) }
+        if str.eq(method, "read_u32_be") { return emit_bytes_wide_load(rv, av.get(0), 4, true, false, false) }
+        if str.eq(method, "read_i32_le") { return emit_bytes_wide_load(rv, av.get(0), 4, false, true, false) }
+        if str.eq(method, "read_u64_le") { return emit_bytes_wide_load(rv, av.get(0), 8, false, false, false) }
+        if str.eq(method, "read_u64_be") { return emit_bytes_wide_load(rv, av.get(0), 8, true, false, false) }
+        if str.eq(method, "read_i64_le") { return emit_bytes_wide_load(rv, av.get(0), 8, false, true, false) }
+        if str.eq(method, "write_u16_le") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 2, false, false) }
+        if str.eq(method, "write_u32_le") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 4, false, false) }
+        if str.eq(method, "write_u64_le") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 8, false, false) }
         if str.eq(method, "find_byte") { return emit_rt_call("@grace_bytes_find_byte", 1, "pii", all) }
         if str.eq(method, "count_byte") { return emit_rt_call("@grace_bytes_count_byte", 1, "pi", all) }
         if str.eq(method, "eq") { return emit_rt_call("@grace_bytes_eq", 1, "pp", all) }
@@ -1669,7 +2083,7 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "strip_prefix") { return emit_rt_call("@grace_str_strip_prefix", 2, "pp", all) }
         if str.eq(method, "strip_suffix") { return emit_rt_call("@grace_str_strip_suffix", 2, "pp", all) }
         if str.eq(method, "repeat") { return emit_rt_call("@grace_str_repeat", 2, "pi", all) }
-        if str.eq(method, "byte_at") { return emit_rt_call("@grace_str_byte_at", 1, "pi", all) }
+        if str.eq(method, "byte_at") { return emit_inline_str_byte_at(rv, av.get(0), false) }
         if str.eq(method, "parse_i64") || str.eq(method, "parse_i64_or") {
             if av.len() == 0 {
                 var a2 = StrVec.with_capacity(2)
@@ -1698,6 +2112,575 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "fetch_add") { return emit_rt_call("@grace_atomic_fetch_add", 1, "pi", all) }
         if str.eq(method, "fetch_sub") { return emit_rt_call("@grace_atomic_fetch_sub", 1, "pi", all) }
         if str.eq(method, "cas") { return emit_rt_call("@grace_atomic_cas", 1, "pii", all) }
+    }
+    ""
+}
+
+
+// ---------------------------------------------------------------------------
+// Inline String Byte Load & Wide Unaligned Bytes Codecs
+// ---------------------------------------------------------------------------
+pub fn emit_inline_str_byte_at(sv: str, iv: str, nonneg_proved: bool) -> str {
+    if nonneg_proved {
+        let sp = to_ptr(sv)
+        let ep = next_tmp()
+        let b = next_tmp()
+        let r = next_tmp()
+        ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(sp); ir_s(", i64 "); ir_ln(iv)
+        ir_s("  "); ir_s(b); ir_s(" = load i8, ptr "); ir_ln(ep)
+        ir_s("  "); ir_s(r); ir_s(" = zext i8 "); ir_s(b); ir_ln(" to i64")
+        return r
+    }
+    let is_null = next_tmp()
+    let is_neg = next_tmp()
+    let bad = next_tmp()
+    let ok_l = next_lbl("sb.ok")
+    let bad_l = next_lbl("sb.bad")
+    let end_l = next_lbl("sb.end")
+    ir_s("  "); ir_s(is_null); ir_s(" = icmp eq i64 "); ir_s(sv); ir_ln(", 0")
+    ir_s("  "); ir_s(is_neg); ir_s(" = icmp slt i64 "); ir_s(iv); ir_ln(", 0")
+    ir_s("  "); ir_s(bad); ir_s(" = or i1 "); ir_s(is_null); ir_s(", "); ir_ln(is_neg)
+    ir_s("  br i1 "); ir_s(bad); ir_s(", label %"); ir_s(bad_l); ir_s(", label %"); ir_s(ok_l); ir_ln(", !prof !0")
+    ir_s(bad_l); ir_ln(":")
+    ir_s("  br label %"); ir_ln(end_l)
+    ir_s(ok_l); ir_ln(":")
+    let sp = to_ptr(sv)
+    let ep = next_tmp()
+    let b = next_tmp()
+    let z = next_tmp()
+    ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(sp); ir_s(", i64 "); ir_ln(iv)
+    ir_s("  "); ir_s(b); ir_s(" = load i8, ptr "); ir_ln(ep)
+    ir_s("  "); ir_s(z); ir_s(" = zext i8 "); ir_s(b); ir_ln(" to i64")
+    ir_s("  br label %"); ir_ln(end_l)
+    ir_s(end_l); ir_ln(":")
+    let r = next_tmp()
+    ir_s("  "); ir_s(r); ir_s(" = phi i64 [ -1, %"); ir_s(bad_l); ir_s(" ], [ "); ir_s(z); ir_s(", %"); ir_s(ok_l); ir_ln(" ]")
+    r
+}
+
+pub fn emit_span_bounds_check(vp: str, off: str, need: i64, msg: str) {
+    let lp = next_tmp()
+    let lv = next_tmp()
+    let le_ok = next_tmp()
+    let rem = next_tmp()
+    let sp_ok = next_tmp()
+    let ok = next_tmp()
+    let ok_l = next_lbl("span.ok")
+    let oob_l = next_lbl("span.oob")
+    ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(vp); ir_ln(", i64 1")
+    ir_s("  "); ir_s(lv); ir_s(" = load i64, ptr "); ir_ln(lp)
+    ir_s("  "); ir_s(le_ok); ir_s(" = icmp ule i64 "); ir_s(off); ir_s(", "); ir_ln(lv)
+    ir_s("  "); ir_s(rem); ir_s(" = sub i64 "); ir_s(lv); ir_s(", "); ir_ln(off)
+    ir_s("  "); ir_s(sp_ok); ir_s(" = icmp uge i64 "); ir_s(rem); ir_s(", "); ir_i(need); ir_nl()
+    ir_s("  "); ir_s(ok); ir_s(" = and i1 "); ir_s(le_ok); ir_s(", "); ir_ln(sp_ok)
+    ir_s("  br i1 "); ir_s(ok); ir_s(", label %"); ir_s(ok_l); ir_s(", label %"); ir_s(oob_l); ir_ln(", !prof !1")
+    ir_s(oob_l); ir_ln(":")
+    let tk = intern_cstr("bounds_check")
+    let tm = intern_cstr(msg)
+    ir_s("  call void @grace_trap(ptr "); ir_s(tk); ir_s(", ptr "); ir_s(tm); ir_ln(")")
+    ir_ln("  unreachable")
+    ir_s(ok_l); ir_ln(":")
+}
+
+pub fn emit_bytes_wide_load(rv: str, off: str, width: i64, is_be: bool, is_signed: bool, proved: bool) -> str {
+    let vp = to_ptr(rv)
+    if !proved {
+        emit_span_bounds_check(vp, off, width, "Bytes wide read out of bounds")
+    } else {
+        ir_ln("  ; [PROVED BY DBM] wide load bounds check elided")
+    }
+    let dp = next_tmp()
+    let ep = next_tmp()
+    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+    ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off)
+    var lty: str = "i64"
+    if width == 2 { lty = "i16" }
+    else if width == 4 { lty = "i32" }
+    var v = next_tmp()
+    ir_s("  "); ir_s(v); ir_s(" = load "); ir_s(lty); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+    if is_be {
+        let bs = next_tmp()
+        ir_s("  "); ir_s(bs); ir_s(" = call "); ir_s(lty); ir_s(" @llvm.bswap."); ir_s(lty); ir_s("("); ir_s(lty); ir_s(" "); ir_s(v); ir_ln(")")
+        v = bs
+    }
+    if width == 8 { return v }
+    let r = next_tmp()
+    if is_signed {
+        ir_s("  "); ir_s(r); ir_s(" = sext "); ir_s(lty); ir_s(" "); ir_s(v); ir_ln(" to i64")
+    } else {
+        ir_s("  "); ir_s(r); ir_s(" = zext "); ir_s(lty); ir_s(" "); ir_s(v); ir_ln(" to i64")
+    }
+    r
+}
+
+pub fn emit_bytes_wide_store(rv: str, off: str, val: str, width: i64, is_be: bool, proved: bool) -> str {
+    let vp = to_ptr(rv)
+    if !proved {
+        emit_span_bounds_check(vp, off, width, "Bytes wide write out of bounds")
+    } else {
+        ir_ln("  ; [PROVED BY DBM] wide store bounds check elided")
+    }
+    let dp = next_tmp()
+    let ep = next_tmp()
+    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+    ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off)
+    var lty: str = "i64"
+    if width == 2 { lty = "i16" }
+    else if width == 4 { lty = "i32" }
+    var v: str = val
+    if width < 8 {
+        let tr = next_tmp()
+        ir_s("  "); ir_s(tr); ir_s(" = trunc i64 "); ir_s(val); ir_s(" to "); ir_ln(lty)
+        v = tr
+    }
+    if is_be {
+        let bs = next_tmp()
+        ir_s("  "); ir_s(bs); ir_s(" = call "); ir_s(lty); ir_s(" @llvm.bswap."); ir_s(lty); ir_s("("); ir_s(lty); ir_s(" "); ir_s(v); ir_ln(")")
+        v = bs
+    }
+    ir_s("  store "); ir_s(lty); ir_s(" "); ir_s(v); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+    "0"
+}
+
+// ---------------------------------------------------------------------------
+// Portable First-Class Hardware SIMD IR Emitters (AVX2 / SSE2 / ARM64 NEON)
+// ---------------------------------------------------------------------------
+fn simd_scalar_to_lane(sk: i64, sv: str) -> str {
+    let ety = lk_simd_elem_ty(sk)
+    if str.eq(ety, "i64") { return sv }
+    if str.eq(ety, "i8") || str.eq(ety, "i32") {
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = trunc i64 "); ir_s(sv); ir_s(" to "); ir_ln(ety)
+        return r
+    }
+    if str.eq(ety, "double") {
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = bitcast i64 "); ir_s(sv); ir_ln(" to double")
+        return r
+    }
+    if str.eq(ety, "float") {
+        let d = next_tmp()
+        let f = next_tmp()
+        ir_s("  "); ir_s(d); ir_s(" = bitcast i64 "); ir_s(sv); ir_ln(" to double")
+        ir_s("  "); ir_s(f); ir_s(" = fptrunc double "); ir_s(d); ir_ln(" to float")
+        return f
+    }
+    sv
+}
+
+fn simd_lane_to_scalar(sk: i64, lv: str) -> str {
+    let ety = lk_simd_elem_ty(sk)
+    if str.eq(ety, "i64") { return lv }
+    if str.eq(ety, "i8") {
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = zext i8 "); ir_s(lv); ir_ln(" to i64")
+        return r
+    }
+    if str.eq(ety, "i32") {
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = sext i32 "); ir_s(lv); ir_ln(" to i64")
+        return r
+    }
+    if str.eq(ety, "double") {
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = bitcast double "); ir_s(lv); ir_ln(" to i64")
+        return r
+    }
+    if str.eq(ety, "float") {
+        let d = next_tmp()
+        let r = next_tmp()
+        ir_s("  "); ir_s(d); ir_s(" = fpext float "); ir_s(lv); ir_ln(" to double")
+        ir_s("  "); ir_s(r); ir_s(" = bitcast double "); ir_s(d); ir_ln(" to i64")
+        return r
+    }
+    lv
+}
+
+pub fn emit_simd_splat(sk: i64, scalar_reg: str) -> str {
+    let vty = lk_llvm_ty(sk)
+    let ety = lk_simd_elem_ty(sk)
+    let n = lk_simd_lanes(sk)
+    let el = simd_scalar_to_lane(sk, scalar_reg)
+    let ins = next_tmp()
+    let spl = next_tmp()
+    ir_s("  "); ir_s(ins); ir_s(" = insertelement "); ir_s(vty); ir_s(" poison, "); ir_s(ety); ir_s(" "); ir_s(el); ir_ln(", i32 0")
+    ir_s("  "); ir_s(spl); ir_s(" = shufflevector "); ir_s(vty); ir_s(" "); ir_s(ins); ir_s(", "); ir_s(vty); ir_s(" poison, <"); ir_i(n); ir_ln(" x i32> zeroinitializer")
+    spl
+}
+
+pub fn emit_simd_load(sk: i64, buf_reg: str, off_reg: str, from_vec: bool, proved: bool) -> str {
+    let vp = to_ptr(buf_reg)
+    let vty = lk_llvm_ty(sk)
+    let ety = lk_simd_elem_ty(sk)
+    var need = lk_simd_byte_width(sk)
+    if from_vec { need = lk_simd_lanes(sk) }
+    if !proved {
+        emit_span_bounds_check(vp, off_reg, need, "SIMD load out of bounds")
+    } else {
+        ir_ln("  ; [PROVED BY DBM] SIMD load bounds check elided")
+    }
+    let dp = next_tmp()
+    let ep = next_tmp()
+    let r = next_tmp()
+    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+    if from_vec {
+        ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds "); ir_s(ety); ir_s(", ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off_reg)
+    } else {
+        ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off_reg)
+    }
+    ir_s("  "); ir_s(r); ir_s(" = load "); ir_s(vty); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+    r
+}
+
+pub fn emit_simd_load_str(sk: i64, str_reg: str, off_reg: str) -> str {
+    let sp = to_ptr(str_reg)
+    let vty = lk_llvm_ty(sk)
+    let ep = next_tmp()
+    let r = next_tmp()
+    ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(sp); ir_s(", i64 "); ir_ln(off_reg)
+    ir_s("  "); ir_s(r); ir_s(" = load "); ir_s(vty); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+    r
+}
+
+pub fn emit_simd_store(sk: i64, vec_reg: str, buf_reg: str, off_reg: str, to_vec: bool, proved: bool) -> str {
+    let vp = to_ptr(buf_reg)
+    let vty = lk_llvm_ty(sk)
+    let ety = lk_simd_elem_ty(sk)
+    var need = lk_simd_byte_width(sk)
+    if to_vec { need = lk_simd_lanes(sk) }
+    if !proved {
+        emit_span_bounds_check(vp, off_reg, need, "SIMD store out of bounds")
+    } else {
+        ir_ln("  ; [PROVED BY DBM] SIMD store bounds check elided")
+    }
+    let dp = next_tmp()
+    let ep = next_tmp()
+    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+    if to_vec {
+        ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds "); ir_s(ety); ir_s(", ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off_reg)
+    } else {
+        ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off_reg)
+    }
+    ir_s("  store "); ir_s(vty); ir_s(" "); ir_s(vec_reg); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+    "0"
+}
+
+pub fn emit_simd_mask_bitmask(mk: i64, mv: str) -> str {
+    let mty = lk_llvm_ty(mk)
+    let lanes = lk_simd_lanes(mk)
+    let ity = str.concat("i", str.from_i64(lanes))
+    let bc = next_tmp()
+    let r = next_tmp()
+    ir_s("  "); ir_s(bc); ir_s(" = bitcast "); ir_s(mty); ir_s(" "); ir_s(mv); ir_s(" to "); ir_ln(ity)
+    ir_s("  "); ir_s(r); ir_s(" = zext "); ir_s(ity); ir_s(" "); ir_s(bc); ir_ln(" to i64")
+    r
+}
+
+pub fn emit_simd_binary_op(sk: i64, op_name: str, lhs: str, rhs: str) -> str {
+    let vty = lk_llvm_ty(sk)
+    let is_f = lk_is_simd_float(sk)
+    let is_u = lk_is_simd_unsigned(sk)
+    let r = next_tmp()
+    if str.eq(op_name, "add") {
+        if is_f { ir_s("  "); ir_s(r); ir_s(" = fadd "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        else { ir_s("  "); ir_s(r); ir_s(" = add "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        return r
+    }
+    if str.eq(op_name, "sub") {
+        if is_f { ir_s("  "); ir_s(r); ir_s(" = fsub "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        else { ir_s("  "); ir_s(r); ir_s(" = sub "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        return r
+    }
+    if str.eq(op_name, "mul") {
+        if is_f { ir_s("  "); ir_s(r); ir_s(" = fmul "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        else { ir_s("  "); ir_s(r); ir_s(" = mul "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        return r
+    }
+    if str.eq(op_name, "div") {
+        if is_f { ir_s("  "); ir_s(r); ir_s(" = fdiv "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        else if is_u { ir_s("  "); ir_s(r); ir_s(" = udiv "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        else { ir_s("  "); ir_s(r); ir_s(" = sdiv "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        return r
+    }
+    if str.eq(op_name, "and") {
+        ir_s("  "); ir_s(r); ir_s(" = and "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs)
+        return r
+    }
+    if str.eq(op_name, "or") {
+        ir_s("  "); ir_s(r); ir_s(" = or "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs)
+        return r
+    }
+    if str.eq(op_name, "xor") {
+        ir_s("  "); ir_s(r); ir_s(" = xor "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs)
+        return r
+    }
+    if str.eq(op_name, "shl") {
+        ir_s("  "); ir_s(r); ir_s(" = shl "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs)
+        return r
+    }
+    if str.eq(op_name, "shr") {
+        if is_u { ir_s("  "); ir_s(r); ir_s(" = lshr "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        else { ir_s("  "); ir_s(r); ir_s(" = ashr "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs) }
+        return r
+    }
+    // Comparisons -> <N x i1>
+    if str.eq(op_name, "eq") || str.eq(op_name, "ne") || str.eq(op_name, "lt") ||
+        str.eq(op_name, "le") || str.eq(op_name, "gt") || str.eq(op_name, "ge")
+    {
+        if is_f {
+            var pred: str = "oeq"
+            if str.eq(op_name, "ne") { pred = "one" }
+            else if str.eq(op_name, "lt") { pred = "olt" }
+            else if str.eq(op_name, "le") { pred = "ole" }
+            else if str.eq(op_name, "gt") { pred = "ogt" }
+            else if str.eq(op_name, "ge") { pred = "oge" }
+            ir_s("  "); ir_s(r); ir_s(" = fcmp "); ir_s(pred); ir_s(" "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs)
+            return r
+        }
+        var pred: str = "eq"
+        if str.eq(op_name, "ne") { pred = "ne" }
+        else if str.eq(op_name, "lt") { if is_u { pred = "ult" } else { pred = "slt" } }
+        else if str.eq(op_name, "le") { if is_u { pred = "ule" } else { pred = "sle" } }
+        else if str.eq(op_name, "gt") { if is_u { pred = "ugt" } else { pred = "sgt" } }
+        else if str.eq(op_name, "ge") { if is_u { pred = "uge" } else { pred = "sge" } }
+        ir_s("  "); ir_s(r); ir_s(" = icmp "); ir_s(pred); ir_s(" "); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_ln(rhs)
+        return r
+    }
+    if str.eq(op_name, "min") || str.eq(op_name, "max") {
+        let sfx = lk_simd_reduce_suffix(sk)
+        var intr: str = "@llvm.smin."
+        if str.eq(op_name, "min") {
+            if is_f { intr = "@llvm.minnum." }
+            else if is_u { intr = "@llvm.umin." }
+            else { intr = "@llvm.smin." }
+        } else {
+            if is_f { intr = "@llvm.maxnum." }
+            else if is_u { intr = "@llvm.umax." }
+            else { intr = "@llvm.smax." }
+        }
+        ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(vty); ir_s(" "); ir_s(intr); ir_s(sfx); ir_s("("); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_s(vty); ir_s(" "); ir_s(rhs); ir_ln(")")
+        return r
+    }
+    if str.eq(op_name, "sat_add") && is_u {
+        let sfx = lk_simd_reduce_suffix(sk)
+        ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(vty); ir_s(" @llvm.uadd.sat."); ir_s(sfx); ir_s("("); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_s(vty); ir_s(" "); ir_s(rhs); ir_ln(")")
+        return r
+    }
+    if str.eq(op_name, "sat_sub") && is_u {
+        let sfx = lk_simd_reduce_suffix(sk)
+        ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(vty); ir_s(" @llvm.usub.sat."); ir_s(sfx); ir_s("("); ir_s(vty); ir_s(" "); ir_s(lhs); ir_s(", "); ir_s(vty); ir_s(" "); ir_s(rhs); ir_ln(")")
+        return r
+    }
+    lhs
+}
+
+pub fn emit_simd_unary_not(sk: i64, val: str) -> str {
+    let vty = lk_llvm_ty(sk)
+    let n = lk_simd_lanes(sk)
+    let ety = lk_simd_elem_ty(sk)
+    let ones = next_tmp()
+    let spl = next_tmp()
+    let r = next_tmp()
+    ir_s("  "); ir_s(ones); ir_s(" = insertelement "); ir_s(vty); ir_s(" poison, "); ir_s(ety); ir_ln(" -1, i32 0")
+    ir_s("  "); ir_s(spl); ir_s(" = shufflevector "); ir_s(vty); ir_s(" "); ir_s(ones); ir_s(", "); ir_s(vty); ir_s(" poison, <"); ir_i(n); ir_ln(" x i32> zeroinitializer")
+    ir_s("  "); ir_s(r); ir_s(" = xor "); ir_s(vty); ir_s(" "); ir_s(val); ir_s(", "); ir_ln(spl)
+    r
+}
+
+pub fn simd_method_ret_kind(rk: i64, method: str, a0k: i64) -> i64 {
+    if lk_is_simd_mask(rk) {
+        if str.eq(method, "and") || str.eq(method, "or") || str.eq(method, "xor") || str.eq(method, "not") {
+            return rk
+        }
+        if str.eq(method, "any") || str.eq(method, "all") || str.eq(method, "none") {
+            return LK_BOOL
+        }
+        if str.eq(method, "select") && lk_is_simd_vec(a0k) { return a0k }
+        return LK_SCALAR
+    }
+    if lk_is_simd_vec(rk) {
+        if str.eq(method, "eq") || str.eq(method, "ne") || str.eq(method, "lt") ||
+            str.eq(method, "le") || str.eq(method, "gt") || str.eq(method, "ge")
+        {
+            return lk_simd_mask_of(rk)
+        }
+        if str.eq(method, "add") || str.eq(method, "sub") || str.eq(method, "mul") || str.eq(method, "div") ||
+            str.eq(method, "and") || str.eq(method, "or") || str.eq(method, "xor") || str.eq(method, "not") ||
+            str.eq(method, "shl") || str.eq(method, "shr") || str.eq(method, "min") || str.eq(method, "max") ||
+            str.eq(method, "sat_add") || str.eq(method, "sat_sub") || str.eq(method, "select") || str.eq(method, "with_lane")
+        {
+            return rk
+        }
+        if lk_is_simd_float(rk) && (str.eq(method, "reduce_add") || str.eq(method, "reduce_min") || str.eq(method, "reduce_max") || str.eq(method, "lane")) {
+            return LK_FLOAT
+        }
+        return LK_SCALAR
+    }
+    LK_SCALAR
+}
+
+pub fn emit_simd_instance_method(rk: i64, rv: str, method: str, av: StrVec, ak: Vec, proved: bool) -> str {
+    if lk_is_simd_mask(rk) {
+        let mty = lk_llvm_ty(rk)
+        let sfx = lk_simd_reduce_suffix(rk)
+        if str.eq(method, "and") || str.eq(method, "or") || str.eq(method, "xor") {
+            return emit_simd_binary_op(rk, method, rv, av.get(0))
+        }
+        if str.eq(method, "not") { return emit_simd_unary_not(rk, rv) }
+        if str.eq(method, "bitmask") { return emit_simd_mask_bitmask(rk, rv) }
+        if str.eq(method, "any") {
+            let b = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(b); ir_s(" = call i1 @llvm.vector.reduce.or."); ir_s(sfx); ir_s("("); ir_s(mty); ir_s(" "); ir_s(rv); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(b); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "all") {
+            let b = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(b); ir_s(" = call i1 @llvm.vector.reduce.and."); ir_s(sfx); ir_s("("); ir_s(mty); ir_s(" "); ir_s(rv); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(b); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "none") {
+            let b = next_tmp()
+            let nb = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(b); ir_s(" = call i1 @llvm.vector.reduce.or."); ir_s(sfx); ir_s("("); ir_s(mty); ir_s(" "); ir_s(rv); ir_ln(")")
+            ir_s("  "); ir_s(nb); ir_s(" = xor i1 "); ir_s(b); ir_ln(", true")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(nb); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "count_ones") {
+            let bm = emit_simd_mask_bitmask(rk, rv)
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.ctpop.i64(i64 "); ir_s(bm); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "first_set") {
+            let bm = emit_simd_mask_bitmask(rk, rv)
+            let isz = next_tmp()
+            let tz = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(isz); ir_s(" = icmp eq i64 "); ir_s(bm); ir_ln(", 0")
+            ir_s("  "); ir_s(tz); ir_s(" = call i64 @llvm.cttz.i64(i64 "); ir_s(bm); ir_ln(", i1 false)")
+            ir_s("  "); ir_s(r); ir_s(" = select i1 "); ir_s(isz); ir_s(", i64 -1, i64 "); ir_ln(tz)
+            return r
+        }
+        if str.eq(method, "select") && av.len() >= 2 {
+            let vty = lk_llvm_ty(ak[0])
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = select "); ir_s(mty); ir_s(" "); ir_s(rv); ir_s(", "); ir_s(vty); ir_s(" "); ir_s(av.get(0)); ir_s(", "); ir_s(vty); ir_s(" "); ir_ln(av.get(1))
+            return r
+        }
+        return ""
+    }
+
+    if lk_is_simd_vec(rk) {
+        let vty = lk_llvm_ty(rk)
+        let ety = lk_simd_elem_ty(rk)
+        let sfx = lk_simd_reduce_suffix(rk)
+        if str.eq(method, "eq") || str.eq(method, "ne") || str.eq(method, "lt") ||
+            str.eq(method, "le") || str.eq(method, "gt") || str.eq(method, "ge") ||
+            str.eq(method, "add") || str.eq(method, "sub") || str.eq(method, "mul") || str.eq(method, "div") ||
+            str.eq(method, "and") || str.eq(method, "or") || str.eq(method, "xor") ||
+            str.eq(method, "min") || str.eq(method, "max") || str.eq(method, "sat_add") || str.eq(method, "sat_sub")
+        {
+            var rhs: str = av.get(0)
+            if ak.len() > 0 && !lk_is_simd(ak[0]) {
+                rhs = emit_simd_splat(rk, rhs)
+            }
+            return emit_simd_binary_op(rk, method, rv, rhs)
+        }
+        if str.eq(method, "shl") || str.eq(method, "shr") {
+            var rhs: str = av.get(0)
+            if ak.len() > 0 && !lk_is_simd(ak[0]) {
+                rhs = emit_simd_splat(rk, rhs)
+            }
+            return emit_simd_binary_op(rk, method, rv, rhs)
+        }
+        if str.eq(method, "not") { return emit_simd_unary_not(rk, rv) }
+        if str.eq(method, "movemask") || str.eq(method, "bitmask") {
+            if rk == LK_U8X16 || rk == LK_U8X32 {
+                let mk = lk_simd_mask_of(rk)
+                let cmp = next_tmp()
+                ir_s("  "); ir_s(cmp); ir_s(" = icmp slt "); ir_s(vty); ir_s(" "); ir_s(rv); ir_ln(", zeroinitializer")
+                return emit_simd_mask_bitmask(mk, cmp)
+            }
+            return "0"
+        }
+        if str.eq(method, "select") && av.len() >= 2 {
+            let mty = lk_llvm_ty(lk_simd_mask_of(rk))
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = select "); ir_s(mty); ir_s(" "); ir_s(av.get(0)); ir_s(", "); ir_s(vty); ir_s(" "); ir_s(rv); ir_s(", "); ir_s(vty); ir_s(" "); ir_ln(av.get(1))
+            return r
+        }
+        if str.eq(method, "reduce_add") {
+            if rk == LK_U8X16 {
+                let w = next_tmp()
+                let s = next_tmp()
+                let r = next_tmp()
+                ir_s("  "); ir_s(w); ir_s(" = zext <16 x i8> "); ir_s(rv); ir_ln(" to <16 x i32>")
+                ir_s("  "); ir_s(s); ir_s(" = call i32 @llvm.vector.reduce.add.v16i32(<16 x i32> "); ir_s(w); ir_ln(")")
+                ir_s("  "); ir_s(r); ir_s(" = zext i32 "); ir_s(s); ir_ln(" to i64")
+                return r
+            }
+            if rk == LK_U8X32 {
+                let w = next_tmp()
+                let s = next_tmp()
+                let r = next_tmp()
+                ir_s("  "); ir_s(w); ir_s(" = zext <32 x i8> "); ir_s(rv); ir_ln(" to <32 x i32>")
+                ir_s("  "); ir_s(s); ir_s(" = call i32 @llvm.vector.reduce.add.v32i32(<32 x i32> "); ir_s(w); ir_ln(")")
+                ir_s("  "); ir_s(r); ir_s(" = zext i32 "); ir_s(s); ir_ln(" to i64")
+                return r
+            }
+            if lk_is_simd_float(rk) {
+                let s = next_tmp()
+                ir_s("  "); ir_s(s); ir_s(" = call fast "); ir_s(ety); ir_s(" @llvm.vector.reduce.fadd."); ir_s(sfx); ir_s("("); ir_s(ety); ir_s(" -0.0, "); ir_s(vty); ir_s(" "); ir_s(rv); ir_ln(")")
+                return simd_lane_to_scalar(rk, s)
+            }
+            let s = next_tmp()
+            ir_s("  "); ir_s(s); ir_s(" = call "); ir_s(ety); ir_s(" @llvm.vector.reduce.add."); ir_s(sfx); ir_s("("); ir_s(vty); ir_s(" "); ir_s(rv); ir_ln(")")
+            return simd_lane_to_scalar(rk, s)
+        }
+        if str.eq(method, "reduce_min") || str.eq(method, "reduce_max") {
+            let is_f = lk_is_simd_float(rk)
+            let is_u = lk_is_simd_unsigned(rk)
+            var intr: str = "@llvm.vector.reduce.smin."
+            if str.eq(method, "reduce_min") {
+                if is_f { intr = "@llvm.vector.reduce.fmin." }
+                else if is_u { intr = "@llvm.vector.reduce.umin." }
+                else { intr = "@llvm.vector.reduce.smin." }
+            } else {
+                if is_f { intr = "@llvm.vector.reduce.fmax." }
+                else if is_u { intr = "@llvm.vector.reduce.umax." }
+                else { intr = "@llvm.vector.reduce.smax." }
+            }
+            let s = next_tmp()
+            ir_s("  "); ir_s(s); ir_s(" = call "); ir_s(ety); ir_s(" "); ir_s(intr); ir_s(sfx); ir_s("("); ir_s(vty); ir_s(" "); ir_s(rv); ir_ln(")")
+            return simd_lane_to_scalar(rk, s)
+        }
+        if str.eq(method, "lane") {
+            let idx = next_tmp()
+            let el = next_tmp()
+            ir_s("  "); ir_s(idx); ir_s(" = trunc i64 "); ir_s(av.get(0)); ir_ln(" to i32")
+            ir_s("  "); ir_s(el); ir_s(" = extractelement "); ir_s(vty); ir_s(" "); ir_s(rv); ir_s(", i32 "); ir_ln(idx)
+            return simd_lane_to_scalar(rk, el)
+        }
+        if str.eq(method, "with_lane") {
+            let idx = next_tmp()
+            let el = simd_scalar_to_lane(rk, av.get(1))
+            let r = next_tmp()
+            ir_s("  "); ir_s(idx); ir_s(" = trunc i64 "); ir_s(av.get(0)); ir_ln(" to i32")
+            ir_s("  "); ir_s(r); ir_s(" = insertelement "); ir_s(vty); ir_s(" "); ir_s(rv); ir_s(", "); ir_s(ety); ir_s(" "); ir_s(el); ir_s(", i32 "); ir_ln(idx)
+            return r
+        }
+        if str.eq(method, "store") {
+            return emit_simd_store(rk, rv, av.get(0), av.get(1), false, proved)
+        }
+        if str.eq(method, "store_vec") {
+            return emit_simd_store(rk, rv, av.get(0), av.get(1), true, proved)
+        }
     }
     ""
 }

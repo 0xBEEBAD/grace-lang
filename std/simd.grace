@@ -1,0 +1,242 @@
+//! Grace Portable Hardware SIMD Vectors (`std.simd`).
+//!
+//! First-class SSA LLVM vector types lowering directly to native hardware SIMD:
+//! - **x86-64 (`-march=x86-64-v3`)**: AVX2 256-bit YMM (`vmovdqu`, `vpcmpeqb`, `vpmovmskb`, `tzcnt`)
+//! - **ARM64 / Apple Silicon**: NEON 128-bit Q (`ldp`/`ld1`, `cmeq`, `umaxv`, `rbit`+`clz`)
+//!
+//! All `.load` and `.store` methods are memory-safe by default and automatically
+//! bounds-check-elided by Grace's DBM verifier inside loops like `while i + 32 <= n`.
+
+/// 16-lane unsigned 8-bit vector (128-bit SSE2 / NEON).
+pub struct u8x16
+/// 32-lane unsigned 8-bit vector (256-bit AVX2 / 2x NEON).
+pub struct u8x32
+/// 4-lane signed 32-bit integer vector (128-bit).
+pub struct i32x4
+/// 8-lane signed 32-bit integer vector (256-bit).
+pub struct i32x8
+/// 2-lane signed 64-bit integer vector (128-bit).
+pub struct i64x2
+/// 4-lane signed 64-bit integer vector (256-bit).
+pub struct i64x4
+/// 4-lane 32-bit float vector (128-bit).
+pub struct f32x4
+/// 8-lane 32-bit float vector (256-bit).
+pub struct f32x8
+/// 2-lane 64-bit float vector (128-bit).
+pub struct f64x2
+/// 4-lane 64-bit float vector (256-bit).
+pub struct f64x4
+
+/// 16-lane hardware comparison mask (`<16 x i1>`).
+pub struct m8x16
+/// 32-lane hardware comparison mask (`<32 x i1>`).
+pub struct m8x32
+/// 4-lane hardware comparison mask (`<4 x i1>`).
+pub struct m32x4
+/// 8-lane hardware comparison mask (`<8 x i1>`).
+pub struct m32x8
+/// 2-lane hardware comparison mask (`<2 x i1>`).
+pub struct m64x2
+/// 4-lane hardware comparison mask (`<4 x i1>`).
+pub struct m64x4
+
+impl u8x16 {
+    /// Broadcasts scalar byte `v & 0xFF` to all 16 lanes.
+    pub fn splat(v: i64) -> u8x16
+    /// Returns an all-zero 16-byte vector.
+    pub fn zero() -> u8x16
+    /// Loads 16 unaligned bytes from `buf` at byte offset `off` (DBM bounds-elidable).
+    pub fn load(buf: Bytes, off: i64) -> u8x16
+    /// Loads 16 unaligned bytes from string `s` at byte offset `off`.
+    pub fn load_str(s: str, off: i64) -> u8x16
+    /// Stores 16 unaligned bytes into `buf` at byte offset `off` (DBM bounds-elidable).
+    pub fn store(self, mut buf: Bytes, off: i64)
+    /// Lane-wise equality comparison returning a hardware 16-bit mask.
+    pub fn eq(self, other: u8x16) -> m8x16
+    /// Lane-wise inequality comparison.
+    pub fn ne(self, other: u8x16) -> m8x16
+    /// Unsigned lane-wise `<` comparison.
+    pub fn lt(self, other: u8x16) -> m8x16
+    /// Unsigned lane-wise `<=` comparison.
+    pub fn le(self, other: u8x16) -> m8x16
+    /// Unsigned lane-wise `>` comparison.
+    pub fn gt(self, other: u8x16) -> m8x16
+    /// Unsigned lane-wise `>=` comparison.
+    pub fn ge(self, other: u8x16) -> m8x16
+    /// Extracts the MSB of each byte lane into a 16-bit integer mask (`pmovmskb`).
+    pub fn movemask(self) -> i64
+    /// Lane-wise unsigned minimum.
+    pub fn min(self, other: u8x16) -> u8x16
+    /// Lane-wise unsigned maximum.
+    pub fn max(self, other: u8x16) -> u8x16
+    /// Unsigned saturating lane-wise addition.
+    pub fn sat_add(self, other: u8x16) -> u8x16
+    /// Unsigned saturating lane-wise subtraction.
+    pub fn sat_sub(self, other: u8x16) -> u8x16
+    /// Sums all 16 lanes without 8-bit overflow (widened to 32-bit).
+    pub fn reduce_add(self) -> i64
+    /// Returns minimum byte across all 16 lanes.
+    pub fn reduce_min(self) -> i64
+    /// Returns maximum byte across all 16 lanes.
+    pub fn reduce_max(self) -> i64
+    /// Extracts byte at lane `idx` (0..15).
+    pub fn lane(self, idx: i64) -> i64
+    /// Returns a new vector with lane `idx` replaced by `val`.
+    pub fn with_lane(self, idx: i64, val: i64) -> u8x16
+}
+
+impl u8x32 {
+    /// Broadcasts scalar byte `v & 0xFF` to all 32 lanes (`vpbroadcastb`).
+    pub fn splat(v: i64) -> u8x32
+    /// Returns an all-zero 32-byte vector.
+    pub fn zero() -> u8x32
+    /// Loads 32 unaligned bytes from `buf` at byte offset `off` (DBM bounds-elidable).
+    pub fn load(buf: Bytes, off: i64) -> u8x32
+    /// Loads 32 unaligned bytes from string `s` at byte offset `off`.
+    pub fn load_str(s: str, off: i64) -> u8x32
+    /// Stores 32 unaligned bytes into `buf` at byte offset `off` (DBM bounds-elidable).
+    pub fn store(self, mut buf: Bytes, off: i64)
+    /// Lane-wise equality comparison (`vpcmpeqb` / `cmeq`).
+    pub fn eq(self, other: u8x32) -> m8x32
+    /// Lane-wise inequality comparison.
+    pub fn ne(self, other: u8x32) -> m8x32
+    /// Unsigned lane-wise `<` comparison.
+    pub fn lt(self, other: u8x32) -> m8x32
+    /// Unsigned lane-wise `<=` comparison.
+    pub fn le(self, other: u8x32) -> m8x32
+    /// Unsigned lane-wise `>` comparison.
+    pub fn gt(self, other: u8x32) -> m8x32
+    /// Unsigned lane-wise `>=` comparison.
+    pub fn ge(self, other: u8x32) -> m8x32
+    /// Extracts the MSB of each byte lane into a 32-bit integer mask (`vpmovmskb`).
+    pub fn movemask(self) -> i64
+    /// Lane-wise unsigned minimum.
+    pub fn min(self, other: u8x32) -> u8x32
+    /// Lane-wise unsigned maximum.
+    pub fn max(self, other: u8x32) -> u8x32
+    /// Unsigned saturating lane-wise addition.
+    pub fn sat_add(self, other: u8x32) -> u8x32
+    /// Unsigned saturating lane-wise subtraction.
+    pub fn sat_sub(self, other: u8x32) -> u8x32
+    /// Sums all 32 lanes without 8-bit overflow (widened to 32-bit).
+    pub fn reduce_add(self) -> i64
+    /// Returns minimum byte across all 32 lanes.
+    pub fn reduce_min(self) -> i64
+    /// Returns maximum byte across all 32 lanes.
+    pub fn reduce_max(self) -> i64
+    /// Extracts byte at lane `idx` (0..31).
+    pub fn lane(self, idx: i64) -> i64
+    /// Returns a new vector with lane `idx` replaced by `val`.
+    pub fn with_lane(self, idx: i64, val: i64) -> u8x32
+}
+
+impl m8x32 {
+    /// Packs all 32 comparison mask bits into a 32-bit integer (`vpmovmskb`).
+    pub fn bitmask(self) -> i64
+    /// Returns `true` if any lane is true (`umaxv` on ARM64 NEON, `vpmovmskb+test` on AVX2).
+    pub fn any(self) -> bool
+    /// Returns `true` if all 32 lanes are true.
+    pub fn all(self) -> bool
+    /// Returns `true` if no lane is true.
+    pub fn none(self) -> bool
+    /// Counts how many lanes are true (`popcnt`).
+    pub fn count_ones(self) -> i64
+    /// Returns index of the first true lane (`ctz`), or `-1` if none.
+    pub fn first_set(self) -> i64
+    /// Selects lane-wise from `a` where true, else `b`.
+    pub fn select(self, a: u8x32, b: u8x32) -> u8x32
+}
+
+impl m8x16 {
+    /// Packs all 16 comparison mask bits into a 16-bit integer.
+    pub fn bitmask(self) -> i64
+    /// Returns `true` if any lane is true.
+    pub fn any(self) -> bool
+    /// Returns `true` if all 16 lanes are true.
+    pub fn all(self) -> bool
+    /// Returns `true` if no lane is true.
+    pub fn none(self) -> bool
+    /// Counts how many lanes are true.
+    pub fn count_ones(self) -> i64
+    /// Returns index of the first true lane, or `-1` if none.
+    pub fn first_set(self) -> i64
+    /// Selects lane-wise from `a` where true, else `b`.
+    pub fn select(self, a: u8x16, b: u8x16) -> u8x16
+}
+
+impl i32x4 {
+    pub fn splat(v: i64) -> i32x4
+    pub fn zero() -> i32x4
+    pub fn load(buf: Bytes, off: i64) -> i32x4
+    pub fn load_vec(v: Vec[i32], idx: i64) -> i32x4
+    pub fn store(self, mut buf: Bytes, off: i64)
+    pub fn store_vec(self, mut v: Vec[i32], idx: i64)
+    pub fn eq(self, other: i32x4) -> m32x4
+    pub fn lt(self, other: i32x4) -> m32x4
+    pub fn gt(self, other: i32x4) -> m32x4
+    pub fn min(self, other: i32x4) -> i32x4
+    pub fn max(self, other: i32x4) -> i32x4
+    pub fn reduce_add(self) -> i64
+    pub fn reduce_min(self) -> i64
+    pub fn reduce_max(self) -> i64
+    pub fn lane(self, idx: i64) -> i64
+    pub fn with_lane(self, idx: i64, val: i64) -> i32x4
+}
+
+impl i32x8 {
+    pub fn splat(v: i64) -> i32x8
+    pub fn zero() -> i32x8
+    pub fn load(buf: Bytes, off: i64) -> i32x8
+    pub fn load_vec(v: Vec[i32], idx: i64) -> i32x8
+    pub fn store(self, mut buf: Bytes, off: i64)
+    pub fn store_vec(self, mut v: Vec[i32], idx: i64)
+    pub fn eq(self, other: i32x8) -> m32x8
+    pub fn lt(self, other: i32x8) -> m32x8
+    pub fn gt(self, other: i32x8) -> m32x8
+    pub fn min(self, other: i32x8) -> i32x8
+    pub fn max(self, other: i32x8) -> i32x8
+    pub fn reduce_add(self) -> i64
+    pub fn reduce_min(self) -> i64
+    pub fn reduce_max(self) -> i64
+    pub fn lane(self, idx: i64) -> i64
+    pub fn with_lane(self, idx: i64, val: i64) -> i32x8
+}
+
+impl i64x4 {
+    pub fn splat(v: i64) -> i64x4
+    pub fn zero() -> i64x4
+    pub fn load(buf: Bytes, off: i64) -> i64x4
+    pub fn load_vec(v: Vec, idx: i64) -> i64x4
+    pub fn store(self, mut buf: Bytes, off: i64)
+    pub fn store_vec(self, mut v: Vec, idx: i64)
+    pub fn eq(self, other: i64x4) -> m64x4
+    pub fn lt(self, other: i64x4) -> m64x4
+    pub fn gt(self, other: i64x4) -> m64x4
+    pub fn min(self, other: i64x4) -> i64x4
+    pub fn max(self, other: i64x4) -> i64x4
+    pub fn reduce_add(self) -> i64
+    pub fn reduce_min(self) -> i64
+    pub fn reduce_max(self) -> i64
+    pub fn lane(self, idx: i64) -> i64
+    pub fn with_lane(self, idx: i64, val: i64) -> i64x4
+}
+
+impl f64x4 {
+    pub fn splat(v: f64) -> f64x4
+    pub fn zero() -> f64x4
+    pub fn load(buf: Bytes, off: i64) -> f64x4
+    pub fn load_vec(v: Vec[f64], idx: i64) -> f64x4
+    pub fn store(self, mut buf: Bytes, off: i64)
+    pub fn store_vec(self, mut v: Vec[f64], idx: i64)
+    pub fn eq(self, other: f64x4) -> m64x4
+    pub fn lt(self, other: f64x4) -> m64x4
+    pub fn gt(self, other: f64x4) -> m64x4
+    pub fn min(self, other: f64x4) -> f64x4
+    pub fn max(self, other: f64x4) -> f64x4
+    pub fn reduce_add(self) -> f64
+    pub fn reduce_min(self) -> f64
+    pub fn reduce_max(self) -> f64
+    pub fn lane(self, idx: i64) -> f64
+    pub fn with_lane(self, idx: i64, val: f64) -> f64x4
+}

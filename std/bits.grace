@@ -45,12 +45,62 @@ pub fn varint_len(v0: i64) -> i64 {
     __rt.bits_varint_len(v0)
 }
 
-/// Byte-swaps a 64-bit word (endian conversion).
+/// Byte-swaps a 64-bit word (inline hardware `bswap` / `rev`).
+@inline
 pub fn bswap64(x: i64) -> i64 {
     __rt.bits_bswap64(x)
 }
 
-/// Byte-swaps the low 32 bits of `x`.
+/// Byte-swaps the low 32 bits of `x` (inline hardware `bswap` / `rev32`).
+@inline
 pub fn bswap32(x: i64) -> i64 {
     __rt.bits_bswap32(x)
+}
+
+/// Byte-swaps the low 16 bits of `x`.
+@inline
+pub fn bswap16(x: i64) -> i64 {
+    __rt.bits_bswap16(x)
+}
+
+/// Counts trailing zero bits in `x` (inline `tzcnt` / `rbit+clz`; returns 64 for 0).
+@inline
+pub fn ctz(x: i64) -> i64 {
+    __rt.math_ctz(x)
+}
+
+/// Counts leading zero bits in `x` (inline `lzcnt` / `clz`; returns 64 for 0).
+@inline
+pub fn clz(x: i64) -> i64 {
+    __rt.math_clz(x)
+}
+
+/// Counts set bits in `x` (inline hardware `popcnt` / `cnt`).
+@inline
+pub fn popcnt(x: i64) -> i64 {
+    __rt.math_popcnt(x)
+}
+
+/// Rotates 64-bit `x` left by `n` bits (inline `rol` / `ror`).
+@inline
+pub fn rotl(x: i64, n: i64) -> i64 {
+    __rt.math_rotl(x, n)
+}
+
+/// Rotates 64-bit `x` right by `n` bits (inline `ror`).
+@inline
+pub fn rotr(x: i64, n: i64) -> i64 {
+    __rt.math_rotr(x, n)
+}
+
+/// Clears the lowest set bit (`x & (x - 1)` — single `blsr` instruction on BMI1).
+@inline
+pub fn blsr(x: i64) -> i64 {
+    x & (x - 1)
+}
+
+/// Isolates the lowest set bit (`x & -x` — single `blsi` instruction on BMI1).
+@inline
+pub fn blsi(x: i64) -> i64 {
+    x & (0 - x)
 }

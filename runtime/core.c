@@ -332,6 +332,93 @@ void grace_vec_free(GraceVec *v) {
     free(v);
 }
 
+/* ---------- Generic Stride-Typed Unboxed Contiguous Buffer (`Vec[T]`) ---------- */
+/* Reuses the exact 24B `{ ptr data, int64_t len, int64_t cap }` layout, freed via
+ * `grace_bytes_drop_buf` / `grace_bytes_free` (never touching the i64 recycler!). */
+
+void grace_buf_init_cap(GraceVec *v, int64_t cap, int64_t elem_sz) {
+    if (cap > 0 && elem_sz > 0) {
+        size_t bytes = (size_t)cap * (size_t)elem_sz;
+        v->data = (int64_t *)malloc(bytes);
+        if (!v->data) grace_trap("oom", "failed to allocate typed Vec buffer");
+        grace_hint_hugepage(v->data, bytes);
+        v->cap = cap;
+    } else {
+        v->data = NULL;
+        v->cap = 0;
+    }
+    v->len = 0;
+}
+
+void grace_buf_init_zeroed(GraceVec *v, int64_t n, int64_t elem_sz) {
+    if (n > 0 && elem_sz > 0) {
+        size_t bytes = (size_t)n * (size_t)elem_sz;
+        v->data = (int64_t *)calloc((size_t)n, (size_t)elem_sz);
+        if (!v->data) grace_trap("oom", "failed to allocate zeroed typed Vec");
+        grace_hint_hugepage(v->data, bytes);
+        v->len = n;
+        v->cap = n;
+    } else {
+        v->data = NULL;
+        v->len = 0;
+        v->cap = 0;
+    }
+}
+
+GraceVec *grace_buf_with_capacity(int64_t cap, int64_t elem_sz) {
+    GraceVec *v = (GraceVec *)malloc(sizeof(GraceVec));
+    if (!v) grace_trap("oom", "failed to allocate typed Vec");
+    grace_buf_init_cap(v, cap, elem_sz);
+    return v;
+}
+
+GraceVec *grace_buf_zeroed(int64_t n, int64_t elem_sz) {
+    GraceVec *v = (GraceVec *)malloc(sizeof(GraceVec));
+    if (!v) grace_trap("oom", "failed to allocate typed Vec");
+    grace_buf_init_zeroed(v, n, elem_sz);
+    return v;
+}
+
+__attribute__((noinline, cold))
+void grace_buf_grow(GraceVec *v, int64_t elem_sz) {
+    if (elem_sz <= 0) elem_sz = 1;
+    int64_t new_cap = v->cap == 0 ? 16 : v->cap * 2;
+    size_t bytes = (size_t)new_cap * (size_t)elem_sz;
+    void *nd = realloc(v->data, bytes);
+    if (!nd) grace_trap("oom", "failed to grow typed Vec");
+    grace_hint_hugepage(nd, bytes);
+    v->data = (int64_t *)nd;
+    v->cap = new_cap;
+}
+
+void grace_buf_reserve(GraceVec *v, int64_t extra, int64_t elem_sz) {
+    if (!v || extra <= 0) return;
+    if (elem_sz <= 0) elem_sz = 1;
+    int64_t need = v->len + extra;
+    if (__builtin_expect(need <= v->cap, 1)) return;
+    int64_t new_cap = v->cap == 0 ? 16 : v->cap;
+    while (new_cap < need) new_cap *= 2;
+    size_t bytes = (size_t)new_cap * (size_t)elem_sz;
+    void *nd = realloc(v->data, bytes);
+    if (!nd) grace_trap("oom", "failed to reserve typed Vec");
+    grace_hint_hugepage(nd, bytes);
+    v->data = (int64_t *)nd;
+    v->cap = new_cap;
+}
+
+void grace_buf_resize_zeroed(GraceVec *v, int64_t new_len, int64_t elem_sz) {
+    if (!v || new_len < 0) return;
+    if (elem_sz <= 0) elem_sz = 1;
+    if (new_len > v->cap) {
+        grace_buf_reserve(v, new_len - v->len, elem_sz);
+    }
+    if (new_len > v->len) {
+        memset((uint8_t *)v->data + (size_t)v->len * (size_t)elem_sz, 0,
+               (size_t)(new_len - v->len) * (size_t)elem_sz);
+    }
+    v->len = new_len;
+}
+
 /* General O(log N) affine recurrence evaluator for `(s * a + c) & mask` where `mask = 2^w - 1`. */
 int64_t grace_opt_affine_pow(int64_t n, int64_t state, int64_t a_s, int64_t c_s, int64_t mask_s) {
     if (n <= 0) return state;
@@ -422,15 +509,118 @@ GraceBytes *grace_bytes_zeroed(int64_t n) {
     return b;
 }
 
-static void grace_bytes_reserve(GraceBytes *b, int64_t extra) {
+void grace_bytes_reserve(GraceBytes *b, int64_t extra) {
+    if (!b || extra <= 0) return;
     int64_t need = b->len + extra;
     if (__builtin_expect(need <= b->cap, 1)) return;
     int64_t ncap = b->cap == 0 ? 32 : b->cap;
     while (ncap < need) ncap *= 2;
     uint8_t *nd = (uint8_t *)realloc(b->data, (size_t)ncap);
     if (!nd) grace_trap("oom", "failed to grow Bytes");
+    grace_hint_hugepage(nd, (size_t)ncap);
     b->data = nd;
     b->cap = ncap;
+}
+
+__attribute__((noinline, cold))
+void grace_bytes_grow(GraceBytes *b, int64_t byte) {
+    grace_bytes_reserve(b, 1);
+    b->data[b->len++] = (uint8_t)byte;
+}
+
+GraceBytes *grace_bytes_from_str(const char *s) {
+    if (!s) return grace_bytes_new();
+    int64_t n = (int64_t)strlen(s);
+    GraceBytes *b = grace_bytes_with_capacity(n);
+    if (n > 0) {
+        memcpy(b->data, s, (size_t)n);
+        b->len = n;
+    }
+    return b;
+}
+
+void grace_bytes_set_len(GraceBytes *b, int64_t new_len) {
+    if (!b || new_len < 0 || new_len > b->cap) {
+        grace_trap("bounds_check", "Bytes.set_len exceeds capacity");
+    }
+    b->len = new_len;
+}
+
+void grace_bytes_copy_from(GraceBytes *dst, int64_t dst_off, GraceBytes *src, int64_t src_off, int64_t len) {
+    if (len <= 0) return;
+    if (!dst || !src || dst_off < 0 || src_off < 0 ||
+        dst_off + len > dst->len || src_off + len > src->len) {
+        grace_trap("bounds_check", "Bytes.copy_from out of bounds");
+    }
+    memmove(dst->data + dst_off, src->data + src_off, (size_t)len);
+}
+
+int64_t grace_bytes_slice_eq(GraceBytes *a, int64_t a_off, int64_t len, GraceBytes *b, int64_t b_off) {
+    if (len < 0 || !a || !b || a_off < 0 || b_off < 0 ||
+        a_off + len > a->len || b_off + len > b->len) return 0;
+    if (len == 0) return 1;
+    return memcmp(a->data + a_off, b->data + b_off, (size_t)len) == 0 ? 1 : 0;
+}
+
+int64_t grace_bytes_slice_eq_str(GraceBytes *b, int64_t off, int64_t len, const char *s) {
+    if (!b || !s || off < 0 || len < 0 || off + len > b->len) return 0;
+    size_t slen = strlen(s);
+    if ((int64_t)slen != len) return 0;
+    if (len == 0) return 1;
+    return memcmp(b->data + off, s, (size_t)len) == 0 ? 1 : 0;
+}
+
+char *grace_bytes_slice_str(GraceBytes *b, int64_t off, int64_t len) {
+    if (!b || off < 0 || len <= 0 || off >= b->len) {
+        char *e = (char *)malloc(1);
+        if (!e) grace_trap("oom", "failed to allocate empty slice str");
+        e[0] = '\0';
+        return e;
+    }
+    if (off + len > b->len) len = b->len - off;
+    char *out = (char *)malloc((size_t)len + 1);
+    if (!out) grace_trap("oom", "failed to allocate slice str");
+    memcpy(out, b->data + off, (size_t)len);
+    out[len] = '\0';
+    return out;
+}
+
+int64_t grace_bytes_slice_hash(GraceBytes *b, int64_t off, int64_t len) {
+    if (!b || off < 0 || len <= 0 || off + len > b->len) return 0;
+    const uint8_t *p = b->data + off;
+    uint64_t h = 0x9e3779b97f4a7c15ULL ^ (uint64_t)len;
+    int64_t i = 0;
+    while (i + 8 <= len) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        h = (h ^ w) * 0xbf58476d1ce4e5b9ULL;
+        i += 8;
+    }
+    while (i < len) {
+        h = (h ^ (uint64_t)p[i]) * 0x100000001b3ULL;
+        i++;
+    }
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    return (int64_t)h;
+}
+
+int64_t grace_bytes_slice_parse_i64(GraceBytes *b, int64_t off, int64_t len) {
+    if (!b || off < 0 || len <= 0 || off + len > b->len) return 0;
+    const uint8_t *p = b->data + off;
+    int64_t i = 0;
+    int neg = 0;
+    if (p[0] == '-') { neg = 1; i = 1; }
+    else if (p[0] == '+') { i = 1; }
+    uint64_t acc = 0;
+    for (; i < len; i++) {
+        uint8_t c = p[i];
+        if (c == '_') continue;
+        if (c < '0' || c > '9') break;
+        acc = acc * 10u + (uint64_t)(c - '0');
+    }
+    return neg ? -(int64_t)acc : (int64_t)acc;
 }
 
 void grace_bytes_push(GraceBytes *b, int64_t byte) {

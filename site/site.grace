@@ -52,7 +52,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
                 if show_home {
                     a.brand(href: idx_href) {
                         span { "← GRACE" }
-                        span.brand-ver { "0.2.11" }
+                        span.brand-ver { "0.2.12" }
                     }
                 } else {
                     a.brand(href: idx_href) {
@@ -60,7 +60,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
                             "GRACE"
                             span.dot { "." }
                         }
-                        span.brand-ver { "0.2.11" }
+                        span.brand-ver { "0.2.12" }
                     }
                 }
                 nav.nav-links {
@@ -87,7 +87,7 @@ fn footer(base: str) -> str {
     html {
         .wrap {
             footer.colophon {
-                span { "Grace 0.2.11 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
+                span { "Grace 0.2.12 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
                 .colophon-links {
                     a(href: docs_href) { "Docs" }
                     a(href: tour_href) { "Tour" }
@@ -496,7 +496,7 @@ fn build_home_body() -> str {
                         p {
                             "A "
                             strong { "100% self-hosted compiler" }
-                            " with 26 stdlib modules, unified "
+                            " with 28 stdlib modules, unified "
                             code { "html" }
                             " & "
                             code { "ui" }
@@ -518,7 +518,7 @@ fn build_home_body() -> str {
                             button.tab(type: "button", data-tour: "tail") { "musttail" }
                             button.tab(type: "button", data-tour: "web") { "html & ui dsl" }
                         }
-                        span.stage-hint { "grace 0.2.11 · syntax highlighted at build time" }
+                        span.stage-hint { "grace 0.2.12 · syntax highlighted at build time" }
                     }
 
                     .tour-pane.active(data-pane: "arenas") {
@@ -580,7 +580,7 @@ fn build_home_body() -> str {
                     }
                     a.cta-row(href: "./std/index.html") {
                         span.cta-label { "Standard Library API" }
-                        span.cta-desc { "26 modules (incl. 1.55 GB/s std.toml & 1.21 GB/s std.yaml) · Searchable API docs by `grace doc`" }
+                        span.cta-desc { "28 modules (incl. std.simd, std.hint, 1.55 GB/s std.toml & 1.21 GB/s std.yaml) · Searchable API docs by `grace doc`" }
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "./stdlib.html") {
@@ -1563,7 +1563,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
         fs.path_join(out_dir, "index.html"),
         render_page(
             "Grace — A systems language that proves its own code",
-            "Grace 0.2.11: 100% self-hosted, zero-GC systems and web language with effect-verified 142 B+ direct x86-64 ELF supercompilation, true references, package manager (`package.grace` + `grace.lock`), DBM static verification, scoped arenas, typed algebraic effects, 26 stdlib modules (including 1.55 GB/s SIMD TOML & YAML), cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
+            "Grace 0.2.12: 100% self-hosted, zero-GC systems and web language with Zero-Ceiling Systems Core (@packed C-ABI structs, unboxed Vec[T], portable AVX2/NEON std.simd, std.hint), effect-verified 142 B+ direct x86-64 ELF supercompilation, true references, package manager (`package.grace` + `grace.lock`), DBM static verification, scoped arenas, typed algebraic effects, 28 stdlib modules (including 1.55 GB/s SIMD TOML & YAML), cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
             css,
             build_home_body(),
             ui_script_html(),
@@ -1638,7 +1638,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     sitemap.push_str("</urlset>\n")
     assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
 
-    let llms = "# Grace v0.2.11 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started & major features overview: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - core: comptime, include_str & tagged literals (re\"...\", sql\"...\"): https://grace.egoist.dev/docs/comptime.html\n  - core: ownership, references, split borrows, arenas & must: https://grace.egoist.dev/docs/ownership.html\n  - core: static verification, Octagon/DBM prover & requires contracts: https://grace.egoist.dev/docs/verification.html\n  - core: algebraic effects (abort/sync/ctl), errors & deterministic concurrency: https://grace.egoist.dev/docs/effects.html\n  - core: guaranteed tail calls (become), traits, C FFI & standalone Wasm32: https://grace.egoist.dev/docs/systems.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (JSON, TOML, YAML & SIMD stdlib): https://grace.egoist.dev/docs/guide-data.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- architecture & design (DESIGN.md): https://grace.egoist.dev/spec.html\n- formal specification & EBNF grammar (GRACE.md): https://grace.egoist.dev/grammar.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- vs Ichor honest ARM64/x86_64 audit & 8/8 (2.05x) sweep: https://grace.egoist.dev/ichor.html\n- searchable stdlib API reference (26 modules incl. std.toml & std.yaml): https://grace.egoist.dev/std/\n"
+    let llms = "# Grace v0.2.12 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started & major features overview: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - core: comptime, include_str & tagged literals (re\"...\", sql\"...\"): https://grace.egoist.dev/docs/comptime.html\n  - core: ownership, references, split borrows, arenas & must: https://grace.egoist.dev/docs/ownership.html\n  - core: static verification, Octagon/DBM prover & requires contracts: https://grace.egoist.dev/docs/verification.html\n  - core: algebraic effects (abort/sync/ctl), errors & deterministic concurrency: https://grace.egoist.dev/docs/effects.html\n  - core: guaranteed tail calls (become), traits, C FFI & standalone Wasm32: https://grace.egoist.dev/docs/systems.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (JSON, TOML, YAML & SIMD stdlib): https://grace.egoist.dev/docs/guide-data.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- architecture & design (DESIGN.md): https://grace.egoist.dev/spec.html\n- formal specification & EBNF grammar (GRACE.md): https://grace.egoist.dev/grammar.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- vs Ichor honest ARM64/x86_64 audit & 8/8 (2.05x) sweep: https://grace.egoist.dev/ichor.html\n- searchable stdlib API reference (28 modules incl. std.simd, std.hint, std.toml & std.yaml): https://grace.egoist.dev/std/\n"
     assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
 
     println(str.concat("built grace site -> ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(d_slugs.len()), str.concat(" user doc pages + ", str.concat(str.from_i64(std_mods.len()), " stdlib API doc pages)")))))))

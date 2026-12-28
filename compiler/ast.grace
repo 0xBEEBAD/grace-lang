@@ -43,6 +43,15 @@ pub const FN_COMPTIME: i64   = 4
 pub const FN_EXTERN: i64     = 8
 pub const FN_EXPORT: i64     = 16
 pub const FN_EXPR_BODY: i64  = 32
+pub const FN_INLINE: i64     = 64
+pub const FN_NOINLINE: i64   = 128
+pub const FN_COLD: i64       = 256
+pub const FN_HOT: i64        = 512
+
+// Struct flags (bitmask in NK_STRUCT.i0; bit 0 remains is_pub)
+pub const STRUCT_PUB: i64    = 1
+pub const STRUCT_PACKED: i64 = 2
+pub const STRUCT_VALUE: i64  = 4
 
 // Param modes
 pub const PM_READ: i64       = 0
@@ -233,10 +242,18 @@ pub static mut g_gmeta_fn_tailcc: StrMap     = 0 // "<mangled_fn>" -> 1 if fastc
 pub static mut g_gmeta_fn_throws: StrMap     = 0 // "<mangled_fn>" -> 1 if throws %GraceResult
 pub static mut g_gmeta_fn_ret_stype: StrMap  = 0 // "<mangled_fn>" -> mangled struct type name (idx into g_gmeta_str_pool)
 pub static mut g_gmeta_fn_ret_tkinds: StrMap = 0 // "<mangled_fn>" -> idx into g_gmeta_str_pool
+pub static mut g_gmeta_fn_ret_velem: StrMap  = 0 // "<mangled_fn>" -> Vec[T] elem desc idx into g_gmeta_str_pool
+pub static mut g_gmeta_fn_param_lks: StrMap  = 0 // "<mangled_fn>" -> comma-separated param LocalKinds idx
 pub static mut g_gmeta_struct_fstype: StrMap = 0 // "<mangled_struct>.<field>" -> idx into g_gmeta_str_pool
 pub static mut g_gmeta_struct_flk: StrMap    = 0 // "<mangled_struct>.<field>" -> LocalKind
+pub static mut g_gmeta_struct_fvelem: StrMap = 0 // "<mangled_struct>.<field>" -> Vec[T] elem desc idx
+pub static mut g_gmeta_struct_foff: StrMap   = 0 // "<mangled_struct>.<field>" -> byte offset
+pub static mut g_gmeta_struct_ftag: StrMap   = 0 // "<mangled_struct>.<field>" -> FT_* scalar storage tag
+pub static mut g_gmeta_struct_size: StrMap   = 0 // "<mangled_struct>" -> byte size
+pub static mut g_gmeta_struct_align: StrMap  = 0 // "<mangled_struct>" -> byte align
 pub static mut g_gmeta_static_lk: StrMap     = 0 // "<mangled_static>" -> LocalKind
 pub static mut g_gmeta_static_stype: StrMap  = 0 // "<mangled_static>" -> idx into g_gmeta_str_pool
+pub static mut g_gmeta_static_velem: StrMap  = 0 // "<mangled_static>" -> idx into g_gmeta_str_pool
 pub static mut g_gmeta_fn_ret_ty: StrMap     = 0 // "<mod_id>:<name>" -> checker TY_*
 pub static mut g_gmeta_fn_param_tys: StrMap  = 0 // "<mod_id>:<name>" -> idx into g_gmeta_str_pool ("1,4,...")
 pub static mut g_gmeta_str_pool: StrVec      = 0 // string pool for gmeta StrMap values
@@ -306,10 +323,18 @@ pub fn ast_init() {
         g_gmeta_fn_throws.clear()
         g_gmeta_fn_ret_stype.clear()
         g_gmeta_fn_ret_tkinds.clear()
+        g_gmeta_fn_ret_velem.clear()
+        g_gmeta_fn_param_lks.clear()
         g_gmeta_struct_fstype.clear()
         g_gmeta_struct_flk.clear()
+        g_gmeta_struct_fvelem.clear()
+        g_gmeta_struct_foff.clear()
+        g_gmeta_struct_ftag.clear()
+        g_gmeta_struct_size.clear()
+        g_gmeta_struct_align.clear()
         g_gmeta_static_lk.clear()
         g_gmeta_static_stype.clear()
+        g_gmeta_static_velem.clear()
         g_gmeta_fn_ret_ty.clear()
         g_gmeta_fn_param_tys.clear()
         g_gmeta_str_pool.clear()
@@ -371,10 +396,18 @@ pub fn ast_init() {
     g_gmeta_fn_throws     = StrMap.with_capacity(32)
     g_gmeta_fn_ret_stype  = StrMap.with_capacity(128)
     g_gmeta_fn_ret_tkinds = StrMap.with_capacity(64)
+    g_gmeta_fn_ret_velem  = StrMap.with_capacity(64)
+    g_gmeta_fn_param_lks  = StrMap.with_capacity(128)
     g_gmeta_struct_fstype = StrMap.with_capacity(64)
     g_gmeta_struct_flk    = StrMap.with_capacity(128)
+    g_gmeta_struct_fvelem = StrMap.with_capacity(64)
+    g_gmeta_struct_foff   = StrMap.with_capacity(128)
+    g_gmeta_struct_ftag   = StrMap.with_capacity(128)
+    g_gmeta_struct_size   = StrMap.with_capacity(64)
+    g_gmeta_struct_align  = StrMap.with_capacity(64)
     g_gmeta_static_lk     = StrMap.with_capacity(128)
     g_gmeta_static_stype  = StrMap.with_capacity(64)
+    g_gmeta_static_velem  = StrMap.with_capacity(64)
     g_gmeta_fn_ret_ty     = StrMap.with_capacity(512)
     g_gmeta_fn_param_tys  = StrMap.with_capacity(512)
     g_gmeta_str_pool      = StrVec.with_capacity(256)
@@ -475,7 +508,7 @@ pub fn mod_item_is_pub(id: i64) -> i64 {
         return 0
     }
     if k == NK_STRUCT || k == NK_ENUM || k == NK_EFFECT || k == NK_TRAIT {
-        if g_n_i0[id] != 0 { return 1 }
+        if (g_n_i0[id] & 1) != 0 { return 1 }
         return 0
     }
     if k == NK_TYPE_ALIAS {

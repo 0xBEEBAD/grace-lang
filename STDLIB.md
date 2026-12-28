@@ -1,6 +1,6 @@
 # Grace Standard Library (`std`)
 
-Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**26 embedded modules**) compiled directly into the self-hosted `grace` binary — zero external package manager or C dependencies required.
+Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**28 embedded modules**) compiled directly into the self-hosted `grace` binary — zero external package manager or C dependencies required.
 
 Modules are real isolated namespaces with strict `pub` visibility:
 
@@ -28,11 +28,12 @@ use std.cli.*                   // glob import (only public items)
    - **Muła & Lemire AVX2** Base64 encoder & decoder (`std.enc`).
    - **8-byte Compact Flat-Tape Iterative SSE2/NEON RFC 8259 JSON Parser** (`std.json`) with register-cached tape state and zero source copying.
    - **16-byte Flat-Node Zero-Copy SIMD TOML v1.0.0 & YAML 1.2 Parsers** (`std.toml`, `std.yaml`) with AVX2/SSE2 + ARM64 NEON lexing, lazy O(1) large-table indexing, streaming builders, and `> 1.2–1.55 GB/s` pure parse throughput (`2.48×` input RSS).
+   - **Zero-Ceiling Pure-Grace Systems Core** (`std.simd`, `std.hint`, `@packed` / C-ABI struct layouts, unboxed contiguous `Vec[T]`, `sizeof`/`alignof`, inline hardware bit-ops & unaligned `Bytes` codecs, `@inline`/`@cold`/`@hot`): user-written pure-Grace programs compile directly to native AVX2/BMI1/NEON with DBM-elided bounds checks — matching and beating hand-tuned C `-O3` (`1.27 GB/s` pure-Grace SIMD TOML parser in [examples/simd_toml_parser.grace](examples/simd_toml_parser.grace)).
    - **Transparent Huge Page Hints (`MADV_HUGEPAGE`)** on interior 2 MiB-aligned spans of large buffers (`>= 2 MiB`) with zero RSS rounding overhead.
 
 ---
 
-## Module Catalog (26 Embedded Modules)
+## Module Catalog (28 Embedded Modules)
 
 | Module | File | Key Types & APIs | Notes |
 |---|---|---|---|
@@ -40,8 +41,10 @@ use std.cli.*                   // glob import (only public items)
 | `std.effects` | [std/effects.grace](std/effects.grace) | `io`, `fs`, `time`, `rand`, `env`, `task` capability signatures | Algebraic effect definitions |
 | `std.mem` | [std/mem.grace](std/mem.grace) | `mem.align_up`, `mem.is_aligned`, `mem.is_power_of_two`, `mem.next_power_of_two` | DBM-proved alignment contracts |
 | `std.math` | [std/math.grace](std/math.grace) | `math.abs`, `math.min`, `math.max`, `math.clamp`, `math.gcd`, `math.lcm`, `math.isqrt`, `math.pow`, `math.popcnt`, `math.clz`, `math.ctz`, `math.rotl`, `math.rotr`, `math.saturating_add/sub` | Hardware bit intrinsics + DBM preconditions |
-| `std.bits` | [std/bits.grace](std/bits.grace) | `BitSet`, `bits.zigzag_encode/decode`, `bits.varint_len`, `bits.bswap32/64` | 64-bit word `BitSet` with `ctz`/`popcnt` |
-| `std.bytes` | [std/bytes.grace](std/bytes.grace) | `Bytes` (`with_capacity`, `zeroed`, `push_u32/u64_le/be`, `read_u32/u64_le/be`), `bytes.find_byte`, `bytes.count_byte`, `bytes.eq`, `bytes.fill` | Compact 1-byte buffer + SIMD scans |
+| `std.bits` | [std/bits.grace](std/bits.grace) | `BitSet`, `bits.ctz`, `bits.clz`, `bits.popcnt`, `bits.rotl`, `bits.rotr`, `bits.blsr`, `bits.blsi`, `bits.bswap16/32/64`, `bits.zigzag_encode/decode`, `bits.varint_len` | Single-instruction LLVM bit intrinsics + 64-bit `BitSet` |
+| `std.simd` | [std/simd.grace](std/simd.grace) | `u8x16`, `u8x32`, `i32x4`, `i32x8`, `i64x2`, `i64x4`, `f32x4`, `f32x8`, `f64x2`, `f64x4`, hardware masks (`m8x16`..`m64x4`), `.splat/.load/.load_vec/.store/.eq/.bitmask/.first_set/.select/.reduce_add/.sat_add` | Portable AVX2 / SSE2 / ARM64 NEON vectors with DBM span proofs |
+| `std.hint` | [std/hint.grace](std/hint.grace) | `hint.likely`, `hint.unlikely`, `hint.assume`, `hint.black_box`, `hint.prefetch_read`, `hint.prefetch_write`, `hint.spin_loop` | Zero-cost `@llvm.expect`, `!prof`, `@llvm.assume` & prefetch hints |
+| `std.bytes` | [std/bytes.grace](std/bytes.grace) | `Bytes` (`with_capacity`, `zeroed`, `from_str`, `reserve`, `set_len`, `cap`, `copy_from`, inline `push`, inline `read_u16/32/64_le/be`, `write_u16/32/64_le`, zero-copy `slice_eq/slice_eq_str/slice_str/slice_hash/slice_parse_i64`), `bytes.find_byte`, `bytes.count_byte`, `bytes.eq`, `bytes.fill` | Compact 1-byte buffer + inline wide codecs + SIMD scans |
 | `std.str` | [std/str.grace](std/str.grace) | `StringBuilder`, `StrVec`, native `str` ops (`==`, `!=`, `<`, `+`, `+=`) & methods (`.split`, `.lines`, `.contains`, `.replace`, `.to_lower/upper`, `.slice`, `.strip_prefix/suffix`, `.repeat`, `.find/rfind`, `.parse_i64/f64`), `str.from_i64/f64`, `str.parse_i64_or/f64_or`, `str.pad_left/right` | UTF-8 validator + zero-churn builder |
 | `std.collections` | [std/collections.grace](std/collections.grace) | `Vec`, `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict` (`str -> str`), `Deque`, `BinaryHeap`, `collections.sum_i64/min_i64/max_i64/reverse` | AoS fastrange SwissTable, 4-ary max-heap, pow2 ring deque, smart `[]` indexing |
 | `std.sort` | [std/sort.grace](std/sort.grace) | `sort.asc`, `sort.desc`, `sort.nth_element`, `sort.is_sorted`, `sort.binary_search`, `sort.lower_bound`, `sort.upper_bound` | Hybrid IPS4o+LSD Radix & Block-pdqsort |
@@ -99,6 +102,15 @@ Measured on **AMD Ryzen 7 9700X (Linux x86_64)** using `bench/run_stdlib.py`:
 | Pure C `libyaml` (`clang -O3`) | 130.90 ms (54 MiB/s) | — | **17.18× faster** | 155.25 MiB (21.81×) | **8.76× less RAM** |
 | Pure C++ `yaml-cpp` (`clang++ -O3`) | 879.09 ms (8 MiB/s) | — | **115.4× faster** | 415.76 MiB (58.4×) | **23.45× less RAM** |
 | Python `yaml.CSafeLoader` | 2,628.10 ms (3 MiB/s) | — | **344.9× faster** | 421.30 MiB (59.2×) | **23.76× less RAM** |
+
+### Zero-Ceiling Proof: 100% Pure-Grace SIMD TOML Parser vs Hand-Tuned C `-O3`
+
+[examples/simd_toml_parser.grace](examples/simd_toml_parser.grace) implements a complete, zero-copy, 16-byte flat-node (`sizeof(CfgNode) == 16`) TOML parser in **100% pure user Grace** (using `Vec[CfgNode]`, `u8x32` SIMD scanning, `std.hint`, `@inline`/`@hot`/`@cold`, and DBM-elided bounds checks — ZERO `std.toml` calls and ZERO custom C). On 50,000 `[[services]]` tables (`6.21 MB`, `500,004` DOM nodes, 5-run median, Ryzen 7 9700X):
+
+| Implementation | Pure Parse (median) | Throughput | End-to-End (`wait4()`) | Peak RSS |
+|---|---:|---:|---:|---:|
+| **Pure Grace (`examples/simd_toml_parser.grace`, zero C)** | **4.88 ms** | **1.273 GB/s** | **6.94 ms** | **16.03 MiB** |
+| Hand-tuned C (`runtime/toml_yaml.c`, `clang -O3 -march=x86-64-v3`) | 4.98 ms | 1.247 GB/s | 6.85 ms | 15.78 MiB |
 
 ### Reproduce Benchmarks
 

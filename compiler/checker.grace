@@ -30,6 +30,7 @@ const TY_BOOL: i64  = 3
 const TY_STR: i64   = 4
 const TY_FN: i64    = 5
 const TY_NAMED: i64 = 6
+const TY_SIMD: i64  = 7
 
 // Per-function local variable stack (lexical scoping via stack frames!)
 // Flags: bit0=is_mut, bit1=is_moved, bit2=is_ref, bit3=is_param, bit4=is_nonneg, bit5=is_nonzero, bit6=is_pos
@@ -40,6 +41,7 @@ static mut g_loc_borrow_proj: StrVec = 0 // borrowed place projection(s) for act
 static mut g_loc_decl_end: Vec = 0 // declaration end byte offset for NLL borrow liveness
 static mut g_loc_last_use: Vec = 0 // last use end byte offset for NLL borrow liveness
 static mut g_loc_lt_len: StrVec = 0 // DBM relational fact: this var is `< len(<vec_name>)` (or "")
+static mut g_loc_headroom: Vec = 0 // DBM headroom: guaranteed `len(<vec_name>) - var >= headroom` (1 for `<`, K for `+ K <=`)
 static mut g_loc_len_of: StrVec = 0 // DBM fact: this var equals `<vec_name>.len()` (or "")
 static mut g_loc_const: Vec   = 0 // known constant i64 value (if flag bit7 set)
 static mut g_loc_ty: Vec      = 0 // static TY_* tag
@@ -88,6 +90,7 @@ fn chk_init() {
         g_loc_decl_end.clear()
         g_loc_last_use.clear()
         g_loc_lt_len.clear()
+        g_loc_headroom.clear()
         g_loc_len_of.clear()
         g_loc_const.clear()
         g_loc_ty.clear()
@@ -116,6 +119,7 @@ fn chk_init() {
     g_loc_decl_end    = Vec.with_capacity(128)
     g_loc_last_use    = Vec.with_capacity(128)
     g_loc_lt_len = StrVec.with_capacity(128)
+    g_loc_headroom = Vec.with_capacity(128)
     g_loc_len_of = StrVec.with_capacity(128)
     g_loc_const  = Vec.with_capacity(128)
     g_loc_ty     = Vec.with_capacity(128)
@@ -138,6 +142,7 @@ fn loc_push_ty(name: str, flags: i64, prov: str, lt_len: str, len_of: str, cval:
     g_loc_decl_end.push(0)
     g_loc_last_use.push(0)
     g_loc_lt_len.push(lt_len)
+    if str.len(lt_len) > 0 { g_loc_headroom.push(1) } else { g_loc_headroom.push(0) }
     g_loc_len_of.push(len_of)
     g_loc_const.push(cval)
     g_loc_ty.push(ty)
@@ -157,6 +162,7 @@ fn loc_truncate(mark: i64) {
         let _ = g_loc_decl_end.pop()
         let _ = g_loc_last_use.pop()
         let _ = g_loc_lt_len.pop()
+        let _ = g_loc_headroom.pop()
         let _ = g_loc_len_of.pop()
         let _ = g_loc_const.pop()
         let _ = g_loc_ty.pop()
@@ -182,9 +188,39 @@ fn chk_ty_from_type_node(ty: i64) -> i64 {
         if str.eq(nm, "f64") || str.eq(nm, "f32") { return TY_FLOAT }
         if str.eq(nm, "bool") { return TY_BOOL }
         if str.eq(nm, "str") { return TY_STR }
+        if chk_is_simd_type_name(nm) { return TY_SIMD }
         return TY_NAMED
     }
     TY_ANY
+}
+
+fn chk_is_prim_type_name(nm: str) -> bool {
+    str.eq(nm, "i64") || str.eq(nm, "i32") || str.eq(nm, "i16") || str.eq(nm, "i8") ||
+        str.eq(nm, "u64") || str.eq(nm, "u32") || str.eq(nm, "u16") || str.eq(nm, "u8") ||
+        str.eq(nm, "usize") || str.eq(nm, "isize") || str.eq(nm, "char") ||
+        str.eq(nm, "f64") || str.eq(nm, "f32") || str.eq(nm, "bool") || str.eq(nm, "str")
+}
+
+fn chk_is_simd_type_name(nm: str) -> bool {
+    str.eq(nm, "u8x16") || str.eq(nm, "u8x32") || str.eq(nm, "i32x4") || str.eq(nm, "i32x8") ||
+        str.eq(nm, "i64x2") || str.eq(nm, "i64x4") || str.eq(nm, "f32x4") || str.eq(nm, "f32x8") ||
+        str.eq(nm, "f64x2") || str.eq(nm, "f64x4") || str.eq(nm, "m8x16") || str.eq(nm, "m8x32") ||
+        str.eq(nm, "m32x4") || str.eq(nm, "m32x8") || str.eq(nm, "m64x2") || str.eq(nm, "m64x4")
+}
+
+fn chk_simd_byte_width(nm: str) -> i64 {
+    if str.eq(nm, "u8x16") || str.eq(nm, "i32x4") || str.eq(nm, "i64x2") || str.eq(nm, "f32x4") || str.eq(nm, "f64x2") { return 16 }
+    if str.eq(nm, "u8x32") || str.eq(nm, "i32x8") || str.eq(nm, "i64x4") || str.eq(nm, "f32x8") || str.eq(nm, "f64x4") { return 32 }
+    0
+}
+
+fn chk_simd_lanes(nm: str) -> i64 {
+    if str.eq(nm, "u8x16") { return 16 }
+    if str.eq(nm, "u8x32") { return 32 }
+    if str.eq(nm, "i32x4") || str.eq(nm, "f32x4") || str.eq(nm, "i64x4") || str.eq(nm, "f64x4") { return 4 }
+    if str.eq(nm, "i32x8") || str.eq(nm, "f32x8") { return 8 }
+    if str.eq(nm, "i64x2") || str.eq(nm, "f64x2") { return 2 }
+    0
 }
 
 fn chk_tname_from_type_node(ty: i64) -> str {
@@ -202,6 +238,7 @@ fn chk_ty_label(t: i64) -> str {
     if t == TY_STR { return "str" }
     if t == TY_FN { return "fn" }
     if t == TY_NAMED { return "struct/container" }
+    if t == TY_SIMD { return "simd" }
     "unknown"
 }
 
@@ -224,7 +261,7 @@ fn chk_is_module_owned_rt_type(name: str) -> bool {
         str.eq(name, "Response") || str.eq(name, "HttpResp") || str.eq(name, "JsonDoc") ||
         str.eq(name, "JsonBuilder") || str.eq(name, "TomlDoc") || str.eq(name, "TomlBuilder") ||
         str.eq(name, "YamlDoc") || str.eq(name, "YamlBuilder") || str.eq(name, "Regex") || str.eq(name, "Cli") ||
-        str.eq(name, "Rng") || str.eq(name, "AtomicI64")
+        str.eq(name, "Rng") || str.eq(name, "AtomicI64") || chk_is_simd_type_name(name)
 }
 
 fn chk_is_builtin_ns(name: str) -> bool {
@@ -236,6 +273,7 @@ fn chk_is_builtin_ns(name: str) -> bool {
         str.eq(name, "Clock") || str.eq(name, "task") || str.eq(name, "sim") ||
         str.eq(name, "wasm") || str.eq(name, "canvas") || str.eq(name, "dom") || str.eq(name, "mem") ||
         str.eq(name, "println") || str.eq(name, "print") || str.eq(name, "eprintln") || str.eq(name, "eprint") ||
+        str.eq(name, "sizeof") || str.eq(name, "alignof") ||
         str.eq(name, "self") || str.eq(name, "Self") || str.eq(name, "_")
 }
 
@@ -368,6 +406,7 @@ fn chk_infer_expr_tname(e: i64) -> str {
         let mth = g_n_s0.get(e)
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let rn = g_n_s0.get(r)
+            if chk_is_simd_type_name(rn) { return rn }
             if loc_find(rn) < 0 {
                 let tmod = mod_resolve_alias(g_cur_mod, rn)
                 if tmod >= 0 {
@@ -413,10 +452,13 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
     }
     if k == NK_UNARY {
         let op: i64 = g_n_i0[e]
+        let it = chk_infer_expr_ty(g_n_i1[e])
         if op == UOP_NOT { return TY_BOOL }
-        if op == UOP_NEG { return chk_infer_expr_ty(g_n_i1[e]) }
-        if op == UOP_BITNOT { return TY_INT }
-        return chk_infer_expr_ty(g_n_i1[e])
+        if op == UOP_BITNOT {
+            if it == TY_SIMD { return TY_SIMD }
+            return TY_INT
+        }
+        return it
     }
     if k == NK_FIELD_ACCESS {
         let base_tn = chk_infer_expr_tname(g_n_i0[e])
@@ -433,6 +475,7 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         if op >= BOP_EQ && op <= BOP_OR { return TY_BOOL }
         let lt = chk_infer_expr_ty(g_n_i1[e])
         let rt = chk_infer_expr_ty(g_n_i2[e])
+        if lt == TY_SIMD || rt == TY_SIMD { return TY_SIMD }
         if op == BOP_ADD && lt == TY_STR && rt == TY_STR { return TY_STR }
         if lt == TY_FLOAT || rt == TY_FLOAT { return TY_FLOAT }
         if lt == TY_INT && rt == TY_INT { return TY_INT }
@@ -442,6 +485,7 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         let cal: i64 = g_n_i0[e]
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
             let cn = g_n_s0.get(cal)
+            if str.eq(cn, "sizeof") || str.eq(cn, "alignof") { return TY_INT }
             let sym = mod_resolve_local(g_cur_mod, cn)
             if sym >= 0 && g_n_kind[sym] == NK_FN {
                 return chk_ty_from_type_node(g_n_i1[sym])
@@ -454,6 +498,9 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         let mth = g_n_s0.get(e)
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let rn = g_n_s0.get(r)
+            if chk_is_simd_type_name(rn) && (str.eq(mth, "splat") || str.eq(mth, "zero") || str.eq(mth, "load") || str.eq(mth, "load_vec") || str.eq(mth, "load_str")) {
+                return TY_SIMD
+            }
             if loc_find(rn) < 0 {
                 let tmod = mod_resolve_alias(g_cur_mod, rn)
                 if tmod >= 0 {
@@ -463,6 +510,14 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
                     }
                 }
             }
+        }
+        let rt = chk_infer_expr_ty(r)
+        if rt == TY_SIMD {
+            if str.eq(mth, "any") || str.eq(mth, "all") || str.eq(mth, "none") { return TY_BOOL }
+            if str.eq(mth, "bitmask") || str.eq(mth, "movemask") || str.eq(mth, "count_ones") || str.eq(mth, "first_set") { return TY_INT }
+            if str.eq(mth, "reduce_add") || str.eq(mth, "reduce_min") || str.eq(mth, "reduce_max") || str.eq(mth, "lane") { return TY_ANY }
+            if str.eq(mth, "store") || str.eq(mth, "store_vec") { return TY_ANY }
+            return TY_SIMD
         }
         if str.eq(mth, "len") || str.eq(mth, "find") || str.eq(mth, "rfind") ||
             str.eq(mth, "byte_at") || str.eq(mth, "parse_i64") || str.eq(mth, "parse_i64_or") ||
@@ -555,7 +610,10 @@ fn is_mutating_method(m: str) -> bool {
         str.eq(m, "kv_i64") || str.eq(m, "kv_f64") || str.eq(m, "kv_bool") ||
         str.eq(m, "kv_null") || str.eq(m, "kv_raw") || str.eq(m, "flag") ||
         str.eq(m, "opt") || str.eq(m, "cors") || str.eq(m, "logger") ||
-        str.eq(m, "post") || str.eq(m, "put") || str.eq(m, "patch") || str.eq(m, "delete")
+        str.eq(m, "post") || str.eq(m, "put") || str.eq(m, "patch") || str.eq(m, "delete") ||
+        str.eq(m, "push_zeroed") || str.eq(m, "resize_zeroed") || str.eq(m, "set_len") ||
+        str.eq(m, "write_u16_le") || str.eq(m, "write_u32_le") || str.eq(m, "write_u64_le") ||
+        str.eq(m, "copy_from")
 }
 
 // ---------------------------------------------------------------------------
@@ -925,7 +983,10 @@ fn dbm_invalidate_vec_len(vname: str) {
     var i: i64 = 0
     let n = g_loc_flags.len()
     while i < n {
-        if str.eq(g_loc_lt_len.get(i), vname) { g_loc_lt_len.set(i, "") }
+        if str.eq(g_loc_lt_len.get(i), vname) {
+            g_loc_lt_len.set(i, "")
+            g_loc_headroom[i] = 0
+        }
         if str.eq(g_loc_len_of.get(i), vname) { g_loc_len_of.set(i, "") }
         i += 1
     }
@@ -945,6 +1006,7 @@ fn dbm_invalidate_var_slot(idx: i64) {
     if idx < 0 || idx >= g_loc_flags.len() { return }
     g_loc_flags[idx] = g_loc_flags[idx] & ~LF_DBM_MASK
     g_loc_lt_len.set(idx, "")
+    g_loc_headroom[idx] = 0
     g_loc_len_of.set(idx, "")
     let vname = g_loc_name.get(idx)
     dbm_invalidate_vec_len(vname)
@@ -997,6 +1059,7 @@ fn dbm_prescan_loop_mutations(node: i64, limit: i64) {
                 // `i += nonneg`: preserve LF_NONNEG, clear bounds/nonzero/const
                 g_loc_flags[idx] = g_loc_flags[idx] & ~(LF_NONZERO | LF_POS | LF_HAS_CONST)
                 g_loc_lt_len.set(idx, "")
+                g_loc_headroom[idx] = 0
                 g_loc_len_of.set(idx, "")
             } else {
                 dbm_invalidate_var_slot(idx)
@@ -1193,6 +1256,18 @@ fn expr_len_of_vec(e: i64) -> str {
 fn apply_dbm_guard(cond: i64) {
     if cond < 0 { return }
     let k: i64 = g_n_kind[cond]
+    // Unwrap `hint.likely(c)` / `hint.unlikely(c)` / `likely(c)` / `unlikely(c)`
+    if k == NK_METHOD_CALL && ast_clen(cond) == 1 && (str.eq(g_n_s0.get(cond), "likely") || str.eq(g_n_s0.get(cond), "unlikely")) {
+        apply_dbm_guard(g_n_i0[ast_child(cond, 0)])
+        return
+    }
+    if k == NK_CALL && ast_clen(cond) == 1 {
+        let cal: i64 = g_n_i0[cond]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH && (str.eq(g_n_s0.get(cal), "likely") || str.eq(g_n_s0.get(cal), "unlikely")) {
+            apply_dbm_guard(g_n_i0[ast_child(cond, 0)])
+            return
+        }
+    }
     if k != NK_BINARY { return }
     let op: i64 = g_n_i0[cond]
     let lhs: i64 = g_n_i1[cond]
@@ -1213,6 +1288,25 @@ fn apply_dbm_guard(cond: i64) {
             let vname = expr_len_of_vec(rhs)
             if str.len(vname) > 0 {
                 g_loc_lt_len.set(lidx, vname)
+                if g_loc_headroom[lidx] < 1 { g_loc_headroom[lidx] = 1 }
+            }
+        }
+    }
+    // `i + K <= v.len()` / `i + K < v.len()` (proves wide/SIMD span `[i .. i + K)` in bounds!)
+    if (op == BOP_LE || op == BOP_LT) && g_n_kind[lhs] == NK_BINARY && g_n_i0[lhs] == BOP_ADD {
+        let bl: i64 = g_n_i1[lhs]
+        let br: i64 = g_n_i2[lhs]
+        if bl >= 0 && br >= 0 && g_n_kind[bl] == NK_PATH && g_n_kind[br] == NK_LIT_INT {
+            var span_w: i64 = g_n_i0[br]
+            if op == BOP_LT { span_w += 1 }
+            if span_w >= 1 {
+                let lidx = loc_find(g_n_s0.get(bl))
+                let vname = expr_len_of_vec(rhs)
+                if lidx >= 0 && str.len(vname) > 0 {
+                    g_loc_lt_len.set(lidx, vname)
+                    let cur_hr: i64 = g_loc_headroom[lidx]
+                    if span_w > cur_hr { g_loc_headroom[lidx] = span_w }
+                }
             }
         }
     }
@@ -1253,6 +1347,88 @@ fn apply_dbm_guard(cond: i64) {
     }
 }
 
+// Extract DBM guard facts from the NEGATION of `cond` (after `if cond { return/break/continue/throw }`).
+fn apply_dbm_neg_guard(cond: i64) {
+    if cond < 0 { return }
+    let k: i64 = g_n_kind[cond]
+    if k == NK_METHOD_CALL && ast_clen(cond) == 1 && (str.eq(g_n_s0.get(cond), "likely") || str.eq(g_n_s0.get(cond), "unlikely")) {
+        apply_dbm_neg_guard(g_n_i0[ast_child(cond, 0)])
+        return
+    }
+    if k == NK_UNARY && g_n_i0[cond] == UOP_NOT {
+        apply_dbm_guard(g_n_i1[cond])
+        return
+    }
+    if k != NK_BINARY { return }
+    let op: i64 = g_n_i0[cond]
+    let lhs: i64 = g_n_i1[cond]
+    let rhs: i64 = g_n_i2[cond]
+    if op == BOP_OR {
+        apply_dbm_neg_guard(lhs)
+        apply_dbm_neg_guard(rhs)
+        return
+    }
+    if lhs < 0 || rhs < 0 { return }
+    // `!(i >= n)` => `i < n`
+    if op == BOP_GE && g_n_kind[lhs] == NK_PATH {
+        let lidx = loc_find(g_n_s0.get(lhs))
+        let vname = expr_len_of_vec(rhs)
+        if lidx >= 0 && str.len(vname) > 0 {
+            g_loc_lt_len.set(lidx, vname)
+            if g_loc_headroom[lidx] < 1 { g_loc_headroom[lidx] = 1 }
+        }
+    }
+    // `!(i + K > n)` => `i + K <= n`; `!(i + K >= n)` => `i + K < n`
+    if (op == BOP_GT || op == BOP_GE) && g_n_kind[lhs] == NK_BINARY && g_n_i0[lhs] == BOP_ADD {
+        let bl: i64 = g_n_i1[lhs]
+        let br: i64 = g_n_i2[lhs]
+        if bl >= 0 && br >= 0 && g_n_kind[bl] == NK_PATH && g_n_kind[br] == NK_LIT_INT {
+            var span_w: i64 = g_n_i0[br]
+            if op == BOP_GE { span_w += 1 }
+            if span_w >= 1 {
+                let lidx = loc_find(g_n_s0.get(bl))
+                let vname = expr_len_of_vec(rhs)
+                if lidx >= 0 && str.len(vname) > 0 {
+                    g_loc_lt_len.set(lidx, vname)
+                    let cur_hr: i64 = g_loc_headroom[lidx]
+                    if span_w > cur_hr { g_loc_headroom[lidx] = span_w }
+                }
+            }
+        }
+    }
+    // `!(i < 0)` => `i >= 0`; `!(i <= 0)` => `i > 0`
+    if (op == BOP_LT || op == BOP_LE) && g_n_kind[lhs] == NK_PATH && g_n_kind[rhs] == NK_LIT_INT && g_n_i0[rhs] >= 0 {
+        let lidx = loc_find(g_n_s0.get(lhs))
+        if lidx >= 0 {
+            var fl = loc_get_flags(lidx) | LF_NONNEG
+            if op == BOP_LE || g_n_i0[rhs] > 0 { fl = fl | LF_POS | LF_NONZERO }
+            g_loc_flags[lidx] = fl
+        }
+    }
+    // `!(d == 0)` => `d != 0`
+    if op == BOP_EQ && g_n_kind[lhs] == NK_PATH && g_n_kind[rhs] == NK_LIT_INT && g_n_i0[rhs] == 0 {
+        let lidx = loc_find(g_n_s0.get(lhs))
+        if lidx >= 0 { g_loc_flags[lidx] = g_loc_flags[lidx] | LF_NONZERO }
+    }
+}
+
+fn expr_always_exits(e: i64) -> bool {
+    if e < 0 { return false }
+    let k: i64 = g_n_kind[e]
+    if k == NK_RETURN || k == NK_BREAK || k == NK_CONTINUE || k == NK_THROW || k == NK_BECOME { return true }
+    if k == NK_STMT_EXPR { return expr_always_exits(g_n_i0[e]) }
+    if k == NK_BLOCK {
+        let n = ast_clen(e)
+        var i: i64 = 0
+        while i < n {
+            if expr_always_exits(ast_child(e, i)) { return true }
+            i += 1
+        }
+        return expr_always_exits(g_n_i0[e])
+    }
+    false
+}
+
 fn is_expr_nonneg(e: i64) -> bool {
     if e < 0 { return false }
     let k: i64 = g_n_kind[e]
@@ -1280,20 +1456,41 @@ fn is_expr_nonzero(e: i64) -> bool {
     false
 }
 
-// Check if `base[index]` is DBM-proved in bounds (`0 <= index < base.len()`)!
-fn try_prove_index(id: i64, base: i64, index: i64) {
-    if base < 0 || index < 0 { return }
+// Check if span `[index .. index + width)` on `base` is DBM-proved in bounds!
+fn try_prove_span(id: i64, base: i64, index: i64, width: i64) {
+    if base < 0 || index < 0 || width <= 0 { return }
     if g_n_kind[base] != NK_PATH { return }
     let vname = g_n_s0.get(base)
     if g_n_kind[index] == NK_PATH {
         let idx = loc_find(g_n_s0.get(index))
         if idx >= 0 {
             let fl: i64 = g_loc_flags[idx]
-            if (fl & LF_NONNEG) != 0 && str.eq(g_loc_lt_len.get(idx), vname) {
+            if (fl & LF_NONNEG) != 0 && str.eq(g_loc_lt_len.get(idx), vname) && g_loc_headroom[idx] >= width {
                 g_proved_bounds.insert(ast_span_key(id))
             }
         }
+        return
     }
+    // Also prove `base[i + C]` when `0 <= C` and `i` has headroom `>= C + width`!
+    if g_n_kind[index] == NK_BINARY && g_n_i0[index] == BOP_ADD {
+        let il: i64 = g_n_i1[index]
+        let ir: i64 = g_n_i2[index]
+        if il >= 0 && ir >= 0 && g_n_kind[il] == NK_PATH && g_n_kind[ir] == NK_LIT_INT && g_n_i0[ir] >= 0 {
+            let need: i64 = g_n_i0[ir] + width
+            let idx = loc_find(g_n_s0.get(il))
+            if idx >= 0 {
+                let fl: i64 = g_loc_flags[idx]
+                if (fl & LF_NONNEG) != 0 && str.eq(g_loc_lt_len.get(idx), vname) && g_loc_headroom[idx] >= need {
+                    g_proved_bounds.insert(ast_span_key(id))
+                }
+            }
+        }
+    }
+}
+
+// Check if `base[index]` is DBM-proved in bounds (`0 <= index < base.len()`)!
+fn try_prove_index(id: i64, base: i64, index: i64) {
+    try_prove_span(id, base, index, 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -1580,11 +1777,38 @@ fn check_expr(e: i64, discarded: bool) {
         let lhs: i64 = g_n_i1[e]
         let rhs: i64 = g_n_i2[e]
         check_expr(lhs, false)
-        check_expr(rhs, false)
+        if op == BOP_AND {
+            // Short-circuit `lhs && rhs`: narrow DBM facts from `lhs` while checking `rhs`!
+            let nloc = g_loc_flags.len()
+            var sv_fl = Vec.with_capacity(nloc)
+            var sv_lt = StrVec.with_capacity(nloc)
+            var sv_hr = Vec.with_capacity(nloc)
+            var sv_lo = StrVec.with_capacity(nloc)
+            var si: i64 = 0
+            while si < nloc {
+                sv_fl.push(g_loc_flags[si])
+                sv_lt.push(g_loc_lt_len.get(si))
+                sv_hr.push(g_loc_headroom[si])
+                sv_lo.push(g_loc_len_of.get(si))
+                si += 1
+            }
+            apply_dbm_guard(lhs)
+            check_expr(rhs, false)
+            si = 0
+            while si < nloc {
+                g_loc_flags[si] = sv_fl[si]
+                g_loc_lt_len.set(si, sv_lt.get(si))
+                g_loc_headroom[si] = sv_hr[si]
+                g_loc_len_of.set(si, sv_lo.get(si))
+                si += 1
+            }
+        } else {
+            check_expr(rhs, false)
+        }
         let lt = chk_infer_expr_ty(lhs)
         let rt = chk_infer_expr_ty(rhs)
         if op == BOP_ADD {
-            if lt != TY_ANY && rt != TY_ANY {
+            if lt != TY_ANY && rt != TY_ANY && lt != TY_SIMD && rt != TY_SIMD {
                 let both_str = lt == TY_STR && rt == TY_STR
                 let both_num = (lt == TY_INT || lt == TY_FLOAT) && (rt == TY_INT || rt == TY_FLOAT)
                 if !both_str && !both_num {
@@ -1592,7 +1816,9 @@ fn check_expr(e: i64, discarded: bool) {
                 }
             }
         } else if op == BOP_SUB || op == BOP_MUL || op == BOP_DIV || op == BOP_MOD {
-            if (lt != TY_ANY && lt != TY_INT && lt != TY_FLOAT) || (rt != TY_ANY && rt != TY_INT && rt != TY_FLOAT) {
+            if lt != TY_SIMD && rt != TY_SIMD &&
+                ((lt != TY_ANY && lt != TY_INT && lt != TY_FLOAT) || (rt != TY_ANY && rt != TY_INT && rt != TY_FLOAT))
+            {
                 diag_error("type_mismatch", str.concat("arithmetic operator requires numeric operands, found `", str.concat(chk_ty_label(lt), str.concat("` and `", str.concat(chk_ty_label(rt), "`")))), st, en, "")
             }
         }
@@ -1635,6 +1861,7 @@ fn check_expr(e: i64, discarded: bool) {
                     }
                     g_loc_flags[idx] = fl
                     g_loc_lt_len.set(idx, "")
+                    g_loc_headroom[idx] = 0
                     g_loc_len_of.set(idx, expr_len_of_vec(val))
                     dbm_invalidate_vec_len(vname)
                 } else if aop == AOP_ADD {
@@ -1642,10 +1869,12 @@ fn check_expr(e: i64, discarded: bool) {
                     if !is_expr_nonneg(val) { fl = fl & ~LF_NONNEG }
                     g_loc_flags[idx] = fl
                     g_loc_lt_len.set(idx, "")
+                    g_loc_headroom[idx] = 0
                     g_loc_len_of.set(idx, "")
                 } else {
                     g_loc_flags[idx] = loc_get_flags(idx) & ~LF_DBM_MASK
                     g_loc_lt_len.set(idx, "")
+                    g_loc_headroom[idx] = 0
                     g_loc_len_of.set(idx, "")
                 }
                 dbm_invalidate_borrowed_targets(idx)
@@ -1669,6 +1898,18 @@ fn check_expr(e: i64, discarded: bool) {
     if k == NK_INDEX {
         let base: i64 = g_n_i0[e]
         let idx_e: i64 = g_n_i1[e]
+        // Generic `Vec[T]` type constructor syntax (`Vec[u32].with_capacity(...)` / `Vec[CfgNode].new()`)
+        if base >= 0 && g_n_kind[base] == NK_PATH && str.eq(g_n_s0.get(base), "Vec") && loc_find("Vec") < 0 {
+            if idx_e >= 0 && g_n_kind[idx_e] >= NK_TY_PATH && g_n_kind[idx_e] <= NK_TY_REFINED {
+                check_type_node(idx_e)
+                return
+            }
+            if idx_e >= 0 && g_n_kind[idx_e] == NK_PATH && chk_is_prim_type_name(g_n_s0.get(idx_e)) {
+                return
+            }
+            check_expr(idx_e, false)
+            return
+        }
         check_expr(base, false)
         check_expr(idx_e, false)
         try_prove_index(e, base, idx_e)
@@ -1713,6 +1954,16 @@ fn check_expr(e: i64, discarded: bool) {
         var is_known_callable = false
         if callee >= 0 && g_n_kind[callee] == NK_PATH {
             cname = g_n_s0.get(callee)
+            if str.eq(cname, "sizeof") || str.eq(cname, "alignof") {
+                if nargs >= 1 {
+                    let a0: i64 = g_n_i0[ast_child(e, 0)]
+                    if a0 >= 0 && g_n_kind[a0] == NK_PATH && (chk_is_prim_type_name(g_n_s0.get(a0)) || chk_is_simd_type_name(g_n_s0.get(a0))) {
+                        return
+                    }
+                    check_expr(a0, false)
+                }
+                return
+            }
             if str.eq(cname, "println") || str.eq(cname, "print") || str.eq(cname, "eprintln") || str.eq(cname, "eprint") {
                 is_known_callable = true
             } else if loc_find(cname) >= 0 {
@@ -1889,6 +2140,36 @@ fn check_expr(e: i64, discarded: bool) {
                 }
             }
         }
+        // DBM span proofs for SIMD load/store & wide Bytes read/write!
+        if recv >= 0 && g_n_kind[recv] == NK_PATH && nargs >= 2 {
+            let rn = g_n_s0.get(recv)
+            if str.eq(mname, "load") {
+                let bw = chk_simd_byte_width(rn)
+                if bw > 0 { try_prove_span(e, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)], bw) }
+            } else if str.eq(mname, "load_vec") {
+                let ln = chk_simd_lanes(rn)
+                if ln > 0 { try_prove_span(e, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)], ln) }
+            }
+        }
+        if nargs >= 1 {
+            if str.eq(mname, "read_u16_le") || str.eq(mname, "read_u16_be") || str.eq(mname, "write_u16_le") {
+                try_prove_span(e, recv, g_n_i0[ast_child(e, 0)], 2)
+            } else if str.eq(mname, "read_u32_le") || str.eq(mname, "read_u32_be") || str.eq(mname, "read_i32_le") || str.eq(mname, "write_u32_le") {
+                try_prove_span(e, recv, g_n_i0[ast_child(e, 0)], 4)
+            } else if str.eq(mname, "read_u64_le") || str.eq(mname, "read_u64_be") || str.eq(mname, "read_i64_le") || str.eq(mname, "write_u64_le") {
+                try_prove_span(e, recv, g_n_i0[ast_child(e, 0)], 8)
+            }
+        }
+        if nargs >= 2 && (str.eq(mname, "store") || str.eq(mname, "store_vec")) {
+            let rtn = chk_infer_expr_tname(recv)
+            if str.eq(mname, "store") {
+                let bw = chk_simd_byte_width(rtn)
+                if bw > 0 { try_prove_span(e, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)], bw) }
+            } else {
+                let ln = chk_simd_lanes(rtn)
+                if ln > 0 { try_prove_span(e, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)], ln) }
+            }
+        }
         var is_user_mut_self = false
         if !is_mod_call {
             let r_tn = chk_infer_expr_tname(recv)
@@ -1901,7 +2182,8 @@ fn check_expr(e: i64, discarded: bool) {
                 }
             }
         }
-        if !is_mod_call && (is_mutating_method(mname) || is_user_mut_self) {
+        let recv_ty = chk_infer_expr_ty(recv)
+        if !is_mod_call && recv_ty != TY_SIMD && (is_mutating_method(mname) || is_user_mut_self) {
             check_place_mutable(recv, g_n_start[recv], g_n_end[recv])
             check_active_borrows(recv, false, g_n_start[recv], g_n_end[recv])
             let rroot = root_place_name(recv)
@@ -2005,11 +2287,13 @@ fn check_expr(e: i64, discarded: bool) {
         let nloc = g_loc_flags.len()
         var pre_fl = Vec.with_capacity(nloc)
         var pre_lt = StrVec.with_capacity(nloc)
+        var pre_hr = Vec.with_capacity(nloc)
         var pre_lo = StrVec.with_capacity(nloc)
         var i: i64 = 0
         while i < nloc {
             pre_fl.push(g_loc_flags[i])
             pre_lt.push(g_loc_lt_len.get(i))
+            pre_hr.push(g_loc_headroom[i])
             pre_lo.push(g_loc_len_of.get(i))
             i += 1
         }
@@ -2017,16 +2301,24 @@ fn check_expr(e: i64, discarded: bool) {
         check_block(then_b)
         var then_fl = Vec.with_capacity(nloc)
         var then_lt = StrVec.with_capacity(nloc)
+        var then_hr = Vec.with_capacity(nloc)
         var then_lo = StrVec.with_capacity(nloc)
         i = 0
         while i < nloc {
             then_fl.push(g_loc_flags[i])
             then_lt.push(g_loc_lt_len.get(i))
+            then_hr.push(g_loc_headroom[i])
             then_lo.push(g_loc_len_of.get(i))
             g_loc_flags[i] = pre_fl[i]
             g_loc_lt_len.set(i, pre_lt.get(i))
+            g_loc_headroom[i] = pre_hr[i]
             g_loc_len_of.set(i, pre_lo.get(i))
             i += 1
+        }
+        if else_e < 0 && expr_always_exits(then_b) {
+            // `if cond { return/break/continue/throw }` => `!cond` holds for the rest of the block!
+            apply_dbm_neg_guard(cond)
+            return
         }
         if else_e >= 0 { check_expr(else_e, false) }
         // Dataflow join (intersection of DBM facts; union of moved flag; never resurrect invalidated facts!)
@@ -2038,7 +2330,15 @@ fn check_expr(e: i64, discarded: bool) {
             let joined_dbm = (tfl & efl) & LF_DBM_MASK
             let base_fl = (pfl & ~LF_DBM_MASK) | ((tfl | efl) & LF_MOVED)
             g_loc_flags[i] = base_fl | joined_dbm
-            if !str.eq(then_lt.get(i), g_loc_lt_len.get(i)) { g_loc_lt_len.set(i, "") }
+            if !str.eq(then_lt.get(i), g_loc_lt_len.get(i)) {
+                g_loc_lt_len.set(i, "")
+                g_loc_headroom[i] = 0
+            } else {
+                let cur_hr: i64 = g_loc_headroom[i]
+                if then_hr[i] < cur_hr {
+                    g_loc_headroom[i] = then_hr[i]
+                }
+            }
             if !str.eq(then_lo.get(i), g_loc_len_of.get(i)) { g_loc_len_of.set(i, "") }
             i += 1
         }
@@ -2058,11 +2358,13 @@ fn check_expr(e: i64, discarded: bool) {
         dbm_prescan_loop_mutations(body, nloc)
         var sv_fl = Vec.with_capacity(nloc)
         var sv_lt = StrVec.with_capacity(nloc)
+        var sv_hr = Vec.with_capacity(nloc)
         var sv_lo = StrVec.with_capacity(nloc)
         var i: i64 = 0
         while i < nloc {
             sv_fl.push(g_loc_flags[i])
             sv_lt.push(g_loc_lt_len.get(i))
+            sv_hr.push(g_loc_headroom[i])
             sv_lo.push(g_loc_len_of.get(i))
             i += 1
         }
@@ -2078,7 +2380,15 @@ fn check_expr(e: i64, discarded: bool) {
             let joined_dbm = (bfl & sfl) & LF_DBM_MASK
             let base_fl = (sfl & ~LF_DBM_MASK) | (bfl & LF_MOVED)
             g_loc_flags[i] = base_fl | joined_dbm
-            if !str.eq(sv_lt.get(i), g_loc_lt_len.get(i)) { g_loc_lt_len.set(i, "") }
+            if !str.eq(sv_lt.get(i), g_loc_lt_len.get(i)) {
+                g_loc_lt_len.set(i, "")
+                g_loc_headroom[i] = 0
+            } else {
+                let cur_hr: i64 = g_loc_headroom[i]
+                if sv_hr[i] < cur_hr {
+                    g_loc_headroom[i] = sv_hr[i]
+                }
+            }
             if !str.eq(sv_lo.get(i), g_loc_len_of.get(i)) { g_loc_len_of.set(i, "") }
             i += 1
         }

@@ -925,8 +925,16 @@ fn parse_postfix() -> i64 {
             continue
         }
         if p_at(TK_LBRACKET) && !p_nl() {
-            // Check if this is generic call `Foo[i64](...)` or `Foo[i64].new()`
-            if g_n_kind[expr] == NK_PATH && is_type_arg_brackets() {
+            // Check if this is generic call `Foo[i64](...)` or `Vec[u32].new()` (never `nodes[i].field`!)
+            if g_n_kind[expr] == NK_PATH && is_type_arg_brackets(g_n_s0.get(expr)) {
+                if str.eq(g_n_s0.get(expr), "Vec") {
+                    p_bump()
+                    let targ = parse_type()
+                    while p_eat(TK_COMMA) { let _ = parse_type() }
+                    p_expect(TK_RBRACKET, "`]`")
+                    expr = ast_new(NK_INDEX, st, p_prev_end(), expr, targ, 0, 0, "", "")
+                    continue
+                }
                 p_skip_balanced(TK_LBRACKET, TK_RBRACKET)
                 continue
             }
@@ -959,10 +967,33 @@ fn parse_postfix() -> i64 {
     expr
 }
 
-// Heuristic to distinguish `Vec[i64].new()` / `foo[i64](x)` from `arr[i]`
-fn is_type_arg_brackets() -> bool {
+fn p_is_type_tok_word(w: str) -> bool {
+    if str.len(w) == 0 { return false }
+    let c0 = str.byte_at(w, 0)
+    if c0 >= 65 && c0 <= 90 { return true }
+    str.eq(w, "i64") || str.eq(w, "i32") || str.eq(w, "i16") || str.eq(w, "i8") ||
+        str.eq(w, "u64") || str.eq(w, "u32") || str.eq(w, "u16") || str.eq(w, "u8") ||
+        str.eq(w, "f64") || str.eq(w, "f32") || str.eq(w, "bool") || str.eq(w, "str") ||
+        str.eq(w, "char") || str.eq(w, "usize") || str.eq(w, "isize") ||
+        str.eq(w, "u8x16") || str.eq(w, "u8x32") || str.eq(w, "i32x4") || str.eq(w, "i32x8") ||
+        str.eq(w, "i64x2") || str.eq(w, "i64x4") || str.eq(w, "f32x4") || str.eq(w, "f32x8") ||
+        str.eq(w, "f64x2") || str.eq(w, "f64x4")
+}
+
+// Distinguish `Vec[u32].new()` / `Vec[CfgNode].with_capacity(n)` / `foo[i64](x)` from `nodes[i].field`!
+fn is_type_arg_brackets(base_name: str) -> bool {
     var depth: i64 = 0
     var i: i64 = 0
+    let k1 = p_peek_kind(1)
+    // First token inside `[...]` cannot be a literal (`nodes[0].x`), unary op, etc.
+    if k1 == TK_INT || k1 == TK_FLOAT || k1 == TK_STR || k1 == TK_CHAR || k1 == TK_MINUS {
+        return false
+    }
+    var base_is_upper = false
+    if str.len(base_name) > 0 {
+        let bc0 = str.byte_at(base_name, 0)
+        if bc0 >= 65 && bc0 <= 90 { base_is_upper = true }
+    }
     while true {
         let k = p_peek_kind(i)
         if k == TK_EOF { return false }
@@ -971,9 +1002,32 @@ fn is_type_arg_brackets() -> bool {
             depth -= 1
             if depth == 0 {
                 let after = p_peek_kind(i + 1)
-                return after == TK_LPAREN || after == TK_DOT || after == TK_LBRACE
+                if after == TK_DOT {
+                    // `Type[T].method()` requires an uppercase type receiver (never `nodes[i].field`!)
+                    return base_is_upper
+                }
+                if after == TK_LBRACE {
+                    // `Struct[T] { ... }` only when struct literals are allowed and base is an uppercase type name
+                    if g_p_no_struct != 0 || !base_is_upper { return false }
+                    if k1 == TK_IDENT {
+                        let w1 = g_tok_text.get(g_p_pos + 1)
+                        if p_is_type_tok_word(w1) { return true }
+                        if p_peek_kind(2) == TK_DOT { return true }
+                    }
+                    return false
+                }
+                if after == TK_LPAREN {
+                    // `foo[T](...)` requires a type keyword/uppercase ident inside `[...]`
+                    if k1 == TK_IDENT {
+                        let w1 = g_tok_text.get(g_p_pos + 1)
+                        if p_is_type_tok_word(w1) { return true }
+                        if p_peek_kind(2) == TK_DOT { return true }
+                    }
+                    return false
+                }
+                return false
             }
-        } else if k == TK_SEMI || k == TK_EQ {
+        } else if k == TK_SEMI || k == TK_EQ || k == TK_PLUS || k == TK_MINUS || k == TK_STAR || k == TK_SLASH {
             return false
         }
         i += 1
@@ -982,7 +1036,7 @@ fn is_type_arg_brackets() -> bool {
 }
 
 fn is_method_turbofish() -> bool {
-    is_type_arg_brackets()
+    is_type_arg_brackets("")
 }
 
 fn record_include_str(mid: i64, fpath: str, content: str) with fs.Read {
@@ -1930,16 +1984,54 @@ fn parse_view_element() -> i64 {
 // ---------------------------------------------------------------------------
 // Top-Level Items
 // ---------------------------------------------------------------------------
-fn parse_attrs_export() -> bool {
-    var is_export = false
+// Packed bitmask returned by `parse_item_attrs()`:
+//   bits 0..9 : FN_* flags (FN_EXPORT, FN_INLINE, FN_NOINLINE, FN_COLD, FN_HOT)
+//   bits 16.. : STRUCT_* flags shifted left by 16 (STRUCT_PACKED, STRUCT_VALUE)
+fn parse_item_attrs() -> i64 {
+    var mask: i64 = 0
     while p_at(TK_AT) || p_at(TK_ATBANG) {
         p_bump()
         let aname = p_ident()
-        if str.eq(aname, "export") || str.eq(aname, "wasm") { is_export = true }
+        if str.eq(aname, "export") || str.eq(aname, "wasm") {
+            mask = mask | FN_EXPORT
+        } else if str.eq(aname, "inline") {
+            if p_at(TK_LPAREN) {
+                p_bump()
+                let arg = p_ident()
+                if str.eq(arg, "never") { mask = mask | FN_NOINLINE }
+                else { mask = mask | FN_INLINE }
+                while !p_at(TK_RPAREN) && !p_eof() { p_bump() }
+                let _ = p_eat(TK_RPAREN)
+            } else {
+                mask = mask | FN_INLINE
+            }
+            continue
+        } else if str.eq(aname, "noinline") {
+            mask = mask | FN_NOINLINE
+        } else if str.eq(aname, "cold") {
+            mask = mask | FN_COLD
+        } else if str.eq(aname, "hot") {
+            mask = mask | FN_HOT
+        } else if str.eq(aname, "packed") {
+            mask = mask | (STRUCT_PACKED << 16)
+        } else if str.eq(aname, "value") {
+            mask = mask | (STRUCT_VALUE << 16)
+        } else if str.eq(aname, "repr") && p_at(TK_LPAREN) {
+            p_bump()
+            while !p_at(TK_RPAREN) && !p_eof() {
+                let ra = p_ident()
+                if str.eq(ra, "packed") { mask = mask | (STRUCT_PACKED << 16) }
+                else if str.eq(ra, "C") || str.eq(ra, "c") || str.eq(ra, "value") { mask = mask | (STRUCT_VALUE << 16) }
+                if !p_eat(TK_COMMA) { break }
+            }
+            while !p_at(TK_RPAREN) && !p_eof() { p_bump() }
+            let _ = p_eat(TK_RPAREN)
+            continue
+        }
         if p_at(TK_LPAREN) { p_skip_balanced(TK_LPAREN, TK_RPAREN) }
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
     }
-    is_export
+    mask
 }
 
 fn parse_import_paths(prefix: str, mut out_items: Vec) {
@@ -2111,7 +2203,7 @@ fn parse_struct_item(is_pub: i64) -> i64 {
     var fields = Vec.new()
     if p_eat(TK_LBRACE) {
         while !p_at(TK_RBRACE) && !p_eof() {
-            let _ = parse_attrs_export()
+            let _ = parse_item_attrs()
             var fpub: i64 = 0
             if p_eat(TK_PUB) {
                 fpub = 1
@@ -2194,8 +2286,9 @@ fn parse_enum_item(is_pub: i64) -> i64 {
 
 fn parse_item() -> i64 {
     let st = p_start()
-    var flags: i64 = 0
-    if parse_attrs_export() { flags = flags | FN_EXPORT }
+    let amask = parse_item_attrs()
+    var flags: i64 = amask & 0xFFFF
+    let sflags: i64 = (amask >> 16) & 0xFFFF
     var is_pub: i64 = 0
     if p_eat(TK_PUB) {
         is_pub = 1
@@ -2208,7 +2301,7 @@ fn parse_item() -> i64 {
 
     let k = p_kind()
     if k == TK_FN { return parse_fn_item(flags, "") }
-    if k == TK_STRUCT { return parse_struct_item(is_pub) }
+    if k == TK_STRUCT { return parse_struct_item(is_pub | sflags) }
     if k == TK_ENUM { return parse_enum_item(is_pub) }
     if k == TK_UNION {
         p_bump()
@@ -2328,8 +2421,7 @@ fn parse_item() -> i64 {
         if p_eat(TK_LBRACE) {
             while !p_at(TK_RBRACE) && !p_eof() {
                 let loop_pos = g_p_pos
-                var mf: i64 = 0
-                if parse_attrs_export() { mf = mf | FN_EXPORT }
+                var mf: i64 = parse_item_attrs() & 0xFFFF
                 if p_eat(TK_PUB) { mf = mf | FN_PUB }
                 if p_eat(TK_MUST) { mf = mf | FN_MUST }
                 if p_at(TK_FN) { methods.push(parse_fn_item(mf, target)) }
