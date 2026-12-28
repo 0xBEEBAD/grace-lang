@@ -37,3 +37,13 @@ pub fn fs_file_size(path: str) -> i64 with fs.Read {
 pub fn fs_remove(path: str) -> bool with fs.Write {
     fs.remove(path)
 }
+
+/// Recursively creates directory tree at `path`; returns `true` on success.
+pub fn fs_mkdir_all(path: str) -> bool with fs.Write {
+    fs.mkdir_all(path)
+}
+
+/// Copies a binary or text file from `src` to `dst`; returns `true` on success.
+pub fn fs_copy_file(src: str, dst: str) -> bool with fs.Read + fs.Write {
+    fs.copy_file(src, dst)
+}

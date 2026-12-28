@@ -58,6 +58,8 @@ enum LocalKind {
     Deque,
     BinaryHeap,
     StringBuilder,
+    Html,
+    HttpServer,
     JsonDoc,
     Rng,
     AtomicI64,
@@ -85,6 +87,8 @@ impl LocalKind {
             LocalKind::Deque => Some("@grace_deque_free"),
             LocalKind::BinaryHeap => Some("@grace_heap_free"),
             LocalKind::StringBuilder => Some("@grace_sb_free"),
+            LocalKind::Html => Some("@grace_html_free"),
+            LocalKind::HttpServer => Some("@grace_http_free"),
             LocalKind::JsonDoc => Some("@grace_json_free"),
             LocalKind::Rng => Some("@grace_rng_free"),
             LocalKind::AtomicI64 => Some("@grace_atomic_free"),
@@ -491,6 +495,43 @@ impl<'a> LlvmCodegen<'a> {
         let _ = writeln!(h, "declare i64 @grace_fs_exists(ptr)");
         let _ = writeln!(h, "declare i64 @grace_fs_file_size(ptr)");
         let _ = writeln!(h, "declare i64 @grace_fs_remove(ptr)");
+        let _ = writeln!(h, "declare i64 @grace_fs_mkdir_all(ptr)");
+        let _ = writeln!(h, "declare i64 @grace_fs_copy_file(ptr, ptr)");
+        // Web (Html builder, Markdown, Syntax Highlighting, CSS Minifier, Islands) & HTTP
+        let _ = writeln!(h, "declare noalias ptr @grace_html_new()");
+        let _ = writeln!(h, "declare noalias ptr @grace_html_with_capacity(i64)");
+        let _ = writeln!(h, "declare void @grace_html_free(ptr)");
+        let _ = writeln!(h, "declare i64 @grace_html_len(ptr)");
+        let _ = writeln!(h, "declare void @grace_html_clear(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_html_finish(ptr)");
+        let _ = writeln!(h, "declare void @grace_html_raw(ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_text(ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_i64(ptr, i64)");
+        let _ = writeln!(h, "declare void @grace_html_open(ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_open_id(ptr, ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_open_attrs(ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_close(ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_elem(ptr, ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_link(ptr, ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_code_grace(ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_island(ptr, ptr, ptr, ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare ptr @grace_web_escape_html(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_web_escape_attr(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_web_slugify(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_web_minify_css(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_web_highlight_grace(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_web_markdown_to_html(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_web_document(ptr, ptr, ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare ptr @grace_web_islands_runtime_js()");
+        let _ = writeln!(h, "declare ptr @grace_web_island_tag(ptr, ptr, ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare noalias ptr @grace_http_new()");
+        let _ = writeln!(h, "declare void @grace_http_get_html(ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_http_get_json(ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_http_get_text(ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_http_static_dir(ptr, ptr)");
+        let _ = writeln!(h, "declare i64 @grace_http_listen(ptr, i64)");
+        let _ = writeln!(h, "declare void @grace_http_free(ptr)");
+        let _ = writeln!(h, "declare i64 @grace_http_serve_dir(i64, ptr)");
         let _ = writeln!(h, "declare i64 @grace_time_now_ns()");
         // Arena & Fibers
         let _ = writeln!(h, "declare noalias ptr @grace_arena_new()");
@@ -634,6 +675,8 @@ impl<'a> LlvmCodegen<'a> {
                 "Deque" => LocalKind::Deque,
                 "BinaryHeap" => LocalKind::BinaryHeap,
                 "StringBuilder" => LocalKind::StringBuilder,
+                "Html" => LocalKind::Html,
+                "HttpServer" => LocalKind::HttpServer,
                 "JsonDoc" => LocalKind::JsonDoc,
                 "Rng" => LocalKind::Rng,
                 "AtomicI64" => LocalKind::AtomicI64,
@@ -682,6 +725,8 @@ impl<'a> LlvmCodegen<'a> {
                         ("StringBuilder", "new" | "with_capacity") => {
                             return (LocalKind::StringBuilder, true)
                         }
+                        ("Html", "new" | "with_capacity") => return (LocalKind::Html, true),
+                        ("HttpServer", "new") => return (LocalKind::HttpServer, true),
                         ("JsonDoc", "parse") => return (LocalKind::JsonDoc, true),
                         ("Rng", "seeded") => return (LocalKind::Rng, true),
                         ("AtomicI64", "new") => return (LocalKind::AtomicI64, true),
@@ -692,7 +737,19 @@ impl<'a> LlvmCodegen<'a> {
                         | ("enc", "hex_encode_bytes" | "hex_encode_str" | "base64_encode_bytes" | "base64_encode_str" | "base64url_encode_bytes")
                         | ("text", "trim" | "to_ascii_lower" | "to_ascii_upper" | "from_i64")
                         | ("json", "minify" | "stringify_i64_vec")
-                        | ("fs", "read_text") => return (LocalKind::OwnedStr, true),
+                        | ("fs", "read_text")
+                        | (
+                            "web",
+                            "escape_html"
+                                | "escape_attr"
+                                | "slugify"
+                                | "minify_css"
+                                | "highlight_grace"
+                                | "markdown_to_html"
+                                | "document"
+                                | "islands_runtime_js"
+                                | "island_tag"
+                        ) => return (LocalKind::OwnedStr, true),
                         _ => {}
                     }
                 }
@@ -1294,6 +1351,7 @@ impl<'a> LlvmCodegen<'a> {
         let a1 = a_vals.get(1).cloned().unwrap_or_else(|| "0".to_string());
         let a2 = a_vals.get(2).cloned().unwrap_or_else(|| "0".to_string());
         let a3 = a_vals.get(3).cloned().unwrap_or_else(|| "0".to_string());
+        let a4 = a_vals.get(4).cloned().unwrap_or_else(|| "0".to_string());
 
         macro_rules! call_i64 {
             ($fn_name:expr $(, $t:expr => $v:expr)*) => {{
@@ -1353,6 +1411,9 @@ impl<'a> LlvmCodegen<'a> {
             ("BinaryHeap", "with_capacity") => call_ptr_as_i64!("@grace_heap_with_capacity", "i64" => a0),
             ("StringBuilder", "new") => call_ptr_as_i64!("@grace_sb_new"),
             ("StringBuilder", "with_capacity") => call_ptr_as_i64!("@grace_sb_with_capacity", "i64" => a0),
+            ("Html", "new") => call_ptr_as_i64!("@grace_html_new"),
+            ("Html", "with_capacity") => call_ptr_as_i64!("@grace_html_with_capacity", "i64" => a0),
+            ("HttpServer", "new") => call_ptr_as_i64!("@grace_http_new"),
             ("JsonDoc", "parse") => call_ptr_as_i64!("@grace_json_parse", "ptr" => a0),
             ("Rng", "seeded") => call_ptr_as_i64!("@grace_rng_seeded", "i64" => a0),
             ("AtomicI64", "new") => call_ptr_as_i64!("@grace_atomic_new", "i64" => a0),
@@ -1431,6 +1492,19 @@ impl<'a> LlvmCodegen<'a> {
             ("fs", "exists") => call_i64!("@grace_fs_exists", "ptr" => a0),
             ("fs", "file_size") => call_i64!("@grace_fs_file_size", "ptr" => a0),
             ("fs", "remove") => call_i64!("@grace_fs_remove", "ptr" => a0),
+            ("fs", "mkdir_all") => call_i64!("@grace_fs_mkdir_all", "ptr" => a0),
+            ("fs", "copy_file") => call_i64!("@grace_fs_copy_file", "ptr" => a0, "ptr" => a1),
+            // Web & HTTP modules
+            ("web", "escape_html") => call_ptr_as_i64!("@grace_web_escape_html", "ptr" => a0),
+            ("web", "escape_attr") => call_ptr_as_i64!("@grace_web_escape_attr", "ptr" => a0),
+            ("web", "slugify") => call_ptr_as_i64!("@grace_web_slugify", "ptr" => a0),
+            ("web", "minify_css") => call_ptr_as_i64!("@grace_web_minify_css", "ptr" => a0),
+            ("web", "highlight_grace") => call_ptr_as_i64!("@grace_web_highlight_grace", "ptr" => a0),
+            ("web", "markdown_to_html") => call_ptr_as_i64!("@grace_web_markdown_to_html", "ptr" => a0),
+            ("web", "document") => call_ptr_as_i64!("@grace_web_document", "ptr" => a0, "ptr" => a1, "ptr" => a2, "ptr" => a3, "ptr" => a4),
+            ("web", "islands_runtime_js") => call_ptr_as_i64!("@grace_web_islands_runtime_js"),
+            ("web", "island_tag") => call_ptr_as_i64!("@grace_web_island_tag", "ptr" => a0, "ptr" => a1, "ptr" => a2, "ptr" => a3, "ptr" => a4),
+            ("http", "serve_dir") => call_i64!("@grace_http_serve_dir", "i64" => a0, "ptr" => a1),
             ("time", "now_ns") => call_i64!("@grace_time_now_ns"),
             ("rand", "splitmix64") => call_i64!("@grace_rand_splitmix64", "i64" => a0),
             _ => None,
@@ -1450,6 +1524,9 @@ impl<'a> LlvmCodegen<'a> {
         }
         let a0 = a_vals.first().cloned().unwrap_or_else(|| "0".to_string());
         let a1 = a_vals.get(1).cloned().unwrap_or_else(|| "0".to_string());
+        let a2 = a_vals.get(2).cloned().unwrap_or_else(|| "0".to_string());
+        let a3 = a_vals.get(3).cloned().unwrap_or_else(|| "0".to_string());
+        let a4 = a_vals.get(4).cloned().unwrap_or_else(|| "0".to_string());
 
         macro_rules! m_i64 {
             ($fn_name:expr $(, $t:expr => $v:expr)*) => {{
@@ -1559,6 +1636,27 @@ impl<'a> LlvmCodegen<'a> {
             (LocalKind::StringBuilder, "len") => m_i64!("@grace_sb_len"),
             (LocalKind::StringBuilder, "clear") => m_void!("@grace_sb_clear"),
             (LocalKind::StringBuilder, "finish") => m_ptr!("@grace_sb_finish"),
+            // Html builder
+            (LocalKind::Html, "raw") => m_void!("@grace_html_raw", "ptr" => a0),
+            (LocalKind::Html, "text") => m_void!("@grace_html_text", "ptr" => a0),
+            (LocalKind::Html, "i64") => m_void!("@grace_html_i64", "i64" => a0),
+            (LocalKind::Html, "open") => m_void!("@grace_html_open", "ptr" => a0, "ptr" => a1),
+            (LocalKind::Html, "open_id") => m_void!("@grace_html_open_id", "ptr" => a0, "ptr" => a1, "ptr" => a2),
+            (LocalKind::Html, "open_attrs") => m_void!("@grace_html_open_attrs", "ptr" => a0, "ptr" => a1),
+            (LocalKind::Html, "close") => m_void!("@grace_html_close", "ptr" => a0),
+            (LocalKind::Html, "elem") => m_void!("@grace_html_elem", "ptr" => a0, "ptr" => a1, "ptr" => a2),
+            (LocalKind::Html, "link") => m_void!("@grace_html_link", "ptr" => a0, "ptr" => a1, "ptr" => a2),
+            (LocalKind::Html, "code_grace") => m_void!("@grace_html_code_grace", "ptr" => a0),
+            (LocalKind::Html, "island") => m_void!("@grace_html_island", "ptr" => a0, "ptr" => a1, "ptr" => a2, "ptr" => a3, "ptr" => a4),
+            (LocalKind::Html, "len") => m_i64!("@grace_html_len"),
+            (LocalKind::Html, "clear") => m_void!("@grace_html_clear"),
+            (LocalKind::Html, "finish") => m_ptr!("@grace_html_finish"),
+            // HttpServer
+            (LocalKind::HttpServer, "get_html") => m_void!("@grace_http_get_html", "ptr" => a0, "ptr" => a1),
+            (LocalKind::HttpServer, "get_json") => m_void!("@grace_http_get_json", "ptr" => a0, "ptr" => a1),
+            (LocalKind::HttpServer, "get_text") => m_void!("@grace_http_get_text", "ptr" => a0, "ptr" => a1),
+            (LocalKind::HttpServer, "static_dir") => m_void!("@grace_http_static_dir", "ptr" => a0),
+            (LocalKind::HttpServer, "listen") => m_i64!("@grace_http_listen", "i64" => a0),
             // JsonDoc
             (LocalKind::JsonDoc, "is_valid") => m_i64!("@grace_json_is_valid"),
             (LocalKind::JsonDoc, "root_kind") => m_i64!("@grace_json_root_kind"),
@@ -3016,6 +3114,18 @@ fn expr_is_owned_str_intrinsic(e: &Expr) -> bool {
                     | ("text", "trim" | "to_ascii_lower" | "to_ascii_upper" | "from_i64")
                     | ("json", "minify" | "stringify_i64_vec")
                     | ("fs", "read_text")
+                    | (
+                        "web",
+                        "escape_html"
+                            | "escape_attr"
+                            | "slugify"
+                            | "minify_css"
+                            | "highlight_grace"
+                            | "markdown_to_html"
+                            | "document"
+                            | "islands_runtime_js"
+                            | "island_tag"
+                    )
             ) {
                 return true;
             }

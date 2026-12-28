@@ -8,6 +8,7 @@ pub const GRACE_RUNTIME_CORE_C: &str = include_str!("runtime/core.c");
 pub const GRACE_RUNTIME_SWISSTABLE_C: &str = include_str!("runtime/swisstable.c");
 pub const GRACE_RUNTIME_SORT_CRYPTO_ENC_C: &str = include_str!("runtime/sort_crypto_enc.c");
 pub const GRACE_RUNTIME_TEXT_JSON_SYS_C: &str = include_str!("runtime/text_json_sys.c");
+pub const GRACE_RUNTIME_WEB_HTTP_C: &str = include_str!("runtime/web_http.c");
 
 pub fn full_runtime_c() -> String {
     let mut s = String::with_capacity(
@@ -15,6 +16,7 @@ pub fn full_runtime_c() -> String {
             + GRACE_RUNTIME_SWISSTABLE_C.len()
             + GRACE_RUNTIME_SORT_CRYPTO_ENC_C.len()
             + GRACE_RUNTIME_TEXT_JSON_SYS_C.len()
+            + GRACE_RUNTIME_WEB_HTTP_C.len()
             + 64,
     );
     s.push_str(GRACE_RUNTIME_CORE_C);
@@ -24,5 +26,7 @@ pub fn full_runtime_c() -> String {
     s.push_str(GRACE_RUNTIME_SORT_CRYPTO_ENC_C);
     s.push('\n');
     s.push_str(GRACE_RUNTIME_TEXT_JSON_SYS_C);
+    s.push('\n');
+    s.push_str(GRACE_RUNTIME_WEB_HTTP_C);
     s
 }

@@ -52,3 +52,7 @@ pub effect FsWrite {
 pub effect Env {
     sync fn get(key: str) -> str
 }
+
+pub effect NetListen {
+    sync fn bind(port: i64) -> i64
+}

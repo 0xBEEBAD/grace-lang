@@ -36,6 +36,7 @@ fn main() -> ExitCode {
         "test" => cmd_test(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "build" => cmd_build(&args[1..]),
+        "web" => cmd_web(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
         "lint" => cmd_lint(&args[1..]),
         "audit" => cmd_audit(&args[1..]),
@@ -68,6 +69,8 @@ COMMANDS:
     run <FILE> [--native]                 Run `main()` (VM or compiled native LLVM binary)
     build <FILE> [-o OUT] [--dev|--release] [--emit-ir] [--target wasm32]
                                           Compile to native x86_64 ELF, LLVM IR, or Wasm32
+    web <build|dev> [DIR] [-o OUT] [--port N]
+                                          Build full-stack SSR + Wasm32 islands website & dev server
     fmt <FILE> [--check]                  Canonical AST source formatter
     lint <FILE> [--json]                  Run static style & zero-clone lints
     audit [DIR]                           Print package capability & FFI trust audit
@@ -596,5 +599,274 @@ fn cmd_audit(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     print!("{}", m.render_audit());
+    ExitCode::SUCCESS
+}
+
+fn cmd_web(args: &[String]) -> ExitCode {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("build");
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    let mut site_dir: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut port: u16 = 3000;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "-o" | "--out" => {
+                i += 1;
+                if i < rest.len() {
+                    out_dir = Some(PathBuf::from(&rest[i]));
+                }
+            }
+            "--port" | "-p" => {
+                i += 1;
+                if i < rest.len() {
+                    if let Ok(p) = rest[i].parse::<u16>() {
+                        port = p;
+                    }
+                }
+            }
+            other if !other.starts_with('-') => {
+                site_dir = Some(PathBuf::from(other));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let site_dir = site_dir.unwrap_or_else(|| PathBuf::from("site"));
+    let out_dir = out_dir.unwrap_or_else(|| site_dir.join("dist"));
+
+    match sub {
+        "build" => build_web_site(&site_dir, &out_dir),
+        "dev" | "serve" => {
+            if sub == "dev" {
+                let code = build_web_site(&site_dir, &out_dir);
+                if code != ExitCode::SUCCESS {
+                    return code;
+                }
+            }
+            serve_static_http(&out_dir, port)
+        }
+        _ => {
+            eprintln!("usage: grace web <build|dev|serve> [SITE_DIR] [-o OUT_DIR] [--port 3000]");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<usize> {
+    let mut count = 0;
+    if !src.is_dir() {
+        return Ok(0);
+    }
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            count += copy_dir_recursive(&sp, &dp)?;
+        } else if sp.is_file() {
+            fs::copy(&sp, &dp)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn build_web_site(site_dir: &Path, out_dir: &Path) -> ExitCode {
+    let t0 = Instant::now();
+    if let Err(e) = fs::create_dir_all(out_dir) {
+        eprintln!("error: cannot create {}: {e}", out_dir.display());
+        return ExitCode::FAILURE;
+    }
+
+    // 1. Compile all Wasm32 browser islands in `<site_dir>/islands/*.grace` with pure-Rust WasmEmitter (ZERO clang / wasm-ld!)
+    let islands_src = site_dir.join("islands");
+    let islands_out = out_dir.join("islands");
+    let mut island_count = 0usize;
+    let mut island_bytes = 0usize;
+    if islands_src.is_dir() {
+        let _ = fs::create_dir_all(&islands_out);
+        let mut entries: Vec<PathBuf> = fs::read_dir(&islands_src)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("grace"))
+            .collect();
+        entries.sort();
+
+        for path in entries {
+            let Ok(src) = fs::read_to_string(&path) else {
+                eprintln!("error: cannot read island {}", path.display());
+                return ExitCode::FAILURE;
+            };
+            let mut sources = SourceMap::new();
+            let fid = sources.add_disk_file(path.clone(), src.clone());
+            let mut diags = DiagBag::new();
+            let mut ast = Parser::parse_str(fid, &src, &mut diags);
+            grace::stdlib::link_std_imports(&mut ast, &mut sources, &mut diags);
+            let _ = Checker::new(&mut diags).check_file(&ast, "main");
+            if diags.has_errors() {
+                eprint!("{}", diags.render_all(&sources, true));
+                return ExitCode::FAILURE;
+            }
+            let mut emitter = WasmEmitter::new();
+            match emitter.emit(&ast) {
+                Ok(bytes) => {
+                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("island");
+                    let dest = islands_out.join(format!("{stem}.wasm"));
+                    if let Err(e) = fs::write(&dest, &bytes) {
+                        eprintln!("error writing {}: {e}", dest.display());
+                        return ExitCode::FAILURE;
+                    }
+                    println!("  island  {} -> {} ({} B)", path.display(), dest.display(), bytes.len());
+                    island_count += 1;
+                    island_bytes += bytes.len();
+                }
+                Err(e) => {
+                    eprintln!("wasm island error in {}: {e}", path.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+
+    // 2. Copy static assets from `<site_dir>/public/`
+    let public_dir = site_dir.join("public");
+    let copied = copy_dir_recursive(&public_dir, out_dir).unwrap_or(0);
+
+    // 3. Compile & execute `<site_dir>/site.grace` natively via LLVM to emit all SSR HTML, CSS, docs, SEO files
+    let site_entry = site_dir.join("site.grace");
+    if !site_entry.is_file() {
+        eprintln!("error: missing `{}`", site_entry.display());
+        return ExitCode::FAILURE;
+    }
+    let Ok(src) = fs::read_to_string(&site_entry) else {
+        eprintln!("error: cannot read `{}`", site_entry.display());
+        return ExitCode::FAILURE;
+    };
+    let mut sources = SourceMap::new();
+    let fid = sources.add_disk_file(site_entry.clone(), src.clone());
+    let mut diags = DiagBag::new();
+    let mut ast = Parser::parse_str(fid, &src, &mut diags);
+    grace::stdlib::link_std_imports(&mut ast, &mut sources, &mut diags);
+    let _ = run_comptime_pass(&ast, &mut diags);
+    let _ = Checker::new(&mut diags).check_file(&ast, "main");
+    let proofs = Verifier::new(&mut diags).verify_file(&ast);
+    if diags.has_errors() {
+        eprint!("{}", diags.render_all(&sources, true));
+        return ExitCode::FAILURE;
+    }
+
+    let tmp_bin = env::temp_dir().join(format!("grace_site_gen_{}", std::process::id()));
+    let mut cg = LlvmCodegen::new(&proofs);
+    let opts = LlvmBuildOptions {
+        opt_level: 3,
+        keep_ir: false,
+        checked_arith: false,
+    };
+    if let Err(e) = cg.compile_to_binary(&ast, &tmp_bin, &opts) {
+        eprintln!("site generator compile error: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    let run_status = Command::new(&tmp_bin)
+        .env("GRACE_WEB_OUT", out_dir)
+        .status();
+    let _ = fs::remove_file(&tmp_bin);
+
+    match run_status {
+        Ok(st) if st.success() => {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "built Grace site -> {} in {:.1}ms ({} wasm islands = {:.2} KiB total, {} static assets, zero Node/wasm-ld)",
+                out_dir.display(),
+                ms,
+                island_count,
+                island_bytes as f64 / 1024.0,
+                copied
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(st) => {
+            eprintln!("site generator exited with status {:?}", st.code());
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("failed to run site generator: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn serve_static_http(root_dir: &Path, port: u16) -> ExitCode {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let addr = format!("127.0.0.1:{port}");
+    let Ok(listener) = TcpListener::bind(&addr) else {
+        eprintln!("error: failed to bind http://{addr}");
+        return ExitCode::FAILURE;
+    };
+    println!("Grace dev server listening on http://{addr} (serving {})", root_dir.display());
+    for stream in listener.incoming().flatten() {
+        let mut stream = stream;
+        let mut buf = [0u8; 4096];
+        let Ok(n) = stream.read(&mut buf) else { continue };
+        if n == 0 {
+            continue;
+        }
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let mut parts = req.split_whitespace();
+        let _method = parts.next().unwrap_or("GET");
+        let raw_path = parts.next().unwrap_or("/");
+        let path_clean = raw_path.split('?').next().unwrap_or("/");
+        if path_clean.contains("..") {
+            let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden");
+            continue;
+        }
+        let rel = path_clean.trim_start_matches('/');
+        let mut target = if rel.is_empty() {
+            root_dir.join("index.html")
+        } else {
+            root_dir.join(rel)
+        };
+        if target.is_dir() {
+            target = target.join("index.html");
+        }
+        let (status, bytes, mime) = if target.is_file() {
+            let b = fs::read(&target).unwrap_or_default();
+            let m = match target.extension().and_then(|s| s.to_str()).unwrap_or("") {
+                "html" | "htm" => "text/html; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                "js" | "mjs" => "application/javascript; charset=utf-8",
+                "wasm" => "application/wasm",
+                "svg" => "image/svg+xml",
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "json" => "application/json; charset=utf-8",
+                "xml" => "application/xml; charset=utf-8",
+                "txt" => "text/plain; charset=utf-8",
+                "woff2" => "font/woff2",
+                _ => "application/octet-stream",
+            };
+            ("200 OK", b, m)
+        } else {
+            let p404 = root_dir.join("404.html");
+            if p404.is_file() {
+                ("404 Not Found", fs::read(&p404).unwrap_or_default(), "text/html; charset=utf-8")
+            } else {
+                ("404 Not Found", b"404 Not Found\n".to_vec(), "text/plain; charset=utf-8")
+            }
+        };
+        let hdr = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nX-Powered-By: Grace/0.1\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(hdr.as_bytes());
+        let _ = stream.write_all(&bytes);
+    }
     ExitCode::SUCCESS
 }

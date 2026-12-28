@@ -1836,6 +1836,8 @@ impl<'a> Checker<'a> {
                             | "Deque"
                             | "BinaryHeap"
                             | "StringBuilder"
+                            | "Html"
+                            | "HttpServer"
                             | "JsonDoc"
                             | "Rng"
                             | "AtomicI64"
@@ -1918,10 +1920,12 @@ impl<'a> Checker<'a> {
                     }
                 } else {
                     // Built-in consuming methods on `must` types (`close`, `join`, `cancel`, `wipe`, `into_iter`)
-                    if matches!(
-                        method.name.as_str(),
-                        "close" | "join" | "cancel" | "wipe" | "commit" | "rollback" | "into_iter"
-                    ) {
+                    if owner != "Html"
+                        && matches!(
+                            method.name.as_str(),
+                            "close" | "join" | "cancel" | "wipe" | "commit" | "rollback" | "into_iter"
+                        )
+                    {
                         self.mark_moved_if_place(receiver, expr.span);
                     }
                     // Built-in mutating methods
@@ -1951,6 +1955,21 @@ impl<'a> Checker<'a> {
                             | "pop_front"
                             | "fill"
                             | "fill_bytes"
+                            | "raw"
+                            | "text"
+                            | "i64"
+                            | "open"
+                            | "open_id"
+                            | "open_attrs"
+                            | "close"
+                            | "elem"
+                            | "link"
+                            | "code_grace"
+                            | "island"
+                            | "get_html"
+                            | "get_json"
+                            | "get_text"
+                            | "static_dir"
                     ) {
                         self.check_place_mutable(receiver, receiver.span);
                     }
@@ -2906,8 +2925,53 @@ fn stdlib_static_return_type(module: &str, method: &str) -> Option<Ty> {
         ("io", "print" | "println" | "eprintln" | "flush") => Some(Ty::Unit),
         ("fs", "read_text") => Some(Ty::Str),
         ("fs", "read_bytes") => Some(Ty::Bytes),
-        ("fs", "write_text" | "write_bytes" | "exists" | "remove") => Some(Ty::Bool),
+        ("fs", "write_text" | "write_bytes" | "exists" | "remove" | "mkdir_all" | "copy_file") => {
+            Some(Ty::Bool)
+        }
         ("fs", "file_size") => Some(Ty::I64),
+        (
+            "web",
+            "escape_html"
+                | "escape_attr"
+                | "slugify"
+                | "minify_css"
+                | "highlight_grace"
+                | "markdown_to_html"
+                | "document"
+                | "islands_runtime_js"
+                | "island_tag",
+        ) => Some(Ty::Str),
+        ("http", "serve_dir") => Some(Ty::I64),
+        // Browser Wasm32 island host intrinsics
+        (
+            "dom",
+            "set_text"
+                | "set_html"
+                | "set_i64"
+                | "set_fixed1"
+                | "set_attr"
+                | "set_style"
+                | "set_width_pct"
+                | "set_class",
+        ) => Some(Ty::Unit),
+        (
+            "canvas",
+            "clear"
+                | "rect"
+                | "round_rect"
+                | "stroke_rect"
+                | "circle"
+                | "glow"
+                | "alpha_rect"
+                | "line"
+                | "text"
+                | "text_right"
+                | "text_i64",
+        ) => Some(Ty::Unit),
+        ("mem", "load") => Some(Ty::I64),
+        ("mem", "store") => Some(Ty::Unit),
+        ("wasm", "state_get" | "now_ms") => Some(Ty::I64),
+        ("wasm", "state_set" | "log_i64") => Some(Ty::Unit),
         ("time", "now_ns") => Some(Ty::I64),
         ("rand", "splitmix64") => Some(Ty::I64),
         _ => None,

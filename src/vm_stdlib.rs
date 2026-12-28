@@ -19,6 +19,7 @@ pub enum StdObj {
     Deque(VecDeque<i64>),
     Heap(BinaryHeap<i64>),
     StrBuilder(String),
+    Html(String),
     JsonDoc(VmJsonDoc),
     Rng([u64; 4]),
     Atomic(AtomicI64),
@@ -123,6 +124,10 @@ pub fn eval_static(
         "StringBuilder.new" | "StringBuilder.with_capacity" => {
             let cap = as_i64(vals.first()).max(0) as usize;
             return Ok(Some(wrap_obj(StdObj::StrBuilder(String::with_capacity(cap)))));
+        }
+        "Html.new" | "Html.with_capacity" => {
+            let cap = as_i64(vals.first()).max(0) as usize;
+            return Ok(Some(wrap_obj(StdObj::Html(String::with_capacity(cap.max(256))))));
         }
         "JsonDoc.parse" => {
             let s = as_str(vals.first());
@@ -443,6 +448,79 @@ pub fn eval_static(
             let path = as_str(vals.first());
             return Ok(Some(Value::Bool(std::fs::remove_file(&path).is_ok())));
         }
+        "fs.mkdir_all" => {
+            let path = as_str(vals.first());
+            return Ok(Some(Value::Bool(std::fs::create_dir_all(&path).is_ok())));
+        }
+        "fs.copy_file" => {
+            let src = as_str(vals.first());
+            let dst = as_str(vals.get(1));
+            return Ok(Some(Value::Bool(std::fs::copy(&src, &dst).is_ok())));
+        }
+        "web.escape_html" | "web.escape_attr" => {
+            return Ok(Some(Value::Str(vm_escape_html(&as_str(vals.first())))));
+        }
+        "web.slugify" => {
+            return Ok(Some(Value::Str(vm_slugify(&as_str(vals.first())))));
+        }
+        "web.minify_css" => {
+            return Ok(Some(Value::Str(vm_minify_css(&as_str(vals.first())))));
+        }
+        "web.highlight_grace" => {
+            return Ok(Some(Value::Str(vm_highlight_grace(&as_str(vals.first())))));
+        }
+        "web.markdown_to_html" => {
+            return Ok(Some(Value::Str(vm_markdown_to_html(&as_str(vals.first())))));
+        }
+        "web.document" => {
+            let title = as_str(vals.first());
+            let desc = as_str(vals.get(1));
+            let css = as_str(vals.get(2));
+            let body = as_str(vals.get(3));
+            let scripts = as_str(vals.get(4));
+            let mut out = String::from(
+                "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+                 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
+                 <meta name=\"theme-color\" content=\"#f6f3ec\">\n<title>",
+            );
+            out.push_str(&vm_escape_html(&title));
+            out.push_str("</title>\n");
+            if !desc.is_empty() {
+                out.push_str("<meta name=\"description\" content=\"");
+                out.push_str(&vm_escape_html(&desc));
+                out.push_str("\">\n<meta property=\"og:title\" content=\"");
+                out.push_str(&vm_escape_html(&title));
+                out.push_str("\">\n<meta property=\"og:description\" content=\"");
+                out.push_str(&vm_escape_html(&desc));
+                out.push_str("\">\n<meta property=\"og:type\" content=\"website\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">\n");
+            }
+            if !css.is_empty() {
+                out.push_str("<style>");
+                out.push_str(&vm_minify_css(&css));
+                out.push_str("</style>\n");
+            }
+            out.push_str("</head>\n<body>\n");
+            out.push_str(&body);
+            if !scripts.is_empty() {
+                out.push('\n');
+                out.push_str(&scripts);
+            }
+            out.push_str("\n</body>\n</html>\n");
+            return Ok(Some(Value::Str(out)));
+        }
+        "web.island_tag" => {
+            let name = as_str(vals.first());
+            let wasm_url = as_str(vals.get(1));
+            let trig = as_str(vals.get(2));
+            let props = as_str(vals.get(3));
+            let ssr = as_str(vals.get(4));
+            let mut out = String::new();
+            vm_push_island(&mut out, &name, &wasm_url, &trig, &props, &ssr);
+            return Ok(Some(Value::Str(out)));
+        }
+        "web.islands_runtime_js" => {
+            return Ok(Some(Value::Str(VM_ISLANDS_JS.to_string())));
+        }
         "time.now_ns" => {
             let ns = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -744,6 +822,127 @@ pub fn eval_method(recv: &Value, method: &str, vals: &[Value]) -> Result<Option<
             Value::Unit
         }
         (StdObj::StrBuilder(sb), "finish") => Value::Str(sb.clone()),
+        // Html builder
+        (StdObj::Html(h), "raw") => {
+            h.push_str(&as_str(vals.first()));
+            Value::Unit
+        }
+        (StdObj::Html(h), "text") => {
+            h.push_str(&vm_escape_html(&as_str(vals.first())));
+            Value::Unit
+        }
+        (StdObj::Html(h), "i64") => {
+            h.push_str(&as_i64(vals.first()).to_string());
+            Value::Unit
+        }
+        (StdObj::Html(h), "open") => {
+            let tag = as_str(vals.first());
+            let cls = as_str(vals.get(1));
+            h.push('<');
+            h.push_str(&tag);
+            if !cls.is_empty() {
+                h.push_str(" class=\"");
+                h.push_str(&vm_escape_html(&cls));
+                h.push('"');
+            }
+            h.push('>');
+            Value::Unit
+        }
+        (StdObj::Html(h), "open_id") => {
+            let tag = as_str(vals.first());
+            let id = as_str(vals.get(1));
+            let cls = as_str(vals.get(2));
+            h.push('<');
+            h.push_str(&tag);
+            if !id.is_empty() {
+                h.push_str(" id=\"");
+                h.push_str(&vm_escape_html(&id));
+                h.push('"');
+            }
+            if !cls.is_empty() {
+                h.push_str(" class=\"");
+                h.push_str(&vm_escape_html(&cls));
+                h.push('"');
+            }
+            h.push('>');
+            Value::Unit
+        }
+        (StdObj::Html(h), "open_attrs") => {
+            let tag = as_str(vals.first());
+            let attrs = as_str(vals.get(1));
+            h.push('<');
+            h.push_str(&tag);
+            if !attrs.is_empty() {
+                h.push(' ');
+                h.push_str(&attrs);
+            }
+            h.push('>');
+            Value::Unit
+        }
+        (StdObj::Html(h), "close") => {
+            h.push_str("</");
+            h.push_str(&as_str(vals.first()));
+            h.push('>');
+            Value::Unit
+        }
+        (StdObj::Html(h), "elem") => {
+            let tag = as_str(vals.first());
+            let cls = as_str(vals.get(1));
+            let txt = as_str(vals.get(2));
+            h.push('<');
+            h.push_str(&tag);
+            if !cls.is_empty() {
+                h.push_str(" class=\"");
+                h.push_str(&vm_escape_html(&cls));
+                h.push('"');
+            }
+            h.push('>');
+            h.push_str(&vm_escape_html(&txt));
+            h.push_str("</");
+            h.push_str(&tag);
+            h.push('>');
+            Value::Unit
+        }
+        (StdObj::Html(h), "link") => {
+            let cls = as_str(vals.first());
+            let href = as_str(vals.get(1));
+            let txt = as_str(vals.get(2));
+            h.push_str("<a");
+            if !cls.is_empty() {
+                h.push_str(" class=\"");
+                h.push_str(&vm_escape_html(&cls));
+                h.push('"');
+            }
+            h.push_str(" href=\"");
+            h.push_str(&vm_escape_html(&href));
+            h.push_str("\">");
+            h.push_str(&vm_escape_html(&txt));
+            h.push_str("</a>");
+            Value::Unit
+        }
+        (StdObj::Html(h), "code_grace") => {
+            h.push_str("<pre class=\"gr-code\"><code>");
+            h.push_str(&vm_highlight_grace(&as_str(vals.first())));
+            h.push_str("</code></pre>");
+            Value::Unit
+        }
+        (StdObj::Html(h), "island") => {
+            vm_push_island(
+                h,
+                &as_str(vals.first()),
+                &as_str(vals.get(1)),
+                &as_str(vals.get(2)),
+                &as_str(vals.get(3)),
+                &as_str(vals.get(4)),
+            );
+            Value::Unit
+        }
+        (StdObj::Html(h), "len") => Value::Int(h.len() as i128),
+        (StdObj::Html(h), "clear") => {
+            h.clear();
+            Value::Unit
+        }
+        (StdObj::Html(h), "finish") => Value::Str(h.clone()),
         // JsonDoc
         (StdObj::JsonDoc(doc), "is_valid") => Value::Bool(doc.valid),
         (StdObj::JsonDoc(doc), "root_kind") => {
@@ -1502,4 +1701,289 @@ fn parse_json_doc(s: &str) -> VmJsonDoc {
         root: None,
         node_count: 0,
     }
+}
+
+/* ---------- Pure-Rust VM Parity for `std.web` ---------- */
+
+const VM_ISLANDS_JS: &str = "// Grace Islands Runtime v0.1\n";
+
+fn vm_escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn vm_slugify(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_dash = true;
+    for b in s.bytes() {
+        if b.is_ascii_uppercase() {
+            out.push((b + 32) as char);
+            prev_dash = false;
+        } else if b.is_ascii_lowercase() || b.is_ascii_digit() {
+            out.push(b as char);
+            prev_dash = false;
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn vm_minify_css(css: &str) -> String {
+    let b = css.as_bytes();
+    let mut out = String::with_capacity(b.len());
+    let mut i = 0;
+    let mut quote: u8 = 0;
+    let mut pending_sp = false;
+    while i < b.len() {
+        let c = b[i];
+        if quote != 0 {
+            out.push(c as char);
+            if c == b'\\' && i + 1 < b.len() {
+                i += 1;
+                out.push(b[i] as char);
+            } else if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 < b.len() {
+                i += 2;
+            }
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            if pending_sp
+                && !matches!(
+                    out.as_bytes().last(),
+                    None | Some(b'{') | Some(b':') | Some(b';') | Some(b',') | Some(b'(')
+                )
+            {
+                out.push(' ');
+            }
+            pending_sp = false;
+            quote = c;
+            out.push(c as char);
+            i += 1;
+            continue;
+        }
+        if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+            pending_sp = true;
+            i += 1;
+            continue;
+        }
+        if matches!(c, b'{' | b'}' | b';' | b',' | b'>' | b'~') {
+            pending_sp = false;
+            out.push(c as char);
+            i += 1;
+            continue;
+        }
+        if pending_sp
+            && !matches!(
+                out.as_bytes().last(),
+                None | Some(b'{')
+                    | Some(b'}')
+                    | Some(b';')
+                    | Some(b',')
+                    | Some(b':')
+                    | Some(b'(')
+                    | Some(b'>')
+                    | Some(b'~')
+            )
+        {
+            out.push(' ');
+        }
+        pending_sp = false;
+        out.push(c as char);
+        i += 1;
+    }
+    out
+}
+
+fn vm_highlight_grace(code: &str) -> String {
+    const KWS: &[&str] = &[
+        "fn", "pub", "priv", "let", "var", "mut", "take", "move", "struct", "enum", "trait",
+        "impl", "effect", "with", "throws", "throw", "return", "if", "else", "match", "while",
+        "for", "in", "loop", "break", "continue", "become", "assert", "check", "requires",
+        "ensures", "true", "false", "use", "const", "type", "comptime", "test", "sync", "abort",
+        "ctl", "where", "as", "self", "Self",
+    ];
+    const TYS: &[&str] = &[
+        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str", "char",
+        "never", "Vec", "Bytes", "Arena", "HashMap", "SecureMap", "HashSet", "StrMap", "BitSet",
+        "Deque", "BinaryHeap", "StringBuilder", "Html", "JsonDoc", "Rng", "AtomicI64", "Duration",
+        "Option", "Result", "HttpServer",
+    ];
+    let b = code.as_bytes();
+    let mut out = String::with_capacity(code.len() * 2);
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'/' && i + 1 < b.len() && b[i + 1] == b'/' {
+            let st = i;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            out.push_str("<span class=\"tok-cm\">");
+            out.push_str(&vm_escape_html(&code[st..i]));
+            out.push_str("</span>");
+            continue;
+        }
+        if c == b'"' {
+            let st = i;
+            i += 1;
+            while i < b.len() && b[i] != b'"' {
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < b.len() {
+                i += 1;
+            }
+            out.push_str("<span class=\"tok-str\">");
+            out.push_str(&vm_escape_html(&code[st..i]));
+            out.push_str("</span>");
+            continue;
+        }
+        if c == b'@' && i + 1 < b.len() && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'_') {
+            let st = i;
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push_str("<span class=\"tok-at\">");
+            out.push_str(&vm_escape_html(&code[st..i]));
+            out.push_str("</span>");
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let st = i;
+            i += 1;
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric()
+                    || b[i] == b'_'
+                    || (b[i] == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit()))
+            {
+                i += 1;
+            }
+            out.push_str("<span class=\"tok-num\">");
+            out.push_str(&vm_escape_html(&code[st..i]));
+            out.push_str("</span>");
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let st = i;
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let tok = &code[st..i];
+            let cls = if KWS.contains(&tok) {
+                Some("tok-kw")
+            } else if TYS.contains(&tok) || tok.as_bytes()[0].is_ascii_uppercase() {
+                Some("tok-ty")
+            } else if i < b.len() && b[i] == b'(' {
+                Some("tok-fn")
+            } else {
+                None
+            };
+            if let Some(cl) = cls {
+                out.push_str("<span class=\"");
+                out.push_str(cl);
+                out.push_str("\">");
+                out.push_str(&vm_escape_html(tok));
+                out.push_str("</span>");
+            } else {
+                out.push_str(&vm_escape_html(tok));
+            }
+            continue;
+        }
+        let ch = code[i..].chars().next().unwrap();
+        out.push_str(&vm_escape_html(&ch.to_string()));
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn vm_markdown_to_html(md: &str) -> String {
+    let mut out = String::with_capacity(md.len() * 2);
+    let mut in_code = false;
+    let mut is_grace = false;
+    let mut code_buf = String::new();
+    for line in md.lines() {
+        let trim = line.trim();
+        if let Some(rest) = trim.strip_prefix("```") {
+            if !in_code {
+                in_code = true;
+                is_grace = rest.trim() == "grace";
+                code_buf.clear();
+            } else {
+                in_code = false;
+                out.push_str("<pre class=\"gr-code\"><code>");
+                if is_grace {
+                    out.push_str(&vm_highlight_grace(code_buf.trim_end_matches('\n')));
+                } else {
+                    out.push_str(&vm_escape_html(code_buf.trim_end_matches('\n')));
+                }
+                out.push_str("</code></pre>\n");
+            }
+            continue;
+        }
+        if in_code {
+            code_buf.push_str(line);
+            code_buf.push('\n');
+            continue;
+        }
+        if trim.is_empty() {
+            continue;
+        }
+        if let Some(h) = trim.strip_prefix("# ") {
+            out.push_str(&format!("<h1 id=\"{}\">{}</h1>\n", vm_slugify(h), vm_escape_html(h)));
+        } else if let Some(h) = trim.strip_prefix("## ") {
+            out.push_str(&format!("<h2 id=\"{}\">{}</h2>\n", vm_slugify(h), vm_escape_html(h)));
+        } else if let Some(h) = trim.strip_prefix("### ") {
+            out.push_str(&format!("<h3 id=\"{}\">{}</h3>\n", vm_slugify(h), vm_escape_html(h)));
+        } else {
+            out.push_str(&format!("<p>{}</p>\n", vm_escape_html(trim)));
+        }
+    }
+    out
+}
+
+fn vm_push_island(out: &mut String, name: &str, wasm_url: &str, trigger: &str, props: &str, ssr: &str) {
+    out.push_str("<grace-island data-island=\"");
+    out.push_str(&vm_escape_html(name));
+    out.push_str("\" data-wasm=\"");
+    out.push_str(&vm_escape_html(wasm_url));
+    out.push_str("\" data-trigger=\"");
+    out.push_str(&vm_escape_html(if trigger.is_empty() { "visible" } else { trigger }));
+    if !props.is_empty() {
+        out.push_str("\" data-props=\"");
+        out.push_str(&vm_escape_html(props));
+    }
+    out.push_str("\">");
+    out.push_str(ssr);
+    out.push_str("</grace-island>");
 }

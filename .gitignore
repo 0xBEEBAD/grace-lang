@@ -1,3 +1,5 @@
 /target
 .grace-cache/
 *.wasm
+site/dist/
+site/preview-*.png

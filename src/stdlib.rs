@@ -30,6 +30,8 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("rand", include_str!("../std/rand.grace")),
     ("sync", include_str!("../std/sync.grace")),
     ("test", include_str!("../std/test.grace")),
+    ("web", include_str!("../std/web.grace")),
+    ("http", include_str!("../std/http.grace")),
 ];
 
 pub fn std_source(module_name: &str) -> Option<&'static str> {

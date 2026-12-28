@@ -73,8 +73,8 @@ fn assert_vm_and_native_parity(name: &str, src: &str, expected_stdout: &str) {
 }
 
 #[test]
-fn all_19_std_modules_parse_typecheck_and_dbm_verify() {
-    assert_eq!(STD_MODULES.len(), 19);
+fn all_21_std_modules_parse_typecheck_and_dbm_verify() {
+    assert_eq!(STD_MODULES.len(), 21);
     for &(name, src) in STD_MODULES {
         let unit = check_source(&format!("std/{name}.grace"), src, None);
         assert!(
@@ -83,6 +83,66 @@ fn all_19_std_modules_parse_typecheck_and_dbm_verify() {
             unit.diags.render_all(&unit.sources, false)
         );
     }
+}
+
+#[test]
+fn std_web_html_xss_css_highlight_and_wasm_island_codegen() {
+    let src = r##"
+use std.web
+use std.str
+
+pub fn main() -> i64 {
+    assert str_eq(web_escape_html("<script>alert(\"x&y\")</script>"), "&lt;script&gt;alert(&quot;x&amp;y&quot;)&lt;/script&gt;")
+    assert str_eq(web_slugify("Grace Stdlib v0.1!"), "grace-stdlib-v0-1")
+    assert str_eq(web_minify_css("body { color: #111; /* c */ margin: 0; }"), "body{color:#111;margin:0;}")
+    let hi = web_highlight_grace("pub fn add(a: i64) -> i64 { a + 1 }")
+    assert str_contains(hi, "tok-kw")
+    assert str_contains(hi, "tok-ty")
+    assert str_contains(hi, "tok-fn")
+
+    var h = Html.new()
+    h.open("section", "hero")
+    h.elem("h1", "title", "Grace <3 Web")
+    h.link("cta", "/docs?a=1&b=2", "Read & Build")
+    h.island("bench", "./islands/bench.wasm", "visible", "0", "<div>ssr</div>")
+    h.close("section")
+    let out = h.finish()
+    assert str_contains(out, "Grace &lt;3 Web")
+    assert str_contains(out, "href=\"/docs?a=1&amp;b=2\"")
+    assert str_contains(out, "data-wasm=\"./islands/bench.wasm\"")
+    println(h.len())
+    0
+}
+"##;
+    assert_vm_and_native_parity("web_html", src, "264");
+
+    // Also verify browser WASM32 island emission with DOM + Canvas imports + string data segment!
+    let island_src = r##"
+pub fn mount() -> i64 {
+    wasm.state_set(0, 42)
+    dom.set_text("#status", "PROVED")
+    canvas.clear(320, 120, "#f6f3ec")
+    canvas.rect(10, 10, 100, 20, "#e02828")
+    0
+}
+
+pub fn on_click(arg: i64) -> i64 {
+    let cur = wasm.state_get(0) + arg
+    wasm.state_set(0, cur)
+    dom.set_i64("#count", cur)
+    cur
+}
+"##;
+    let unit = check_source("island_test.grace", island_src, None);
+    assert!(
+        !unit.diags.has_errors(),
+        "island check failed:\n{}",
+        unit.diags.render_all(&unit.sources, false)
+    );
+    let mut em = grace::wasm_codegen::WasmEmitter::new();
+    let wasm = em.emit(&unit.ast).expect("wasm island emit");
+    assert_eq!(&wasm[0..4], b"\0asm");
+    assert!(wasm.len() < 1024, "island wasm should stay ultra-compact (<1 KiB), got {}B", wasm.len());
 }
 
 #[test]

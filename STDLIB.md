@@ -22,7 +22,7 @@ Grace ships a cohesive, zero-hidden-copy, capability-safe standard library embed
 
 ---
 
-## Module Catalog (19 Modules)
+## Module Catalog (21 Modules)
 
 | Module | File | Key Types & APIs | Notes |
 |---|---|---|---|
@@ -45,6 +45,8 @@ Grace ships a cohesive, zero-hidden-copy, capability-safe standard library embed
 | `std.rand` | [std/rand.grace](std/rand.grace) | `Rng.seeded`, `next_i64`, `range`, `fill_bytes`, `splitmix64` | Xoshiro256++ deterministic PRNG |
 | `std.sync` | [std/sync.grace](std/sync.grace) | `AtomicI64` (`new`, `load`, `store`, `fetch_add`, `fetch_sub`, `cas`) | Lock-free `stdatomic` sequentially consistent atomics |
 | `std.test` | [std/test.grace](std/test.grace) | `assert_eq_i64`, `assert_ne_i64`, `assert_true`, `assert_false`, `assert_ge_i64`, `assert_le_i64` | Zero-dependency assertion helpers |
+| `std.web` | [std/web.grace](std/web.grace) | `Html` builder (`open`, `elem`, `link`, `code_grace`, `island`), `web_escape_html`, `web_minify_css`, `web_highlight_grace`, `web_markdown_to_html`, `web_document`, `web_islands_runtime_js` | Zero-Node SSR + auto-XSS + pure-Rust Wasm32 islands |
+| `std.http` | [std/http.grace](std/http.grace) | `HttpServer` (`get_html`, `get_json`, `get_text`, `static_dir`, `listen`), `http_serve_dir` | Native POSIX HTTP/1.1 multi-route & static server |
 
 ---
 
