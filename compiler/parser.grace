@@ -2824,6 +2824,20 @@ pub fn parse_program_opts(entry_path: str, entry_src: str, allow_gmeta: bool, mo
     unified
 }
 
+/// Parses a single `.grace` file into its AST without loading imported modules.
+/// Used by `grace doc` for fast standalone documentation extraction.
+pub fn parse_single_file(file_path: str, src: str) -> i64 {
+    ast_init()
+    let root_mid = mod_register_module("main")
+    g_mod_fpath.set(root_mid, file_path)
+    ast_register_source(0, str.len(src), file_path, src)
+    g_cur_parse_mod = root_mid
+    let root = parse_file_into_ast(src, "", 0)
+    g_mod_root[root_mid] = root
+    g_cur_parse_mod = 0
+    root
+}
+
 /// Parses `entry_src` (full AST for monolithic `--emit-ir`, `--target wasm32`, `fmt`, `lint`, `audit`).
 pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
     parse_program_opts(entry_path, entry_src, false, "mono")

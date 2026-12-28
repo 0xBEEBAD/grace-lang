@@ -1,5 +1,9 @@
 //! Grace Capability-Gated I/O (`std.io`).
+//!
+//! Provides standard stream writing (`print`, `println`, `eprint`, `eprintln`, `flush`)
+//! and structured I/O error types (`IoKind`, `IoError`).
 
+/// Categorized host I/O error kind.
 pub enum IoKind {
     NotFound,
     PermissionDenied,
@@ -8,6 +12,7 @@ pub enum IoKind {
     Other,
 }
 
+/// Structured host I/O error pairing an `IoKind` with the offending file path.
 pub struct IoError {
     pub kind: IoKind,
     pub path: str,

@@ -20,6 +20,7 @@ use compiler.llvm_codegen.*
 use compiler.wasm_codegen.*
 use compiler.build_pipe.*
 use compiler.fmt_lint_lsp.*
+use compiler.docgen.*
 
 fn print_version() {
     println(str.concat("grace ", str.concat(GRACE_VERSION, " (self-hosted, llvm, wasm32, dbm-verifier, algebraic-effects)")))
@@ -50,6 +51,14 @@ fn print_help() {
     println("    -o <path>                Output path")
     println("  web build <dir> [-o out] Build Grace static website & Wasm32 browser islands")
     println("  web dev <dir> [--port N] Build & serve Grace website locally")
+    println("  doc [path] [flags]       Generate API docs from `//!` & `///` comments (HTML/MD/JSON)")
+    println("    -o <dir>                 Output directory (default: docs)")
+    println("    --format <html|md|json>  Output format (default: html)")
+    println("    --title <title>          Package or site title")
+    println("    --prefix <mod.>          Module name prefix (e.g. `std.`)")
+    println("    --repo <url>             Source repository blob URL base")
+    println("    --private                Include private items")
+    println("    --serve [--port N]       Serve generated HTML docs locally")
     println("  fmt [--check] <file>     Format Grace source code")
     println("  lint <file>              Run static lints & semantic checks")
     println("  audit <file>             Audit effects, capabilities & extern FFI blocks")
@@ -499,6 +508,10 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
     }
 
     let _ = sys.set_env("GRACE_WEB_OUT", out_dir)
+    let self_bin = sys.arg(0)
+    if str.len(self_bin) > 0 {
+        let _ = sys.set_env("GRACE_BIN", fs.abs_path(self_bin))
+    }
     var argv = StrVec.with_capacity(1)
     argv.push(bin)
     let rc = sys.exec_argv(argv)
@@ -594,6 +607,7 @@ fn main() -> i64 with fs.Read + fs.Write + net.Listen {
     if str.eq(cmd, "run") { return cmd_run(argc) }
     if str.eq(cmd, "build") { return cmd_build(argc) }
     if str.eq(cmd, "web") { return cmd_web(argc) }
+    if str.eq(cmd, "doc") { return cmd_doc(argc) }
     if str.eq(cmd, "fmt") {
         var check_only = false
         var fpath: str = ""

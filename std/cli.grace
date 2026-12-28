@@ -23,14 +23,23 @@ pub fn style(code: str, s: str) -> str {
     __rt.cli_ansi_wrap(code, s)
 }
 
+/// Formats `s` in bold when terminal color is enabled.
 pub fn bold(s: str) -> str { __rt.cli_ansi_wrap("1", s) }
+/// Formats `s` in dim/faint style when terminal color is enabled.
 pub fn dim(s: str) -> str { __rt.cli_ansi_wrap("2", s) }
+/// Formats `s` in red foreground when terminal color is enabled.
 pub fn red(s: str) -> str { __rt.cli_ansi_wrap("31", s) }
+/// Formats `s` in green foreground when terminal color is enabled.
 pub fn green(s: str) -> str { __rt.cli_ansi_wrap("32", s) }
+/// Formats `s` in yellow foreground when terminal color is enabled.
 pub fn yellow(s: str) -> str { __rt.cli_ansi_wrap("33", s) }
+/// Formats `s` in blue foreground when terminal color is enabled.
 pub fn blue(s: str) -> str { __rt.cli_ansi_wrap("34", s) }
+/// Formats `s` in magenta foreground when terminal color is enabled.
 pub fn magenta(s: str) -> str { __rt.cli_ansi_wrap("35", s) }
+/// Formats `s` in cyan foreground when terminal color is enabled.
 pub fn cyan(s: str) -> str { __rt.cli_ansi_wrap("36", s) }
+/// Formats `s` in gray foreground when terminal color is enabled.
 pub fn gray(s: str) -> str { __rt.cli_ansi_wrap("90", s) }
 
 /// Strips all ANSI CSI escape sequences from `s`.

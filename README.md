@@ -48,11 +48,15 @@ grace check src/main.grace
 grace run src/main.grace
 grace build src/main.grace --release -o hello
 
-# Run the full Grace-native test suite (35 tests across 4 suites + 5 example tests)
+# Run the full Grace-native test suite (36 tests across 4 suites + 5 example tests)
 GRACE_TEST_BIN="$PWD/build/grace" grace test tests/compiler_tests.grace
 grace test tests/stdlib_tests.grace
 grace test tests/view_dsl_tests.grace
 GRACE_TEST_BIN="$PWD/build/grace" grace test tests/day_to_day_tests.grace
+
+# Generate searchable HTML / Markdown / JSON API docs from `//!` & `///` comments
+grace doc std -o docs --prefix std. --title "Grace Standard Library"
+grace doc src -o docs --serve --port 4000
 
 # Cross-compile natively to Windows, Linux ARM64/musl, or macOS (auto-uses `zig cc`, macOS `clang -arch`, or `--cc`/`--sysroot`)
 grace build src/main.grace --target windows-x64 --release -o hello.exe
@@ -88,7 +92,8 @@ grace build examples/wasm_math.grace --target wasm32 -o math.wasm
 | `compiler/llvm_runtime.grace`, `compiler/llvm_codegen.grace` | Native LLVM IR emitter (entry-block `alloca` hoisting, stack-unboxed `Vec`/`Bytes`, NLL early drops, inline Arena bump, niche enums, `musttail`, DBM elision, `--portable-ir`) |
 | `compiler/build_pipe.grace` | Precompiled runtime cache, per-module `.o` cache with parallel `llc`/`clang -c` workers, deterministic linking, binary cache |
 | `compiler/wasm_codegen.grace` | Direct pure-Grace WebAssembly 1.0 binary emitter (`--target wasm32` & browser islands) |
-| `compiler/fmt_lint_lsp.grace`, `compiler/main.grace` | CLI driver (`new`, `check`, `test`, `run`, `build`, `web`, `fmt`, `lint`, `audit`, `repl`, `lsp`) |
+| `compiler/docgen.grace` | Built-in `grace doc` API documentation generator (`//!` & `///` extractor, HTML/Markdown/JSON renderer, instant search index, effect pills) |
+| `compiler/fmt_lint_lsp.grace`, `compiler/main.grace` | CLI driver (`new`, `check`, `test`, `run`, `build`, `web`, `doc`, `fmt`, `lint`, `audit`, `repl`, `lsp`) |
 | `compiler/embedded.grace` | Compile-time `include_str` embedding of all 24 `std/*.grace` modules & 6 `runtime/*.c` kernels |
 | `std/*.grace` | 24-module Grace standard library (collections, SIMD crypto/enc/hash/sort, flat-tape JSON & builder, HTTP/1.1 server & client, Regex, CLI & ANSI, Web/UI) |
 | `runtime/*.c` | SIMD-accelerated C runtime (SwissTable, AVX2 Base64/UTF-8, SHA-NI/SHA-256, Flat-Tape JSON, Arena, Fibers, Web/UI/HTTP, POSIX CLI) |

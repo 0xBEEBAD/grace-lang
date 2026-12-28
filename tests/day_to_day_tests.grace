@@ -1004,4 +1004,95 @@ test "cross-target IR triples, Windows support, and target-isolated compile cach
     }
 }
 
+test "grace doc extracts //! and /// docs into HTML, Markdown, and JSON with effect badges" {
+    let base = fs.path_join(sys.temp_dir(), "grace_doc_test_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    let src_dir = fs.path_join(base, "pkg")
+    let html_out = fs.path_join(base, "docs_html")
+    let md_out = fs.path_join(base, "docs_md")
+    let json_out = fs.path_join(base, "docs_json")
+    assert(fs.mkdir_all(src_dir))
+
+    let sample_f = fs.path_join(src_dir, "store.grace")
+    assert(fs.write_text(sample_f,
+        "//! Key-value storage engine.\n" +
+        "//!\n" +
+        "//! Provides capability-gated disk persistence.\n\n" +
+        "/// Storage failure effect.\n" +
+        "pub effect StoreErr {\n    abort fn fail(msg: str) -> never\n}\n\n" +
+        "/// Configuration record.\n" +
+        "pub struct Config {\n    pub path: str,\n}\n\n" +
+        "impl Config {\n" +
+        "    /// Creates a new `Config` pointing at `path`.\n" +
+        "    pub fn new(path: str) -> Config { Config { path: path } }\n" +
+        "}\n\n" +
+        "/// Private helper that should be hidden by default.\n" +
+        "fn secret_helper() -> i64 { 1 }\n\n" +
+        "/// Reads a value from disk.\n" +
+        "pub fn load(cfg: Config) -> str with fs.Read {\n" +
+        "    cfg.path\n" +
+        "}\n"
+    ))
+
+    let grace_bin = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+
+    // 1. HTML output
+    var h_argv = StrVec.new()
+    h_argv.push(grace_bin)
+    h_argv.push("doc")
+    h_argv.push(src_dir)
+    h_argv.push("-o")
+    h_argv.push(html_out)
+    h_argv.push("--prefix")
+    h_argv.push("pkg.")
+    h_argv.push("--title")
+    h_argv.push("Pkg API")
+    assert(sys.exec_capture(h_argv) == 0)
+
+    let mod_html = fs.read_text(fs.path_join(html_out, "store.html"))
+    assert(mod_html.contains("pkg.store"))
+    assert(mod_html.contains("Key-value storage engine"))
+    assert(mod_html.contains("with fs.Read"))
+    assert(mod_html.contains("Config.new"))
+    assert(mod_html.contains("Reads a value from disk"))
+    assert(!mod_html.contains("id=\"fn-secret_helper\""))
+    assert(fs.is_file(fs.path_join(html_out, "store.grace")))
+    assert(fs.is_file(fs.path_join(html_out, "index.html")))
+
+    // Search index JSON is strict valid RFC 8259 JSON
+    let sjson = fs.read_text(fs.path_join(html_out, "search-index.json"))
+    assert(json.validate(sjson))
+    let sdoc = JsonDoc.parse(sjson)
+    assert(sdoc.is_valid())
+    assert(sdoc.get_str("title") == "Pkg API")
+
+    // 2. Markdown output with --private includes private helper
+    var m_argv = StrVec.new()
+    m_argv.push(grace_bin)
+    m_argv.push("doc")
+    m_argv.push(src_dir)
+    m_argv.push("-o")
+    m_argv.push(md_out)
+    m_argv.push("--format")
+    m_argv.push("md")
+    m_argv.push("--private")
+    assert(sys.exec_capture(m_argv) == 0)
+    let mod_md = fs.read_text(fs.path_join(md_out, "store.md"))
+    assert(mod_md.contains("pub fn load(cfg: Config) -> str with fs.Read"))
+    assert(mod_md.contains("secret_helper"))
+    assert(fs.is_file(fs.path_join(md_out, "INDEX.md")))
+
+    // 3. JSON output
+    var j_argv = StrVec.new()
+    j_argv.push(grace_bin)
+    j_argv.push("doc")
+    j_argv.push(src_dir)
+    j_argv.push("-o")
+    j_argv.push(json_out)
+    j_argv.push("--format")
+    j_argv.push("json")
+    assert(sys.exec_capture(j_argv) == 0)
+    assert(json.validate(fs.read_text(fs.path_join(json_out, "docs.json"))))
+}
+
 
