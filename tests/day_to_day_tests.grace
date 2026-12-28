@@ -14,10 +14,17 @@ use std.str
 use std.fs
 use std.sys
 use std.time
+use std.collections
+use std.collections.{Dict, HashMap, StrMap}
 use std.json
+use std.json.{JsonDoc, JsonBuilder}
 use std.http
+use std.http.{HttpServer, Request, Response}
 use std.cli
+use std.cli.{Cli}
 use std.regex
+use std.regex.{Regex}
+use std.sync.{AtomicI64}
 use std.web
 
 // ---------- Helper functions for defer/errdefer, fn pointers, and HTTP handlers ----------
@@ -1093,6 +1100,51 @@ test "grace doc extracts //! and /// docs into HTML, Markdown, and JSON with eff
     j_argv.push("json")
     assert(sys.exec_capture(j_argv) == 0)
     assert(json.validate(fs.read_text(fs.path_join(json_out, "docs.json"))))
+}
+
+test "module-owned stdlib types support selective, aliased, and module-qualified access" {
+    // Module-qualified static constructors & type annotations
+    var d: collections.Dict = collections.Dict.new()
+    d.set("lang", "Grace")
+    assert(d.get("lang") == "Grace")
+
+    var c: cli.Cli = cli.Cli.new("qual", "0.2.6", "qualified cli")
+    c.flag("ok", "o", "flag")
+    var av = StrVec.new()
+    av.push("-o")
+    assert(c.parse_args(av))
+    assert(c.has("ok"))
+
+    // Aliased import (`use std.cli.{Cli as MyCli}` + `use std.collections.{HashMap as Map}`)
+    let base = fs.path_join(sys.temp_dir(), "grace_std_scope_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    assert(fs.mkdir_all(base))
+    let ok_f = fs.path_join(base, "ok_alias.grace")
+    assert(fs.write_text(ok_f,
+        "use std.cli.{Cli as MyCli}\n" +
+        "use std.collections.{HashMap as Map}\n" +
+        "use std.regex\n" +
+        "fn count_pos(c: MyCli) -> i64 { c.pos_count() }\n" +
+        "fn main() -> i64 {\n" +
+        "    var c = MyCli.new(\"alias\", \"1.0\", \"desc\")\n" +
+        "    var args = StrVec.new()\n" +
+        "    args.push(\"sub\")\n" +
+        "    assert c.parse_args(args)\n" +
+        "    assert count_pos(c) == 1\n" +
+        "    var m: Map = Map.new()\n" +
+        "    m.insert(7, 42)\n" +
+        "    assert m.get_or(7, 0) == 42\n" +
+        "    let re: regex.Regex = regex.Regex.compile(\"[0-9]+\")\n" +
+        "    assert re.is_match(\"v026\")\n" +
+        "    0\n" +
+        "}\n"
+    ))
+    let grace_bin = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+    var run_argv = StrVec.new()
+    run_argv.push(grace_bin)
+    run_argv.push("run")
+    run_argv.push(ok_f)
+    assert(sys.exec_capture(run_argv) == 0)
 }
 
 

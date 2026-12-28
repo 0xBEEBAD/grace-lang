@@ -1,7 +1,7 @@
 // bench/std_grace/mapint.grace — 16-way SSE2 SwissTable HashMap:
 // 1,000,000 inserts + 1,000,000 lookups + 500,000 deletes
 
-use std.collections
+use std.collections.{HashMap}
 
 pub fn main() -> i64 {
     let n: i64 = 1_000_000

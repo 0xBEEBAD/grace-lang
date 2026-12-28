@@ -3,6 +3,40 @@
 //! Provides the `Cli` declarative flag/option/subcommand parser (with auto `--help`
 //! and `--version` generation) plus TTY-aware ANSI color helpers honoring `NO_COLOR`.
 
+/// Declarative CLI argument, flag, option, and subcommand parser (RAII-freed at scope exit).
+pub struct Cli
+
+impl Cli {
+    /// Creates a new CLI parser with application `name`, `version`, and `description`.
+    pub fn new(name: str, version: str, desc: str) -> Cli
+    /// Registers a boolean flag (`--long_name`, optional `-short_name`).
+    pub fn flag(mut self, long_name: str, short_name: str, help: str)
+    /// Registers a value-taking option (`--long_name <val>`) with `default_val`.
+    pub fn opt(mut self, long_name: str, short_name: str, default_val: str, help: str)
+    /// Parses process `sys.arg(...)` arguments; returns `true` on success.
+    pub fn parse(mut self) -> bool
+    /// Parses an explicit `StrVec` of arguments (useful for unit tests).
+    pub fn parse_args(mut self, args: StrVec) -> bool
+    /// Returns `true` if flag or option `name` was supplied on the command line.
+    pub fn has(self, name: str) -> bool
+    /// Returns string value of option `name` (or its default).
+    pub fn get(self, name: str) -> str
+    /// Parses option `name` as `i64`, falling back to `default_val`.
+    pub fn get_i64(self, name: str, default_val: i64) -> i64
+    /// Returns the number of positional arguments parsed.
+    pub fn pos_count(self) -> i64
+    /// Returns positional argument at 0-based `idx`, or `""`.
+    pub fn pos(self, idx: i64) -> str
+    /// Returns the first positional argument (subcommand), or `""`.
+    pub fn subcommand(self) -> str
+    /// Returns `true` if `-h` or `--help` was passed.
+    pub fn wants_help(self) -> bool
+    /// Returns `true` if `-V` or `--version` was passed.
+    pub fn wants_version(self) -> bool
+    /// Renders formatted usage & option help text.
+    pub fn help_text(self) -> str
+}
+
 /// Returns `true` if stdout is attached to an interactive terminal (TTY).
 pub fn is_tty() -> bool {
     __rt.cli_term_is_tty()

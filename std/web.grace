@@ -1,8 +1,76 @@
 //! Grace SSR HTML, CSS, Markdown, Syntax Highlighting & WASM Islands (`std.web`).
 //!
-//! Zero Node/npm/Bun, zero `wasm-ld`, auto-escaped `Html` builder, built-in Grace
-//! syntax highlighter, CommonMark/GFM Markdown-to-HTML renderer, CSS minifier, and a
-//! `< 3 KiB` zero-dependency `<grace-island>` Wasm32 hydration runtime.
+//! Zero Node/npm/Bun, zero `wasm-ld`, auto-escaped `Html` builder, native/web `UiNode`
+//! tree produced by `ui { ... }` views, built-in Grace syntax highlighter, CommonMark/GFM
+//! Markdown-to-HTML renderer, CSS minifier, and `< 3 KiB` `<grace-island>` hydration runtime.
+
+/// Auto-escaping HTML5 document/fragment builder (RAII-freed at scope exit).
+pub struct Html
+
+impl Html {
+    /// Creates an empty HTML builder.
+    pub fn new() -> Html
+    /// Creates an HTML builder pre-allocated for `cap` bytes.
+    pub fn with_capacity(cap: i64) -> Html
+    /// Appends trusted raw HTML without escaping.
+    pub fn raw(mut self, html: str)
+    /// Appends HTML-escaped text content.
+    pub fn text(mut self, s: str)
+    /// Appends a base-10 signed 64-bit integer.
+    pub fn i64(mut self, n: i64)
+    /// Appends an opening tag `<tag class="...">` (omitting `class` if empty).
+    pub fn open(mut self, tag: str, class_name: str)
+    /// Appends an opening tag `<tag id="..." class="...">`.
+    pub fn open_id(mut self, tag: str, id: str, class_name: str)
+    /// Appends an opening tag `<tag attrs>` with raw attribute fragment.
+    pub fn open_attrs(mut self, tag: str, attrs: str)
+    /// Appends a closing tag `</tag>`.
+    pub fn close(mut self, tag: str)
+    /// Appends `<tag class="...">escaped_text</tag>`.
+    pub fn elem(mut self, tag: str, class_name: str, text: str)
+    /// Appends `<a href="..." class="...">escaped_text</a>`.
+    pub fn link(mut self, href: str, class_name: str, text: str)
+    /// Appends syntax-highlighted Grace source inside `<pre><code>`.
+    pub fn code_grace(mut self, code: str)
+    /// Appends a `<grace-island>` Wasm32 hydration mount element.
+    pub fn island(mut self, name: str, wasm_url: str, trigger: str, props: str, ssr_html: str)
+    /// Returns current buffered byte length.
+    pub fn len(self) -> i64
+    /// Resets the builder to empty while preserving capacity.
+    pub fn clear(mut self)
+    /// Returns the built HTML string.
+    pub fn finish(self) -> str
+}
+
+/// Target-agnostic declarative UI tree node produced by `ui { ... }` expressions (RAII-freed).
+pub struct UiNode
+
+impl UiNode {
+    /// Returns the element tag name (e.g. `"VStack"`, `"Button"`, `"#text"`).
+    pub fn tag(self) -> str
+    /// Returns the node's `id` property, or `""`.
+    pub fn id(self) -> str
+    /// Returns the node's `class` property, or `""`.
+    pub fn class(self) -> str
+    /// Returns the node's concatenated text content.
+    pub fn text(self) -> str
+    /// Returns the value of property `name`, or `""` if absent.
+    pub fn prop(self, name: str) -> str
+    /// Returns `true` if property `name` is present on this node.
+    pub fn has_prop(self, name: str) -> bool
+    /// Returns the number of direct child nodes.
+    pub fn child_count(self) -> i64
+    /// Returns the child node at 0-based index `idx`.
+    pub fn child(self, idx: i64) -> UiNode
+    /// Recursively searches descendants for the first node with matching `id`.
+    pub fn find_id(self, id: str) -> UiNode
+    /// Serializes the UI subtree to a compact JSON representation.
+    pub fn to_json(self) -> str
+    /// Renders the UI subtree to escaped HTML5 markup.
+    pub fn to_html(self) -> str
+    /// Counts structural and property differences between `self` and `other`.
+    pub fn diff_count(self, other: UiNode) -> i64
+}
 
 /// Escapes `&`, `<`, `>`, `"`, and `'` for safe HTML text interpolation.
 pub fn escape_html(s: str) -> str {

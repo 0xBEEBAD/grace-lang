@@ -4,6 +4,32 @@
 //!   (8x smaller than `Bytes` and 64x smaller than `Vec[i64]`).
 //! - ZigZag & LEB128 varint helpers for compact binary framing.
 
+/// Dense 64-bit word bitset with hardware `popcnt` and `ctz` scanning (RAII-freed at scope exit).
+pub struct BitSet
+
+impl BitSet {
+    /// Creates a zero-initialized bitset holding `nbits` bits.
+    pub fn new(nbits: i64) -> BitSet
+    /// Sets bit `idx` to 1.
+    pub fn set(mut self, idx: i64)
+    /// Clears bit `idx` to 0.
+    pub fn clear(mut self, idx: i64)
+    /// Returns `true` if bit `idx` is set.
+    pub fn test(self, idx: i64) -> bool
+    /// Flips bit `idx`.
+    pub fn toggle(mut self, idx: i64)
+    /// Returns total number of set bits (hardware `popcnt`).
+    pub fn count(self) -> i64
+    /// Returns the index of the next set bit at or after `from`, or `-1` if none.
+    pub fn next_set(self, from: i64) -> i64
+    /// Resets all bits in the set to 0.
+    pub fn clear_all(mut self)
+    /// Computes bitwise OR `self |= other` in place.
+    pub fn union_with(mut self, other: BitSet)
+    /// Computes bitwise AND `self &= other` in place.
+    pub fn intersect_with(mut self, other: BitSet)
+}
+
 /// Maps signed 64-bit integer to unsigned ZigZag integer (`0 -> 0, -1 -> 1, 1 -> 2, -2 -> 3`).
 pub fn zigzag_encode(n: i64) -> i64 {
     (n << 1) ^ (n >> 63)

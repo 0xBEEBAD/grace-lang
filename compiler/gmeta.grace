@@ -12,6 +12,7 @@ use std.str
 use std.fs
 use std.sys
 use std.crypto
+use std.collections.{StrMap}
 use compiler.embedded.*
 use compiler.ast.*
 

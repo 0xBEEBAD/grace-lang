@@ -18,6 +18,7 @@ use std.time
 use std.web
 use std.http
 use std.json
+use std.json.{JsonBuilder}
 use compiler.embedded.*
 use compiler.ast.*
 use compiler.parser.*

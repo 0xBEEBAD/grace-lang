@@ -1,6 +1,7 @@
 // compiler/tokens.grace — Grace Token Kinds & SoA Token Stream Pools.
 
 use std.str
+use std.collections.{StrMap}
 
 // Core literal & identifier tokens
 pub const TK_EOF: i64 = 0

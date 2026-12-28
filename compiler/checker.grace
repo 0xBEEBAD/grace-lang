@@ -2,6 +2,7 @@
 // Compile-Time Regex/SQL/HTML Validator, and Octagon/DBM Bounds & Div0 Prover.
 
 use std.str
+use std.collections.{StrMap}
 use compiler.ast.*
 use compiler.view_dsl.*
 
@@ -182,20 +183,100 @@ fn chk_ty_label(t: i64) -> str {
     "unknown"
 }
 
+fn chk_is_std_mod(mid: i64) -> bool {
+    if mid < 0 || mid >= g_mod_key.len() { return false }
+    let mk = g_mod_key.get(mid)
+    if str.starts_with(mk, "std.") { return true }
+    if mid < g_mod_fpath.len() {
+        let fp = g_mod_fpath.get(mid)
+        if str.starts_with(fp, "std/") || str.find(fp, "/std/") >= 0 { return true }
+    }
+    false
+}
+
+fn chk_is_module_owned_rt_type(name: str) -> bool {
+    str.eq(name, "HashMap") || str.eq(name, "SecureMap") || str.eq(name, "HashSet") ||
+        str.eq(name, "StrMap") || str.eq(name, "Dict") || str.eq(name, "Deque") ||
+        str.eq(name, "BinaryHeap") || str.eq(name, "BitSet") || str.eq(name, "Html") ||
+        str.eq(name, "UiNode") || str.eq(name, "HttpServer") || str.eq(name, "Request") ||
+        str.eq(name, "Response") || str.eq(name, "HttpResp") || str.eq(name, "JsonDoc") ||
+        str.eq(name, "JsonBuilder") || str.eq(name, "Regex") || str.eq(name, "Cli") ||
+        str.eq(name, "Rng") || str.eq(name, "AtomicI64")
+}
+
 fn chk_is_builtin_ns(name: str) -> bool {
+    // Only prelude types (declared in `std.prelude`), core effect/runtime namespaces,
+    // Wasm32 host namespaces, stdio builtins, and language keywords are globally ambient.
+    // All other stdlib types MUST be imported from their owning `std.*` module!
     str.eq(name, "Vec") || str.eq(name, "Bytes") || str.eq(name, "StrVec") ||
-        str.eq(name, "StringBuilder") || str.eq(name, "HashMap") || str.eq(name, "SecureMap") ||
-        str.eq(name, "HashSet") || str.eq(name, "StrMap") || str.eq(name, "Dict") ||
-        str.eq(name, "BitSet") || str.eq(name, "Deque") || str.eq(name, "BinaryHeap") ||
-        str.eq(name, "Arena") || str.eq(name, "Html") || str.eq(name, "UiNode") ||
-        str.eq(name, "HttpServer") || str.eq(name, "Request") || str.eq(name, "Response") ||
-        str.eq(name, "HttpResp") || str.eq(name, "JsonDoc") || str.eq(name, "JsonBuilder") ||
-        str.eq(name, "Regex") || str.eq(name, "Cli") || str.eq(name, "Rng") ||
-        str.eq(name, "AtomicI64") || str.eq(name, "Clock") || str.eq(name, "task") ||
-        str.eq(name, "sim") || str.eq(name, "__rt") ||
+        str.eq(name, "StringBuilder") || str.eq(name, "Arena") ||
+        str.eq(name, "Clock") || str.eq(name, "task") || str.eq(name, "sim") ||
         str.eq(name, "wasm") || str.eq(name, "canvas") || str.eq(name, "dom") || str.eq(name, "mem") ||
         str.eq(name, "println") || str.eq(name, "print") || str.eq(name, "eprintln") || str.eq(name, "eprint") ||
         str.eq(name, "self") || str.eq(name, "Self") || str.eq(name, "_")
+}
+
+fn check_type_node(ty: i64) {
+    if ty < 0 { return }
+    let k: i64 = g_n_kind[ty]
+    if k == NK_TY_REF { check_type_node(g_n_i1[ty]); return }
+    if k == NK_TY_REFINED || k == NK_TY_SLICE || k == NK_TY_ARRAY { check_type_node(g_n_i0[ty]); return }
+    if k == NK_TY_TUPLE {
+        var i: i64 = 0
+        while i < ast_clen(ty) { check_type_node(ast_child(ty, i)); i += 1 }
+        return
+    }
+    if k == NK_TY_FN {
+        var i: i64 = 0
+        while i < ast_clen(ty) { check_type_node(ast_child(ty, i)); i += 1 }
+        check_type_node(g_n_i0[ty])
+        return
+    }
+    if k == NK_TY_PATH {
+        var i: i64 = 0
+        while i < ast_clen(ty) { check_type_node(ast_child(ty, i)); i += 1 }
+        let full = g_n_s0.get(ty)
+        let last = g_n_s1.get(ty)
+        let st: i64 = g_n_start[ty]
+        let en: i64 = g_n_end[ty]
+        let dot = str.find(full, ".")
+        if dot > 0 {
+            let alias = str.slice(full, 0, dot)
+            let tmod = mod_resolve_alias(g_cur_mod, alias)
+            if tmod < 0 {
+                diag_error(
+                    "undefined_type",
+                    str.concat("unknown module `", str.concat(alias, str.concat("` in type `", str.concat(full, "`")))),
+                    st, en,
+                    "import the module with `use`"
+                )
+            } else {
+                let sym = mod_resolve_member(tmod, last)
+                if sym < 0 {
+                    diag_error(
+                        "unknown_module_item",
+                        str.concat("module `", str.concat(g_mod_key.get(tmod), str.concat("` has no type `", str.concat(last, "`")))),
+                        st, en, ""
+                    )
+                } else if tmod != g_cur_mod && g_res_pub == 0 {
+                    diag_error(
+                        "private_item",
+                        str.concat("type `", str.concat(last, str.concat("` in module `", str.concat(g_mod_key.get(tmod), "` is private")))),
+                        st, en, "mark it `pub` to access from another module"
+                    )
+                }
+            }
+        } else if chk_is_module_owned_rt_type(last) {
+            if mod_resolve_local(g_cur_mod, last) < 0 {
+                diag_error(
+                    "undefined_type",
+                    str.concat("type `", str.concat(last, "` is not in scope")),
+                    st, en,
+                    "import it from its `std.*` module with `use`"
+                )
+            }
+        }
+    }
 }
 
 fn chk_infer_expr_ty(e: i64) -> i64 {
@@ -676,6 +757,7 @@ fn check_stmt(st_id: i64) {
         let bname = g_n_s0.get(st_id)
         let is_ref: i64 = g_n_i2[st_id]
         let ty_node: i64 = g_n_i0[st_id]
+        check_type_node(ty_node)
         var fl: i64 = 0
         if k == NK_STMT_VAR { fl = fl | LF_MUT }
         if is_ref != 0 { fl = fl | LF_REF }
@@ -875,12 +957,17 @@ fn check_expr(e: i64, discarded: bool) {
         if mod_resolve_local(g_cur_mod, name) >= 0 { return }
         if mod_resolve_alias(g_cur_mod, name) >= 0 { return }
         if mod_resolve_variant_in_mod(g_cur_mod, name) >= 0 { return }
+        if str.eq(name, "__rt") && chk_is_std_mod(g_cur_mod) { return }
         if chk_is_builtin_ns(name) { return }
+        var hint: str = "declare it locally or import it with `use`"
+        if chk_is_module_owned_rt_type(name) {
+            hint = "import it from its `std.*` module with `use`"
+        }
         diag_error(
             "undefined_name",
             str.concat("undefined identifier `", str.concat(name, "`")),
             st, en,
-            "declare it locally or import it with `use`"
+            hint
         )
         return
     }
@@ -1432,7 +1519,12 @@ fn check_expr(e: i64, discarded: bool) {
         return
     }
 
-    if k == NK_CAST || k == NK_IS || k == NK_TRY || k == NK_THROW || k == NK_BECOME || k == NK_COMPTIME || k == NK_HANDLE {
+    if k == NK_CAST {
+        check_expr(g_n_i0[e], false)
+        check_type_node(g_n_i1[e])
+        return
+    }
+    if k == NK_IS || k == NK_TRY || k == NK_THROW || k == NK_BECOME || k == NK_COMPTIME || k == NK_HANDLE {
         check_expr(g_n_i0[e], false)
         return
     }
@@ -1461,6 +1553,7 @@ fn check_expr(e: i64, discarded: bool) {
             var fl: i64 = LF_PARAM
             if g_n_i0[p] == PM_MUT { fl = fl | LF_MUT }
             let pty: i64 = g_n_i1[p]
+            check_type_node(pty)
             loc_push_ty(g_n_s0.get(p), fl, "", "", "", 0, chk_ty_from_type_node(pty), chk_tname_from_type_node(pty))
             i += 1
         }
@@ -1528,6 +1621,7 @@ fn check_fn_node(f: i64) {
     if g_cur_mod == 0 && str.eq(fname, "main") { g_cur_fn_is_main_or_test = 1 }
 
     let ret_ty: i64 = g_n_i1[f]
+    check_type_node(ret_ty)
     g_cur_fn_ret_is_ref = 0
     if ret_ty >= 0 && g_n_kind[ret_ty] == NK_TY_REF { g_cur_fn_ret_is_ref = 1 }
     g_cur_fn_ret_ty = chk_ty_from_type_node(ret_ty)
@@ -1546,6 +1640,7 @@ fn check_fn_node(f: i64) {
             var fl: i64 = LF_PARAM
             if g_n_i0[ch] == PM_MUT || g_n_i0[ch] == PM_TAKE { fl = fl | LF_MUT }
             let pty: i64 = g_n_i1[ch]
+            check_type_node(pty)
             if pty >= 0 && g_n_kind[pty] == NK_TY_REFINED {
                 g_proved_refines += 1
                 apply_dbm_guard(g_n_i1[pty])
@@ -1629,11 +1724,12 @@ pub fn check_module(mod_node: i64) -> i64 {
         i += 1
     }
 
-    // Pass 2: check all function, impl method, and test bodies
+    // Pass 2: check all function, impl method, struct/global type annotations, and test bodies
     i = 0
     while i < n {
         let it = ast_child(mod_node, i)
         let k: i64 = g_n_kind[it]
+        let mid: i64 = g_n_mod[it]
         if k == NK_FN {
             check_fn_node(it)
         } else if k == NK_IMPL {
@@ -1643,6 +1739,16 @@ pub fn check_module(mod_node: i64) -> i64 {
                 check_fn_node(ast_child(it, j))
                 j += 1
             }
+        } else if k == NK_STRUCT && g_mod_from_gmeta[mid] == 0 {
+            g_cur_mod = mid
+            var fi: i64 = 0
+            while fi < ast_clen(it) {
+                check_type_node(g_n_i0[ast_child(it, fi)])
+                fi += 1
+            }
+        } else if (k == NK_CONST || k == NK_STATIC) && g_mod_from_gmeta[mid] == 0 {
+            g_cur_mod = mid
+            check_type_node(g_n_i0[it])
         } else if k == NK_TEST {
             g_chk_fn_count += 1
             g_cur_mod = g_n_mod[it]

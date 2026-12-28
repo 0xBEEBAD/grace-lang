@@ -5,6 +5,7 @@
 // Child lists are committed contiguously into `g_ch` after recursive parsing completes.
 
 use std.str
+use std.collections.{StrMap, HashSet}
 
 // ---------------------------------------------------------------------------
 // Node Kind Tags

@@ -5,6 +5,7 @@ use std.io
 use std.fs
 use std.sys
 use std.json
+use std.json.{JsonDoc}
 use compiler.ast.*
 use compiler.parser.*
 use compiler.checker.*

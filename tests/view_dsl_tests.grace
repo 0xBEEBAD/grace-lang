@@ -2,6 +2,7 @@
 
 use std.str
 use std.web
+use std.web.{UiNode}
 
 fn badge(label: str) -> str {
     html {

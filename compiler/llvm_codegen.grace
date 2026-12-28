@@ -17,6 +17,7 @@ use std.str
 use std.fs
 use std.sys
 use std.crypto
+use std.collections.{StrMap, Dict}
 use compiler.embedded.*
 use compiler.ast.*
 use compiler.gmeta.*
@@ -382,7 +383,18 @@ fn infer_type_node_kind(ty: i64) -> i64 {
         }
         return LK_VEC
     }
-    if k == NK_TY_PATH { return lk_from_type_name(g_n_s1.get(ty)) }
+    if k == NK_TY_PATH {
+        let last = g_n_s1.get(ty)
+        let lk = lk_from_type_name(last)
+        if lk != LK_SCALAR { return lk }
+        let full = g_n_s0.get(ty)
+        if str.find(full, ".") < 0 {
+            let nid = mod_resolve_local(g_cur_cg_mod, last)
+            if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+                return lk_from_type_name(g_res_name)
+            }
+        }
+    }
     LK_SCALAR
 }
 
@@ -412,6 +424,7 @@ fn cg_resolve_type_struct_in(ty: i64, mid: i64) -> str {
     if k == NK_TY_PATH {
         let full = g_n_s0.get(ty)
         let last = g_n_s1.get(ty)
+        if lk_from_type_name(last) != LK_SCALAR { return "" }
         let dot = str.find(full, ".")
         if dot > 0 {
             let alias = str.slice(full, 0, dot)
@@ -419,12 +432,14 @@ fn cg_resolve_type_struct_in(ty: i64, mid: i64) -> str {
             if tmod >= 0 {
                 let nid = mod_resolve_member(tmod, last)
                 if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+                    if lk_from_type_name(last) != LK_SCALAR { return "" }
                     return mod_mangle(tmod, last)
                 }
             }
         } else {
             let nid = mod_resolve_local(mid, last)
             if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+                if lk_from_type_name(g_res_name) != LK_SCALAR { return "" }
                 return mod_mangle(g_res_mod, g_res_name)
             }
         }
@@ -786,33 +801,20 @@ fn infer_expr_kind(e: i64) -> i64 {
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let p = g_n_s0.get(r)
             if cg_loc_find(p) < 0 {
-                // Built-in container constructors & private `__rt.*` bridge
+                // Private `__rt.*` runtime bridge (std.* modules only)
                 if str.eq(p, "__rt") {
                     let rtk = rt_return_kind(mth)
                     if str.len(lk_drop_fn(rtk)) > 0 { g_infer_owned = 1 }
                     return rtk
                 }
-                if str.eq(p, "Vec") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { g_infer_owned = 1; return LK_VEC }
-                if str.eq(p, "Bytes") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { g_infer_owned = 1; return LK_BYTES }
-                if str.eq(p, "Arena") { g_infer_owned = 1; return LK_ARENA }
-                if str.eq(p, "HashMap") || str.eq(p, "SecureMap") { g_infer_owned = 1; return LK_HASHMAP }
-                if str.eq(p, "HashSet") { g_infer_owned = 1; return LK_HASHSET }
-                if str.eq(p, "StrMap") { g_infer_owned = 1; return LK_STRMAP }
-                if str.eq(p, "BitSet") { g_infer_owned = 1; return LK_BITSET }
-                if str.eq(p, "Deque") { g_infer_owned = 1; return LK_DEQUE }
-                if str.eq(p, "BinaryHeap") { g_infer_owned = 1; return LK_HEAP }
-                if str.eq(p, "StringBuilder") { g_infer_owned = 1; return LK_SB }
-                if str.eq(p, "StrVec") { g_infer_owned = 1; return LK_STRVEC }
-                if str.eq(p, "Html") { g_infer_owned = 1; return LK_HTML }
-                if str.eq(p, "HttpServer") { g_infer_owned = 1; return LK_HTTP }
-                if str.eq(p, "JsonDoc") && str.eq(mth, "parse") { g_infer_owned = 1; return LK_JSON }
-                if str.eq(p, "JsonBuilder") { g_infer_owned = 1; return LK_JSON_BUILDER }
-                if str.eq(p, "Dict") { g_infer_owned = 1; return LK_DICT }
-                if str.eq(p, "Regex") && str.eq(mth, "compile") { g_infer_owned = 1; return LK_REGEX }
-                if str.eq(p, "Cli") && str.eq(mth, "new") { g_infer_owned = 1; return LK_CLI }
-                if str.eq(p, "Response") { g_infer_owned = 1; return LK_HTTP_RESP }
-                if str.eq(p, "Rng") && str.eq(mth, "seeded") { g_infer_owned = 1; return LK_RNG }
-                if str.eq(p, "AtomicI64") && str.eq(mth, "new") { g_infer_owned = 1; return LK_ATOMIC }
+                // Prelude container constructors (`Vec`, `Bytes`, `Arena`, `StringBuilder`, `StrVec`)
+                if str.eq(p, "Vec") || str.eq(p, "Bytes") || str.eq(p, "Arena") || str.eq(p, "StringBuilder") || str.eq(p, "StrVec") {
+                    let rtk = rt_static_ctor_kind(p, mth)
+                    if rtk != LK_SCALAR {
+                        if str.len(lk_drop_fn(rtk)) > 0 { g_infer_owned = 1 }
+                        return rtk
+                    }
+                }
                 // Module-qualified function call `mod.fn(...)`
                 let tmod = mod_resolve_alias(g_cur_cg_mod, p)
                 if tmod >= 0 {
@@ -824,7 +826,7 @@ fn infer_expr_kind(e: i64) -> i64 {
                         return rk
                     }
                 }
-                // Static impl method `Struct.method(...)`
+                // Static impl method `Struct.method(...)` (including imported/aliased stdlib types!)
                 let snid = mod_resolve_local(g_cur_cg_mod, p)
                 if snid >= 0 && g_n_kind[snid] == NK_STRUCT {
                     let ms = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat("_", mth))
@@ -832,6 +834,11 @@ fn infer_expr_kind(e: i64) -> i64 {
                         let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
                         if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
                         return rk
+                    }
+                    let rtk = rt_static_ctor_kind(g_res_name, mth)
+                    if rtk != LK_SCALAR {
+                        if str.len(lk_drop_fn(rtk)) > 0 { g_infer_owned = 1 }
+                        return rtk
                     }
                 }
             }
@@ -846,9 +853,16 @@ fn infer_expr_kind(e: i64) -> i64 {
                     let tnid = mod_resolve_member(tmod, tname)
                     if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
                         let ms = str.concat(mod_mangle(tmod, tname), str.concat("_", mth))
-                        let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
-                        if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
-                        return rk
+                        if g_fn_ret_kind.contains(ms) {
+                            let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
+                            if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                            return rk
+                        }
+                        let rtk = rt_static_ctor_kind(tname, mth)
+                        if rtk != LK_SCALAR {
+                            if str.len(lk_drop_fn(rtk)) > 0 { g_infer_owned = 1 }
+                            return rtk
+                        }
                     }
                 }
             }
@@ -3769,16 +3783,19 @@ fn emit_expr(e: i64) -> str {
                     }
                     if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
                         let full_sym = str.concat(mod_mangle(tmod, tname), str.concat("_", mth))
+                        var av = StrVec.with_capacity(nargs)
+                        var i: i64 = 0
+                        while i < nargs {
+                            av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                            if g_terminated != 0 { return "0" }
+                            i += 1
+                        }
                         if g_defined_fns.contains(full_sym) {
-                            var av = StrVec.with_capacity(nargs)
-                            var i: i64 = 0
-                            while i < nargs {
-                                av.push(emit_expr(g_n_i0[ast_child(e, i)]))
-                                if g_terminated != 0 { return "0" }
-                                i += 1
-                            }
                             return emit_direct_fn_call(full_sym, av)
                         }
+                        let st_res = cg_emit_static_stdlib(tname, mth, av)
+                        if str.len(st_res) > 0 { return st_res }
+                        return "0"
                     }
                 }
             }
@@ -3826,10 +3843,12 @@ fn emit_expr(e: i64) -> str {
                     ir_s("  "); ir_s(r); ir_s(" = call i64 @grace_sim_race2(ptr @"); ir_s(f0); ir_s(", ptr @"); ir_s(f1); ir_ln(")")
                     return r
                 }
-                // 4. Built-in container constructor / `__rt` intrinsic / `Clock` / `task`
+                // 4. Built-in container constructor / imported stdlib struct / `__rt` intrinsic / `Clock` / `task`
                 let is_static_var = rnid >= 0 && (g_n_kind[rnid] == NK_STATIC || g_n_kind[rnid] == NK_CONST)
                 if !is_static_var {
+                    var static_rt_name: str = rname
                     if rnid >= 0 && g_n_kind[rnid] == NK_STRUCT {
+                        static_rt_name = g_res_name
                         let full_sym = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat("_", mth))
                         if g_defined_fns.contains(full_sym) {
                             var av = StrVec.with_capacity(nargs)
@@ -3849,7 +3868,7 @@ fn emit_expr(e: i64) -> str {
                         if g_terminated != 0 { return "0" }
                         i += 1
                     }
-                    let st_res = cg_emit_static_stdlib(rname, mth, av)
+                    let st_res = cg_emit_static_stdlib(static_rt_name, mth, av)
                     if str.len(st_res) > 0 { return st_res }
                     return "0"
                 }
@@ -5099,21 +5118,23 @@ fn prescan_module(mod_node: i64, emit_static_defs: bool) {
             var mi: i64 = 0
             while mi < nm {
                 let m = ast_child(it, mi)
-                let msym = str.concat(target, str.concat("_", g_n_s0.get(m)))
-                g_defined_fns.insert(msym, 1)
-                if g_n_i3[m] >= 0 || (is_stub && g_gmeta_fn_throws.contains(msym)) { g_throwing_fns.insert(msym, 1) }
-                if is_stub {
-                    if g_gmeta_fn_tailcc.contains(msym) { g_tail_fns.insert(msym, 1) }
-                } else if node_uses_become(g_n_i2[m]) {
-                    g_tail_fns.insert(msym, 1)
-                }
-                g_fn_param_count.insert(msym, count_fn_params(m))
-                if is_stub {
-                    g_fn_ret_kind.insert(msym, g_gmeta_fn_ret_lk.get_or(msym, LK_SCALAR))
-                } else {
-                    var rk = infer_type_node_kind(g_n_i1[m])
-                    if rk == LK_STR && fn_returns_owned_str(m) { rk = LK_OWNED_STR }
-                    g_fn_ret_kind.insert(msym, rk)
+                if is_stub || g_n_i2[m] >= 0 {
+                    let msym = str.concat(target, str.concat("_", g_n_s0.get(m)))
+                    g_defined_fns.insert(msym, 1)
+                    if g_n_i3[m] >= 0 || (is_stub && g_gmeta_fn_throws.contains(msym)) { g_throwing_fns.insert(msym, 1) }
+                    if is_stub {
+                        if g_gmeta_fn_tailcc.contains(msym) { g_tail_fns.insert(msym, 1) }
+                    } else if node_uses_become(g_n_i2[m]) {
+                        g_tail_fns.insert(msym, 1)
+                    }
+                    g_fn_param_count.insert(msym, count_fn_params(m))
+                    if is_stub {
+                        g_fn_ret_kind.insert(msym, g_gmeta_fn_ret_lk.get_or(msym, LK_SCALAR))
+                    } else {
+                        var rk = infer_type_node_kind(g_n_i1[m])
+                        if rk == LK_STR && fn_returns_owned_str(m) { rk = LK_OWNED_STR }
+                        g_fn_ret_kind.insert(msym, rk)
+                    }
                 }
                 mi += 1
             }
@@ -5169,20 +5190,22 @@ fn prescan_module(mod_node: i64, emit_static_defs: bool) {
             var mi: i64 = 0
             while mi < ast_clen(it) {
                 let m = ast_child(it, mi)
-                let msym = str.concat(target, str.concat("_", g_n_s0.get(m)))
-                if is_stub {
-                    let rst = gmeta_pool_get(g_gmeta_fn_ret_stype, msym)
-                    if str.len(rst) > 0 { g_fn_ret_stype.set(msym, rst) }
-                    let rtk = gmeta_pool_get(g_gmeta_fn_ret_tkinds, msym)
-                    if str.len(rtk) > 0 { g_fn_ret_tkinds.set(msym, rtk) }
-                } else {
-                    let rty: i64 = g_n_i1[m]
-                    let rst = cg_resolve_type_struct_in(rty, mid)
-                    if str.len(rst) > 0 { g_fn_ret_stype.set(msym, rst) }
-                    let rtk = encode_tuple_type_kinds(rty)
-                    if str.len(rtk) > 0 { g_fn_ret_tkinds.set(msym, rtk) }
-                    if g_fn_ret_kind.get_or(msym, LK_SCALAR) == LK_STR && fn_returns_owned_str(m) {
-                        g_fn_ret_kind.insert(msym, LK_OWNED_STR)
+                if is_stub || g_n_i2[m] >= 0 {
+                    let msym = str.concat(target, str.concat("_", g_n_s0.get(m)))
+                    if is_stub {
+                        let rst = gmeta_pool_get(g_gmeta_fn_ret_stype, msym)
+                        if str.len(rst) > 0 { g_fn_ret_stype.set(msym, rst) }
+                        let rtk = gmeta_pool_get(g_gmeta_fn_ret_tkinds, msym)
+                        if str.len(rtk) > 0 { g_fn_ret_tkinds.set(msym, rtk) }
+                    } else {
+                        let rty: i64 = g_n_i1[m]
+                        let rst = cg_resolve_type_struct_in(rty, mid)
+                        if str.len(rst) > 0 { g_fn_ret_stype.set(msym, rst) }
+                        let rtk = encode_tuple_type_kinds(rty)
+                        if str.len(rtk) > 0 { g_fn_ret_tkinds.set(msym, rtk) }
+                        if g_fn_ret_kind.get_or(msym, LK_SCALAR) == LK_STR && fn_returns_owned_str(m) {
+                            g_fn_ret_kind.insert(msym, LK_OWNED_STR)
+                        }
                     }
                 }
                 mi += 1
@@ -5376,7 +5399,7 @@ fn cg_compute_and_save_one_gmeta(mid: i64, mod_node: i64, save_to_disk: bool, mu
             var mi: i64 = 0
             while mi < ast_clen(it) {
                 let m = ast_child(it, mi)
-                if mod_item_is_pub(m) != 0 {
+                if mod_item_is_pub(m) != 0 && g_n_i2[m] >= 0 {
                     let mnm = g_n_s0.get(m)
                     let msym = str.concat(tmangled, str.concat("_", mnm))
                     body.push_str("IMPL\t"); body.push_str(tlocal); body.push_byte(9)

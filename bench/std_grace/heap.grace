@@ -1,7 +1,7 @@
 // bench/std_grace/heap.grace — Cache-friendly 4-ary BinaryHeap:
 // 1,000,000 pushes + 1,000,000 pops (verifying descending order)
 
-use std.collections
+use std.collections.{BinaryHeap}
 
 pub fn main() -> i64 {
     let n: i64 = 1_000_000

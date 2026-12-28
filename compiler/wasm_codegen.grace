@@ -11,6 +11,7 @@
 
 use std.str
 use std.bytes
+use std.collections.{StrMap}
 use compiler.ast.*
 
 const WT_I32: i64 = 127 // 0x7F

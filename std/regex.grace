@@ -1,9 +1,33 @@
-//! Grace POSIX Extended Regular Expressions (`std.regex`).
+//! Grace Extended Regular Expressions (`std.regex`).
 //!
-//! Compiled `Regex` objects are RAII-freed at scope exit (`regfree`), with zero
-//! external dependencies across Linux and macOS.
+//! Compiled `Regex` objects are RAII-freed at scope exit, backed by POSIX ERE on
+//! Linux/macOS and Grace's built-in ERE engine on Windows with zero external dependencies.
 
-/// Compiles an extended POSIX regular expression `pattern`.
+/// Compiled extended regular expression (RAII-freed at scope exit).
+pub struct Regex
+
+impl Regex {
+    /// Compiles an extended regular expression `pattern`.
+    pub fn compile(pattern: str) -> Regex
+    /// Returns `true` if the pattern compiled cleanly with valid syntax.
+    pub fn is_valid(self) -> bool
+    /// Returns `true` if the regex matches anywhere inside `s`.
+    pub fn is_match(self, s: str) -> bool
+    /// Returns the first matched substring in `s`, or `""` if no match.
+    pub fn find(self, s: str) -> str
+    /// Returns the 0-based start byte offset of the first match, or `-1`.
+    pub fn find_start(self, s: str) -> i64
+    /// Returns the exclusive end byte offset of the first match, or `-1`.
+    pub fn find_end(self, s: str) -> i64
+    /// Returns capture group `idx` (`0` = full match, `1..15` = parenthesized groups) from the first match.
+    pub fn group(self, s: str, idx: i64) -> str
+    /// Returns all non-overlapping matched substrings in `s` as a `StrVec`.
+    pub fn find_all(self, s: str) -> StrVec
+    /// Replaces every non-overlapping match in `s` with `repl`.
+    pub fn replace_all(self, s: str, repl: str) -> str
+}
+
+/// Compiles an extended regular expression `pattern` (shorthand for `Regex.compile(pattern)`).
 pub fn compile(pattern: str) -> Regex {
     Regex.compile(pattern)
 }

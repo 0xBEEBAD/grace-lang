@@ -1,8 +1,141 @@
 //! Grace Standard Library Prelude (`std.prelude`).
 //!
-//! Automatically available in every Grace module: `Option`, `Result`, `Ordering`,
-//! core algebraic traits (`Eq`, `Ord`, `Hash`, `Display`, `Clone`, `Default`, `Close`),
-//! and panic-free value helpers.
+//! Automatically available in every Grace module without an explicit `use`:
+//! - Core containers & scoped region allocator: `Vec`, `Bytes`, `StrVec`, `StringBuilder`, `Arena`
+//! - Core algebraic sum types: `Option`, `Result`, `Ordering`
+//! - Core traits: `Eq`, `Ord`, `Hash`, `Display`, `Clone`, `Default`, `Close`
+
+/// Stack-unboxed 24-byte `{ ptr, len, cap }` growable array with RAII scope-exit drops and DBM bounds elision.
+pub struct Vec[T]
+
+impl Vec {
+    /// Creates an empty `Vec`.
+    pub fn new() -> Vec
+    /// Creates an empty `Vec` pre-allocated for at least `cap` elements.
+    pub fn with_capacity(cap: i64) -> Vec
+    /// Creates a `Vec` of `count` zero-initialized elements.
+    pub fn zeroed(count: i64) -> Vec
+    /// Appends `val` to the end of the vector (inline 6-instruction fast path).
+    pub fn push(mut self, val: i64)
+    /// Removes and returns the last element (or `0` if empty).
+    pub fn pop(mut self) -> i64
+    /// Returns the number of elements in the vector.
+    pub fn len(self) -> i64
+    /// Returns `true` if `len() == 0`.
+    pub fn is_empty(self) -> bool
+    /// Clears all elements without freeing capacity.
+    pub fn clear(mut self)
+}
+
+/// Compact owned byte buffer (`u8` elements) with SIMD scanning and binary endian codecs.
+pub struct Bytes
+
+impl Bytes {
+    /// Creates an empty `Bytes` buffer.
+    pub fn new() -> Bytes
+    /// Creates an empty `Bytes` buffer pre-allocated for `cap` bytes.
+    pub fn with_capacity(cap: i64) -> Bytes
+    /// Creates a zeroed `Bytes` buffer of `count` bytes.
+    pub fn zeroed(count: i64) -> Bytes
+    /// Appends a single byte (`b & 0xFF`).
+    pub fn push(mut self, b: i64)
+    /// Appends a single byte (`b & 0xFF`).
+    pub fn push_byte(mut self, b: i64)
+    /// Appends all UTF-8 bytes of `s`.
+    pub fn push_str(mut self, s: str)
+    /// Appends a 32-bit little-endian integer.
+    pub fn push_u32_le(mut self, v: i64)
+    /// Appends a 32-bit big-endian integer.
+    pub fn push_u32_be(mut self, v: i64)
+    /// Appends a 64-bit little-endian integer.
+    pub fn push_u64_le(mut self, v: i64)
+    /// Appends a 64-bit big-endian integer.
+    pub fn push_u64_be(mut self, v: i64)
+    /// Reads a 32-bit little-endian unsigned integer at byte offset `off`.
+    pub fn read_u32_le(self, off: i64) -> i64
+    /// Reads a 32-bit big-endian unsigned integer at byte offset `off`.
+    pub fn read_u32_be(self, off: i64) -> i64
+    /// Reads a 64-bit little-endian integer at byte offset `off`.
+    pub fn read_u64_le(self, off: i64) -> i64
+    /// Reads a 64-bit big-endian integer at byte offset `off`.
+    pub fn read_u64_be(self, off: i64) -> i64
+    /// Finds first index `>= from` equal to `byte`, or `-1`.
+    pub fn find_byte(self, byte: i64, from: i64) -> i64
+    /// Counts occurrences of `byte` using SIMD vector scans.
+    pub fn count_byte(self, byte: i64) -> i64
+    /// Fills every byte in the buffer with `byte`.
+    pub fn fill(mut self, byte: i64)
+    /// Copies the buffer contents into a newly owned UTF-8 `str`.
+    pub fn to_str(self) -> str
+    /// Returns byte length.
+    pub fn len(self) -> i64
+    /// Clears all bytes without releasing capacity.
+    pub fn clear(mut self)
+}
+
+/// Owned growable vector of UTF-8 strings (`["a", "b"]` literal type, RAII-freed at scope exit).
+pub struct StrVec
+
+impl StrVec {
+    /// Creates an empty `StrVec`.
+    pub fn new() -> StrVec
+    /// Creates an empty `StrVec` pre-allocated for `cap` strings.
+    pub fn with_capacity(cap: i64) -> StrVec
+    /// Appends a copy of `s` to the end.
+    pub fn push(mut self, s: str)
+    /// Returns the string at `idx` (also accessible via `v[idx]`).
+    pub fn get(self, idx: i64) -> str
+    /// Replaces the string at `idx` with `s`.
+    pub fn set(mut self, idx: i64, s: str)
+    /// Removes and returns the last string.
+    pub fn pop(mut self) -> str
+    /// Returns the number of strings.
+    pub fn len(self) -> i64
+    /// Returns `true` if `len() == 0`.
+    pub fn is_empty(self) -> bool
+    /// Sorts all strings lexicographically in place.
+    pub fn sort(mut self)
+    /// Joins all strings with `sep` into a new `str`.
+    pub fn join(self, sep: str) -> str
+    /// Clears all strings without releasing buffer capacity.
+    pub fn clear(mut self)
+}
+
+/// Zero-churn mutable UTF-8 string builder (RAII-freed at scope exit).
+pub struct StringBuilder
+
+impl StringBuilder {
+    /// Creates an empty `StringBuilder`.
+    pub fn new() -> StringBuilder
+    /// Creates a `StringBuilder` pre-allocated with `cap` bytes.
+    pub fn with_capacity(cap: i64) -> StringBuilder
+    /// Appends string `s`.
+    pub fn push_str(mut self, s: str)
+    /// Appends byte slice `s[start..end]`.
+    pub fn push_slice(mut self, s: str, start: i64, end: i64)
+    /// Appends a single byte `b`.
+    pub fn push_byte(mut self, b: i64)
+    /// Appends decimal representation of `v`.
+    pub fn push_i64(mut self, v: i64)
+    /// Appends formatted `f64` representation of `v`.
+    pub fn push_f64(mut self, v: f64)
+    /// Returns current byte length.
+    pub fn len(self) -> i64
+    /// Resets builder length to 0 while retaining allocated buffer.
+    pub fn clear(mut self)
+    /// Returns the built string as an owned `str`.
+    pub fn finish(self) -> str
+}
+
+/// Scoped bump-pointer memory arena (`with Arena.new() { ... }`), reclaimed in O(1) at scope exit.
+pub struct Arena
+
+impl Arena {
+    /// Creates a new slab-backed bump arena.
+    pub fn new() -> Arena
+    /// Creates a new bump arena sized for `cap` bytes.
+    pub fn with_capacity(cap: i64) -> Arena
+}
 
 /// Represents an optional value: either `Some(T)` or `None` (niche-optimized to a single pointer word).
 pub enum Option[T] {

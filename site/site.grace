@@ -45,7 +45,7 @@ fn top_bar(show_home: bool, base: str) -> str {
                 if show_home {
                     a.brand(href: idx_href) {
                         span { "← GRACE" }
-                        span.brand-ver { "0.2.5" }
+                        span.brand-ver { "0.2.6" }
                     }
                 } else {
                     a.brand(href: idx_href) {
@@ -53,7 +53,7 @@ fn top_bar(show_home: bool, base: str) -> str {
                             "GRACE"
                             span.dot { "." }
                         }
-                        span.brand-ver { "0.2.5" }
+                        span.brand-ver { "0.2.6" }
                     }
                 }
                 nav.nav-links {
@@ -75,7 +75,7 @@ fn footer(base: str) -> str {
     html {
         .wrap {
             footer.colophon {
-                span { "Grace 0.2.5 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
+                span { "Grace 0.2.6 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
                 .colophon-links {
                     a(href: std_href) { "Stdlib" }
                     a(href: str.concat(base, "std/index.html")) { "API" }
@@ -410,7 +410,7 @@ fn build_home_body() -> str {
                             button.tab(type: "button", data-tour: "tail") { "musttail" }
                             button.tab(type: "button", data-tour: "web") { "html & ui dsl" }
                         }
-                        span.stage-hint { "grace 0.2.5 · syntax highlighted at build time" }
+                        span.stage-hint { "grace 0.2.6 · syntax highlighted at build time" }
                     }
 
                     .tour-pane.active(data-pane: "arenas") {
@@ -426,7 +426,7 @@ fn build_home_body() -> str {
                     }
 
                     .tour-pane(data-pane: "web") {
-                        @code("// Compile-time coalesced HTML + Wasm32 islands (auto-XSS escaped)\nfn page(user: str) -> str {\n    html {\n        section#hero.band {\n            h1 { \"hello, \" {user} }\n            island(name: \"bench\", wasm: \"./islands/bench.wasm\", trigger: \"load\") {\n                canvas.cv-bare(width: 1120, height: 536)\n            }\n        }\n    }\n}\n\n// Same DSL builds retained, diffable native UI trees\nfn counter(n: i64) -> UiNode {\n    ui {\n        VStack#app.panel(gap: 12) {\n            Text.title { \"count: $$n\" }\n            Button.primary(on_click: \"inc\") { \"+\" }\n        }\n    }\n}")
+                        @code("use std.web.{UiNode}\n\n// Compile-time coalesced HTML + Wasm32 islands (auto-XSS escaped)\nfn page(user: str) -> str {\n    html {\n        section#hero.band {\n            h1 { \"hello, \" {user} }\n            island(name: \"bench\", wasm: \"./islands/bench.wasm\", trigger: \"load\") {\n                canvas.cv-bare(width: 1120, height: 536)\n            }\n        }\n    }\n}\n\n// Same DSL builds retained, diffable native UI trees\nfn counter(n: i64) -> UiNode {\n    ui {\n        VStack#app.panel(gap: 12) {\n            Text.title { \"count: $$n\" }\n            Button.primary(on_click: \"inc\") { \"+\" }\n        }\n    }\n}")
                     }
                 }
             }
@@ -570,7 +570,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
         fs.path_join(out_dir, "index.html"),
         render_page(
             "Grace — A systems language that proves its own code",
-            "Grace 0.2.5: 100% self-hosted, zero-GC systems and web language with DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
+            "Grace 0.2.6: 100% self-hosted, zero-GC systems and web language with DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
             css,
             build_home_body(),
             ui_script_html(),
@@ -601,7 +601,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     sitemap.push_str("</urlset>\n")
     assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
 
-    let llms = "# Grace v0.2.5 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- built-in `grace doc` API documentation generator (HTML/Markdown/JSON + instant search + effect badges)\n- unified compile-time `html { ... }` and native `ui { ... }` view DSL\n- per-module `.gmeta` + `.o` caching with early-cutoff ABI hashing & parallel compilation\n- first-class cross-compilation (`--target linux-x64|linux-arm64|linux-*-musl|macos-arm64|macos-x64|windows-x64|windows-arm64|wasm32`)\n- 8/8 stdlib speed and peak RSS wins vs Blood 0.0.25\n- 24 embedded stdlib modules (real namespaced modules, closures, tuples, HTTP/1.1, Regex, CLI)\n- built-in `grace web build` / `grace web dev` (zero Rust, zero Node, zero wasm-ld)\n"
+    let llms = "# Grace v0.2.6 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- built-in `grace doc` API documentation generator (HTML/Markdown/JSON + instant search + effect badges)\n- unified compile-time `html { ... }` and native `ui { ... }` view DSL\n- per-module `.gmeta` + `.o` caching with early-cutoff ABI hashing & parallel compilation\n- first-class cross-compilation (`--target linux-x64|linux-arm64|linux-*-musl|macos-arm64|macos-x64|windows-x64|windows-arm64|wasm32`)\n- 8/8 stdlib speed and peak RSS wins vs Blood 0.0.25\n- 24 embedded stdlib modules (real namespaced modules, closures, tuples, HTTP/1.1, Regex, CLI)\n- built-in `grace web build` / `grace web dev` (zero Rust, zero Node, zero wasm-ld)\n"
     assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
 
     println(str.concat("built grace site -> ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(std_mods.len()), " rendered stdlib API doc pages via `grace doc`)")))))

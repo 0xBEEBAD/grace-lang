@@ -12,7 +12,8 @@ use std.str
 use std.fs
 use std.sys
 use std.cli
-use std.regex
+use std.cli.{Cli}
+use std.regex.{Regex}
 
 fn main() -> i64 {
     var cmd = Cli.new("ggrep", "0.2.2", "Fast native regex file search written in Grace")

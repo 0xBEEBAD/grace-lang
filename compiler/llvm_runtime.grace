@@ -107,6 +107,31 @@ pub fn lk_from_type_name(name: str) -> i64 {
     LK_SCALAR
 }
 
+pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
+    if str.eq(tname, "Vec") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { return LK_VEC }
+    if str.eq(tname, "Bytes") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { return LK_BYTES }
+    if str.eq(tname, "Arena") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_ARENA }
+    if (str.eq(tname, "HashMap") || str.eq(tname, "SecureMap")) && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_HASHMAP }
+    if str.eq(tname, "HashSet") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_HASHSET }
+    if str.eq(tname, "StrMap") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_STRMAP }
+    if str.eq(tname, "BitSet") && str.eq(mth, "new") { return LK_BITSET }
+    if str.eq(tname, "Deque") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_DEQUE }
+    if str.eq(tname, "BinaryHeap") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_HEAP }
+    if str.eq(tname, "StringBuilder") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_SB }
+    if str.eq(tname, "StrVec") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_STRVEC }
+    if str.eq(tname, "Html") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_HTML }
+    if str.eq(tname, "HttpServer") && str.eq(mth, "new") { return LK_HTTP }
+    if str.eq(tname, "JsonDoc") && str.eq(mth, "parse") { return LK_JSON }
+    if str.eq(tname, "JsonBuilder") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_JSON_BUILDER }
+    if str.eq(tname, "Dict") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_DICT }
+    if str.eq(tname, "Regex") && str.eq(mth, "compile") { return LK_REGEX }
+    if str.eq(tname, "Cli") && str.eq(mth, "new") { return LK_CLI }
+    if str.eq(tname, "Response") && (str.eq(mth, "new") || str.eq(mth, "html") || str.eq(mth, "json") || str.eq(mth, "text") || str.eq(mth, "empty") || str.eq(mth, "redirect")) { return LK_HTTP_RESP }
+    if str.eq(tname, "Rng") && str.eq(mth, "seeded") { return LK_RNG }
+    if str.eq(tname, "AtomicI64") && str.eq(mth, "new") { return LK_ATOMIC }
+    LK_SCALAR
+}
+
 // ---------------------------------------------------------------------------
 // Global IR Builders & Counters (shared with compiler/llvm_codegen.grace)
 // ---------------------------------------------------------------------------

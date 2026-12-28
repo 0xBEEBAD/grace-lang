@@ -2,6 +2,7 @@
 // (`html { ... }` for Web SSR/Wasm + `ui { ... }` for Native UI).
 
 use std.web
+use std.web.{UiNode}
 use std.str
 
 fn nav_bar(active: str) -> str {
