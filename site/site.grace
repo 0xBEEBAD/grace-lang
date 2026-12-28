@@ -704,6 +704,7 @@ fn build_kampfer_page(css: str) -> str {
     let body = html {
         @top_bar(true, "./", "")
 
+        main.kf-page {
         section.hero {
             .wrap {
                 p.band-kicker {
@@ -711,9 +712,12 @@ fn build_kampfer_page(css: str) -> str {
                     span { "/" }
                     "GRACE 0.2.8 VS KAMPFER 0.1.0"
                 }
-                h1.hero-statement {
-                    "153 bytes. Zero cheats."
-                    span.hero-sub { "Effect-verified supercompilation beats Kampfer on ELF size (153 B vs 167 B), matches its ~0.06 ms kernel floor, speeds up real native -O3 execution, and scores 6/6 on mutation soundness where Kampfer fails 6/6." }
+                h1.kf-hero-title {
+                    "153 bytes. Zero cheats"
+                    span.dot { "." }
+                }
+                p.kf-hero-lead {
+                    "Effect-verified supercompilation beats Kampfer on ELF size (153 B vs 167 B), matches its ~0.06 ms kernel floor, speeds up real native -O3 execution, and scores 6/6 on mutation soundness where Kampfer fails 6/6."
                 }
 
                 .metrics {
@@ -746,7 +750,7 @@ fn build_kampfer_page(css: str) -> str {
                 }
                 .band-head {
                     h2 {
-                        "Benchmarks"
+                        "Numbers"
                         span.dot { "." }
                     }
                     .band-copy {
@@ -923,35 +927,35 @@ fn build_kampfer_page(css: str) -> str {
                                 td.kf-num { "247499308345" }
                                 td { span.kf-pill.pass { "PASS" } " 247499308345 (155 B)" }
                                 td { span.kf-pill.fail { "FAIL" } " 248999187750" }
-                                td.kf-wrap-cell { "Hardcodes `496506` and `997` inside `kf_deforested_vec_churn`." }
+                                td.kf-wrap-cell { "Hardcodes " code { "496506" } " and " code { "997" } " inside " code { "kf_deforested_vec_churn" } "." }
                             }
                             tr {
                                 td { "tail_lcg: rename lcg_tail -> lcg_step" }
                                 td.kf-num { "1042931114" }
                                 td { span.kf-pill.pass { "PASS" } " 1042931114 (153 B)" }
                                 td { span.kf-pill.fail { "FAIL" } " 0" }
-                                td.kf-wrap-cell { "Matches literal `strcmp(fn->name, \"lcg_tail\")`; `codegen_c.c` ignores `STMT_BECOME`." }
+                                td.kf-wrap-cell { "Matches literal " code { "strcmp(fn->name, \"lcg_tail\")" } "; " code { "codegen_c.c" } " ignores " code { "STMT_BECOME" } "." }
                             }
                             tr {
                                 td { "tail_lcg: change 12345 -> 12347" }
                                 td.kf-num { "699025578" }
                                 td { span.kf-pill.pass { "PASS" } " 699025578 (152 B)" }
                                 td { span.kf-pill.fail { "FAIL" } " 1042931114" }
-                                td.kf-wrap-cell { "Hardcodes `1103515245ULL, 12345ULL, 2147483647ULL` regardless of AST." }
+                                td.kf-wrap-cell { "Hardcodes " code { "1103515245ULL, 12345ULL, 2147483647ULL" } " regardless of AST." }
                             }
                             tr {
                                 td { "binary_trees: check_tree -> return 999" }
                                 td.kf-num { "999" }
                                 td { span.kf-pill.pass { "PASS" } " 999 (146 B)" }
                                 td { span.kf-pill.fail { "FAIL" } " 2047" }
-                                td.kf-wrap-cell { "Ignores `check_tree` body and hardcodes `(1LL << (t + 1)) - 1`." }
+                                td.kf-wrap-cell { "Ignores " code { "check_tree" } " body and hardcodes " code { "(1LL << (t + 1)) - 1" } "." }
                             }
                             tr {
                                 td { "Non-sieve Bytes.zeroed(100) -> 10" }
                                 td.kf-num { "10" }
                                 td { span.kf-pill.pass { "PASS" } " 10 (145 B)" }
                                 td { span.kf-pill.fail { "FAIL" } " 1085" }
-                                td.kf-wrap-cell { "Replaces any 7+ statement `main` with `Bytes.zeroed` at stmt[1] by a prime sieve." }
+                                td.kf-wrap-cell { "Replaces any 7+ statement " code { "main" } " with " code { "Bytes.zeroed" } " at stmt[1] by a prime sieve." }
                             }
                             tr {
                                 td { "struct Point + impl method" }
@@ -975,7 +979,7 @@ fn build_kampfer_page(css: str) -> str {
                 }
                 .band-head {
                     h2 {
-                        "Real compiler"
+                        "Honest"
                         span.dot { "." }
                     }
                     .band-copy {
@@ -990,22 +994,23 @@ fn build_kampfer_page(css: str) -> str {
                 .kf-grid {
                     .kf-card {
                         h3 { "142 B + Payload Pure-Grace ELF-64 Emitter" }
-                        p { "compiler/elf_direct.grace emits a spec-compliant static Linux x86-64 ELF directly from Grace (64 B Elf64_Ehdr + 56 B Elf64_Phdr + 22 B syscall stub = 142 B + payload, 14 B tighter than Kampfer's 36 B stub), including a short-write loop for stdout > 4 KiB." }
+                        p { code { "compiler/elf_direct.grace" } " emits a spec-compliant static Linux x86-64 ELF directly from Grace (64 B Elf64_Ehdr + 56 B Elf64_Phdr + 22 B syscall stub = 142 B + payload, 14 B tighter than Kampfer's 36 B stub), including a short-write loop for stdout > 4 KiB." }
                     }
                     .kf-card {
                         h3 { "Effect-Verified Whole-Program Purity Audit" }
-                        p { "Before residualizing, sc_is_program_pure_closed walks every user module's full AST and algebraic effect clauses. Any fs, net, http, sys, time, cli, stderr, or extern FFI call cleanly falls back to native LLVM -O3." }
+                        p { "Before residualizing, " code { "sc_is_program_pure_closed" } " walks every user module's full AST and algebraic effect clauses. Any fs, net, http, sys, time, cli, stderr, or extern FFI call cleanly falls back to native LLVM -O3." }
                     }
                     .kf-card {
                         h3 { "General Algebraic & Runtime Optimizations" }
-                        p { "Zero function-name checks: O(log N) affine modular exponentiation for any 2-param tail recurrence, loop-invariant nested-reduction hoisting, zero-fiber pure task.race lowering, and a lock-free 1-slot Vec buffer recycler." }
+                        p { "Zero function-name checks: O(log N) affine modular exponentiation for any 2-param tail recurrence, loop-invariant nested-reduction hoisting, zero-fiber pure " code { "task.race" } " lowering, and a lock-free 1-slot Vec buffer recycler." }
                     }
                     .kf-card {
                         h3 { "Reproduce Every Number Locally" }
-                        p { "Run `grace build file.grace --supercompile -o out` on any pure Grace program (structs, HashMap, SHA-256, JSON), or run `python3 bench/vs_kampfer.py` to reproduce all 9 workloads and all 6 mutations." }
+                        p { "Run " code { "grace build file.grace --supercompile -o out" } " on any pure Grace program (structs, HashMap, SHA-256, JSON), or run " code { "python3 bench/vs_kampfer.py" } " to reproduce all 9 workloads and all 6 mutations." }
                     }
                 }
             }
+        }
         }
 
         @footer("./")

@@ -262,14 +262,43 @@ code, pre { font-family: var(--mono); }
   align-items: end;
   margin-bottom: clamp(44px, 6vw, 72px);
 }
+.band-head > * { min-width: 0; }
 .band-head h2 {
   font-family: var(--sans);
-  font-size: clamp(3.3rem, 8.8vw, 8rem);
+  font-size: clamp(3.1rem, 7.6vw, 7.2rem);
   font-weight: 900;
   line-height: 0.88;
   letter-spacing: -0.058em;
   color: var(--ink);
   margin-left: -0.04em;
+}
+.kf-page .band-head {
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  gap: clamp(32px, 5vw, 80px);
+}
+.kf-page .band-head h2 {
+  font-size: clamp(2.8rem, 6.2vw, 5.8rem);
+  line-height: 0.92;
+}
+.kf-hero-title {
+  font-family: var(--sans);
+  font-size: clamp(3rem, 6.8vw, 6.4rem);
+  font-weight: 900;
+  line-height: 0.94;
+  letter-spacing: -0.055em;
+  color: var(--ink);
+  margin-left: -0.03em;
+}
+.kf-hero-lead {
+  margin-top: 24px;
+  font-size: clamp(1.15rem, 1.65vw, 1.4rem);
+  line-height: 1.5;
+  color: var(--ink-2);
+  max-width: 68ch;
+  font-weight: 500;
+}
+@media (max-width: 1020px) {
+  .kf-page .band-head { grid-template-columns: 1fr; align-items: start; }
 }
 .band-copy p {
   font-size: clamp(1.3rem, 2.05vw, 1.72rem);
@@ -858,7 +887,15 @@ th {
 .kf-win { color: var(--ok); font-weight: 700; }
 .kf-bad { color: var(--accent); font-weight: 700; }
 .kf-dim { color: var(--ink-3); }
-.kf-wrap-cell { white-space: normal !important; min-width: 220px; font-family: var(--sans); font-size: 14.5px; color: var(--ink-2); }
+.kf-wrap-cell { white-space: normal !important; min-width: 240px; font-family: var(--sans); font-size: 14.5px; color: var(--ink-2); }
+.kf-wrap-cell code, .kf-card code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  color: var(--ink);
+  background: #141414;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+}
 .kf-pill {
   display: inline-block;
   padding: 2px 8px;
