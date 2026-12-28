@@ -10,7 +10,7 @@ pub fn main() -> i64 {
         b[i] = (i * 19 + 7) & 255
         i += 4096
     }
-    let c = crc32c_bytes(b)
+    let c = hash.crc32c_bytes(b)
     println(c)
     0
 }

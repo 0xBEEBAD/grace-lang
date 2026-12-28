@@ -522,4 +522,4 @@ Grace keeps Blood's definition-level query engine (`Stage<R>` + cryptographic BL
 3. **Stage 2 (Dual Backends & Query Engine):** Direct dev native backend + LLVM release + Wasm32 backend behind the content-addressed incremental query graph (disk-as-truth cache).
 4. **Stage 3 (Self-Hosting, Sandboxed FFI & Batteries):** Standard library obeying the Zero-Silent-Clone Law, native `SimRuntime` deterministic fuzzer/model-checker, Wasm-sandboxed C FFI, and self-hosted compiler.
 
-See worked language showcases in [tour.grace](/home/egoist/.t3/scratch/2026-12-27-https-github-com-anomalyco-blood-6e8c033b/examples/tour.grace) and [concurrency_and_ui.grace](/home/egoist/.t3/scratch/2026-12-27-https-github-com-anomalyco-blood-6e8c033b/examples/concurrency_and_ui.grace).
+See runnable language showcases in [`examples/`](examples/) (`web_api_server.grace`, `cli_grep_tool.grace`, `ui_and_web_dsl.grace`, `deterministic_sim.grace`, `tailcall_vm.grace`, and `wasm_math.grace`).

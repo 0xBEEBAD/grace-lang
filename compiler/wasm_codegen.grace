@@ -11,7 +11,7 @@
 
 use std.str
 use std.bytes
-use compiler.ast
+use compiler.ast.*
 
 const WT_I32: i64 = 127 // 0x7F
 const WT_I64: i64 = 126 // 0x7E
@@ -103,7 +103,7 @@ fn w_section(mut wasm: Bytes, sec_id: i64, payload: Bytes) {
 }
 
 fn w_name(mut out: Bytes, s: str) {
-    w_uleb(out, str_len(s))
+    w_uleb(out, str.len(s))
     out.push_str(s)
 }
 
@@ -112,7 +112,7 @@ fn w_intern_str(s: str) -> i64 {
         return g_w_str_pool.get_or(s, 0)
     }
     let ptr = W_STR_BASE + g_w_str_data.len()
-    let len = str_len(s)
+    let len = str.len(s)
     g_w_str_data.push_str(s)
     g_w_str_data.push(0)
     let packed = (len << 32) | (ptr & 0xFFFFFFFF)
@@ -121,87 +121,87 @@ fn w_intern_str(s: str) -> i64 {
 }
 
 fn w_host_import_name(m: str, method: str) -> str {
-    if str_eq(m, "dom") {
-        if str_eq(method, "set_text") { return "dom_set_text" }
-        if str_eq(method, "set_html") { return "dom_set_html" }
-        if str_eq(method, "set_i64") { return "dom_set_i64" }
-        if str_eq(method, "set_fixed1") { return "dom_set_fixed1" }
-        if str_eq(method, "set_attr") { return "dom_set_attr" }
-        if str_eq(method, "set_style") { return "dom_set_style" }
-        if str_eq(method, "set_width_pct") { return "dom_set_width_pct" }
-        if str_eq(method, "set_class") { return "dom_set_class" }
-    } else if str_eq(m, "canvas") {
-        if str_eq(method, "clear") { return "canvas_clear" }
-        if str_eq(method, "rect") { return "canvas_rect" }
-        if str_eq(method, "round_rect") { return "canvas_round_rect" }
-        if str_eq(method, "stroke_rect") { return "canvas_stroke_rect" }
-        if str_eq(method, "circle") { return "canvas_circle" }
-        if str_eq(method, "glow") { return "canvas_glow" }
-        if str_eq(method, "alpha_rect") { return "canvas_alpha_rect" }
-        if str_eq(method, "line") { return "canvas_line" }
-        if str_eq(method, "text") { return "canvas_text" }
-        if str_eq(method, "text_right") { return "canvas_text_right" }
-        if str_eq(method, "text_i64") { return "canvas_text_i64" }
-    } else if str_eq(m, "wasm") {
-        if str_eq(method, "log_i64") { return "log_i64" }
-        if str_eq(method, "now_ms") { return "now_ms" }
+    if str.eq(m, "dom") {
+        if str.eq(method, "set_text") { return "dom_set_text" }
+        if str.eq(method, "set_html") { return "dom_set_html" }
+        if str.eq(method, "set_i64") { return "dom_set_i64" }
+        if str.eq(method, "set_fixed1") { return "dom_set_fixed1" }
+        if str.eq(method, "set_attr") { return "dom_set_attr" }
+        if str.eq(method, "set_style") { return "dom_set_style" }
+        if str.eq(method, "set_width_pct") { return "dom_set_width_pct" }
+        if str.eq(method, "set_class") { return "dom_set_class" }
+    } else if str.eq(m, "canvas") {
+        if str.eq(method, "clear") { return "canvas_clear" }
+        if str.eq(method, "rect") { return "canvas_rect" }
+        if str.eq(method, "round_rect") { return "canvas_round_rect" }
+        if str.eq(method, "stroke_rect") { return "canvas_stroke_rect" }
+        if str.eq(method, "circle") { return "canvas_circle" }
+        if str.eq(method, "glow") { return "canvas_glow" }
+        if str.eq(method, "alpha_rect") { return "canvas_alpha_rect" }
+        if str.eq(method, "line") { return "canvas_line" }
+        if str.eq(method, "text") { return "canvas_text" }
+        if str.eq(method, "text_right") { return "canvas_text_right" }
+        if str.eq(method, "text_i64") { return "canvas_text_i64" }
+    } else if str.eq(m, "wasm") {
+        if str.eq(method, "log_i64") { return "log_i64" }
+        if str.eq(method, "now_ms") { return "now_ms" }
     }
     ""
 }
 
 fn w_host_str_mask(m: str, method: str) -> i64 {
-    if str_eq(m, "dom") {
-        if str_eq(method, "set_text") || str_eq(method, "set_html") || str_eq(method, "set_class") { return 3 }
-        if str_eq(method, "set_i64") || str_eq(method, "set_width_pct") { return 1 }
-        if str_eq(method, "set_fixed1") { return 5 }
-        if str_eq(method, "set_attr") || str_eq(method, "set_style") { return 7 }
-    } else if str_eq(m, "canvas") {
-        if str_eq(method, "clear") { return 4 }
-        if str_eq(method, "rect") || str_eq(method, "glow") { return 16 }
-        if str_eq(method, "round_rect") || str_eq(method, "stroke_rect") || str_eq(method, "line") || str_eq(method, "alpha_rect") { return 32 }
-        if str_eq(method, "circle") || str_eq(method, "text_i64") { return 8 }
-        if str_eq(method, "text") || str_eq(method, "text_right") { return 24 }
+    if str.eq(m, "dom") {
+        if str.eq(method, "set_text") || str.eq(method, "set_html") || str.eq(method, "set_class") { return 3 }
+        if str.eq(method, "set_i64") || str.eq(method, "set_width_pct") { return 1 }
+        if str.eq(method, "set_fixed1") { return 5 }
+        if str.eq(method, "set_attr") || str.eq(method, "set_style") { return 7 }
+    } else if str.eq(m, "canvas") {
+        if str.eq(method, "clear") { return 4 }
+        if str.eq(method, "rect") || str.eq(method, "glow") { return 16 }
+        if str.eq(method, "round_rect") || str.eq(method, "stroke_rect") || str.eq(method, "line") || str.eq(method, "alpha_rect") { return 32 }
+        if str.eq(method, "circle") || str.eq(method, "text_i64") { return 8 }
+        if str.eq(method, "text") || str.eq(method, "text_right") { return 24 }
     }
     0
 }
 
 fn w_host_has_ret(m: str, method: str) -> bool {
-    str_eq(m, "wasm") && str_eq(method, "now_ms")
+    str.eq(m, "wasm") && str.eq(method, "now_ms")
 }
 
 // Emits the Wasm function signature (0x60 params... results...) for a host import
 fn w_emit_import_sig(mut out: Bytes, m: str, method: str) {
     out.push(96) // 0x60
-    if str_eq(m, "dom") {
-        if str_eq(method, "set_text") || str_eq(method, "set_html") {
+    if str.eq(m, "dom") {
+        if str.eq(method, "set_text") || str.eq(method, "set_html") {
             w_uleb(out, 4); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32)
-        } else if str_eq(method, "set_i64") || str_eq(method, "set_width_pct") {
+        } else if str.eq(method, "set_i64") || str.eq(method, "set_width_pct") {
             w_uleb(out, 3); out.push(WT_I32); out.push(WT_I32); out.push(WT_I64)
-        } else if str_eq(method, "set_fixed1") {
+        } else if str.eq(method, "set_fixed1") {
             w_uleb(out, 5); out.push(WT_I32); out.push(WT_I32); out.push(WT_I64); out.push(WT_I32); out.push(WT_I32)
-        } else if str_eq(method, "set_attr") || str_eq(method, "set_style") {
+        } else if str.eq(method, "set_attr") || str.eq(method, "set_style") {
             w_uleb(out, 6); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32)
-        } else if str_eq(method, "set_class") {
+        } else if str.eq(method, "set_class") {
             w_uleb(out, 5); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32); out.push(WT_I64)
         }
-    } else if str_eq(m, "canvas") {
-        if str_eq(method, "clear") {
+    } else if str.eq(m, "canvas") {
+        if str.eq(method, "clear") {
             w_uleb(out, 4); out.push(WT_I64); out.push(WT_I64); out.push(WT_I32); out.push(WT_I32)
-        } else if str_eq(method, "rect") || str_eq(method, "glow") {
+        } else if str.eq(method, "rect") || str.eq(method, "glow") {
             w_uleb(out, 6); out.push(WT_I64); out.push(WT_I64); out.push(WT_I64); out.push(WT_I64); out.push(WT_I32); out.push(WT_I32)
-        } else if str_eq(method, "round_rect") || str_eq(method, "stroke_rect") || str_eq(method, "line") || str_eq(method, "alpha_rect") {
+        } else if str.eq(method, "round_rect") || str.eq(method, "stroke_rect") || str.eq(method, "line") || str.eq(method, "alpha_rect") {
             w_uleb(out, 7); out.push(WT_I64); out.push(WT_I64); out.push(WT_I64); out.push(WT_I64); out.push(WT_I64); out.push(WT_I32); out.push(WT_I32)
-        } else if str_eq(method, "circle") {
+        } else if str.eq(method, "circle") {
             w_uleb(out, 5); out.push(WT_I64); out.push(WT_I64); out.push(WT_I64); out.push(WT_I32); out.push(WT_I32)
-        } else if str_eq(method, "text") || str_eq(method, "text_right") {
+        } else if str.eq(method, "text") || str.eq(method, "text_right") {
             w_uleb(out, 7); out.push(WT_I64); out.push(WT_I64); out.push(WT_I64); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32); out.push(WT_I32)
-        } else if str_eq(method, "text_i64") {
+        } else if str.eq(method, "text_i64") {
             w_uleb(out, 6); out.push(WT_I64); out.push(WT_I64); out.push(WT_I64); out.push(WT_I32); out.push(WT_I32); out.push(WT_I64)
         }
-    } else if str_eq(m, "wasm") {
-        if str_eq(method, "log_i64") {
+    } else if str.eq(m, "wasm") {
+        if str.eq(method, "log_i64") {
             w_uleb(out, 1); out.push(WT_I64)
-        } else if str_eq(method, "now_ms") {
+        } else if str.eq(method, "now_ms") {
             w_uleb(out, 0)
         }
     }
@@ -214,7 +214,7 @@ fn w_emit_import_sig(mut out: Bytes, m: str, method: str) {
 
 fn w_register_import(m: str, method: str) {
     let iname = w_host_import_name(m, method)
-    if str_len(iname) == 0 { return }
+    if str.len(iname) == 0 { return }
     if !g_w_imp_idx.contains(iname) {
         let idx = g_w_imp_name.len()
         g_w_imp_idx.insert(iname, idx)
@@ -274,7 +274,7 @@ fn w_prescan_node(id: i64) {
 }
 
 fn w_add_local(name: str) {
-    if str_len(name) == 0 || str_eq(name, "_") { return }
+    if str.len(name) == 0 || str.eq(name, "_") { return }
     if !g_w_locals.contains(name) {
         let idx = g_w_locals.len()
         g_w_locals.insert(name, idx)
@@ -303,7 +303,7 @@ fn w_collect_locals(id: i64) {
     if k == NK_LOOP { w_collect_locals(g_n_i0[id]); return }
     if k == NK_FOR {
         w_add_local(g_n_s0.get(id))
-        w_add_local(str_concat("__wb_", i64_to_str(id)))
+        w_add_local(str.concat("__wb_", str.from_i64(id)))
         w_collect_locals(g_n_i1[id])
         return
     }
@@ -439,7 +439,7 @@ fn w_emit_expr(e: i64, mut out: Bytes, ldepth: i64) {
         } else if g_w_consts.contains(nm) {
             out.push(0x42); w_sleb(out, g_w_consts.get_or(nm, 0))
         } else {
-            g_w_err = str_concat("wasm: unbound local `", str_concat(nm, "`"))
+            g_w_err = str.concat("wasm: unbound local `", str.concat(nm, "`"))
             out.push(0x42); w_sleb(out, 0)
         }
         return
@@ -568,7 +568,7 @@ fn w_emit_expr(e: i64, mut out: Bytes, ldepth: i64) {
         if iter >= 0 && g_n_kind[iter] == NK_RANGE {
             let vname = g_n_s0.get(e)
             let il = g_w_locals.get_or(vname, 0)
-            let btmp = g_w_locals.get_or(str_concat("__wb_", i64_to_str(e)), 0)
+            let btmp = g_w_locals.get_or(str.concat("__wb_", str.from_i64(e)), 0)
             let rlo: i64 = g_n_i0[iter]
             let rhi: i64 = g_n_i1[iter]
             let incl: i64 = g_n_i2[iter]
@@ -616,13 +616,13 @@ fn w_emit_expr(e: i64, mut out: Bytes, ldepth: i64) {
         let nargs = ast_clen(e)
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let mname = g_n_s0.get(r)
-            if str_eq(mname, "wasm") && str_eq(mth, "state_get") && nargs >= 1 {
+            if str.eq(mname, "wasm") && str.eq(mth, "state_get") && nargs >= 1 {
                 w_emit_expr(g_n_i0[ast_child(e, 0)], out, ldepth)
                 out.push(0xA7); out.push(0x41); w_sleb(out, 3); out.push(0x74)
                 out.push(0x29); w_uleb(out, 3); w_uleb(out, W_STATE_BASE)
                 return
             }
-            if str_eq(mname, "wasm") && str_eq(mth, "state_set") && nargs >= 2 {
+            if str.eq(mname, "wasm") && str.eq(mth, "state_set") && nargs >= 2 {
                 w_emit_expr(g_n_i0[ast_child(e, 0)], out, ldepth)
                 out.push(0xA7); out.push(0x41); w_sleb(out, 3); out.push(0x74)
                 w_emit_expr(g_n_i0[ast_child(e, 1)], out, ldepth)
@@ -630,13 +630,13 @@ fn w_emit_expr(e: i64, mut out: Bytes, ldepth: i64) {
                 out.push(0x42); w_sleb(out, 0)
                 return
             }
-            if str_eq(mname, "mem") && str_eq(mth, "load") && nargs >= 1 {
+            if str.eq(mname, "mem") && str.eq(mth, "load") && nargs >= 1 {
                 w_emit_expr(g_n_i0[ast_child(e, 0)], out, ldepth)
                 out.push(0xA7); out.push(0x41); w_sleb(out, 3); out.push(0x74)
                 out.push(0x29); w_uleb(out, 3); w_uleb(out, W_MEM_BASE)
                 return
             }
-            if str_eq(mname, "mem") && str_eq(mth, "store") && nargs >= 2 {
+            if str.eq(mname, "mem") && str.eq(mth, "store") && nargs >= 2 {
                 w_emit_expr(g_n_i0[ast_child(e, 0)], out, ldepth)
                 out.push(0xA7); out.push(0x41); w_sleb(out, 3); out.push(0x74)
                 w_emit_expr(g_n_i0[ast_child(e, 1)], out, ldepth)
@@ -645,7 +645,7 @@ fn w_emit_expr(e: i64, mut out: Bytes, ldepth: i64) {
                 return
             }
             let iname = w_host_import_name(mname, mth)
-            if str_len(iname) > 0 {
+            if str.len(iname) > 0 {
                 let mask = w_host_str_mask(mname, mth)
                 let stmp = g_w_locals.get_or("__wasm_str_tmp", 0)
                 var ai: i64 = 0
@@ -682,7 +682,7 @@ fn w_emit_expr(e: i64, mut out: Bytes, ldepth: i64) {
             if g_w_fn_idx.contains(cname) {
                 out.push(0x10); w_uleb(out, g_w_fn_idx.get_or(cname, 0))
             } else {
-                g_w_err = str_concat("wasm: unknown function `", str_concat(cname, "`"))
+                g_w_err = str.concat("wasm: unknown function `", str.concat(cname, "`"))
                 out.push(0x42); w_sleb(out, 0)
             }
         }
@@ -790,7 +790,7 @@ pub fn wasm_emit_module(mod_node: i64) -> Bytes {
             let fidx = num_imports + fns.len()
             g_w_fn_idx.insert(fname, fidx)
             let flags: i64 = g_n_i0[it]
-            if (flags & FN_PUB) != 0 || (flags & FN_EXPORT) != 0 || str_eq(fname, "main") {
+            if (flags & FN_PUB) != 0 || (flags & FN_EXPORT) != 0 || str.eq(fname, "main") {
                 exp_names.push(fname)
                 exp_idxs.push(fidx)
             }

@@ -14,9 +14,9 @@
 // - Native test runner emitter (`cg_emit_test_runner`) for `grace test`
 
 use std.str
-use compiler.ast
-use compiler.view_dsl
-use compiler.llvm_runtime
+use compiler.ast.*
+use compiler.view_dsl.*
+use compiler.llvm_runtime.*
 
 // ---------------------------------------------------------------------------
 // Global Codegen State Tables
@@ -29,40 +29,45 @@ static mut g_checked_arith: i64 = 0
 static mut g_elided_bounds: i64 = 0
 static mut g_elided_div0: i64   = 0
 
-// Module-level symbol metadata
-static mut g_const_i64: StrMap    = 0
-static mut g_const_str_idx: StrMap = 0
-static mut g_const_str_val: StrVec = 0
-static mut g_static_kind: StrMap  = 0 // name -> LocalKind (symbol is `@gstatic_<name>`)
-static mut g_fn_ret_kind: StrMap  = 0 // fn_name -> LocalKind
-static mut g_throwing_fns: StrMap = 0 // fn_name -> 1
-static mut g_tail_fns: StrMap     = 0 // fn_name -> 1
-static mut g_defined_fns: StrMap  = 0 // fn_name -> 1
+// Module-level symbol metadata (keyed by mangled names `mod_mangle(mid, name)`)
+static mut g_cur_cg_mod: i64        = 0
+static mut g_const_i64: StrMap      = 0
+static mut g_const_str_idx: StrMap  = 0
+static mut g_const_str_val: StrVec  = 0
+static mut g_static_kind: StrMap    = 0 // mangled -> LocalKind (symbol is `@gstatic_<mangled>`)
+static mut g_static_stype: StrMap   = 0 // mangled -> mangled struct type name
+static mut g_fn_ret_kind: StrMap    = 0 // mangled -> LocalKind
+static mut g_fn_ret_stype: StrMap   = 0 // mangled -> mangled struct type name
+static mut g_fn_ret_tkinds: StrMap  = 0 // mangled -> comma-separated tuple elem kinds
+static mut g_fn_param_count: StrMap = 0 // mangled -> param count
+static mut g_fn_thunk_emitted: StrMap = 0 // mangled -> 1 if closure thunk emitted
+static mut g_throwing_fns: StrMap   = 0 // mangled -> 1
+static mut g_tail_fns: StrMap       = 0 // mangled -> 1
+static mut g_defined_fns: StrMap    = 0 // mangled -> 1
 
-// Struct field metadata: "StructName.field" -> field_index, "StructName.field" -> LocalKind, "StructName" -> field_count
-static mut g_struct_fidx: StrMap  = 0
-static mut g_struct_fkind: StrMap = 0
-static mut g_struct_flen: StrMap  = 0
+// Struct field metadata: "<mangled_struct>.<field>" -> field_index / LocalKind / mangled struct type
+static mut g_struct_fidx: StrMap    = 0
+static mut g_struct_fkind: StrMap   = 0
+static mut g_struct_fstype: StrMap  = 0
+static mut g_struct_flen: StrMap    = 0
 // Also map field_name -> field_index for untyped fallback lookups
-static mut g_any_fidx: StrMap     = 0
+static mut g_any_fidx: StrMap       = 0
 
-// Enum metadata:
-//   g_enum_niche: "EnumName" -> 1 if niche-optimized (2 variants, v0 arity=0, v1 arity>0)
-//   g_var_enum:   "VarName" -> enum_idx (index into g_enum_names)
-//   g_var_tag:    "VarName" -> variant_index (0, 1, ...)
-//   g_var_arity:  "VarName" -> variant_arity
-static mut g_enum_niche: StrMap  = 0
-static mut g_enum_names: StrVec  = 0
-static mut g_var_enum: StrMap    = 0
-static mut g_var_tag: StrMap     = 0
-static mut g_var_arity: StrMap   = 0
+// Enum metadata (keyed by mangled enum name & "<mangled_enum>.<VarName>"):
+static mut g_enum_niche: StrMap     = 0 // "<mangled_enum>" -> 1 if niche-optimized
+static mut g_enum_names: StrVec     = 0 // enum_idx -> "<mangled_enum>"
+static mut g_var_enum: StrMap       = 0 // "<mangled_enum>.<VarName>" -> enum_idx
+static mut g_var_tag: StrMap        = 0 // "<mangled_enum>.<VarName>" -> variant_index
+static mut g_var_arity: StrMap      = 0 // "<mangled_enum>.<VarName>" -> variant_arity
+static mut g_var_fb_enum: StrMap    = 0 // "<VarName>" -> enum_idx fallback for `.Variant` shorthand
 
 // Per-function lexical local stacks (O(1) push/pop, zero HashMap copies!)
-static mut g_cg_loc_name: StrVec  = 0
-static mut g_cg_loc_slot: StrVec  = 0
-static mut g_cg_loc_kind: Vec     = 0
-static mut g_cg_loc_stype: StrVec = 0 // struct type name if known, else ""
-static mut g_cg_loc_base: i64     = 0
+static mut g_cg_loc_name: StrVec    = 0
+static mut g_cg_loc_slot: StrVec    = 0
+static mut g_cg_loc_kind: Vec       = 0
+static mut g_cg_loc_stype: StrVec   = 0 // mangled struct type name if known, else ""
+static mut g_cg_loc_tkinds: StrVec  = 0 // comma-separated tuple element kinds if tuple, else ""
+static mut g_cg_loc_base: i64       = 0
 
 // Per-function RAII drop stack
 static mut g_drop_name: StrVec = 0
@@ -94,6 +99,7 @@ static mut g_closure_hint_p0: i64 = 0
 
 fn cg_init() {
     cg_sb_init()
+    g_cur_cg_mod = 0
     g_elided_bounds = 0
     g_elided_div0 = 0
     g_arena_depth = 0
@@ -109,12 +115,18 @@ fn cg_init() {
         g_const_str_idx.clear()
         g_const_str_val.clear()
         g_static_kind.clear()
+        g_static_stype.clear()
         g_fn_ret_kind.clear()
+        g_fn_ret_stype.clear()
+        g_fn_ret_tkinds.clear()
+        g_fn_param_count.clear()
+        g_fn_thunk_emitted.clear()
         g_throwing_fns.clear()
         g_tail_fns.clear()
         g_defined_fns.clear()
         g_struct_fidx.clear()
         g_struct_fkind.clear()
+        g_struct_fstype.clear()
         g_struct_flen.clear()
         g_any_fidx.clear()
         g_enum_niche.clear()
@@ -122,10 +134,12 @@ fn cg_init() {
         g_var_enum.clear()
         g_var_tag.clear()
         g_var_arity.clear()
+        g_var_fb_enum.clear()
         g_cg_loc_name.clear()
         g_cg_loc_slot.clear()
         g_cg_loc_kind.clear()
         g_cg_loc_stype.clear()
+        g_cg_loc_tkinds.clear()
         g_drop_name.clear()
         g_drop_kind.clear()
         g_drop_slot.clear()
@@ -138,40 +152,48 @@ fn cg_init() {
         g_ret_vars.clear()
         return
     }
-    g_mod_ir       = StringBuilder.with_capacity(131072)
-    g_fn_allocas   = StringBuilder.with_capacity(1024)
-    g_const_i64    = StrMap.with_capacity(256)
-    g_const_str_idx = StrMap.with_capacity(64)
-    g_const_str_val = StrVec.with_capacity(64)
-    g_static_kind  = StrMap.with_capacity(128)
-    g_fn_ret_kind  = StrMap.with_capacity(512)
-    g_throwing_fns = StrMap.with_capacity(32)
-    g_tail_fns     = StrMap.with_capacity(32)
-    g_defined_fns  = StrMap.with_capacity(512)
-    g_struct_fidx  = StrMap.with_capacity(128)
-    g_struct_fkind = StrMap.with_capacity(128)
-    g_struct_flen  = StrMap.with_capacity(64)
-    g_any_fidx     = StrMap.with_capacity(128)
-    g_enum_niche   = StrMap.with_capacity(32)
-    g_enum_names   = StrVec.with_capacity(32)
-    g_var_enum     = StrMap.with_capacity(64)
-    g_var_tag      = StrMap.with_capacity(64)
-    g_var_arity    = StrMap.with_capacity(64)
-    g_cg_loc_name  = StrVec.with_capacity(128)
-    g_cg_loc_slot  = StrVec.with_capacity(128)
-    g_cg_loc_kind  = Vec.with_capacity(128)
-    g_cg_loc_stype = StrVec.with_capacity(128)
-    g_drop_name    = StrVec.with_capacity(128)
-    g_drop_kind    = Vec.with_capacity(128)
-    g_drop_slot    = StrVec.with_capacity(128)
-    g_defer_expr   = Vec.with_capacity(32)
-    g_defer_is_err = Vec.with_capacity(32)
-    g_loop_cont    = StrVec.with_capacity(16)
-    g_loop_exit    = StrVec.with_capacity(16)
-    g_loop_dmark   = Vec.with_capacity(16)
-    g_loop_defmark = Vec.with_capacity(16)
-    g_ret_vars     = StrMap.with_capacity(64)
-    g_cg_inited    = 1
+    g_mod_ir           = StringBuilder.with_capacity(131072)
+    g_fn_allocas       = StringBuilder.with_capacity(1024)
+    g_const_i64        = StrMap.with_capacity(256)
+    g_const_str_idx    = StrMap.with_capacity(64)
+    g_const_str_val    = StrVec.with_capacity(64)
+    g_static_kind      = StrMap.with_capacity(128)
+    g_static_stype     = StrMap.with_capacity(64)
+    g_fn_ret_kind      = StrMap.with_capacity(512)
+    g_fn_ret_stype     = StrMap.with_capacity(128)
+    g_fn_ret_tkinds    = StrMap.with_capacity(64)
+    g_fn_param_count   = StrMap.with_capacity(512)
+    g_fn_thunk_emitted = StrMap.with_capacity(64)
+    g_throwing_fns     = StrMap.with_capacity(32)
+    g_tail_fns         = StrMap.with_capacity(32)
+    g_defined_fns      = StrMap.with_capacity(512)
+    g_struct_fidx      = StrMap.with_capacity(128)
+    g_struct_fkind     = StrMap.with_capacity(128)
+    g_struct_fstype    = StrMap.with_capacity(64)
+    g_struct_flen      = StrMap.with_capacity(64)
+    g_any_fidx         = StrMap.with_capacity(128)
+    g_enum_niche       = StrMap.with_capacity(32)
+    g_enum_names       = StrVec.with_capacity(32)
+    g_var_enum         = StrMap.with_capacity(64)
+    g_var_tag          = StrMap.with_capacity(64)
+    g_var_arity        = StrMap.with_capacity(64)
+    g_var_fb_enum      = StrMap.with_capacity(64)
+    g_cg_loc_name      = StrVec.with_capacity(128)
+    g_cg_loc_slot      = StrVec.with_capacity(128)
+    g_cg_loc_kind      = Vec.with_capacity(128)
+    g_cg_loc_stype     = StrVec.with_capacity(128)
+    g_cg_loc_tkinds    = StrVec.with_capacity(128)
+    g_drop_name        = StrVec.with_capacity(128)
+    g_drop_kind        = Vec.with_capacity(128)
+    g_drop_slot        = StrVec.with_capacity(128)
+    g_defer_expr       = Vec.with_capacity(32)
+    g_defer_is_err     = Vec.with_capacity(32)
+    g_loop_cont        = StrVec.with_capacity(16)
+    g_loop_exit        = StrVec.with_capacity(16)
+    g_loop_dmark       = Vec.with_capacity(16)
+    g_loop_defmark     = Vec.with_capacity(16)
+    g_ret_vars         = StrMap.with_capacity(64)
+    g_cg_inited        = 1
 }
 
 // ---------------------------------------------------------------------------
@@ -193,11 +215,16 @@ fn alloc_vec_hdr() -> str {
     s
 }
 
-fn cg_loc_push(name: str, slot: str, kind: i64, stype: str) {
+fn cg_loc_push_full(name: str, slot: str, kind: i64, stype: str, tkinds: str) {
     g_cg_loc_name.push(name)
     g_cg_loc_slot.push(slot)
     g_cg_loc_kind.push(kind)
     g_cg_loc_stype.push(stype)
+    g_cg_loc_tkinds.push(tkinds)
+}
+
+fn cg_loc_push(name: str, slot: str, kind: i64, stype: str) {
+    cg_loc_push_full(name, slot, kind, stype, "")
 }
 
 fn cg_loc_truncate(mark: i64) {
@@ -206,13 +233,14 @@ fn cg_loc_truncate(mark: i64) {
         let _ = g_cg_loc_slot.pop()
         let _ = g_cg_loc_kind.pop()
         let _ = g_cg_loc_stype.pop()
+        let _ = g_cg_loc_tkinds.pop()
     }
 }
 
 fn cg_loc_find(name: str) -> i64 {
     var i: i64 = g_cg_loc_kind.len() - 1
     while i >= g_cg_loc_base {
-        if str_eq(g_cg_loc_name.get(i), name) { return i }
+        if str.eq(g_cg_loc_name.get(i), name) { return i }
         i -= 1
     }
     -1
@@ -268,7 +296,7 @@ fn cg_drop_truncate(mark: i64) {
 
 fn emit_drop_one(kind: i64, slot: str) {
     let dfn = lk_drop_fn(kind)
-    if str_len(dfn) == 0 { return }
+    if str.len(dfn) == 0 { return }
     let v = next_tmp()
     let p = next_tmp()
     ir_s("  "); ir_s(v); ir_s(" = load i64, ptr "); ir_ln(slot)
@@ -288,7 +316,7 @@ fn emit_drops_from(mark: i64, skip_name: str) {
     var i: i64 = g_drop_kind.len() - 1
     while i >= mark {
         let nm = g_drop_name.get(i)
-        if str_len(skip_name) == 0 || !str_eq(nm, skip_name) {
+        if str.len(skip_name) == 0 || !str.eq(nm, skip_name) {
             emit_drop_one(g_drop_kind[i], g_drop_slot.get(i))
         }
         i -= 1
@@ -296,16 +324,50 @@ fn emit_drops_from(mark: i64, skip_name: str) {
 }
 
 // ---------------------------------------------------------------------------
-// Type / Expression LocalKind Inference
+// Module, Tuple, Type & Expression Metadata Inference
 // ---------------------------------------------------------------------------
+fn parse_tuple_idx(s: str) -> i64 {
+    let n = str.len(s)
+    if n == 0 { return -1 }
+    var val: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        let b = str.byte_at(s, i)
+        if b < 48 || b > 57 { return -1 }
+        val = val * 10 + (b - 48)
+        i += 1
+    }
+    val
+}
+
+fn tkinds_at(tk: str, idx: i64) -> i64 {
+    let n = str.len(tk)
+    if n == 0 || idx < 0 { return LK_SCALAR }
+    var cur: i64 = 0
+    var start: i64 = 0
+    var i: i64 = 0
+    while i <= n {
+        if i == n || str.byte_at(tk, i) == 44 {
+            if cur == idx {
+                return str.parse_i64_or(str.slice(tk, start, i), LK_SCALAR)
+            }
+            cur += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    LK_SCALAR
+}
+
 fn infer_type_node_kind(ty: i64) -> i64 {
     if ty < 0 { return LK_SCALAR }
     let k: i64 = g_n_kind[ty]
     if k == NK_TY_REF { return infer_type_node_kind(g_n_i1[ty]) }
     if k == NK_TY_FN { return LK_FN }
+    if k == NK_TY_TUPLE { return LK_TUPLE }
     if k == NK_TY_SLICE {
         let el: i64 = g_n_i0[ty]
-        if el >= 0 && g_n_kind[el] == NK_TY_PATH && str_eq(g_n_s1.get(el), "u8") {
+        if el >= 0 && g_n_kind[el] == NK_TY_PATH && str.eq(g_n_s1.get(el), "u8") {
             return LK_BYTES
         }
         return LK_VEC
@@ -314,71 +376,125 @@ fn infer_type_node_kind(ty: i64) -> i64 {
     LK_SCALAR
 }
 
-fn infer_type_node_struct(ty: i64) -> str {
+fn encode_tuple_type_kinds(ty: i64) -> str {
+    if ty < 0 { return "" }
+    var t = ty
+    if g_n_kind[t] == NK_TY_REF { t = g_n_i1[t] }
+    if t < 0 || g_n_kind[t] != NK_TY_TUPLE { return "" }
+    let n = ast_clen(t)
+    if n == 0 { return "" }
+    var sb = StringBuilder.with_capacity(n * 4)
+    var i: i64 = 0
+    while i < n {
+        if i > 0 { sb.push_byte(44) }
+        var ek = infer_type_node_kind(ast_child(t, i))
+        if ek == LK_OWNED_STR { ek = LK_STR }
+        sb.push_i64(ek)
+        i += 1
+    }
+    sb.finish()
+}
+
+fn cg_resolve_type_struct_in(ty: i64, mid: i64) -> str {
     if ty < 0 { return "" }
     let k: i64 = g_n_kind[ty]
-    if k == NK_TY_REF { return infer_type_node_struct(g_n_i1[ty]) }
+    if k == NK_TY_REF { return cg_resolve_type_struct_in(g_n_i1[ty], mid) }
     if k == NK_TY_PATH {
-        let nm = g_n_s1.get(ty)
-        if g_struct_flen.contains(nm) { return nm }
+        let full = g_n_s0.get(ty)
+        let last = g_n_s1.get(ty)
+        let dot = str.find(full, ".")
+        if dot > 0 {
+            let alias = str.slice(full, 0, dot)
+            let tmod = mod_resolve_alias(mid, alias)
+            if tmod >= 0 {
+                let nid = mod_resolve_member(tmod, last)
+                if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+                    return mod_mangle(tmod, last)
+                }
+            }
+        } else {
+            let nid = mod_resolve_local(mid, last)
+            if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+                return mod_mangle(g_res_mod, g_res_name)
+            }
+        }
+        if g_struct_flen.contains(last) { return last }
     }
     ""
 }
 
-fn is_static_owned_str_method(m: str, method: str) -> bool {
-    if str_eq(m, "text") {
-        return str_eq(method, "trim") || str_eq(method, "to_ascii_lower") ||
-            str_eq(method, "to_ascii_upper") || str_eq(method, "from_i64") ||
-            str_eq(method, "from_f64") || str_eq(method, "slice") ||
-            str_eq(method, "concat") || str_eq(method, "from_byte") ||
-            str_eq(method, "replace_all") || str_eq(method, "repeat") ||
-            str_eq(method, "pad_left") || str_eq(method, "pad_right") ||
-            str_eq(method, "strip_prefix") || str_eq(method, "strip_suffix")
+fn infer_type_node_struct(ty: i64) -> str {
+    cg_resolve_type_struct_in(ty, g_cur_cg_mod)
+}
+
+fn cg_resolve_struct_lit_name(e: i64) -> str {
+    let sname = g_n_s0.get(e)
+    let malias = g_n_s1.get(e)
+    if str.len(malias) > 0 {
+        let tmod = mod_resolve_alias(g_cur_cg_mod, malias)
+        if tmod >= 0 {
+            let nid = mod_resolve_member(tmod, sname)
+            if nid >= 0 && g_n_kind[nid] == NK_STRUCT { return mod_mangle(tmod, sname) }
+            return mod_mangle(tmod, sname)
+        }
     }
-    if str_eq(m, "fs") {
-        return str_eq(method, "read_text") || str_eq(method, "path_parent") ||
-            str_eq(method, "path_stem") || str_eq(method, "path_ext") ||
-            str_eq(method, "path_join") || str_eq(method, "abs_path")
+    let nid = mod_resolve_local(g_cur_cg_mod, sname)
+    if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+        return mod_mangle(g_res_mod, g_res_name)
     }
-    if str_eq(m, "sys") {
-        return str_eq(method, "arg") || str_eq(method, "env") || str_eq(method, "arch") ||
-            str_eq(method, "os") || str_eq(method, "cwd") || str_eq(method, "temp_dir") ||
-            str_eq(method, "find_in_path") || str_eq(method, "last_stdout") ||
-            str_eq(method, "last_stderr") || str_eq(method, "read_stdin_line") ||
-            str_eq(method, "read_stdin_bytes") || str_eq(method, "read_stdin_all") ||
-            str_eq(method, "home_dir")
+    sname
+}
+
+fn cg_resolve_variant_key(vname: str, full: str) -> str {
+    let d1 = str.find(full, ".")
+    if d1 > 0 {
+        let seg0 = str.slice(full, 0, d1)
+        let rest = str.slice(full, d1 + 1, str.len(full))
+        let d2 = str.find(rest, ".")
+        if d2 > 0 {
+            // `mod.Enum.Var`
+            let ename = str.slice(rest, 0, d2)
+            let tmod = mod_resolve_alias(g_cur_cg_mod, seg0)
+            if tmod >= 0 {
+                let k = str.concat(mod_mangle(tmod, ename), str.concat(".", vname))
+                if g_var_tag.contains(k) { return k }
+            }
+        } else {
+            // `Enum.Var`
+            let en_nid = mod_resolve_local(g_cur_cg_mod, seg0)
+            if en_nid >= 0 && g_n_kind[en_nid] == NK_ENUM {
+                let k = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat(".", vname))
+                if g_var_tag.contains(k) { return k }
+            }
+        }
     }
-    if str_eq(m, "time") {
-        return str_eq(method, "format_iso8601") || str_eq(method, "format_http_date")
+    // Unqualified `Var` or `.Var` shorthand
+    let en_nid = mod_resolve_variant_in_mod(g_cur_cg_mod, vname)
+    if en_nid >= 0 {
+        let k = str.concat(mod_mangle(g_n_mod[en_nid], g_n_s0.get(en_nid)), str.concat(".", vname))
+        if g_var_tag.contains(k) { return k }
     }
-    if str_eq(m, "http") {
-        return str_eq(method, "url_encode") || str_eq(method, "url_decode")
+    if g_var_fb_enum.contains(vname) {
+        let eidx = g_var_fb_enum.get_or(vname, 0)
+        let k = str.concat(g_enum_names.get(eidx), str.concat(".", vname))
+        if g_var_tag.contains(k) { return k }
     }
-    if str_eq(m, "cli") {
-        return str_eq(method, "ansi_wrap") || str_eq(method, "ansi_strip") || str_eq(method, "prompt")
+    ""
+}
+
+fn cg_resolve_pat_const(full: str, vname: str) -> str {
+    let d1 = str.find(full, ".")
+    if d1 <= 0 { return "" }
+    let rest = str.slice(full, d1 + 1, str.len(full))
+    if str.find(rest, ".") >= 0 { return "" }
+    let alias = str.slice(full, 0, d1)
+    let tmod = mod_resolve_alias(g_cur_cg_mod, alias)
+    if tmod < 0 { return "" }
+    let nid = mod_resolve_member(tmod, vname)
+    if nid >= 0 && g_n_kind[nid] == NK_CONST {
+        return mod_mangle(tmod, vname)
     }
-    if str_eq(m, "regex") {
-        return str_eq(method, "find") || str_eq(method, "replace_all")
-    }
-    if str_eq(m, "crypto") {
-        return str_eq(method, "sha256_str") || str_eq(method, "sha256_bytes") || str_eq(method, "hmac_sha256_str")
-    }
-    if str_eq(m, "enc") {
-        return str_eq(method, "hex_encode_bytes") || str_eq(method, "hex_encode_str") ||
-            str_eq(method, "base64_encode_bytes") || str_eq(method, "base64_encode_str") ||
-            str_eq(method, "base64url_encode_bytes")
-    }
-    if str_eq(m, "json") {
-        return str_eq(method, "minify") || str_eq(method, "stringify_i64_vec")
-    }
-    if str_eq(m, "web") {
-        return str_eq(method, "escape_html") || str_eq(method, "escape_attr") ||
-            str_eq(method, "slugify") || str_eq(method, "minify_css") ||
-            str_eq(method, "highlight_grace") || str_eq(method, "markdown_to_html") ||
-            str_eq(method, "document") || str_eq(method, "islands_runtime_js") ||
-            str_eq(method, "island_tag")
-    }
-    false
+    ""
 }
 
 fn expr_is_owned_str_intrinsic(e: i64) -> bool {
@@ -388,13 +504,32 @@ fn expr_is_owned_str_intrinsic(e: i64) -> bool {
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[e]
         let mth = g_n_s0.get(e)
-        if r >= 0 && g_n_kind[r] == NK_PATH && is_static_owned_str_method(g_n_s0.get(r), mth) {
-            return true
+        if r >= 0 && g_n_kind[r] == NK_PATH {
+            let rn = g_n_s0.get(r)
+            if str.eq(rn, "__rt") {
+                return rt_return_kind(mth) == LK_OWNED_STR
+            }
+            let tmod = mod_resolve_alias(g_cur_cg_mod, rn)
+            if tmod >= 0 {
+                let nid = mod_resolve_member(tmod, mth)
+                if nid >= 0 && g_n_kind[nid] == NK_FN {
+                    return g_fn_ret_kind.get_or(mod_mangle(tmod, mth), LK_SCALAR) == LK_OWNED_STR
+                }
+            }
         }
-        if str_eq(mth, "finish") || str_eq(mth, "get_str") || str_eq(mth, "at_str") ||
-            str_eq(mth, "to_str") || str_eq(mth, "trim") || str_eq(mth, "join")
+        if str.eq(mth, "finish") || str.eq(mth, "get_str") || str.eq(mth, "at_str") ||
+            str.eq(mth, "to_str") || str.eq(mth, "trim") || str.eq(mth, "join")
         {
             return true
+        }
+    }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[e]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let nid = mod_resolve_local(g_cur_cg_mod, g_n_s0.get(cal))
+            if nid >= 0 && g_n_kind[nid] == NK_FN {
+                return g_fn_ret_kind.get_or(mod_mangle(g_res_mod, g_res_name), LK_SCALAR) == LK_OWNED_STR
+            }
         }
     }
     false
@@ -403,11 +538,185 @@ fn expr_is_owned_str_intrinsic(e: i64) -> bool {
 fn fn_returns_owned_str(f: i64) -> bool {
     let body: i64 = g_n_i2[f]
     if body < 0 { return false }
-    if (g_n_i0[f] & FN_EXPR_BODY) != 0 { return expr_is_owned_str_intrinsic(body) }
-    if g_n_kind[body] == NK_BLOCK && ast_clen(body) == 0 {
-        return expr_is_owned_str_intrinsic(g_n_i0[body])
+    let saved = g_cur_cg_mod
+    g_cur_cg_mod = g_n_mod[f]
+    var res = false
+    if (g_n_i0[f] & FN_EXPR_BODY) != 0 {
+        res = expr_is_owned_str_intrinsic(body)
+    } else if g_n_kind[body] == NK_BLOCK && ast_clen(body) == 0 {
+        res = expr_is_owned_str_intrinsic(g_n_i0[body])
     }
-    false
+    g_cur_cg_mod = saved
+    res
+}
+
+fn array_lit_is_str(e: i64) -> bool {
+    if e < 0 || g_n_kind[e] != NK_ARRAY_LIT || ast_clen(e) == 0 { return false }
+    lk_is_str(infer_expr_kind(ast_child(e, 0)))
+}
+
+fn infer_expr_stype(e: i64) -> str {
+    if e < 0 { return "" }
+    let k: i64 = g_n_kind[e]
+    if k == NK_STRUCT_LIT { return cg_resolve_struct_lit_name(e) }
+    if k == NK_PATH {
+        let nm = g_n_s0.get(e)
+        let lidx = cg_loc_find(nm)
+        if lidx >= 0 { return g_cg_loc_stype.get(lidx) }
+        let nid = mod_resolve_local(g_cur_cg_mod, nm)
+        if nid >= 0 && g_n_kind[nid] == NK_STATIC {
+            return g_static_stype.get_or(mod_mangle(g_res_mod, g_res_name), "")
+        }
+        return ""
+    }
+    if k == NK_FIELD_ACCESS {
+        let base: i64 = g_n_i0[e]
+        let fname = g_n_s0.get(e)
+        if base >= 0 && g_n_kind[base] == NK_PATH {
+            let bn = g_n_s0.get(base)
+            if cg_loc_find(bn) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, bn)
+                if tmod >= 0 {
+                    let nid = mod_resolve_member(tmod, fname)
+                    if nid >= 0 && g_n_kind[nid] == NK_STATIC {
+                        return g_static_stype.get_or(mod_mangle(tmod, fname), "")
+                    }
+                    return ""
+                }
+            }
+        }
+        let bst = infer_expr_stype(base)
+        if str.len(bst) > 0 {
+            return g_struct_fstype.get_or(str.concat(bst, str.concat(".", fname)), "")
+        }
+        return ""
+    }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[e]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let cn = g_n_s0.get(cal)
+            if cg_loc_find(cn) < 0 {
+                let nid = mod_resolve_local(g_cur_cg_mod, cn)
+                if nid >= 0 && g_n_kind[nid] == NK_FN {
+                    return g_fn_ret_stype.get_or(mod_mangle(g_res_mod, g_res_name), "")
+                }
+            }
+        }
+        return ""
+    }
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[e]
+        let mth = g_n_s0.get(e)
+        if r >= 0 && g_n_kind[r] == NK_PATH {
+            let rn = g_n_s0.get(r)
+            if cg_loc_find(rn) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, rn)
+                if tmod >= 0 {
+                    let nid = mod_resolve_member(tmod, mth)
+                    if nid >= 0 && g_n_kind[nid] == NK_FN {
+                        return g_fn_ret_stype.get_or(mod_mangle(tmod, mth), "")
+                    }
+                    return ""
+                }
+                let nid = mod_resolve_local(g_cur_cg_mod, rn)
+                if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+                    let ms = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat("_", mth))
+                    return g_fn_ret_stype.get_or(ms, "")
+                }
+            }
+        }
+        if r >= 0 && g_n_kind[r] == NK_FIELD_ACCESS {
+            let b: i64 = g_n_i0[r]
+            if b >= 0 && g_n_kind[b] == NK_PATH && cg_loc_find(g_n_s0.get(b)) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(b))
+                if tmod >= 0 {
+                    let tname = g_n_s0.get(r)
+                    let tnid = mod_resolve_member(tmod, tname)
+                    if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
+                        let ms = str.concat(mod_mangle(tmod, tname), str.concat("_", mth))
+                        return g_fn_ret_stype.get_or(ms, "")
+                    }
+                }
+            }
+        }
+        let rst = infer_expr_stype(r)
+        if str.len(rst) > 0 {
+            let ms = str.concat(rst, str.concat("_", mth))
+            return g_fn_ret_stype.get_or(ms, "")
+        }
+        return ""
+    }
+    if k == NK_BLOCK { return infer_expr_stype(g_n_i0[e]) }
+    if k == NK_IF {
+        let tb: i64 = g_n_i1[e]
+        if tb >= 0 { return infer_expr_stype(g_n_i0[tb]) }
+    }
+    if k == NK_MATCH && ast_clen(e) > 0 {
+        return infer_expr_stype(g_n_i2[ast_child(e, 0)])
+    }
+    if k == NK_TRY || k == NK_CATCH || k == NK_COMPTIME || k == NK_HANDLE {
+        return infer_expr_stype(g_n_i0[e])
+    }
+    if k == NK_UNARY && g_n_i0[e] == UOP_TAKE {
+        return infer_expr_stype(g_n_i1[e])
+    }
+    ""
+}
+
+fn infer_expr_tkinds(e: i64) -> str {
+    if e < 0 { return "" }
+    let k: i64 = g_n_kind[e]
+    if k == NK_TUPLE {
+        let n = ast_clen(e)
+        if n == 0 { return "" }
+        var sb = StringBuilder.with_capacity(n * 4)
+        var i: i64 = 0
+        while i < n {
+            if i > 0 { sb.push_byte(44) }
+            var ek = infer_expr_kind(ast_child(e, i))
+            if ek == LK_OWNED_STR { ek = LK_STR }
+            sb.push_i64(ek)
+            i += 1
+        }
+        return sb.finish()
+    }
+    if k == NK_PATH {
+        let lidx = cg_loc_find(g_n_s0.get(e))
+        if lidx >= 0 { return g_cg_loc_tkinds.get(lidx) }
+        return ""
+    }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[e]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let nid = mod_resolve_local(g_cur_cg_mod, g_n_s0.get(cal))
+            if nid >= 0 && g_n_kind[nid] == NK_FN {
+                return g_fn_ret_tkinds.get_or(mod_mangle(g_res_mod, g_res_name), "")
+            }
+        }
+        return ""
+    }
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[e]
+        let mth = g_n_s0.get(e)
+        if r >= 0 && g_n_kind[r] == NK_PATH && cg_loc_find(g_n_s0.get(r)) < 0 {
+            let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(r))
+            if tmod >= 0 {
+                let nid = mod_resolve_member(tmod, mth)
+                if nid >= 0 && g_n_kind[nid] == NK_FN {
+                    return g_fn_ret_tkinds.get_or(mod_mangle(tmod, mth), "")
+                }
+            }
+        }
+        let rst = infer_expr_stype(r)
+        if str.len(rst) > 0 {
+            return g_fn_ret_tkinds.get_or(str.concat(rst, str.concat("_", mth)), "")
+        }
+        return ""
+    }
+    if k == NK_BLOCK { return infer_expr_tkinds(g_n_i0[e]) }
+    if k == NK_IF && g_n_i1[e] >= 0 { return infer_expr_tkinds(g_n_i0[g_n_i1[e]]) }
+    if k == NK_MATCH && ast_clen(e) > 0 { return infer_expr_tkinds(g_n_i2[ast_child(e, 0)]) }
+    ""
 }
 
 // Returns LocalKind of expression `e` (also sets `g_infer_owned = 1` if freshly owned!).
@@ -420,6 +729,7 @@ fn infer_expr_kind(e: i64) -> i64 {
     if k == NK_LIT_BOOL { return LK_BOOL }
     if k == NK_LIT_FLOAT { return LK_FLOAT }
     if k == NK_CLOSURE { return LK_FN }
+    if k == NK_TUPLE { return LK_TUPLE }
     if k == NK_IS { return LK_BOOL }
     if k == NK_CAST { return infer_type_node_kind(g_n_i1[e]) }
     if k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_TAGSTR { return LK_STR }
@@ -431,13 +741,32 @@ fn infer_expr_kind(e: i64) -> i64 {
         g_infer_owned = 1
         return LK_OWNED_STR
     }
-    if k == NK_ARRAY_LIT || k == NK_LIT_BSTR { g_infer_owned = 1; return LK_VEC }
+    if k == NK_LIT_BSTR { g_infer_owned = 1; return LK_VEC }
+    if k == NK_ARRAY_LIT {
+        g_infer_owned = 1
+        if array_lit_is_str(e) { g_infer_owned = 1; return LK_STRVEC }
+        g_infer_owned = 1
+        return LK_VEC
+    }
+    if k == NK_INDEX {
+        let bk = infer_expr_kind(g_n_i0[e])
+        if bk == LK_STRVEC || bk == LK_DICT { g_infer_owned = 1; return LK_OWNED_STR }
+        g_infer_owned = 0
+        return LK_SCALAR
+    }
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
-            let rk = g_fn_ret_kind.get_or(g_n_s0.get(cal), LK_SCALAR)
-            if str_len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
-            return rk
+            let cn = g_n_s0.get(cal)
+            if cg_loc_find(cn) < 0 {
+                let nid = mod_resolve_local(g_cur_cg_mod, cn)
+                if nid >= 0 && g_n_kind[nid] == NK_FN {
+                    let ms = mod_mangle(g_res_mod, g_res_name)
+                    let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
+                    if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                    return rk
+                }
+            }
         }
         return LK_SCALAR
     }
@@ -446,89 +775,131 @@ fn infer_expr_kind(e: i64) -> i64 {
         let mth = g_n_s0.get(e)
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let p = g_n_s0.get(r)
-            if str_eq(p, "Vec") && (str_eq(mth, "new") || str_eq(mth, "with_capacity") || str_eq(mth, "zeroed")) { g_infer_owned = 1; return LK_VEC }
-            if str_eq(p, "Bytes") && (str_eq(mth, "new") || str_eq(mth, "with_capacity") || str_eq(mth, "zeroed")) { g_infer_owned = 1; return LK_BYTES }
-            if str_eq(p, "Arena") { g_infer_owned = 1; return LK_ARENA }
-            if str_eq(p, "HashMap") || str_eq(p, "SecureMap") { g_infer_owned = 1; return LK_HASHMAP }
-            if str_eq(p, "HashSet") { g_infer_owned = 1; return LK_HASHSET }
-            if str_eq(p, "StrMap") { g_infer_owned = 1; return LK_STRMAP }
-            if str_eq(p, "BitSet") { g_infer_owned = 1; return LK_BITSET }
-            if str_eq(p, "Deque") { g_infer_owned = 1; return LK_DEQUE }
-            if str_eq(p, "BinaryHeap") { g_infer_owned = 1; return LK_HEAP }
-            if str_eq(p, "StringBuilder") { g_infer_owned = 1; return LK_SB }
-            if str_eq(p, "StrVec") ||
-                (str_eq(p, "fs") && (str_eq(mth, "list_dir") || str_eq(mth, "walk_dir") || str_eq(mth, "read_lines"))) ||
-                (str_eq(p, "text") && (str_eq(mth, "split") || str_eq(mth, "lines")))
-            {
-                g_infer_owned = 1; return LK_STRVEC
+            if cg_loc_find(p) < 0 {
+                // Built-in container constructors & private `__rt.*` bridge
+                if str.eq(p, "__rt") {
+                    let rtk = rt_return_kind(mth)
+                    if str.len(lk_drop_fn(rtk)) > 0 { g_infer_owned = 1 }
+                    return rtk
+                }
+                if str.eq(p, "Vec") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { g_infer_owned = 1; return LK_VEC }
+                if str.eq(p, "Bytes") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { g_infer_owned = 1; return LK_BYTES }
+                if str.eq(p, "Arena") { g_infer_owned = 1; return LK_ARENA }
+                if str.eq(p, "HashMap") || str.eq(p, "SecureMap") { g_infer_owned = 1; return LK_HASHMAP }
+                if str.eq(p, "HashSet") { g_infer_owned = 1; return LK_HASHSET }
+                if str.eq(p, "StrMap") { g_infer_owned = 1; return LK_STRMAP }
+                if str.eq(p, "BitSet") { g_infer_owned = 1; return LK_BITSET }
+                if str.eq(p, "Deque") { g_infer_owned = 1; return LK_DEQUE }
+                if str.eq(p, "BinaryHeap") { g_infer_owned = 1; return LK_HEAP }
+                if str.eq(p, "StringBuilder") { g_infer_owned = 1; return LK_SB }
+                if str.eq(p, "StrVec") { g_infer_owned = 1; return LK_STRVEC }
+                if str.eq(p, "Html") { g_infer_owned = 1; return LK_HTML }
+                if str.eq(p, "HttpServer") { g_infer_owned = 1; return LK_HTTP }
+                if str.eq(p, "JsonDoc") && str.eq(mth, "parse") { g_infer_owned = 1; return LK_JSON }
+                if str.eq(p, "JsonBuilder") { g_infer_owned = 1; return LK_JSON_BUILDER }
+                if str.eq(p, "Dict") { g_infer_owned = 1; return LK_DICT }
+                if str.eq(p, "Regex") && str.eq(mth, "compile") { g_infer_owned = 1; return LK_REGEX }
+                if str.eq(p, "Cli") && str.eq(mth, "new") { g_infer_owned = 1; return LK_CLI }
+                if str.eq(p, "Response") { g_infer_owned = 1; return LK_HTTP_RESP }
+                if str.eq(p, "Rng") && str.eq(mth, "seeded") { g_infer_owned = 1; return LK_RNG }
+                if str.eq(p, "AtomicI64") && str.eq(mth, "new") { g_infer_owned = 1; return LK_ATOMIC }
+                // Module-qualified function call `mod.fn(...)`
+                let tmod = mod_resolve_alias(g_cur_cg_mod, p)
+                if tmod >= 0 {
+                    let nid = mod_resolve_member(tmod, mth)
+                    if nid >= 0 && g_n_kind[nid] == NK_FN {
+                        let ms = mod_mangle(tmod, mth)
+                        let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
+                        if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                        return rk
+                    }
+                }
+                // Static impl method `Struct.method(...)`
+                let snid = mod_resolve_local(g_cur_cg_mod, p)
+                if snid >= 0 && g_n_kind[snid] == NK_STRUCT {
+                    let ms = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat("_", mth))
+                    if g_fn_ret_kind.contains(ms) {
+                        let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
+                        if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                        return rk
+                    }
+                }
             }
-            if str_eq(p, "Html") { g_infer_owned = 1; return LK_HTML }
-            if str_eq(p, "HttpServer") { g_infer_owned = 1; return LK_HTTP }
-            if str_eq(p, "JsonDoc") && str_eq(mth, "parse") { g_infer_owned = 1; return LK_JSON }
-            if str_eq(p, "JsonBuilder") { g_infer_owned = 1; return LK_JSON_BUILDER }
-            if str_eq(p, "Dict") { g_infer_owned = 1; return LK_DICT }
-            if str_eq(p, "Regex") && str_eq(mth, "compile") { g_infer_owned = 1; return LK_REGEX }
-            if str_eq(p, "Cli") && str_eq(mth, "new") { g_infer_owned = 1; return LK_CLI }
-            if str_eq(p, "Response") { g_infer_owned = 1; return LK_HTTP_RESP }
-            if str_eq(p, "http") && str_eq(mth, "request") { g_infer_owned = 1; return LK_HTTP_CLIENT_RESP }
-            if str_eq(p, "text") && str_eq(mth, "parse_f64_or") { return LK_FLOAT }
-            if str_eq(p, "Rng") && str_eq(mth, "seeded") { g_infer_owned = 1; return LK_RNG }
-            if str_eq(p, "AtomicI64") && str_eq(mth, "new") { g_infer_owned = 1; return LK_ATOMIC }
-            if (str_eq(p, "crypto") && str_eq(mth, "sha256_raw")) ||
-                (str_eq(p, "enc") && (str_eq(mth, "hex_decode") || str_eq(mth, "base64_decode"))) ||
-                (str_eq(p, "fs") && str_eq(mth, "read_bytes"))
-            {
-                g_infer_owned = 1; return LK_BYTES
+        }
+        // Module-qualified static impl method `mod.Struct.method(...)`
+        if r >= 0 && g_n_kind[r] == NK_FIELD_ACCESS {
+            let b: i64 = g_n_i0[r]
+            if b >= 0 && g_n_kind[b] == NK_PATH && cg_loc_find(g_n_s0.get(b)) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(b))
+                if tmod >= 0 {
+                    let tname = g_n_s0.get(r)
+                    let tnid = mod_resolve_member(tmod, tname)
+                    if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
+                        let ms = str.concat(mod_mangle(tmod, tname), str.concat("_", mth))
+                        let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
+                        if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                        return rk
+                    }
+                }
             }
-            if is_static_owned_str_method(p, mth) { g_infer_owned = 1; return LK_OWNED_STR }
+        }
+        // User struct instance method `val.method(...)`
+        let rst = infer_expr_stype(r)
+        if str.len(rst) > 0 {
+            let ms = str.concat(rst, str.concat("_", mth))
+            if g_fn_ret_kind.contains(ms) {
+                let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
+                if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                return rk
+            }
         }
         let rk = infer_expr_kind(r)
-        if rk == LK_HTTP_RESP && (str_eq(mth, "status") || str_eq(mth, "header") || str_eq(mth, "cookie")) {
+        if rk == LK_HTTP_RESP && (str.eq(mth, "status") || str.eq(mth, "header") || str.eq(mth, "cookie")) {
             g_infer_owned = 0; return LK_HTTP_RESP
         }
-        if (rk == LK_HTTP_REQ || rk == LK_HTTP_CLIENT_RESP) && str_eq(mth, "json") {
+        if (rk == LK_HTTP_REQ || rk == LK_HTTP_CLIENT_RESP) && str.eq(mth, "json") {
             g_infer_owned = 1; return LK_JSON
         }
-        if (lk_is_str(rk) && (str_eq(mth, "split") || str_eq(mth, "lines"))) ||
-            (rk == LK_DICT && str_eq(mth, "keys")) ||
-            (rk == LK_REGEX && str_eq(mth, "find_all"))
+        if (lk_is_str(rk) && (str.eq(mth, "split") || str.eq(mth, "lines"))) ||
+            (rk == LK_DICT && str.eq(mth, "keys")) ||
+            (rk == LK_REGEX && str.eq(mth, "find_all"))
         {
             g_infer_owned = 1; return LK_STRVEC
         }
-        if lk_is_str(rk) && (str_eq(mth, "parse_f64") || str_eq(mth, "parse_f64_or")) {
+        if lk_is_str(rk) && (str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or")) {
             g_infer_owned = 0; return LK_FLOAT
         }
-        if str_eq(mth, "finish") || str_eq(mth, "get_str") || str_eq(mth, "at_str") ||
-            str_eq(mth, "get_path") || str_eq(mth, "to_str") || str_eq(mth, "trim") ||
-            str_eq(mth, "tag") || str_eq(mth, "id") || str_eq(mth, "class") ||
-            str_eq(mth, "text") || str_eq(mth, "prop") || str_eq(mth, "to_json") ||
-            str_eq(mth, "to_html") || str_eq(mth, "join") ||
-            str_eq(mth, "replace") || str_eq(mth, "replace_all") || str_eq(mth, "to_lower") ||
-            str_eq(mth, "to_ascii_lower") || str_eq(mth, "to_upper") || str_eq(mth, "to_ascii_upper") ||
-            str_eq(mth, "slice") || str_eq(mth, "strip_prefix") || str_eq(mth, "strip_suffix") ||
-            str_eq(mth, "repeat") || str_eq(mth, "group") || str_eq(mth, "help_text") ||
-            str_eq(mth, "subcommand") || str_eq(mth, "pos") || str_eq(mth, "method") ||
-            str_eq(mth, "path") || str_eq(mth, "raw_query") || str_eq(mth, "body") ||
-            str_eq(mth, "remote_addr") || str_eq(mth, "param") || str_eq(mth, "query") ||
-            str_eq(mth, "query_or") || str_eq(mth, "header") || str_eq(mth, "cookie")
+        if str.eq(mth, "finish") || str.eq(mth, "get_str") || str.eq(mth, "at_str") ||
+            str.eq(mth, "get_path") || str.eq(mth, "to_str") || str.eq(mth, "trim") ||
+            str.eq(mth, "tag") || str.eq(mth, "id") || str.eq(mth, "class") ||
+            str.eq(mth, "text") || str.eq(mth, "prop") || str.eq(mth, "to_json") ||
+            str.eq(mth, "to_html") || str.eq(mth, "join") ||
+            str.eq(mth, "replace") || str.eq(mth, "replace_all") || str.eq(mth, "to_lower") ||
+            str.eq(mth, "to_ascii_lower") || str.eq(mth, "to_upper") || str.eq(mth, "to_ascii_upper") ||
+            str.eq(mth, "slice") || str.eq(mth, "strip_prefix") || str.eq(mth, "strip_suffix") ||
+            str.eq(mth, "repeat") || str.eq(mth, "group") || str.eq(mth, "help_text") ||
+            str.eq(mth, "subcommand") || str.eq(mth, "pos") || str.eq(mth, "method") ||
+            str.eq(mth, "path") || str.eq(mth, "raw_query") || str.eq(mth, "body") ||
+            str.eq(mth, "remote_addr") || str.eq(mth, "param") || str.eq(mth, "query") ||
+            str.eq(mth, "query_or") || str.eq(mth, "header") || str.eq(mth, "cookie")
         {
             g_infer_owned = 1; return LK_OWNED_STR
         }
-        if (rk == LK_STRVEC && (str_eq(mth, "get") || str_eq(mth, "pop"))) ||
-            (rk == LK_DICT && (str_eq(mth, "get") || str_eq(mth, "get_or"))) ||
-            (rk == LK_CLI && str_eq(mth, "get")) ||
-            (rk == LK_REGEX && str_eq(mth, "find"))
+        if (rk == LK_STRVEC && (str.eq(mth, "get") || str.eq(mth, "pop"))) ||
+            (rk == LK_DICT && (str.eq(mth, "get") || str.eq(mth, "get_or"))) ||
+            (rk == LK_CLI && str.eq(mth, "get")) ||
+            (rk == LK_REGEX && str.eq(mth, "find"))
         {
             g_infer_owned = 1; return LK_OWNED_STR
         }
-        if rk == LK_UINODE && (str_eq(mth, "child") || str_eq(mth, "find_id")) {
+        if rk == LK_UINODE && (str.eq(mth, "child") || str.eq(mth, "find_id")) {
             g_infer_owned = 1; return LK_UINODE
         }
-        if str_eq(mth, "is_empty") || str_eq(mth, "contains") || str_eq(mth, "starts_with") ||
-            str_eq(mth, "ends_with") || str_eq(mth, "has_prop") || str_eq(mth, "is_valid") ||
-            str_eq(mth, "is_match") || str_eq(mth, "has_key") || str_eq(mth, "has") ||
-            str_eq(mth, "wants_help") || str_eq(mth, "wants_version") || str_eq(mth, "ok") ||
-            str_eq(mth, "get_bool") || str_eq(mth, "test")
+        if str.eq(mth, "is_empty") || str.eq(mth, "contains") || str.eq(mth, "starts_with") ||
+            str.eq(mth, "ends_with") || str.eq(mth, "has_prop") || str.eq(mth, "is_valid") ||
+            str.eq(mth, "is_match") || str.eq(mth, "has_key") || str.eq(mth, "has") ||
+            str.eq(mth, "wants_help") || str.eq(mth, "wants_version") || str.eq(mth, "ok") ||
+            str.eq(mth, "get_bool") || str.eq(mth, "test")
         {
             g_infer_owned = 0; return LK_BOOL
         }
@@ -538,16 +909,38 @@ fn infer_expr_kind(e: i64) -> i64 {
     if k == NK_FIELD_ACCESS {
         let base: i64 = g_n_i0[e]
         let fname = g_n_s0.get(e)
+        // Tuple numeric field `t.0`, `t.1`
+        let tidx = parse_tuple_idx(fname)
+        if tidx >= 0 {
+            let tk = infer_expr_tkinds(base)
+            return tkinds_at(tk, tidx)
+        }
+        // Module-qualified const/static/fn: `mod.ITEM`
         if base >= 0 && g_n_kind[base] == NK_PATH {
-            let lidx = cg_loc_find(g_n_s0.get(base))
-            if lidx >= 0 {
-                let st = g_cg_loc_stype.get(lidx)
-                if str_len(st) > 0 {
-                    let key = str_concat(st, str_concat(".", fname))
-                    if g_struct_fkind.contains(key) {
-                        return g_struct_fkind.get_or(key, LK_SCALAR)
+            let bn = g_n_s0.get(base)
+            if cg_loc_find(bn) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, bn)
+                if tmod >= 0 {
+                    let nid = mod_resolve_member(tmod, fname)
+                    if nid >= 0 {
+                        let ms = mod_mangle(tmod, fname)
+                        let nk: i64 = g_n_kind[nid]
+                        if nk == NK_STATIC { return g_static_kind.get_or(ms, LK_SCALAR) }
+                        if nk == NK_CONST {
+                            if g_const_str_idx.contains(ms) { return LK_STR }
+                            return infer_type_node_kind(g_n_i0[nid])
+                        }
+                        if nk == NK_FN { return LK_FN }
                     }
+                    return LK_SCALAR
                 }
+            }
+        }
+        let st = infer_expr_stype(base)
+        if str.len(st) > 0 {
+            let key = str.concat(st, str.concat(".", fname))
+            if g_struct_fkind.contains(key) {
+                return g_struct_fkind.get_or(key, LK_SCALAR)
             }
         }
         return LK_SCALAR
@@ -559,6 +952,7 @@ fn infer_expr_kind(e: i64) -> i64 {
             g_infer_owned = 0
             return LK_FLOAT
         }
+        if op == UOP_TAKE { return infer_expr_kind(g_n_i1[e]) }
         return LK_SCALAR
     }
     if k == NK_BINARY {
@@ -589,9 +983,17 @@ fn infer_expr_kind(e: i64) -> i64 {
         let nm = g_n_s0.get(e)
         let lidx = cg_loc_find(nm)
         if lidx >= 0 { return g_cg_loc_kind[lidx] }
-        if g_static_kind.contains(nm) { return g_static_kind.get_or(nm, LK_SCALAR) }
-        if g_const_str_idx.contains(nm) { return LK_STR }
-        if g_defined_fns.contains(nm) { return LK_FN }
+        let nid = mod_resolve_local(g_cur_cg_mod, nm)
+        if nid >= 0 {
+            let ms = mod_mangle(g_res_mod, g_res_name)
+            let nk: i64 = g_n_kind[nid]
+            if nk == NK_STATIC { return g_static_kind.get_or(ms, LK_SCALAR) }
+            if nk == NK_CONST {
+                if g_const_str_idx.contains(ms) { return LK_STR }
+                return infer_type_node_kind(g_n_i0[nid])
+            }
+            if nk == NK_FN { return LK_FN }
+        }
         return LK_SCALAR
     }
     if k == NK_IF {
@@ -618,6 +1020,9 @@ fn infer_expr_kind(e: i64) -> i64 {
         let t: i64 = g_n_i0[e]
         if t >= 0 { return infer_expr_kind(t) }
     }
+    if k == NK_TRY || k == NK_CATCH || k == NK_COMPTIME || k == NK_HANDLE {
+        return infer_expr_kind(g_n_i0[e])
+    }
     LK_SCALAR
 }
 
@@ -628,7 +1033,41 @@ fn eval_const_i64(e: i64) -> i64 {
     if e < 0 { return 0 }
     let k: i64 = g_n_kind[e]
     if k == NK_LIT_INT || k == NK_LIT_FLOAT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return g_n_i0[e] }
-    if k == NK_PATH { return g_const_i64.get_or(g_n_s0.get(e), 0) }
+    if k == NK_PATH {
+        let nid = mod_resolve_local(g_cur_cg_mod, g_n_s0.get(e))
+        if nid >= 0 && g_n_kind[nid] == NK_CONST {
+            let ms = mod_mangle(g_res_mod, g_res_name)
+            if g_const_i64.contains(ms) { return g_const_i64.get_or(ms, 0) }
+            let saved = g_cur_cg_mod
+            g_cur_cg_mod = g_res_mod
+            let v = eval_const_i64(g_n_i1[nid])
+            g_cur_cg_mod = saved
+            g_const_i64.insert(ms, v)
+            return v
+        }
+        return g_const_i64.get_or(g_n_s0.get(e), 0)
+    }
+    if k == NK_FIELD_ACCESS {
+        let base: i64 = g_n_i0[e]
+        let fname = g_n_s0.get(e)
+        if base >= 0 && g_n_kind[base] == NK_PATH {
+            let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(base))
+            if tmod >= 0 {
+                let nid = mod_resolve_member(tmod, fname)
+                if nid >= 0 && g_n_kind[nid] == NK_CONST {
+                    let ms = mod_mangle(tmod, fname)
+                    if g_const_i64.contains(ms) { return g_const_i64.get_or(ms, 0) }
+                    let saved = g_cur_cg_mod
+                    g_cur_cg_mod = tmod
+                    let v = eval_const_i64(g_n_i1[nid])
+                    g_cur_cg_mod = saved
+                    g_const_i64.insert(ms, v)
+                    return v
+                }
+            }
+        }
+        return 0
+    }
     if k == NK_UNARY {
         let op: i64 = g_n_i0[e]
         let v = eval_const_i64(g_n_i1[e])
@@ -677,6 +1116,100 @@ fn node_uses_become(id: i64) -> bool {
     false
 }
 
+fn mark_closure_free_escaped(id: i64, mut cbound: StrMap) {
+    if id < 0 { return }
+    let k: i64 = g_n_kind[id]
+    if k == NK_PATH {
+        let nm = g_n_s0.get(id)
+        if !cbound.contains(nm) { g_ret_vars.insert(nm, 1) }
+        return
+    }
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        while i < ast_clen(id) { mark_closure_free_escaped(ast_child(id, i), cbound); i += 1 }
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        return
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR {
+        mark_closure_free_escaped(g_n_i1[id], cbound)
+        let pat: i64 = g_n_i3[id]
+        if pat >= 0 { scan_pat_bound_names(pat, cbound) }
+        else {
+            let bn = g_n_s0.get(id)
+            if str.len(bn) > 0 { cbound.insert(bn, 1) }
+        }
+        return
+    }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_STMT_ASSERT || k == NK_RETURN || k == NK_THROW || k == NK_BECOME || k == NK_BREAK || k == NK_TRY || k == NK_COMPTIME || k == NK_HANDLE || k == NK_LOOP || k == NK_WITH || k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS {
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        return
+    }
+    if k == NK_STMT_CHECK || k == NK_WHILE || k == NK_INDEX || k == NK_RANGE || k == NK_CATCH {
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        mark_closure_free_escaped(g_n_i1[id], cbound)
+        return
+    }
+    if k == NK_FOR {
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        let vn = g_n_s0.get(id)
+        if str.len(vn) > 0 { cbound.insert(vn, 1) }
+        mark_closure_free_escaped(g_n_i1[id], cbound)
+        return
+    }
+    if k == NK_CLOSURE {
+        var pi: i64 = 0
+        while pi < ast_clen(id) { cbound.insert(g_n_s0.get(ast_child(id, pi)), 1); pi += 1 }
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        return
+    }
+    if k == NK_UNARY { mark_closure_free_escaped(g_n_i1[id], cbound); return }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        mark_closure_free_escaped(g_n_i1[id], cbound)
+        mark_closure_free_escaped(g_n_i2[id], cbound)
+        return
+    }
+    if k == NK_IF {
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        mark_closure_free_escaped(g_n_i1[id], cbound)
+        mark_closure_free_escaped(g_n_i2[id], cbound)
+        return
+    }
+    if k == NK_CALL || k == NK_METHOD_CALL {
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        var i: i64 = 0
+        while i < ast_clen(id) { mark_closure_free_escaped(g_n_i0[ast_child(id, i)], cbound); i += 1 }
+        return
+    }
+    if k == NK_MATCH {
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            let arm = ast_child(id, i)
+            scan_pat_bound_names(g_n_i0[arm], cbound)
+            mark_closure_free_escaped(g_n_i1[arm], cbound)
+            mark_closure_free_escaped(g_n_i2[arm], cbound)
+            i += 1
+        }
+        return
+    }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_INTERP_STR || k == NK_VIEW || k == NK_VNODE_ELEM || k == NK_VNODE_IF || k == NK_VNODE_FOR {
+        if k == NK_VNODE_IF || k == NK_VNODE_FOR { mark_closure_free_escaped(g_n_i0[id], cbound) }
+        if k == NK_VNODE_FOR && str.len(g_n_s0.get(id)) > 0 { cbound.insert(g_n_s0.get(id), 1) }
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            let ch = ast_child(id, i)
+            if g_n_kind[ch] == NK_ARG { mark_closure_free_escaped(g_n_i0[ch], cbound) }
+            else { mark_closure_free_escaped(ch, cbound) }
+            i += 1
+        }
+        return
+    }
+    if k == NK_VATTR || k == NK_VNODE_TEXT || k == NK_VNODE_RAW || k == NK_VNODE_COMP || k == NK_VNODE_CODE || k == NK_VNODE_STMT {
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        return
+    }
+}
+
 fn scan_returned_vars(id: i64) {
     if id < 0 { return }
     let k: i64 = g_n_kind[id]
@@ -701,7 +1234,14 @@ fn scan_returned_vars(id: i64) {
     }
     if k == NK_STMT_EXPR { scan_returned_vars(g_n_i0[id]); return }
     if k == NK_STMT_DEFER { scan_returned_vars(g_n_i0[id]); return }
-    if k == NK_CLOSURE { scan_returned_vars(g_n_i0[id]); return }
+    if k == NK_CLOSURE {
+        var cbound = StrMap.with_capacity(8)
+        var pi: i64 = 0
+        while pi < ast_clen(id) { cbound.insert(g_n_s0.get(ast_child(id, pi)), 1); pi += 1 }
+        mark_closure_free_escaped(g_n_i0[id], cbound)
+        scan_returned_vars(g_n_i0[id])
+        return
+    }
     if k == NK_METHOD_CALL {
         scan_returned_vars(g_n_i0[id])
         var i: i64 = 0
@@ -954,7 +1494,7 @@ fn emit_enum_construct(ename: str, vidx: i64, args_node: i64) -> str {
         return r
     }
     if nargs == 0 {
-        return i64_to_str((vidx << 1) | 1)
+        return str.from_i64((vidx << 1) | 1)
     }
     var vals = StrVec.with_capacity(nargs)
     var i: i64 = 0
@@ -991,11 +1531,11 @@ fn try_stack_unbox(var_name: str, init_e: i64) -> str {
     let p = g_n_s0.get(r)
     let m = g_n_s0.get(init_e)
 
-    if str_eq(p, "Vec") && (str_eq(m, "new") || str_eq(m, "with_capacity") || str_eq(m, "zeroed")) {
+    if str.eq(p, "Vec") && (str.eq(m, "new") || str.eq(m, "with_capacity") || str.eq(m, "zeroed")) {
         let hdr = alloc_vec_hdr()
-        if str_eq(m, "new") {
+        if str.eq(m, "new") {
             ir_s("  call void @grace_vec_init(ptr "); ir_s(hdr); ir_ln(")")
-        } else if str_eq(m, "with_capacity") {
+        } else if str.eq(m, "with_capacity") {
             let cap = emit_expr(g_n_i0[ast_child(init_e, 0)])
             ir_s("  call void @grace_vec_init_cap(ptr "); ir_s(hdr); ir_s(", i64 "); ir_s(cap); ir_ln(")")
         } else {
@@ -1009,11 +1549,11 @@ fn try_stack_unbox(var_name: str, init_e: i64) -> str {
         g_su_kind = LK_STACK_VEC
         return slot
     }
-    if str_eq(p, "Bytes") && (str_eq(m, "new") || str_eq(m, "with_capacity") || str_eq(m, "zeroed")) {
+    if str.eq(p, "Bytes") && (str.eq(m, "new") || str.eq(m, "with_capacity") || str.eq(m, "zeroed")) {
         let hdr = alloc_vec_hdr()
-        if str_eq(m, "new") {
+        if str.eq(m, "new") {
             ir_s("  call void @grace_bytes_init(ptr "); ir_s(hdr); ir_ln(")")
-        } else if str_eq(m, "with_capacity") {
+        } else if str.eq(m, "with_capacity") {
             let cap = emit_expr(g_n_i0[ast_child(init_e, 0)])
             ir_s("  call void @grace_bytes_init_cap(ptr "); ir_s(hdr); ir_s(", i64 "); ir_s(cap); ir_ln(")")
         } else {
@@ -1081,7 +1621,7 @@ fn emit_html_view(view_node: i64) -> str {
         if k == HOP_STATIC {
             let chunk = op_s0.get(i)
             let sym = intern_cstr(chunk)
-            ir_s("  call void @grace_html_raw_len(ptr "); ir_s(hptr); ir_s(", ptr "); ir_s(sym); ir_s(", i64 "); ir_i(str_len(chunk)); ir_ln(")")
+            ir_s("  call void @grace_html_raw_len(ptr "); ir_s(hptr); ir_s(", ptr "); ir_s(sym); ir_s(", i64 "); ir_i(str.len(chunk)); ir_ln(")")
         } else if k == HOP_DYN_TEXT {
             let ek = infer_expr_kind(ex)
             let owned = g_infer_owned
@@ -1105,15 +1645,15 @@ fn emit_html_view(view_node: i64) -> str {
             let ek = infer_expr_kind(ex)
             let owned = g_infer_owned
             let v = emit_expr(ex)
-            if ek == LK_BOOL && str_len(pfx) == 0 {
+            if ek == LK_BOOL && str.len(pfx) == 0 {
                 let b = to_i1(v)
                 let tl = next_lbl("attr.on")
                 let dl = next_lbl("attr.off")
                 ir_s("  br i1 "); ir_s(b); ir_s(", label %"); ir_s(tl); ir_s(", label %"); ir_ln(dl)
                 ir_s(tl); ir_ln(":")
-                let sp_an = str_concat(" ", aname)
+                let sp_an = str.concat(" ", aname)
                 let sym = intern_cstr(sp_an)
-                ir_s("  call void @grace_html_raw_len(ptr "); ir_s(hptr); ir_s(", ptr "); ir_s(sym); ir_s(", i64 "); ir_i(str_len(sp_an)); ir_ln(")")
+                ir_s("  call void @grace_html_raw_len(ptr "); ir_s(hptr); ir_s(", ptr "); ir_s(sym); ir_s(", i64 "); ir_i(str.len(sp_an)); ir_ln(")")
                 ir_s("  br label %"); ir_ln(dl)
                 ir_s(dl); ir_ln(":")
             } else {
@@ -1121,15 +1661,15 @@ fn emit_html_view(view_node: i64) -> str {
                 open_sb.push_byte(32)
                 open_sb.push_str(aname)
                 open_sb.push_str("=\"")
-                if str_len(pfx) > 0 {
+                if str.len(pfx) > 0 {
                     html_escape_into(open_sb, pfx)
                 }
                 let open_s = open_sb.finish()
                 let osym = intern_cstr(open_s)
-                ir_s("  call void @grace_html_raw_len(ptr "); ir_s(hptr); ir_s(", ptr "); ir_s(osym); ir_s(", i64 "); ir_i(str_len(open_s)); ir_ln(")")
+                ir_s("  call void @grace_html_raw_len(ptr "); ir_s(hptr); ir_s(", ptr "); ir_s(osym); ir_s(", i64 "); ir_i(str.len(open_s)); ir_ln(")")
                 if lk_is_str(ek) {
                     let vp = to_ptr(v)
-                    if str_len(pfx) > 0 {
+                    if str.len(pfx) > 0 {
                         let sl = next_tmp()
                         let nz = next_tmp()
                         let has_l = next_lbl("attr.val")
@@ -1150,7 +1690,7 @@ fn emit_html_view(view_node: i64) -> str {
                         ir_s("  call void @grace_str_free(ptr "); ir_s(vp); ir_ln(")")
                     }
                 } else {
-                    if str_len(pfx) > 0 {
+                    if str.len(pfx) > 0 {
                         let sp_sym = intern_cstr(" ")
                         ir_s("  call void @grace_html_raw_len(ptr "); ir_s(hptr); ir_s(", ptr "); ir_s(sp_sym); ir_ln(", i64 1)")
                     }
@@ -1324,7 +1864,7 @@ fn emit_html_view(view_node: i64) -> str {
                 for_item_slots.push(item_slot)
                 for_col_slots.push(col_slot)
                 var drop_k: i64 = 0
-                if iowned != 0 && str_len(lk_drop_fn(ik)) > 0 { drop_k = ik }
+                if iowned != 0 && str.len(lk_drop_fn(ik)) > 0 { drop_k = ik }
                 for_col_drop_k.push(drop_k)
             }
         } else if k == HOP_FOR_END {
@@ -1586,7 +2126,7 @@ fn emit_ui_node_into(parent: str, vn: i64) {
         ir_s("  store i64 "); ir_s(nxt); ir_s(", ptr "); ir_ln(slot)
         ir_s("  br label %"); ir_ln(hdr)
         ir_s(don); ir_ln(":")
-        if iowned != 0 && str_len(lk_drop_fn(ik)) > 0 { emit_drop_one(ik, col_slot) }
+        if iowned != 0 && str.len(lk_drop_fn(ik)) > 0 { emit_drop_one(ik, col_slot) }
         cg_loc_truncate(lmark)
         return
     }
@@ -1661,7 +2201,8 @@ fn nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMa
     }
     if k == NK_CALL {
         let cal: i64 = g_n_i0[id]
-        let is_borrow = cal >= 0 && g_n_kind[cal] == NK_PATH && str_eq(g_n_s0.get(cal), "json_parse")
+        let is_borrow = cal >= 0 && g_n_kind[cal] == NK_PATH &&
+            (str.eq(g_n_s0.get(cal), "json_parse") || str.eq(g_n_s0.get(cal), "parse"))
         nll_scan_node(cal, stmt_idx, last_use, pinned)
         var i: i64 = 0
         while i < ast_clen(id) {
@@ -1675,8 +2216,8 @@ fn nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMa
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[id]
         let mth = g_n_s0.get(id)
-        let is_borrow = str_eq(mth, "parse") && r >= 0 && g_n_kind[r] == NK_PATH && str_eq(g_n_s0.get(r), "JsonDoc")
-        if str_eq(mth, "json") && r >= 0 && g_n_kind[r] == NK_PATH {
+        let is_borrow = str.eq(mth, "parse") && r >= 0 && g_n_kind[r] == NK_PATH
+        if str.eq(mth, "json") && r >= 0 && g_n_kind[r] == NK_PATH {
             pinned.insert(g_n_s0.get(r), 1)
         }
         nll_scan_node(r, stmt_idx, last_use, pinned)
@@ -1788,7 +2329,7 @@ fn emit_block(blk: i64) -> str {
         let sk: i64 = g_n_kind[st]
         if sk == NK_STMT_LET || sk == NK_STMT_VAR {
             let bn = g_n_s0.get(st)
-            if str_len(bn) > 0 {
+            if str.len(bn) > 0 {
                 if declared.contains(bn) { pinned.insert(bn, 1) }
                 else { declared.insert(bn, 1) }
             }
@@ -1841,17 +2382,55 @@ fn emit_block(blk: i64) -> str {
     res
 }
 
+fn emit_bind_tuple_pat(pat: i64, val: str, tk: str) {
+    let n = ast_clen(pat)
+    if n == 0 { return }
+    let bp = to_ptr(val)
+    var i: i64 = 0
+    while i < n {
+        let sub = ast_child(pat, i)
+        let sk: i64 = g_n_kind[sub]
+        let gep = next_tmp()
+        let fv = next_tmp()
+        ir_s("  "); ir_s(gep); ir_s(" = getelementptr i64, ptr "); ir_s(bp); ir_s(", i64 "); ir_i(i); ir_nl()
+        ir_s("  "); ir_s(fv); ir_s(" = load i64, ptr "); ir_ln(gep)
+        if sk == NK_PAT_IDENT {
+            let bnm = g_n_s0.get(sub)
+            if str.len(bnm) > 0 && !str.eq(bnm, "_") {
+                let slot = alloc_i64_slot()
+                ir_s("  store i64 "); ir_s(fv); ir_s(", ptr "); ir_ln(slot)
+                cg_loc_push_full(bnm, slot, tkinds_at(tk, i), "", "")
+            }
+        } else if sk == NK_PAT_TUPLE {
+            emit_bind_tuple_pat(sub, fv, "")
+        }
+        i += 1
+    }
+}
+
 fn emit_stmt(s: i64) {
     if s < 0 || g_terminated != 0 { return }
     let k: i64 = g_n_kind[s]
     if k == NK_STMT_LET || k == NK_STMT_VAR {
         let ty: i64 = g_n_i0[s]
         let init_e: i64 = g_n_i1[s]
+        let pat_node: i64 = g_n_i3[s]
         let bname = g_n_s0.get(s)
 
-        if str_len(bname) > 0 && !str_eq(bname, "_") {
+        // Tuple destructuring: `let (a, b) = expr` / `var (a, b) = expr`
+        if pat_node >= 0 && g_n_kind[pat_node] == NK_PAT_TUPLE {
+            var tk = encode_tuple_type_kinds(ty)
+            if str.len(tk) == 0 { tk = infer_expr_tkinds(init_e) }
+            var tv: str = "0"
+            if init_e >= 0 { tv = emit_expr(init_e) }
+            if g_terminated != 0 { return }
+            emit_bind_tuple_pat(pat_node, tv, tk)
+            return
+        }
+
+        if str.len(bname) > 0 && !str.eq(bname, "_") {
             let su_slot = try_stack_unbox(bname, init_e)
-            if str_len(su_slot) > 0 {
+            if str.len(su_slot) > 0 {
                 let sk = g_su_kind
                 cg_loc_push(bname, su_slot, sk, "")
                 cg_drop_push(bname, sk, su_slot)
@@ -1861,27 +2440,29 @@ fn emit_stmt(s: i64) {
 
         let ek = infer_expr_kind(init_e)
         let owned = g_infer_owned
+        var tk = encode_tuple_type_kinds(ty)
+        if str.len(tk) == 0 { tk = infer_expr_tkinds(init_e) }
         var v: str = "0"
         if init_e >= 0 { v = emit_expr(init_e) }
         if g_terminated != 0 { return }
 
-        if str_len(bname) > 0 && !str_eq(bname, "_") {
+        if str.len(bname) > 0 && !str.eq(bname, "_") {
             var kind = ek
             var stype: str = ""
             if ty >= 0 {
-                let tk = infer_type_node_kind(ty)
-                if tk != LK_SCALAR { kind = tk }
+                let tyk = infer_type_node_kind(ty)
+                if tyk != LK_SCALAR { kind = tyk }
                 stype = infer_type_node_struct(ty)
             }
-            if str_len(stype) == 0 && init_e >= 0 && g_n_kind[init_e] == NK_STRUCT_LIT {
-                stype = g_n_s0.get(init_e)
+            if str.len(stype) == 0 && init_e >= 0 {
+                stype = infer_expr_stype(init_e)
             }
             // Keep `var s: str = ""` non-owned so reassigning to literals never crashes
             if k == NK_STMT_VAR && kind == LK_OWNED_STR { kind = LK_STR }
             let slot = alloc_i64_slot()
             ir_s("  store i64 "); ir_s(v); ir_s(", ptr "); ir_ln(slot)
-            cg_loc_push(bname, slot, kind, stype)
-            if owned != 0 && str_len(lk_drop_fn(kind)) > 0 && !g_ret_vars.contains(bname) {
+            cg_loc_push_full(bname, slot, kind, stype, tk)
+            if owned != 0 && str.len(lk_drop_fn(kind)) > 0 && !g_ret_vars.contains(bname) {
                 cg_drop_push(bname, kind, slot)
             }
         }
@@ -1926,7 +2507,7 @@ fn emit_stmt(s: i64) {
         } else {
             let loc = ast_format_loc(g_n_start[s])
             var mtxt: str = "assertion failed"
-            if str_len(loc) > 0 { mtxt = str_concat("assertion failed at ", loc) }
+            if str.len(loc) > 0 { mtxt = str.concat("assertion failed at ", loc) }
             let msg = intern_cstr(mtxt)
             ir_s("  call void @grace_assert_fail(ptr "); ir_s(msg); ir_ln(")")
         }
@@ -2106,28 +2687,33 @@ fn emit_match_pat_test(pat: i64, sv: str, sv_kind: i64, hit_l: str, next_l: str)
     }
     if pk == NK_PAT_IDENT {
         let nm = g_n_s0.get(pat)
-        if g_const_str_idx.contains(nm) {
-            let sidx = g_const_str_idx.get_or(nm, 0)
-            let sym = intern_cstr(g_const_str_val.get(sidx))
-            let sp = to_ptr(sv)
-            let eq64 = next_tmp()
-            let eq = next_tmp()
-            ir_s("  "); ir_s(eq64); ir_s(" = call i64 @grace_str_eq(ptr "); ir_s(sp); ir_s(", ptr "); ir_s(sym); ir_ln(")")
-            ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(eq64); ir_ln(", 0")
-            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-            return
+        let cnid = mod_resolve_local(g_cur_cg_mod, nm)
+        if cnid >= 0 && g_n_kind[cnid] == NK_CONST {
+            let ms = mod_mangle(g_res_mod, g_res_name)
+            if g_const_str_idx.contains(ms) {
+                let sidx = g_const_str_idx.get_or(ms, 0)
+                let sym = intern_cstr(g_const_str_val.get(sidx))
+                let sp = to_ptr(sv)
+                let eq64 = next_tmp()
+                let eq = next_tmp()
+                ir_s("  "); ir_s(eq64); ir_s(" = call i64 @grace_str_eq(ptr "); ir_s(sp); ir_s(", ptr "); ir_s(sym); ir_ln(")")
+                ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(eq64); ir_ln(", 0")
+                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+                return
+            }
+            if g_const_i64.contains(ms) {
+                let cv = g_const_i64.get_or(ms, 0)
+                let eq = next_tmp()
+                ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(cv); ir_nl()
+                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+                return
+            }
         }
-        if g_const_i64.contains(nm) {
-            let cv = g_const_i64.get_or(nm, 0)
-            let eq = next_tmp()
-            ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(cv); ir_nl()
-            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-            return
-        }
-        if g_var_enum.contains(nm) {
-            let eidx = g_var_enum.get_or(nm, 0)
+        let vkey = cg_resolve_variant_key(nm, nm)
+        if str.len(vkey) > 0 && g_var_enum.contains(vkey) {
+            let eidx = g_var_enum.get_or(vkey, 0)
             let ename = g_enum_names.get(eidx)
-            let vtag = g_var_tag.get_or(nm, 0)
+            let vtag = g_var_tag.get_or(vkey, 0)
             if g_enum_niche.get_or(ename, 0) == 1 {
                 let eq = next_tmp()
                 if vtag == 0 {
@@ -2149,11 +2735,35 @@ fn emit_match_pat_test(pat: i64, sv: str, sv_kind: i64, hit_l: str, next_l: str)
     }
     if pk == NK_PAT_VARIANT {
         let vname = g_n_s0.get(pat)
-        let vtag = g_var_tag.get_or(vname, 0)
-        let varity = g_var_arity.get_or(vname, 0)
+        let full = g_n_s1.get(pat)
+        // Check module-qualified const pattern `mod.CONST`
+        let csym = cg_resolve_pat_const(full, vname)
+        if str.len(csym) > 0 {
+            if g_const_str_idx.contains(csym) {
+                let sidx = g_const_str_idx.get_or(csym, 0)
+                let sym = intern_cstr(g_const_str_val.get(sidx))
+                let sp = to_ptr(sv)
+                let eq64 = next_tmp()
+                let eq = next_tmp()
+                ir_s("  "); ir_s(eq64); ir_s(" = call i64 @grace_str_eq(ptr "); ir_s(sp); ir_s(", ptr "); ir_s(sym); ir_ln(")")
+                ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(eq64); ir_ln(", 0")
+                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+                return
+            }
+            if g_const_i64.contains(csym) {
+                let cv = g_const_i64.get_or(csym, 0)
+                let eq = next_tmp()
+                ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(cv); ir_nl()
+                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+                return
+            }
+        }
+        let vkey = cg_resolve_variant_key(vname, full)
+        let vtag = g_var_tag.get_or(vkey, 0)
+        let varity = g_var_arity.get_or(vkey, 0)
         var is_niche = false
-        if g_var_enum.contains(vname) {
-            let eidx = g_var_enum.get_or(vname, 0)
+        if str.len(vkey) > 0 && g_var_enum.contains(vkey) {
+            let eidx = g_var_enum.get_or(vkey, 0)
             is_niche = g_enum_niche.get_or(g_enum_names.get(eidx), 0) == 1
         }
         if is_niche {
@@ -2218,7 +2828,10 @@ fn emit_match_expr(e: i64) -> str {
         // Bind pattern variables inside hit block
         if pk == NK_PAT_IDENT {
             let nm = g_n_s0.get(pat)
-            if !g_const_i64.contains(nm) && !g_const_str_idx.contains(nm) && !g_var_enum.contains(nm) && !str_eq(nm, "_") {
+            let cnid = mod_resolve_local(g_cur_cg_mod, nm)
+            let is_const = cnid >= 0 && g_n_kind[cnid] == NK_CONST
+            let vkey = cg_resolve_variant_key(nm, nm)
+            if !is_const && str.len(vkey) == 0 && !str.eq(nm, "_") {
                 let slot = alloc_i64_slot()
                 ir_s("  store i64 "); ir_s(sv); ir_s(", ptr "); ir_ln(slot)
                 var bk = sv_kind
@@ -2227,9 +2840,11 @@ fn emit_match_expr(e: i64) -> str {
             }
         } else if pk == NK_PAT_VARIANT {
             let vname = g_n_s0.get(pat)
+            let full = g_n_s1.get(pat)
+            let vkey = cg_resolve_variant_key(vname, full)
             var is_niche = false
-            if g_var_enum.contains(vname) {
-                let eidx = g_var_enum.get_or(vname, 0)
+            if str.len(vkey) > 0 && g_var_enum.contains(vkey) {
+                let eidx = g_var_enum.get_or(vkey, 0)
                 is_niche = g_enum_niche.get_or(g_enum_names.get(eidx), 0) == 1
             }
             let nsub = ast_clen(pat)
@@ -2242,7 +2857,7 @@ fn emit_match_expr(e: i64) -> str {
                     let sub = ast_child(pat, si)
                     if g_n_kind[sub] == NK_PAT_IDENT {
                         let bnm = g_n_s0.get(sub)
-                        if !str_eq(bnm, "_") {
+                        if !str.eq(bnm, "_") {
                             let gp = next_tmp()
                             let fv = next_tmp()
                             let slot = alloc_i64_slot()
@@ -2293,9 +2908,9 @@ fn emit_expr(e: i64) -> str {
     let k: i64 = g_n_kind[e]
 
     if k == NK_LIT_INT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE {
-        return i64_to_str(g_n_i0[e])
+        return str.from_i64(g_n_i0[e])
     }
-    if k == NK_LIT_FLOAT { return i64_to_str(g_n_i0[e]) }
+    if k == NK_LIT_FLOAT { return str.from_i64(g_n_i0[e]) }
     if k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_TAGSTR {
         let sym = intern_cstr(g_n_s0.get(e))
         let r = next_tmp()
@@ -2304,12 +2919,12 @@ fn emit_expr(e: i64) -> str {
     }
     if k == NK_LIT_BSTR {
         let s = g_n_s0.get(e)
-        let n = str_len(s)
+        let n = str.len(s)
         let v = next_tmp()
         ir_s("  "); ir_s(v); ir_s(" = call ptr @grace_vec_with_capacity(i64 "); ir_i(n); ir_ln(")")
         var i: i64 = 0
         while i < n {
-            ir_s("  call void @grace_vec_push(ptr "); ir_s(v); ir_s(", i64 "); ir_i(str_byte_at(s, i)); ir_ln(")")
+            ir_s("  call void @grace_vec_push(ptr "); ir_s(v); ir_s(", i64 "); ir_i(str.byte_at(s, i)); ir_ln(")")
             i += 1
         }
         let r = next_tmp()
@@ -2330,42 +2945,45 @@ fn emit_expr(e: i64) -> str {
             ir_s("  "); ir_s(r); ir_s(" = load i64, ptr "); ir_ln(g_cg_loc_slot.get(lidx))
             return r
         }
-        if g_static_kind.contains(nm) {
-            let r = next_tmp()
-            ir_s("  "); ir_s(r); ir_s(" = load i64, ptr @gstatic_"); ir_ln(nm)
-            return r
+        let nid = mod_resolve_local(g_cur_cg_mod, nm)
+        if nid >= 0 {
+            let ms = mod_mangle(g_res_mod, g_res_name)
+            let nk: i64 = g_n_kind[nid]
+            if nk == NK_STATIC {
+                let r = next_tmp()
+                ir_s("  "); ir_s(r); ir_s(" = load i64, ptr @gstatic_"); ir_ln(ms)
+                return r
+            }
+            if nk == NK_CONST {
+                if g_const_str_idx.contains(ms) {
+                    let sidx = g_const_str_idx.get_or(ms, 0)
+                    let sym = intern_cstr(g_const_str_val.get(sidx))
+                    let r = next_tmp()
+                    ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(sym); ir_ln(" to i64")
+                    return r
+                }
+                if g_const_i64.contains(ms) {
+                    return str.from_i64(g_const_i64.get_or(ms, 0))
+                }
+            }
+            if nk == NK_FN && g_defined_fns.contains(ms) {
+                return emit_fn_ref_closure(ms)
+            }
         }
-        if g_const_str_idx.contains(nm) {
-            let sidx = g_const_str_idx.get_or(nm, 0)
-            let sym = intern_cstr(g_const_str_val.get(sidx))
-            let r = next_tmp()
-            ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(sym); ir_ln(" to i64")
-            return r
-        }
-        if g_const_i64.contains(nm) {
-            return i64_to_str(g_const_i64.get_or(nm, 0))
-        }
-        if g_var_enum.contains(nm) {
-            let eidx = g_var_enum.get_or(nm, 0)
-            return emit_enum_construct(g_enum_names.get(eidx), g_var_tag.get_or(nm, 0), -1)
-        }
-        if g_defined_fns.contains(nm) {
-            let r = next_tmp()
-            ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr @grace_fn_"); ir_s(nm); ir_ln(" to i64")
-            return r
+        let vkey = cg_resolve_variant_key(nm, nm)
+        if str.len(vkey) > 0 && g_var_enum.contains(vkey) {
+            let eidx = g_var_enum.get_or(vkey, 0)
+            return emit_enum_construct(g_enum_names.get(eidx), g_var_tag.get_or(vkey, 0), -1)
         }
         return "0"
     }
 
     if k == NK_CLOSURE {
-        let cname = emit_closure_helper(e, g_closure_hint_p0)
-        let r = next_tmp()
-        ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr @"); ir_s(cname); ir_ln(" to i64")
-        return r
+        return emit_closure_val(e, g_closure_hint_p0)
     }
 
     if k == NK_STRUCT_LIT {
-        let sname = g_n_s0.get(e)
+        let sname = cg_resolve_struct_lit_name(e)
         let nfields = ast_clen(e)
         var fcnt = g_struct_flen.get_or(sname, nfields)
         if fcnt < nfields { fcnt = nfields }
@@ -2375,7 +2993,7 @@ fn emit_expr(e: i64) -> str {
         while i < nfields {
             let f = ast_child(e, i)
             let fname = g_n_s0.get(f)
-            let key = str_concat(sname, str_concat(".", fname))
+            let key = str.concat(sname, str.concat(".", fname))
             let fidx = g_struct_fidx.get_or(key, i)
             idxs.push(fidx)
             vals.push(emit_expr(g_n_i0[f]))
@@ -2397,6 +3015,27 @@ fn emit_expr(e: i64) -> str {
 
     if k == NK_ARRAY_LIT {
         let n = ast_clen(e)
+        if array_lit_is_str(e) {
+            let v = next_tmp()
+            ir_s("  "); ir_s(v); ir_s(" = call ptr @grace_strvec_with_capacity(i64 "); ir_i(n); ir_ln(")")
+            var i: i64 = 0
+            while i < n {
+                let elem = ast_child(e, i)
+                let ek = infer_expr_kind(elem)
+                let eown = g_infer_owned
+                let xv = emit_expr(elem)
+                if g_terminated != 0 { return "0" }
+                let xp = to_ptr(xv)
+                ir_s("  call void @grace_strvec_push(ptr "); ir_s(v); ir_s(", ptr "); ir_s(xp); ir_ln(")")
+                if eown != 0 && ek == LK_OWNED_STR {
+                    ir_s("  call void @grace_str_free(ptr "); ir_s(xp); ir_ln(")")
+                }
+                i += 1
+            }
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(v); ir_ln(" to i64")
+            return r
+        }
         let v = next_tmp()
         ir_s("  "); ir_s(v); ir_s(" = call ptr @grace_vec_with_capacity(i64 "); ir_i(n); ir_ln(")")
         var i: i64 = 0
@@ -2411,40 +3050,123 @@ fn emit_expr(e: i64) -> str {
         return r
     }
 
+    if k == NK_TUPLE {
+        let n = ast_clen(e)
+        if n == 0 { return "0" }
+        var vals = StrVec.with_capacity(n)
+        var i: i64 = 0
+        while i < n {
+            vals.push(emit_expr(ast_child(e, i)))
+            if g_terminated != 0 { return "0" }
+            i += 1
+        }
+        let mem = emit_alloc_struct(n * 8)
+        i = 0
+        while i < n {
+            let gep = next_tmp()
+            ir_s("  "); ir_s(gep); ir_s(" = getelementptr i64, ptr "); ir_s(mem); ir_s(", i64 "); ir_i(i); ir_nl()
+            ir_s("  store i64 "); ir_s(vals.get(i)); ir_s(", ptr "); ir_ln(gep)
+            i += 1
+        }
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(mem); ir_ln(" to i64")
+        return r
+    }
+
     if k == NK_FIELD_ACCESS {
         let base: i64 = g_n_i0[e]
         let fname = g_n_s0.get(e)
         // Duration unit suffixes (`10.ms`, `500.us`, `5.s`, `100.ns`)
-        if str_eq(fname, "ms") || str_eq(fname, "us") || str_eq(fname, "ns") || str_eq(fname, "s") {
+        if str.eq(fname, "ms") || str.eq(fname, "us") || str.eq(fname, "ns") || str.eq(fname, "s") {
             let bv = emit_expr(base)
-            if str_eq(fname, "ns") { return bv }
+            if str.eq(fname, "ns") { return bv }
             var mult: i64 = 1000000
-            if str_eq(fname, "us") { mult = 1000 }
-            else if str_eq(fname, "s") { mult = 1000000000 }
+            if str.eq(fname, "us") { mult = 1000 }
+            else if str.eq(fname, "s") { mult = 1000000000 }
             let out = next_tmp()
             ir_s("  "); ir_s(out); ir_s(" = mul i64 "); ir_s(bv); ir_s(", "); ir_i(mult); ir_nl()
             return out
         }
-        // Check `Enum.UnitVariant`
+        // Tuple numeric field access `t.0`, `t.1`, ...
+        let tidx = parse_tuple_idx(fname)
+        if tidx >= 0 {
+            let bv = emit_expr(base)
+            if g_terminated != 0 { return "0" }
+            let bp = to_ptr(bv)
+            let gep = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(gep); ir_s(" = getelementptr i64, ptr "); ir_s(bp); ir_s(", i64 "); ir_i(tidx); ir_nl()
+            ir_s("  "); ir_s(r); ir_s(" = load i64, ptr "); ir_ln(gep)
+            return r
+        }
+        // Check module-qualified `mod.CONST`, `mod.STATIC`, `mod.fn`, or local `Enum.UnitVariant`
         if base >= 0 && g_n_kind[base] == NK_PATH {
             let bname = g_n_s0.get(base)
-            if g_enum_niche.contains(bname) && g_var_tag.contains(fname) {
-                return emit_enum_construct(bname, g_var_tag.get_or(fname, 0), -1)
-            }
-        }
-        let bv = emit_expr(base)
-        if g_terminated != 0 { return "0" }
-        var fidx: i64 = 0
-        if base >= 0 && g_n_kind[base] == NK_PATH {
-            let lidx = cg_loc_find(g_n_s0.get(base))
-            if lidx >= 0 {
-                let st = g_cg_loc_stype.get(lidx)
-                if str_len(st) > 0 {
-                    fidx = g_struct_fidx.get_or(str_concat(st, str_concat(".", fname)), -1)
+            if cg_loc_find(bname) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, bname)
+                if tmod >= 0 {
+                    let nid = mod_resolve_member(tmod, fname)
+                    if nid >= 0 {
+                        let ms = mod_mangle(tmod, fname)
+                        let nk: i64 = g_n_kind[nid]
+                        if nk == NK_CONST {
+                            if g_const_str_idx.contains(ms) {
+                                let sidx = g_const_str_idx.get_or(ms, 0)
+                                let sym = intern_cstr(g_const_str_val.get(sidx))
+                                let r = next_tmp()
+                                ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(sym); ir_ln(" to i64")
+                                return r
+                            }
+                            return str.from_i64(g_const_i64.get_or(ms, 0))
+                        }
+                        if nk == NK_STATIC {
+                            let r = next_tmp()
+                            ir_s("  "); ir_s(r); ir_s(" = load i64, ptr @gstatic_"); ir_ln(ms)
+                            return r
+                        }
+                        if nk == NK_FN && g_defined_fns.contains(ms) {
+                            return emit_fn_ref_closure(ms)
+                        }
+                    }
+                    return "0"
+                }
+                // Local/imported `Enum.UnitVariant`
+                let enid = mod_resolve_local(g_cur_cg_mod, bname)
+                if enid >= 0 && g_n_kind[enid] == NK_ENUM {
+                    let em = mod_mangle(g_res_mod, g_res_name)
+                    let vk = str.concat(em, str.concat(".", fname))
+                    if g_var_tag.contains(vk) {
+                        return emit_enum_construct(em, g_var_tag.get_or(vk, 0), -1)
+                    }
                 }
             }
         }
-        if fidx < 0 || (fidx == 0 && g_any_fidx.contains(fname)) {
+        // Check module-qualified `mod.Enum.UnitVariant`
+        if base >= 0 && g_n_kind[base] == NK_FIELD_ACCESS {
+            let bb: i64 = g_n_i0[base]
+            if bb >= 0 && g_n_kind[bb] == NK_PATH && cg_loc_find(g_n_s0.get(bb)) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(bb))
+                if tmod >= 0 {
+                    let ename = g_n_s0.get(base)
+                    let enid = mod_resolve_member(tmod, ename)
+                    if enid >= 0 && g_n_kind[enid] == NK_ENUM {
+                        let em = mod_mangle(tmod, ename)
+                        let vk = str.concat(em, str.concat(".", fname))
+                        if g_var_tag.contains(vk) {
+                            return emit_enum_construct(em, g_var_tag.get_or(vk, 0), -1)
+                        }
+                    }
+                }
+            }
+        }
+        let st = infer_expr_stype(base)
+        let bv = emit_expr(base)
+        if g_terminated != 0 { return "0" }
+        var fidx: i64 = -1
+        if str.len(st) > 0 {
+            fidx = g_struct_fidx.get_or(str.concat(st, str.concat(".", fname)), -1)
+        }
+        if fidx < 0 {
             fidx = g_any_fidx.get_or(fname, 0)
         }
         let bp = to_ptr(bv)
@@ -2456,7 +3178,66 @@ fn emit_expr(e: i64) -> str {
     }
 
     if k == NK_INDEX {
-        let ep = emit_index_addr(e, g_n_i0[e], g_n_i1[e])
+        let base_e: i64 = g_n_i0[e]
+        let idx_e: i64 = g_n_i1[e]
+        let bk = infer_expr_kind(base_e)
+        if bk == LK_STRVEC {
+            let bv = emit_expr(base_e)
+            if g_terminated != 0 { return "0" }
+            let iv = emit_expr(idx_e)
+            if g_terminated != 0 { return "0" }
+            let bp = to_ptr(bv)
+            let sp = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_strvec_get(ptr "); ir_s(bp); ir_s(", i64 "); ir_s(iv); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(sp); ir_ln(" to i64")
+            return r
+        }
+        if bk == LK_DICT {
+            let bv = emit_expr(base_e)
+            if g_terminated != 0 { return "0" }
+            let kv = emit_expr(idx_e)
+            if g_terminated != 0 { return "0" }
+            let bp = to_ptr(bv)
+            let kp = to_ptr(kv)
+            let sp = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_dict_get(ptr "); ir_s(bp); ir_s(", ptr "); ir_s(kp); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(sp); ir_ln(" to i64")
+            return r
+        }
+        if bk == LK_HASHMAP {
+            let bv = emit_expr(base_e)
+            if g_terminated != 0 { return "0" }
+            let kv = emit_expr(idx_e)
+            if g_terminated != 0 { return "0" }
+            let bp = to_ptr(bv)
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @grace_map_get_or(ptr "); ir_s(bp); ir_s(", i64 "); ir_s(kv); ir_ln(", i64 0)")
+            return r
+        }
+        if bk == LK_STRMAP {
+            let bv = emit_expr(base_e)
+            if g_terminated != 0 { return "0" }
+            let kv = emit_expr(idx_e)
+            if g_terminated != 0 { return "0" }
+            let bp = to_ptr(bv)
+            let kp = to_ptr(kv)
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @grace_strmap_get_or(ptr "); ir_s(bp); ir_s(", ptr "); ir_s(kp); ir_ln(", i64 0)")
+            return r
+        }
+        if lk_is_str(bk) {
+            let bv = emit_expr(base_e)
+            if g_terminated != 0 { return "0" }
+            let iv = emit_expr(idx_e)
+            if g_terminated != 0 { return "0" }
+            let bp = to_ptr(bv)
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call i64 @grace_str_byte_at(ptr "); ir_s(bp); ir_s(", i64 "); ir_s(iv); ir_ln(")")
+            return r
+        }
+        let ep = emit_index_addr(e, base_e, idx_e)
         if g_terminated != 0 { return "0" }
         if g_idx_is_byte != 0 {
             let b = next_tmp()
@@ -2689,9 +3470,15 @@ fn emit_expr(e: i64) -> str {
             let nm = g_n_s0.get(tgt)
             var ptr_sym: str = ""
             let lidx = cg_loc_find(nm)
-            if lidx >= 0 { ptr_sym = g_cg_loc_slot.get(lidx) }
-            else if g_static_kind.contains(nm) { ptr_sym = str_concat("@gstatic_", nm) }
-            if str_len(ptr_sym) > 0 {
+            if lidx >= 0 {
+                ptr_sym = g_cg_loc_slot.get(lidx)
+            } else {
+                let nid = mod_resolve_local(g_cur_cg_mod, nm)
+                if nid >= 0 && g_n_kind[nid] == NK_STATIC {
+                    ptr_sym = str.concat("@gstatic_", mod_mangle(g_res_mod, g_res_name))
+                }
+            }
+            if str.len(ptr_sym) > 0 {
                 var fv: str = rv
                 if aop != AOP_ASSIGN {
                     let cur = next_tmp()
@@ -2717,7 +3504,62 @@ fn emit_expr(e: i64) -> str {
                 ir_s("  store i64 "); ir_s(fv); ir_s(", ptr "); ir_ln(ptr_sym)
             }
         } else if tk == NK_INDEX {
-            let ep = emit_index_addr(tgt, g_n_i0[tgt], g_n_i1[tgt])
+            let ibase: i64 = g_n_i0[tgt]
+            let iidx: i64 = g_n_i1[tgt]
+            let bk = infer_expr_kind(ibase)
+            if bk == LK_STRVEC {
+                let bv = emit_expr(ibase)
+                if g_terminated != 0 { return "0" }
+                let iv = emit_expr(iidx)
+                if g_terminated != 0 { return "0" }
+                let bp = to_ptr(bv)
+                let rp = to_ptr(rv)
+                ir_s("  call void @grace_strvec_set(ptr "); ir_s(bp); ir_s(", i64 "); ir_s(iv); ir_s(", ptr "); ir_s(rp); ir_ln(")")
+                return "0"
+            }
+            if bk == LK_DICT {
+                let bv = emit_expr(ibase)
+                if g_terminated != 0 { return "0" }
+                let kv = emit_expr(iidx)
+                if g_terminated != 0 { return "0" }
+                let bp = to_ptr(bv)
+                let kp = to_ptr(kv)
+                let rp = to_ptr(rv)
+                ir_s("  call void @grace_dict_set(ptr "); ir_s(bp); ir_s(", ptr "); ir_s(kp); ir_s(", ptr "); ir_s(rp); ir_ln(")")
+                return "0"
+            }
+            if bk == LK_HASHMAP {
+                let bv = emit_expr(ibase)
+                if g_terminated != 0 { return "0" }
+                let kv = emit_expr(iidx)
+                if g_terminated != 0 { return "0" }
+                let bp = to_ptr(bv)
+                var fv: str = rv
+                if aop != AOP_ASSIGN {
+                    let cur = next_tmp()
+                    ir_s("  "); ir_s(cur); ir_s(" = call i64 @grace_map_get_or(ptr "); ir_s(bp); ir_s(", i64 "); ir_s(kv); ir_ln(", i64 0)")
+                    fv = emit_compound_op(aop, cur, rv, ast_span_key(e))
+                }
+                ir_s("  call void @grace_map_insert(ptr "); ir_s(bp); ir_s(", i64 "); ir_s(kv); ir_s(", i64 "); ir_s(fv); ir_ln(")")
+                return "0"
+            }
+            if bk == LK_STRMAP {
+                let bv = emit_expr(ibase)
+                if g_terminated != 0 { return "0" }
+                let kv = emit_expr(iidx)
+                if g_terminated != 0 { return "0" }
+                let bp = to_ptr(bv)
+                let kp = to_ptr(kv)
+                var fv: str = rv
+                if aop != AOP_ASSIGN {
+                    let cur = next_tmp()
+                    ir_s("  "); ir_s(cur); ir_s(" = call i64 @grace_strmap_get_or(ptr "); ir_s(bp); ir_s(", ptr "); ir_s(kp); ir_ln(", i64 0)")
+                    fv = emit_compound_op(aop, cur, rv, ast_span_key(e))
+                }
+                ir_s("  call void @grace_strmap_insert(ptr "); ir_s(bp); ir_s(", ptr "); ir_s(kp); ir_s(", i64 "); ir_s(fv); ir_ln(")")
+                return "0"
+            }
+            let ep = emit_index_addr(tgt, ibase, iidx)
             if g_terminated != 0 { return "0" }
             if g_idx_is_byte != 0 {
                 var fv: str = rv
@@ -2743,18 +3585,32 @@ fn emit_expr(e: i64) -> str {
         } else if tk == NK_FIELD_ACCESS {
             let base: i64 = g_n_i0[tgt]
             let fname = g_n_s0.get(tgt)
-            let bv = emit_expr(base)
-            var fidx: i64 = 0
-            if base >= 0 && g_n_kind[base] == NK_PATH {
-                let lidx = cg_loc_find(g_n_s0.get(base))
-                if lidx >= 0 {
-                    let st = g_cg_loc_stype.get(lidx)
-                    if str_len(st) > 0 {
-                        fidx = g_struct_fidx.get_or(str_concat(st, str_concat(".", fname)), 0)
+            // Module-qualified static assignment: `mod.STATIC = val`
+            if base >= 0 && g_n_kind[base] == NK_PATH && cg_loc_find(g_n_s0.get(base)) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(base))
+                if tmod >= 0 {
+                    let nid = mod_resolve_member(tmod, fname)
+                    if nid >= 0 && g_n_kind[nid] == NK_STATIC {
+                        let ptr_sym = str.concat("@gstatic_", mod_mangle(tmod, fname))
+                        var fv: str = rv
+                        if aop != AOP_ASSIGN {
+                            let cur = next_tmp()
+                            ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(ptr_sym)
+                            fv = emit_compound_op(aop, cur, rv, ast_span_key(e))
+                        }
+                        ir_s("  store i64 "); ir_s(fv); ir_s(", ptr "); ir_ln(ptr_sym)
+                        return "0"
                     }
                 }
             }
-            if fidx == 0 && g_any_fidx.contains(fname) { fidx = g_any_fidx.get_or(fname, 0) }
+            let st = infer_expr_stype(base)
+            let bv = emit_expr(base)
+            if g_terminated != 0 { return "0" }
+            var fidx: i64 = -1
+            if str.len(st) > 0 {
+                fidx = g_struct_fidx.get_or(str.concat(st, str.concat(".", fname)), -1)
+            }
+            if fidx < 0 { fidx = g_any_fidx.get_or(fname, 0) }
             let bp = to_ptr(bv)
             let gep = next_tmp()
             ir_s("  "); ir_s(gep); ir_s(" = getelementptr i64, ptr "); ir_s(bp); ir_s(", i64 "); ir_i(fidx); ir_nl()
@@ -2775,9 +3631,9 @@ fn emit_expr(e: i64) -> str {
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
             let cname = g_n_s0.get(cal)
             // Builtin `println` / `print` / `eprintln` / `eprint`
-            if str_eq(cname, "println") || str_eq(cname, "print") || str_eq(cname, "eprintln") || str_eq(cname, "eprint") {
-                let is_ln = str_eq(cname, "println") || str_eq(cname, "eprintln")
-                let is_err = str_eq(cname, "eprintln") || str_eq(cname, "eprint")
+            if str.eq(cname, "println") || str.eq(cname, "print") || str.eq(cname, "eprintln") || str.eq(cname, "eprint") {
+                let is_ln = str.eq(cname, "println") || str.eq(cname, "eprintln")
+                let is_err = str.eq(cname, "eprintln") || str.eq(cname, "eprint")
                 if nargs == 0 {
                     if is_ln {
                         let emp = intern_cstr("")
@@ -2823,13 +3679,8 @@ fn emit_expr(e: i64) -> str {
                 }
                 return "0"
             }
-            // Enum variant constructor `Node(l, r)`
-            if g_var_enum.contains(cname) {
-                let eidx = g_var_enum.get_or(cname, 0)
-                return emit_enum_construct(g_enum_names.get(eidx), g_var_tag.get_or(cname, 0), e)
-            }
-            // Indirect function pointer call when `cname` is a local variable / parameter / static
-            if cg_loc_find(cname) >= 0 || g_static_kind.contains(cname) {
+            // Indirect closure/fn-ptr call when `cname` is a local variable / parameter
+            if cg_loc_find(cname) >= 0 {
                 let fn_v = emit_expr(cal)
                 if g_terminated != 0 { return "0" }
                 var vals = StrVec.with_capacity(nargs)
@@ -2839,20 +3690,31 @@ fn emit_expr(e: i64) -> str {
                     if g_terminated != 0 { return "0" }
                     i += 1
                 }
-                var p_sb = StringBuilder.with_capacity(64)
-                i = 0
+                return emit_indirect_call(fn_v, vals)
+            }
+            // Enum variant constructor `Node(l, r)`
+            let vkey = cg_resolve_variant_key(cname, cname)
+            if str.len(vkey) > 0 && g_var_enum.contains(vkey) {
+                let eidx = g_var_enum.get_or(vkey, 0)
+                return emit_enum_construct(g_enum_names.get(eidx), g_var_tag.get_or(vkey, 0), e)
+            }
+            // Resolve in current module's namespace
+            let nid = mod_resolve_local(g_cur_cg_mod, cname)
+            if nid >= 0 && g_n_kind[nid] == NK_STATIC {
+                let fn_v = emit_expr(cal)
+                if g_terminated != 0 { return "0" }
+                var vals = StrVec.with_capacity(nargs)
+                var i: i64 = 0
                 while i < nargs {
-                    if i > 0 { p_sb.push_str(", ") }
-                    p_sb.push_str("i64 ")
-                    p_sb.push_str(vals.get(i))
+                    vals.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                    if g_terminated != 0 { return "0" }
                     i += 1
                 }
-                let fp = to_ptr(fn_v)
-                let r = next_tmp()
-                ir_s("  "); ir_s(r); ir_s(" = call i64 "); ir_s(fp); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
-                return r
+                return emit_indirect_call(fn_v, vals)
             }
-            // Direct user function call `@grace_fn_<name>`
+            var ms: str = str.concat("", cname)
+            if nid >= 0 { ms = mod_mangle(g_res_mod, g_res_name) }
+            // Direct user function call `@grace_fn_<ms>`
             var vals = StrVec.with_capacity(nargs)
             var i: i64 = 0
             while i < nargs {
@@ -2860,38 +3722,7 @@ fn emit_expr(e: i64) -> str {
                 if g_terminated != 0 { return "0" }
                 i += 1
             }
-            var p_sb = StringBuilder.with_capacity(64)
-            i = 0
-            while i < nargs {
-                if i > 0 { p_sb.push_str(", ") }
-                p_sb.push_str("i64 ")
-                p_sb.push_str(vals.get(i))
-                i += 1
-            }
-            let plist = p_sb.finish()
-            var cc: str = ""
-            if g_tail_fns.contains(cname) { cc = "fastcc " }
-            if g_throwing_fns.contains(cname) {
-                let res = next_tmp()
-                let is_err = next_tmp()
-                let val = next_tmp()
-                ir_s("  "); ir_s(res); ir_s(" = call "); ir_s(cc); ir_s("%GraceResult @grace_fn_"); ir_s(cname); ir_s("("); ir_s(plist); ir_ln(")")
-                ir_s("  "); ir_s(is_err); ir_s(" = extractvalue %GraceResult "); ir_s(res); ir_ln(", 0")
-                ir_s("  "); ir_s(val); ir_s(" = extractvalue %GraceResult "); ir_s(res); ir_ln(", 1")
-                let ok_l = next_lbl("call.ok")
-                let er_l = next_lbl("call.err")
-                ir_s("  br i1 "); ir_s(is_err); ir_s(", label %"); ir_s(er_l); ir_s(", label %"); ir_s(ok_l); ir_ln(", !prof !0")
-                ir_s(er_l); ir_ln(":")
-                emit_defers_from(g_defer_base, true)
-                emit_drops_from(g_drop_base, "")
-                emit_ret_err(val)
-                g_terminated = 0
-                ir_s(ok_l); ir_ln(":")
-                return val
-            }
-            let r = next_tmp()
-            ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(cc); ir_s("i64 @grace_fn_"); ir_s(cname); ir_s("("); ir_s(plist); ir_ln(")")
-            return r
+            return emit_direct_fn_call(ms, vals)
         }
         // Indirect call on arbitrary expression callee `(make_fn())(x)` or `fns[i](x)`
         let fn_v = emit_expr(cal)
@@ -2903,18 +3734,7 @@ fn emit_expr(e: i64) -> str {
             if g_terminated != 0 { return "0" }
             i += 1
         }
-        var p_sb = StringBuilder.with_capacity(64)
-        i = 0
-        while i < nargs {
-            if i > 0 { p_sb.push_str(", ") }
-            p_sb.push_str("i64 ")
-            p_sb.push_str(vals.get(i))
-            i += 1
-        }
-        let fp = to_ptr(fn_v)
-        let r = next_tmp()
-        ir_s("  "); ir_s(r); ir_s(" = call i64 "); ir_s(fp); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
-        return r
+        return emit_indirect_call(fn_v, vals)
     }
 
     if k == NK_METHOD_CALL {
@@ -2922,58 +3742,118 @@ fn emit_expr(e: i64) -> str {
         let mth = g_n_s0.get(e)
         let nargs = ast_clen(e)
 
-        // Check `Enum.Variant(args...)`
+        // Module-qualified static type/enum call: `mod.Enum.Variant(args)` or `mod.Struct.method(args)`
+        if recv >= 0 && g_n_kind[recv] == NK_FIELD_ACCESS {
+            let bb: i64 = g_n_i0[recv]
+            if bb >= 0 && g_n_kind[bb] == NK_PATH && cg_loc_find(g_n_s0.get(bb)) < 0 {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(bb))
+                if tmod >= 0 {
+                    let tname = g_n_s0.get(recv)
+                    let tnid = mod_resolve_member(tmod, tname)
+                    if tnid >= 0 && g_n_kind[tnid] == NK_ENUM {
+                        let em = mod_mangle(tmod, tname)
+                        let vk = str.concat(em, str.concat(".", mth))
+                        if g_var_tag.contains(vk) {
+                            return emit_enum_construct(em, g_var_tag.get_or(vk, 0), e)
+                        }
+                    }
+                    if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
+                        let full_sym = str.concat(mod_mangle(tmod, tname), str.concat("_", mth))
+                        if g_defined_fns.contains(full_sym) {
+                            var av = StrVec.with_capacity(nargs)
+                            var i: i64 = 0
+                            while i < nargs {
+                                av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                                if g_terminated != 0 { return "0" }
+                                i += 1
+                            }
+                            return emit_direct_fn_call(full_sym, av)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Check `mod.fn(...)`, `Enum.Variant(...)`, `Type.static_method(...)`, or builtin `__rt`/`Vec`/...
         if recv >= 0 && g_n_kind[recv] == NK_PATH {
             let rname = g_n_s0.get(recv)
-            if g_enum_niche.contains(rname) && g_var_tag.contains(mth) {
-                return emit_enum_construct(rname, g_var_tag.get_or(mth, 0), e)
-            }
-            // Check static stdlib module call (`text.len`, `fs.read_text`, `Vec.new`, `sys.arg`, ...)
-            // First evaluate args ONLY if it's a known static module (not a local variable!)
-            if cg_loc_find(rname) < 0 && !g_static_kind.contains(rname) {
-                // Deterministic virtual-time fiber race: `task.race({ ... }, { ... })`
-                if str_eq(rname, "task") && str_eq(mth, "race") && nargs == 2 {
+            if cg_loc_find(rname) < 0 {
+                // 1. Module alias call: `fs.read_text(...)`, `str.trim(...)`, `models.foo(...)`
+                let tmod = mod_resolve_alias(g_cur_cg_mod, rname)
+                if tmod >= 0 {
+                    let nid = mod_resolve_member(tmod, mth)
+                    if nid >= 0 {
+                        let ms = mod_mangle(tmod, mth)
+                        var av = StrVec.with_capacity(nargs)
+                        var i: i64 = 0
+                        while i < nargs {
+                            av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                            if g_terminated != 0 { return "0" }
+                            i += 1
+                        }
+                        if g_n_kind[nid] == NK_STATIC {
+                            let fn_v = next_tmp()
+                            ir_s("  "); ir_s(fn_v); ir_s(" = load i64, ptr @gstatic_"); ir_ln(ms)
+                            return emit_indirect_call(fn_v, av)
+                        }
+                        return emit_direct_fn_call(ms, av)
+                    }
+                }
+                // 2. Local/imported `Enum.Variant(args...)`
+                let rnid = mod_resolve_local(g_cur_cg_mod, rname)
+                if rnid >= 0 && g_n_kind[rnid] == NK_ENUM {
+                    let em = mod_mangle(g_res_mod, g_res_name)
+                    let vk = str.concat(em, str.concat(".", mth))
+                    if g_var_tag.contains(vk) {
+                        return emit_enum_construct(em, g_var_tag.get_or(vk, 0), e)
+                    }
+                }
+                // 3. Deterministic virtual-time fiber race: `task.race({ ... }, { ... })`
+                if str.eq(rname, "task") && str.eq(mth, "race") && nargs == 2 {
                     let f0 = emit_fiber_helper(g_n_i0[ast_child(e, 0)])
                     let f1 = emit_fiber_helper(g_n_i0[ast_child(e, 1)])
                     let r = next_tmp()
                     ir_s("  "); ir_s(r); ir_s(" = call i64 @grace_sim_race2(ptr @"); ir_s(f0); ir_s(", ptr @"); ir_s(f1); ir_ln(")")
                     return r
                 }
-                var av = StrVec.with_capacity(nargs)
-                var i: i64 = 0
-                while i < nargs {
-                    av.push(emit_expr(g_n_i0[ast_child(e, i)]))
-                    if g_terminated != 0 { return "0" }
-                    i += 1
-                }
-                let st_res = cg_emit_static_stdlib(rname, mth, av)
-                if str_len(st_res) > 0 { return st_res }
-                // Static impl method `Type.method(args)`
-                let full_sym = str_concat(rname, str_concat("_", mth))
-                if g_defined_fns.contains(full_sym) {
-                    var p_sb = StringBuilder.with_capacity(64)
-                    i = 0
+                // 4. Built-in container constructor / `__rt` intrinsic / `Clock` / `task`
+                let is_static_var = rnid >= 0 && (g_n_kind[rnid] == NK_STATIC || g_n_kind[rnid] == NK_CONST)
+                if !is_static_var {
+                    if rnid >= 0 && g_n_kind[rnid] == NK_STRUCT {
+                        let full_sym = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat("_", mth))
+                        if g_defined_fns.contains(full_sym) {
+                            var av = StrVec.with_capacity(nargs)
+                            var i: i64 = 0
+                            while i < nargs {
+                                av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                                if g_terminated != 0 { return "0" }
+                                i += 1
+                            }
+                            return emit_direct_fn_call(full_sym, av)
+                        }
+                    }
+                    var av = StrVec.with_capacity(nargs)
+                    var i: i64 = 0
                     while i < nargs {
-                        if i > 0 { p_sb.push_str(", ") }
-                        p_sb.push_str("i64 ")
-                        p_sb.push_str(av.get(i))
+                        av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                        if g_terminated != 0 { return "0" }
                         i += 1
                     }
-                    let r = next_tmp()
-                    ir_s("  "); ir_s(r); ir_s(" = call i64 @grace_fn_"); ir_s(full_sym); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
-                    return r
+                    let st_res = cg_emit_static_stdlib(rname, mth, av)
+                    if str.len(st_res) > 0 { return st_res }
+                    return "0"
                 }
-                return "0"
             }
         }
 
         // Instance method call on receiver
         let rk = infer_expr_kind(recv)
+        let rst = infer_expr_stype(recv)
         let rv = emit_expr(recv)
         if g_terminated != 0 { return "0" }
         let is_http_route = rk == LK_HTTP && (
-            str_eq(mth, "get") || str_eq(mth, "post") || str_eq(mth, "put") ||
-            str_eq(mth, "patch") || str_eq(mth, "delete") || str_eq(mth, "any") || str_eq(mth, "route")
+            str.eq(mth, "get") || str.eq(mth, "post") || str.eq(mth, "put") ||
+            str.eq(mth, "patch") || str.eq(mth, "delete") || str.eq(mth, "any") || str.eq(mth, "route")
         )
         var av = StrVec.with_capacity(nargs)
         var i: i64 = 0
@@ -2986,30 +3866,17 @@ fn emit_expr(e: i64) -> str {
             i += 1
         }
         let inst_res = cg_emit_instance_stdlib(rk, rv, mth, av)
-        if str_len(inst_res) > 0 { return inst_res }
+        if str.len(inst_res) > 0 { return inst_res }
 
-        // User `impl Type { fn method(self, ...) }`
-        if recv >= 0 && g_n_kind[recv] == NK_PATH {
-            let lidx = cg_loc_find(g_n_s0.get(recv))
-            if lidx >= 0 {
-                let st = g_cg_loc_stype.get(lidx)
-                if str_len(st) > 0 {
-                    let msym = str_concat(st, str_concat("_", mth))
-                    if g_defined_fns.contains(msym) {
-                        var p_sb = StringBuilder.with_capacity(64)
-                        p_sb.push_str("i64 ")
-                        p_sb.push_str(rv)
-                        i = 0
-                        while i < nargs {
-                            p_sb.push_str(", i64 ")
-                            p_sb.push_str(av.get(i))
-                            i += 1
-                        }
-                        let r = next_tmp()
-                        ir_s("  "); ir_s(r); ir_s(" = call i64 @grace_fn_"); ir_s(msym); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
-                        return r
-                    }
-                }
+        // User `impl Type { fn method(self, ...) }` — works on ANY expression (chains, calls, fields)!
+        if str.len(rst) > 0 {
+            let msym = str.concat(rst, str.concat("_", mth))
+            if g_defined_fns.contains(msym) {
+                var all = StrVec.with_capacity(nargs + 1)
+                all.push(rv)
+                i = 0
+                while i < nargs { all.push(av.get(i)); i += 1 }
+                return emit_direct_fn_call(msym, all)
             }
         }
         return "0"
@@ -3190,7 +4057,7 @@ fn emit_expr(e: i64) -> str {
         }
         let lmark = g_cg_loc_kind.len()
         let dmark = g_drop_kind.len()
-        if iowned != 0 && str_len(lk_drop_fn(ik)) > 0 {
+        if iowned != 0 && str.len(lk_drop_fn(ik)) > 0 {
             cg_drop_push("", ik, col_slot)
         }
         let idx_slot = alloc_i64_slot()
@@ -3327,31 +4194,43 @@ fn emit_expr(e: i64) -> str {
 
     if k == NK_BECOME {
         let call: i64 = g_n_i0[e]
+        var ms: str = ""
         if call >= 0 && g_n_kind[call] == NK_CALL {
             let cal: i64 = g_n_i0[call]
             if cal >= 0 && g_n_kind[cal] == NK_PATH {
-                let cname = g_n_s0.get(cal)
-                let nargs = ast_clen(call)
-                var vals = StrVec.with_capacity(nargs)
-                var i: i64 = 0
-                while i < nargs {
-                    vals.push(emit_expr(g_n_i0[ast_child(call, i)]))
-                    i += 1
-                }
-                emit_drops_from(0, "")
-                var p_sb = StringBuilder.with_capacity(64)
-                i = 0
-                while i < nargs {
-                    if i > 0 { p_sb.push_str(", ") }
-                    p_sb.push_str("i64 ")
-                    p_sb.push_str(vals.get(i))
-                    i += 1
-                }
-                let r = next_tmp()
-                ir_s("  "); ir_s(r); ir_s(" = musttail call fastcc i64 @grace_fn_"); ir_s(cname); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
-                ir_s("  ret i64 "); ir_ln(r)
-                g_terminated = 1
+                let cn = g_n_s0.get(cal)
+                let nid = mod_resolve_local(g_cur_cg_mod, cn)
+                if nid >= 0 { ms = mod_mangle(g_res_mod, g_res_name) }
+                else { ms = str.concat("", cn) }
             }
+        } else if call >= 0 && g_n_kind[call] == NK_METHOD_CALL {
+            let r: i64 = g_n_i0[call]
+            if r >= 0 && g_n_kind[r] == NK_PATH {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(r))
+                if tmod >= 0 { ms = mod_mangle(tmod, g_n_s0.get(call)) }
+            }
+        }
+        if str.len(ms) > 0 {
+            let nargs = ast_clen(call)
+            var vals = StrVec.with_capacity(nargs)
+            var i: i64 = 0
+            while i < nargs {
+                vals.push(emit_expr(g_n_i0[ast_child(call, i)]))
+                i += 1
+            }
+            emit_drops_from(0, "")
+            var p_sb = StringBuilder.with_capacity(64)
+            i = 0
+            while i < nargs {
+                if i > 0 { p_sb.push_str(", ") }
+                p_sb.push_str("i64 ")
+                p_sb.push_str(vals.get(i))
+                i += 1
+            }
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = musttail call fastcc i64 @grace_fn_"); ir_s(ms); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
+            ir_s("  ret i64 "); ir_ln(r)
+            g_terminated = 1
         }
         return "0"
     }
@@ -3369,11 +4248,11 @@ fn emit_expr(e: i64) -> str {
                 let r: i64 = g_n_i0[h]
                 if r >= 0 && g_n_kind[r] == NK_PATH {
                     let rn = g_n_s0.get(r)
-                    if str_eq(rn, "Arena") {
+                    if str.eq(rn, "Arena") {
                         ir_ln("  call void @grace_arena_push()")
                         g_arena_depth += 1
                         pushed_arena = true
-                    } else if str_eq(rn, "sim") || (str_eq(rn, "task") && str_eq(g_n_s0.get(h), "deterministic")) {
+                    } else if str.eq(rn, "sim") || (str.eq(rn, "task") && str.eq(g_n_s0.get(h), "deterministic")) {
                         var seed: str = "0"
                         if ast_clen(h) > 0 { seed = emit_expr(g_n_i0[ast_child(h, 0)]) }
                         ir_s("  call void @grace_sim_enter(i64 "); ir_s(seed); ir_ln(")")
@@ -3446,59 +4325,68 @@ fn emit_expr(e: i64) -> str {
     }
 
     if k == NK_CATCH {
-        // Simple catch for throwing function calls
         let inner: i64 = g_n_i0[e]
         let h_expr: i64 = g_n_i1[e]
         let bname = g_n_s0.get(e)
+        var ms: str = ""
         if inner >= 0 && g_n_kind[inner] == NK_CALL {
             let cal: i64 = g_n_i0[inner]
-            if cal >= 0 && g_n_kind[cal] == NK_PATH && g_throwing_fns.contains(g_n_s0.get(cal)) {
-                let cname = g_n_s0.get(cal)
-                let nargs = ast_clen(inner)
-                var vals = StrVec.with_capacity(nargs)
-                var i: i64 = 0
-                while i < nargs { vals.push(emit_expr(g_n_i0[ast_child(inner, i)])); i += 1 }
-                var p_sb = StringBuilder.with_capacity(64)
-                i = 0
-                while i < nargs {
-                    if i > 0 { p_sb.push_str(", ") }
-                    p_sb.push_str("i64 "); p_sb.push_str(vals.get(i))
-                    i += 1
-                }
-                let res = next_tmp()
-                let is_err = next_tmp()
-                let val = next_tmp()
-                let slot = alloc_i64_slot()
-                ir_s("  "); ir_s(res); ir_s(" = call %GraceResult @grace_fn_"); ir_s(cname); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
-                ir_s("  "); ir_s(is_err); ir_s(" = extractvalue %GraceResult "); ir_s(res); ir_ln(", 0")
-                ir_s("  "); ir_s(val); ir_s(" = extractvalue %GraceResult "); ir_s(res); ir_ln(", 1")
-                let ok_l = next_lbl("catch.ok")
-                let er_l = next_lbl("catch.err")
-                let dn_l = next_lbl("catch.done")
-                ir_s("  br i1 "); ir_s(is_err); ir_s(", label %"); ir_s(er_l); ir_s(", label %"); ir_ln(ok_l)
-                ir_s(ok_l); ir_ln(":")
-                ir_s("  store i64 "); ir_s(val); ir_s(", ptr "); ir_ln(slot)
-                ir_s("  br label %"); ir_ln(dn_l)
-                ir_s(er_l); ir_ln(":")
-                let lmark = g_cg_loc_kind.len()
-                if str_len(bname) > 0 {
-                    let eslot = alloc_i64_slot()
-                    ir_s("  store i64 "); ir_s(val); ir_s(", ptr "); ir_ln(eslot)
-                    cg_loc_push(bname, eslot, LK_SCALAR, "")
-                }
-                g_terminated = 0
-                let hv = emit_expr(h_expr)
-                if g_terminated == 0 {
-                    ir_s("  store i64 "); ir_s(hv); ir_s(", ptr "); ir_ln(slot)
-                    ir_s("  br label %"); ir_ln(dn_l)
-                }
-                cg_loc_truncate(lmark)
-                g_terminated = 0
-                ir_s(dn_l); ir_ln(":")
-                let out = next_tmp()
-                ir_s("  "); ir_s(out); ir_s(" = load i64, ptr "); ir_ln(slot)
-                return out
+            if cal >= 0 && g_n_kind[cal] == NK_PATH {
+                let nid = mod_resolve_local(g_cur_cg_mod, g_n_s0.get(cal))
+                if nid >= 0 { ms = mod_mangle(g_res_mod, g_res_name) }
             }
+        } else if inner >= 0 && g_n_kind[inner] == NK_METHOD_CALL {
+            let r: i64 = g_n_i0[inner]
+            if r >= 0 && g_n_kind[r] == NK_PATH {
+                let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(r))
+                if tmod >= 0 { ms = mod_mangle(tmod, g_n_s0.get(inner)) }
+            }
+        }
+        if str.len(ms) > 0 && g_throwing_fns.contains(ms) {
+            let nargs = ast_clen(inner)
+            var vals = StrVec.with_capacity(nargs)
+            var i: i64 = 0
+            while i < nargs { vals.push(emit_expr(g_n_i0[ast_child(inner, i)])); i += 1 }
+            var p_sb = StringBuilder.with_capacity(64)
+            i = 0
+            while i < nargs {
+                if i > 0 { p_sb.push_str(", ") }
+                p_sb.push_str("i64 "); p_sb.push_str(vals.get(i))
+                i += 1
+            }
+            let res = next_tmp()
+            let is_err = next_tmp()
+            let val = next_tmp()
+            let slot = alloc_i64_slot()
+            ir_s("  "); ir_s(res); ir_s(" = call %GraceResult @grace_fn_"); ir_s(ms); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
+            ir_s("  "); ir_s(is_err); ir_s(" = extractvalue %GraceResult "); ir_s(res); ir_ln(", 0")
+            ir_s("  "); ir_s(val); ir_s(" = extractvalue %GraceResult "); ir_s(res); ir_ln(", 1")
+            let ok_l = next_lbl("catch.ok")
+            let er_l = next_lbl("catch.err")
+            let dn_l = next_lbl("catch.done")
+            ir_s("  br i1 "); ir_s(is_err); ir_s(", label %"); ir_s(er_l); ir_s(", label %"); ir_ln(ok_l)
+            ir_s(ok_l); ir_ln(":")
+            ir_s("  store i64 "); ir_s(val); ir_s(", ptr "); ir_ln(slot)
+            ir_s("  br label %"); ir_ln(dn_l)
+            ir_s(er_l); ir_ln(":")
+            let lmark = g_cg_loc_kind.len()
+            if str.len(bname) > 0 {
+                let eslot = alloc_i64_slot()
+                ir_s("  store i64 "); ir_s(val); ir_s(", ptr "); ir_ln(eslot)
+                cg_loc_push(bname, eslot, LK_SCALAR, "")
+            }
+            g_terminated = 0
+            let hv = emit_expr(h_expr)
+            if g_terminated == 0 {
+                ir_s("  store i64 "); ir_s(hv); ir_s(", ptr "); ir_ln(slot)
+                ir_s("  br label %"); ir_ln(dn_l)
+            }
+            cg_loc_truncate(lmark)
+            g_terminated = 0
+            ir_s(dn_l); ir_ln(":")
+            let out = next_tmp()
+            ir_s("  "); ir_s(out); ir_s(" = load i64, ptr "); ir_ln(slot)
+            return out
         }
         return emit_expr(inner)
     }
@@ -3506,13 +4394,283 @@ fn emit_expr(e: i64) -> str {
     "0"
 }
 
-fn emit_closure_helper(expr: i64, hint_p0: i64) -> str {
+// ---------------------------------------------------------------------------
+// Direct Calls, Indirect Calls & Real Capturing Closures (`GraceClosure`)
+// ---------------------------------------------------------------------------
+fn emit_direct_fn_call(ms: str, vals: StrVec) -> str {
+    let nargs = vals.len()
+    var p_sb = StringBuilder.with_capacity(64)
+    var i: i64 = 0
+    while i < nargs {
+        if i > 0 { p_sb.push_str(", ") }
+        p_sb.push_str("i64 ")
+        p_sb.push_str(vals.get(i))
+        i += 1
+    }
+    let plist = p_sb.finish()
+    var cc: str = ""
+    if g_tail_fns.contains(ms) { cc = "fastcc " }
+    if g_throwing_fns.contains(ms) {
+        let res = next_tmp()
+        let is_err = next_tmp()
+        let val = next_tmp()
+        ir_s("  "); ir_s(res); ir_s(" = call "); ir_s(cc); ir_s("%GraceResult @grace_fn_"); ir_s(ms); ir_s("("); ir_s(plist); ir_ln(")")
+        ir_s("  "); ir_s(is_err); ir_s(" = extractvalue %GraceResult "); ir_s(res); ir_ln(", 0")
+        ir_s("  "); ir_s(val); ir_s(" = extractvalue %GraceResult "); ir_s(res); ir_ln(", 1")
+        let ok_l = next_lbl("call.ok")
+        let er_l = next_lbl("call.err")
+        ir_s("  br i1 "); ir_s(is_err); ir_s(", label %"); ir_s(er_l); ir_s(", label %"); ir_s(ok_l); ir_ln(", !prof !0")
+        ir_s(er_l); ir_ln(":")
+        emit_defers_from(g_defer_base, true)
+        emit_drops_from(g_drop_base, "")
+        emit_ret_err(val)
+        g_terminated = 0
+        ir_s(ok_l); ir_ln(":")
+        return val
+    }
+    let r = next_tmp()
+    ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(cc); ir_s("i64 @grace_fn_"); ir_s(ms); ir_s("("); ir_s(plist); ir_ln(")")
+    r
+}
+
+fn emit_indirect_call(fn_v: str, vals: StrVec) -> str {
+    let clp = to_ptr(fn_v)
+    let fnp = next_tmp()
+    let env_slot = next_tmp()
+    let envp = next_tmp()
+    ir_s("  "); ir_s(fnp); ir_s(" = load ptr, ptr "); ir_ln(clp)
+    ir_s("  "); ir_s(env_slot); ir_s(" = getelementptr ptr, ptr "); ir_s(clp); ir_ln(", i64 1")
+    ir_s("  "); ir_s(envp); ir_s(" = load ptr, ptr "); ir_ln(env_slot)
+    var p_sb = StringBuilder.with_capacity(64)
+    p_sb.push_str("ptr ")
+    p_sb.push_str(envp)
+    var i: i64 = 0
+    while i < vals.len() {
+        p_sb.push_str(", i64 ")
+        p_sb.push_str(vals.get(i))
+        i += 1
+    }
+    let r = next_tmp()
+    ir_s("  "); ir_s(r); ir_s(" = call i64 "); ir_s(fnp); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
+    r
+}
+
+fn emit_fn_ref_closure(ms: str) -> str {
+    if !g_fn_thunk_emitted.contains(ms) {
+        g_fn_thunk_emitted.insert(ms, 1)
+        let np = g_fn_param_count.get_or(ms, 0)
+        var tsig = StringBuilder.with_capacity(64)
+        var carg = StringBuilder.with_capacity(64)
+        tsig.push_str("ptr %_env")
+        var i: i64 = 0
+        while i < np {
+            tsig.push_str(", i64 %a.")
+            tsig.push_i64(i)
+            if i > 0 { carg.push_str(", ") }
+            carg.push_str("i64 %a.")
+            carg.push_i64(i)
+            i += 1
+        }
+        var cc: str = ""
+        if g_tail_fns.contains(ms) { cc = "fastcc " }
+        g_help.push_str("define internal i64 @grace_thunk_")
+        g_help.push_str(ms)
+        g_help.push_byte(40)
+        g_help.push_str(tsig.finish())
+        g_help.push_str(") {\nentry:\n")
+        if g_throwing_fns.contains(ms) {
+            g_help.push_str("  %res = call ")
+            g_help.push_str(cc)
+            g_help.push_str("%GraceResult @grace_fn_")
+            g_help.push_str(ms)
+            g_help.push_byte(40)
+            g_help.push_str(carg.finish())
+            g_help.push_str(")\n  %val = extractvalue %GraceResult %res, 1\n  ret i64 %val\n}\n\n")
+        } else {
+            g_help.push_str("  %r = call ")
+            g_help.push_str(cc)
+            g_help.push_str("i64 @grace_fn_")
+            g_help.push_str(ms)
+            g_help.push_byte(40)
+            g_help.push_str(carg.finish())
+            g_help.push_str(")\n  ret i64 %r\n}\n\n")
+        }
+        g_glob.push_str("@gcl_")
+        g_glob.push_str(ms)
+        g_glob.push_str(" = private constant { ptr, ptr } { ptr @grace_thunk_")
+        g_glob.push_str(ms)
+        g_glob.push_str(", ptr null }\n")
+    }
+    let r = next_tmp()
+    ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr @gcl_"); ir_s(ms); ir_ln(" to i64")
+    r
+}
+
+fn scan_pat_bound_names(pat: i64, mut bound: StrMap) {
+    if pat < 0 { return }
+    let pk: i64 = g_n_kind[pat]
+    if pk == NK_PAT_IDENT {
+        let nm = g_n_s0.get(pat)
+        if str.len(nm) > 0 && !str.eq(nm, "_") { bound.insert(nm, 1) }
+        return
+    }
+    if pk == NK_PAT_TUPLE || pk == NK_PAT_VARIANT || pk == NK_PAT_OR {
+        var i: i64 = 0
+        while i < ast_clen(pat) { scan_pat_bound_names(ast_child(pat, i), bound); i += 1 }
+    }
+}
+
+fn scan_closure_free_vars(id: i64, mut bound: StrMap, mut seen: StrMap, mut cap_idx: Vec) {
+    if id < 0 { return }
+    let k: i64 = g_n_kind[id]
+    if k == NK_PATH {
+        let nm = g_n_s0.get(id)
+        if !bound.contains(nm) && !seen.contains(nm) {
+            let lidx = cg_loc_find(nm)
+            if lidx >= 0 {
+                seen.insert(nm, 1)
+                cap_idx.push(lidx)
+            }
+        }
+        return
+    }
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        while i < ast_clen(id) { scan_closure_free_vars(ast_child(id, i), bound, seen, cap_idx); i += 1 }
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        return
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR {
+        scan_closure_free_vars(g_n_i1[id], bound, seen, cap_idx)
+        let pat: i64 = g_n_i3[id]
+        if pat >= 0 { scan_pat_bound_names(pat, bound) }
+        else {
+            let bn = g_n_s0.get(id)
+            if str.len(bn) > 0 { bound.insert(bn, 1) }
+        }
+        return
+    }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_STMT_ASSERT ||
+        k == NK_RETURN || k == NK_THROW || k == NK_BECOME || k == NK_BREAK ||
+        k == NK_TRY || k == NK_COMPTIME || k == NK_HANDLE || k == NK_LOOP ||
+        k == NK_WITH || k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS
+    {
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        return
+    }
+    if k == NK_STMT_CHECK || k == NK_WHILE || k == NK_INDEX || k == NK_RANGE || k == NK_CATCH {
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        scan_closure_free_vars(g_n_i1[id], bound, seen, cap_idx)
+        return
+    }
+    if k == NK_FOR {
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        let vn = g_n_s0.get(id)
+        let had = bound.contains(vn)
+        if str.len(vn) > 0 { bound.insert(vn, 1) }
+        scan_closure_free_vars(g_n_i1[id], bound, seen, cap_idx)
+        if !had && str.len(vn) > 0 { let _ = bound.remove(vn) }
+        return
+    }
+    if k == NK_UNARY { scan_closure_free_vars(g_n_i1[id], bound, seen, cap_idx); return }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        scan_closure_free_vars(g_n_i1[id], bound, seen, cap_idx)
+        scan_closure_free_vars(g_n_i2[id], bound, seen, cap_idx)
+        return
+    }
+    if k == NK_IF {
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        scan_closure_free_vars(g_n_i1[id], bound, seen, cap_idx)
+        scan_closure_free_vars(g_n_i2[id], bound, seen, cap_idx)
+        return
+    }
+    if k == NK_CALL || k == NK_METHOD_CALL {
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        var i: i64 = 0
+        while i < ast_clen(id) { scan_closure_free_vars(g_n_i0[ast_child(id, i)], bound, seen, cap_idx); i += 1 }
+        return
+    }
+    if k == NK_MATCH {
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            let arm = ast_child(id, i)
+            var arm_b = StrMap.with_capacity(8)
+            // Copy outer bound not needed if we use temporary additions for pat
+            scan_pat_bound_names(g_n_i0[arm], bound)
+            scan_closure_free_vars(g_n_i1[arm], bound, seen, cap_idx)
+            scan_closure_free_vars(g_n_i2[arm], bound, seen, cap_idx)
+            let _ = arm_b
+            i += 1
+        }
+        return
+    }
+    if k == NK_CLOSURE {
+        var pi: i64 = 0
+        while pi < ast_clen(id) {
+            bound.insert(g_n_s0.get(ast_child(id, pi)), 1)
+            pi += 1
+        }
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        return
+    }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_INTERP_STR || k == NK_VIEW || k == NK_VNODE_ELEM || k == NK_VNODE_IF || k == NK_VNODE_FOR {
+        if k == NK_VNODE_IF || k == NK_VNODE_FOR { scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx) }
+        if k == NK_VNODE_FOR {
+            let vn = g_n_s0.get(id)
+            if str.len(vn) > 0 { bound.insert(vn, 1) }
+        }
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            let ch = ast_child(id, i)
+            if g_n_kind[ch] == NK_ARG { scan_closure_free_vars(g_n_i0[ch], bound, seen, cap_idx) }
+            else { scan_closure_free_vars(ch, bound, seen, cap_idx) }
+            i += 1
+        }
+        return
+    }
+    if k == NK_VATTR || k == NK_VNODE_TEXT || k == NK_VNODE_RAW || k == NK_VNODE_COMP || k == NK_VNODE_CODE || k == NK_VNODE_STMT {
+        scan_closure_free_vars(g_n_i0[id], bound, seen, cap_idx)
+        return
+    }
+}
+
+fn emit_closure_val(expr: i64, hint_p0: i64) -> str {
     let hid = g_helper_id
     g_helper_id += 1
-    let fname = str_concat("grace_closure_", i64_to_str(hid))
+    let fname = str.concat("grace_closure_", str.from_i64(hid))
     let body: i64 = g_n_i0[expr]
     let nparams = ast_clen(expr)
 
+    // 1. Scan free outer locals captured by this closure BEFORE switching context!
+    var bound = StrMap.with_capacity(16)
+    var seen = StrMap.with_capacity(16)
+    var cap_idx = Vec.with_capacity(8)
+    var pi: i64 = 0
+    while pi < nparams {
+        bound.insert(g_n_s0.get(ast_child(expr, pi)), 1)
+        pi += 1
+    }
+    scan_closure_free_vars(body, bound, seen, cap_idx)
+
+    let ncap = cap_idx.len()
+    var cap_names = StrVec.with_capacity(ncap)
+    var cap_slots = StrVec.with_capacity(ncap)
+    var cap_kinds = Vec.with_capacity(ncap)
+    var cap_stypes = StrVec.with_capacity(ncap)
+    var cap_tkinds = StrVec.with_capacity(ncap)
+    var ci: i64 = 0
+    while ci < ncap {
+        let li: i64 = cap_idx[ci]
+        cap_names.push(g_cg_loc_name.get(li))
+        cap_slots.push(g_cg_loc_slot.get(li))
+        cap_kinds.push(g_cg_loc_kind[li])
+        cap_stypes.push(g_cg_loc_stype.get(li))
+        cap_tkinds.push(g_cg_loc_tkinds.get(li))
+        ci += 1
+    }
+
+    // 2. Emit closure function `define i64 @grace_closure_N(ptr %_env, i64 %arg.0, ...)`
     let saved_ir = g_ir.finish()
     let saved_al = g_fn_allocas.finish()
     let saved_throws = g_cur_fn_throws
@@ -3538,21 +4696,37 @@ fn emit_closure_helper(expr: i64, hint_p0: i64) -> str {
     g_defer_base = dfmark
     g_closure_hint_p0 = 0
 
+    // Unpack captured variables from `%_env`
+    ci = 0
+    while ci < ncap {
+        let gep = next_tmp()
+        let cv = next_tmp()
+        let cslot = alloc_i64_slot()
+        ir_s("  "); ir_s(gep); ir_s(" = getelementptr i64, ptr %_env, i64 "); ir_i(ci); ir_nl()
+        ir_s("  "); ir_s(cv); ir_s(" = load i64, ptr "); ir_ln(gep)
+        ir_s("  store i64 "); ir_s(cv); ir_s(", ptr "); ir_ln(cslot)
+        var ck: i64 = cap_kinds[ci]
+        if ck == LK_OWNED_STR { ck = LK_STR }
+        cg_loc_push_full(cap_names.get(ci), cslot, ck, cap_stypes.get(ci), cap_tkinds.get(ci))
+        ci += 1
+    }
+
     var params_sb = StringBuilder.with_capacity(64)
+    params_sb.push_str("ptr %_env")
     var i: i64 = 0
     while i < nparams {
         let p = ast_child(expr, i)
-        if i > 0 { params_sb.push_str(", ") }
-        params_sb.push_str("i64 %arg.")
+        params_sb.push_str(", i64 %arg.")
         params_sb.push_i64(i)
         let pname = g_n_s0.get(p)
         let pty: i64 = g_n_i1[p]
         var pkind = infer_type_node_kind(pty)
         if i == 0 && pty < 0 && hint_p0 != 0 { pkind = hint_p0 }
         let pstype = infer_type_node_struct(pty)
+        let ptk = encode_tuple_type_kinds(pty)
         let slot = alloc_i64_slot()
         ir_s("  store i64 %arg."); ir_i(i); ir_s(", ptr "); ir_ln(slot)
-        cg_loc_push(pname, slot, pkind, pstype)
+        cg_loc_push_full(pname, slot, pkind, pstype, ptk)
         i += 1
     }
 
@@ -3563,7 +4737,7 @@ fn emit_closure_helper(expr: i64, hint_p0: i64) -> str {
         ir_s("  ret i64 "); ir_ln(rv)
     }
 
-    g_help.push_str("define i64 @")
+    g_help.push_str("define internal i64 @")
     g_help.push_str(fname)
     g_help.push_byte(40)
     g_help.push_str(params_sb.finish())
@@ -3572,6 +4746,7 @@ fn emit_closure_helper(expr: i64, hint_p0: i64) -> str {
     g_help.push_str(g_ir.finish())
     g_help.push_str("}\n\n")
 
+    // Restore outer function codegen state
     g_ir.clear()
     g_ir.push_str(saved_ir)
     g_fn_allocas.clear()
@@ -3587,13 +4762,52 @@ fn emit_closure_helper(expr: i64, hint_p0: i64) -> str {
     cg_loc_truncate(lmark)
     cg_drop_truncate(dmark)
     cg_defer_truncate(dfmark)
-    fname
+
+    // 3. Materialize GraceClosure value in the outer function
+    if ncap == 0 {
+        let gsym = str.concat("@gcl_c", str.from_i64(hid))
+        g_glob.push_str(gsym)
+        g_glob.push_str(" = private constant { ptr, ptr } { ptr @")
+        g_glob.push_str(fname)
+        g_glob.push_str(", ptr null }\n")
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(gsym); ir_ln(" to i64")
+        return r
+    }
+    let buf = next_tmp()
+    let env_slot = next_tmp()
+    let env_ptr = next_tmp()
+    ir_s("  "); ir_s(buf); ir_s(" = call ptr @malloc(i64 "); ir_i((2 + ncap) * 8); ir_ln(")")
+    ir_s("  store ptr @"); ir_s(fname); ir_s(", ptr "); ir_ln(buf)
+    ir_s("  "); ir_s(env_slot); ir_s(" = getelementptr ptr, ptr "); ir_s(buf); ir_ln(", i64 1")
+    ir_s("  "); ir_s(env_ptr); ir_s(" = getelementptr i64, ptr "); ir_s(buf); ir_ln(", i64 2")
+    ir_s("  store ptr "); ir_s(env_ptr); ir_s(", ptr "); ir_ln(env_slot)
+    ci = 0
+    while ci < ncap {
+        var cv = next_tmp()
+        ir_s("  "); ir_s(cv); ir_s(" = load i64, ptr "); ir_ln(cap_slots.get(ci))
+        if lk_is_str(cap_kinds[ci]) {
+            let cp = to_ptr(cv)
+            let dp = next_tmp()
+            let di = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = call ptr @grace_str_dup(ptr "); ir_s(cp); ir_ln(")")
+            ir_s("  "); ir_s(di); ir_s(" = ptrtoint ptr "); ir_s(dp); ir_ln(" to i64")
+            cv = di
+        }
+        let dst = next_tmp()
+        ir_s("  "); ir_s(dst); ir_s(" = getelementptr i64, ptr "); ir_s(buf); ir_s(", i64 "); ir_i(2 + ci); ir_nl()
+        ir_s("  store i64 "); ir_s(cv); ir_s(", ptr "); ir_ln(dst)
+        ci += 1
+    }
+    let r = next_tmp()
+    ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr "); ir_s(buf); ir_ln(" to i64")
+    r
 }
 
 fn emit_fiber_helper(expr: i64) -> str {
     let hid = g_helper_id
     g_helper_id += 1
-    let fname = str_concat("grace_fiber_", i64_to_str(hid))
+    let fname = str.concat("grace_fiber_", str.from_i64(hid))
     var body = expr
     if expr >= 0 && g_n_kind[expr] == NK_CLOSURE { body = g_n_i0[expr] }
 
@@ -3644,14 +4858,17 @@ fn emit_fn_item(f: i64, owner: str) {
     let body: i64 = g_n_i2[f]
     if body < 0 { return }
 
+    let mid: i64 = g_n_mod[f]
     let raw_name = g_n_s0.get(f)
-    var sym_name: str = raw_name
-    if str_len(owner) > 0 { sym_name = str_concat(owner, str_concat("_", raw_name)) }
+    var sym_name: str = mod_mangle(mid, raw_name)
+    if str.len(owner) > 0 { sym_name = str.concat(owner, str.concat("_", raw_name)) }
 
+    g_cur_cg_mod = mid
     g_cg_loc_name.clear()
     g_cg_loc_slot.clear()
     g_cg_loc_kind.clear()
     g_cg_loc_stype.clear()
+    g_cg_loc_tkinds.clear()
     g_drop_name.clear()
     g_drop_kind.clear()
     g_drop_slot.clear()
@@ -3672,9 +4889,9 @@ fn emit_fn_item(f: i64, owner: str) {
     g_terminated = 0
     g_cur_fn_name = sym_name
     g_cur_fn_throws = 0
-    if str_len(owner) == 0 && g_throwing_fns.contains(raw_name) { g_cur_fn_throws = 1 }
+    if g_throwing_fns.contains(sym_name) { g_cur_fn_throws = 1 }
     g_cur_fn_fastcc = 0
-    if str_len(owner) == 0 && g_tail_fns.contains(raw_name) { g_cur_fn_fastcc = 1 }
+    if g_tail_fns.contains(sym_name) { g_cur_fn_fastcc = 1 }
 
     scan_returned_vars(body)
 
@@ -3693,10 +4910,11 @@ fn emit_fn_item(f: i64, owner: str) {
             let pty: i64 = g_n_i1[ch]
             var pkind = infer_type_node_kind(pty)
             var pstype = infer_type_node_struct(pty)
-            if g_n_i2[ch] != 0 && str_len(owner) > 0 { pstype = owner }
+            let ptk = encode_tuple_type_kinds(pty)
+            if g_n_i2[ch] != 0 && str.len(owner) > 0 { pstype = owner }
             let slot = alloc_i64_slot()
             ir_s("  store i64 %arg."); ir_i(pidx); ir_s(", ptr "); ir_ln(slot)
-            cg_loc_push(pname, slot, pkind, pstype)
+            cg_loc_push_full(pname, slot, pkind, pstype, ptk)
             pidx += 1
         }
         i += 1
@@ -3726,28 +4944,52 @@ fn emit_fn_item(f: i64, owner: str) {
     g_mod_ir.push_str("}\n\n")
 }
 
+fn resolve_impl_target(it: i64) -> str {
+    let mid: i64 = g_n_mod[it]
+    let target = g_n_s0.get(it)
+    let nid = mod_resolve_local(mid, target)
+    if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+        return mod_mangle(g_res_mod, g_res_name)
+    }
+    mod_mangle(mid, target)
+}
+
+fn count_fn_params(f: i64) -> i64 {
+    var cnt: i64 = 0
+    var i: i64 = 0
+    let n = ast_clen(f)
+    while i < n {
+        if g_n_kind[ast_child(f, i)] == NK_PARAM { cnt += 1 }
+        i += 1
+    }
+    cnt
+}
+
 fn prescan_module(mod_node: i64) {
     let n = ast_clen(mod_node)
+    // Pass 1: Register all structs, enums, consts, statics, and function/impl signatures
     var i: i64 = 0
     while i < n {
         let it = ast_child(mod_node, i)
         let k: i64 = g_n_kind[it]
+        let mid: i64 = g_n_mod[it]
+        g_cur_cg_mod = mid
         if k == NK_STRUCT {
-            let sname = g_n_s0.get(it)
+            let sname = mod_mangle(mid, g_n_s0.get(it))
             let nf = ast_clen(it)
             g_struct_flen.insert(sname, nf)
             var fi: i64 = 0
             while fi < nf {
                 let f = ast_child(it, fi)
                 let fname = g_n_s0.get(f)
-                let key = str_concat(sname, str_concat(".", fname))
+                let key = str.concat(sname, str.concat(".", fname))
                 g_struct_fidx.insert(key, fi)
                 g_struct_fkind.insert(key, infer_type_node_kind(g_n_i0[f]))
                 if !g_any_fidx.contains(fname) { g_any_fidx.insert(fname, fi) }
                 fi += 1
             }
         } else if k == NK_CONST {
-            let cname = g_n_s0.get(it)
+            let cname = mod_mangle(mid, g_n_s0.get(it))
             let val: i64 = g_n_i1[it]
             if val >= 0 && (g_n_kind[val] == NK_LIT_STR || g_n_kind[val] == NK_LIT_CSTR) {
                 let idx = g_const_str_val.len()
@@ -3757,7 +4999,7 @@ fn prescan_module(mod_node: i64) {
                 g_const_i64.insert(cname, eval_const_i64(val))
             }
         } else if k == NK_STATIC {
-            let sname = g_n_s0.get(it)
+            let sname = mod_mangle(mid, g_n_s0.get(it))
             let sk = infer_type_node_kind(g_n_i0[it])
             let val: i64 = g_n_i1[it]
             g_static_kind.insert(sname, sk)
@@ -3766,7 +5008,7 @@ fn prescan_module(mod_node: i64) {
             g_glob.push_str(" = internal global i64 ")
             if val >= 0 && (g_n_kind[val] == NK_LIT_STR || g_n_kind[val] == NK_LIT_CSTR) {
                 let sv = g_n_s0.get(val)
-                if str_len(sv) > 0 {
+                if str.len(sv) > 0 {
                     let csym = intern_cstr(sv)
                     g_glob.push_str("ptrtoint (ptr ")
                     g_glob.push_str(csym)
@@ -3779,7 +5021,7 @@ fn prescan_module(mod_node: i64) {
                 g_glob.push_byte(10)
             }
         } else if k == NK_ENUM {
-            let ename = g_n_s0.get(it)
+            let ename = mod_mangle(mid, g_n_s0.get(it))
             let eidx = g_enum_names.len()
             g_enum_names.push(ename)
             let nv = ast_clen(it)
@@ -3792,36 +5034,96 @@ fn prescan_module(mod_node: i64) {
                 let ar: i64 = g_n_i0[v]
                 if vi == 0 { v0_ar = ar }
                 if vi == 1 { v1_ar = ar }
-                g_var_enum.insert(vname, eidx)
-                g_var_tag.insert(vname, vi)
-                g_var_arity.insert(vname, ar)
+                let vk = str.concat(ename, str.concat(".", vname))
+                g_var_enum.insert(vk, eidx)
+                g_var_tag.insert(vk, vi)
+                g_var_arity.insert(vk, ar)
+                if !g_var_fb_enum.contains(vname) { g_var_fb_enum.insert(vname, eidx) }
                 vi += 1
             }
             if nv == 2 && v0_ar == 0 && v1_ar > 0 { g_enum_niche.insert(ename, 1) }
             else { g_enum_niche.insert(ename, 0) }
         } else if k == NK_FN {
-            let fname = g_n_s0.get(it)
+            let fname = mod_mangle(mid, g_n_s0.get(it))
             if g_n_i2[it] >= 0 { g_defined_fns.insert(fname, 1) }
             if g_n_i3[it] >= 0 { g_throwing_fns.insert(fname, 1) }
             if node_uses_become(g_n_i2[it]) { g_tail_fns.insert(fname, 1) }
+            g_fn_param_count.insert(fname, count_fn_params(it))
             let rty: i64 = g_n_i1[it]
             var rk = infer_type_node_kind(rty)
             if rk == LK_STR && fn_returns_owned_str(it) { rk = LK_OWNED_STR }
             g_fn_ret_kind.insert(fname, rk)
         } else if k == NK_IMPL {
-            let target = g_n_s0.get(it)
+            let target = resolve_impl_target(it)
             let nm = ast_clen(it)
             var mi: i64 = 0
             while mi < nm {
                 let m = ast_child(it, mi)
-                let msym = str_concat(target, str_concat("_", g_n_s0.get(m)))
+                let msym = str.concat(target, str.concat("_", g_n_s0.get(m)))
                 g_defined_fns.insert(msym, 1)
-                g_fn_ret_kind.insert(msym, infer_type_node_kind(g_n_i1[m]))
+                if g_n_i3[m] >= 0 { g_throwing_fns.insert(msym, 1) }
+                g_fn_param_count.insert(msym, count_fn_params(m))
+                var rk = infer_type_node_kind(g_n_i1[m])
+                if rk == LK_STR && fn_returns_owned_str(m) { rk = LK_OWNED_STR }
+                g_fn_ret_kind.insert(msym, rk)
                 mi += 1
             }
         }
         i += 1
     }
+
+    // Pass 2: Resolve cross-module struct field types, fn return struct/tuple types, and wrapper owned-str kinds
+    i = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        let k: i64 = g_n_kind[it]
+        let mid: i64 = g_n_mod[it]
+        g_cur_cg_mod = mid
+        if k == NK_STRUCT {
+            let sname = mod_mangle(mid, g_n_s0.get(it))
+            var fi: i64 = 0
+            while fi < ast_clen(it) {
+                let f = ast_child(it, fi)
+                let fst = cg_resolve_type_struct_in(g_n_i0[f], mid)
+                if str.len(fst) > 0 {
+                    g_struct_fstype.insert(str.concat(sname, str.concat(".", g_n_s0.get(f))), fst)
+                }
+                fi += 1
+            }
+        } else if k == NK_STATIC {
+            let sname = mod_mangle(mid, g_n_s0.get(it))
+            let sst = cg_resolve_type_struct_in(g_n_i0[it], mid)
+            if str.len(sst) > 0 { g_static_stype.insert(sname, sst) }
+        } else if k == NK_FN {
+            let fname = mod_mangle(mid, g_n_s0.get(it))
+            let rty: i64 = g_n_i1[it]
+            let rst = cg_resolve_type_struct_in(rty, mid)
+            if str.len(rst) > 0 { g_fn_ret_stype.insert(fname, rst) }
+            let rtk = encode_tuple_type_kinds(rty)
+            if str.len(rtk) > 0 { g_fn_ret_tkinds.insert(fname, rtk) }
+            if g_fn_ret_kind.get_or(fname, LK_SCALAR) == LK_STR && fn_returns_owned_str(it) {
+                g_fn_ret_kind.insert(fname, LK_OWNED_STR)
+            }
+        } else if k == NK_IMPL {
+            let target = resolve_impl_target(it)
+            var mi: i64 = 0
+            while mi < ast_clen(it) {
+                let m = ast_child(it, mi)
+                let msym = str.concat(target, str.concat("_", g_n_s0.get(m)))
+                let rty: i64 = g_n_i1[m]
+                let rst = cg_resolve_type_struct_in(rty, mid)
+                if str.len(rst) > 0 { g_fn_ret_stype.insert(msym, rst) }
+                let rtk = encode_tuple_type_kinds(rty)
+                if str.len(rtk) > 0 { g_fn_ret_tkinds.insert(msym, rtk) }
+                if g_fn_ret_kind.get_or(msym, LK_SCALAR) == LK_STR && fn_returns_owned_str(m) {
+                    g_fn_ret_kind.insert(msym, LK_OWNED_STR)
+                }
+                mi += 1
+            }
+        }
+        i += 1
+    }
+    g_cur_cg_mod = 0
 }
 
 /// Emits complete LLVM IR for `mod_node` (executable if `main` exists).
@@ -3839,7 +5141,7 @@ pub fn cg_emit_module(mod_node: i64, portable: bool, checked_arith: bool) -> str
         if k == NK_FN {
             emit_fn_item(it, "")
         } else if k == NK_IMPL {
-            let target = g_n_s0.get(it)
+            let target = resolve_impl_target(it)
             let nm = ast_clen(it)
             var mi: i64 = 0
             while mi < nm {
@@ -3875,7 +5177,7 @@ pub fn cg_emit_module(mod_node: i64, portable: bool, checked_arith: bool) -> str
     }
 
     let hdr = emit_runtime_header(portable, checked_arith)
-    var out = StringBuilder.with_capacity(g_mod_ir.len() + g_glob.len() + str_len(hdr) + 256)
+    var out = StringBuilder.with_capacity(g_mod_ir.len() + g_glob.len() + str.len(hdr) + 256)
     out.push_str(hdr)
     out.push_byte(10)
     out.push_str(g_glob.finish())
@@ -3902,7 +5204,7 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
         if k == NK_FN {
             emit_fn_item(it, "")
         } else if k == NK_IMPL {
-            let target = g_n_s0.get(it)
+            let target = resolve_impl_target(it)
             var mi: i64 = 0
             while mi < ast_clen(it) { emit_fn_item(ast_child(it, mi), target); mi += 1 }
         } else if k == NK_TEST {
@@ -3915,10 +5217,12 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
     var ti: i64 = 0
     while ti < test_nodes.len() {
         let tn = test_nodes[ti]
+        g_cur_cg_mod = g_n_mod[tn]
         g_cg_loc_name.clear()
         g_cg_loc_slot.clear()
         g_cg_loc_kind.clear()
         g_cg_loc_stype.clear()
+        g_cg_loc_tkinds.clear()
         g_drop_name.clear()
         g_drop_kind.clear()
         g_drop_slot.clear()
@@ -3958,7 +5262,7 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
     ti = 0
     while ti < test_nodes.len() {
         let tname = g_n_s0.get(test_nodes[ti])
-        let pass_sym = intern_cstr(str_concat("  ok: ", tname))
+        let pass_sym = intern_cstr(str.concat("  ok: ", tname))
         g_mod_ir.push_str("  %tr.")
         g_mod_ir.push_i64(ti)
         g_mod_ir.push_str(" = call i64 @grace_test_")
@@ -3969,13 +5273,13 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
         g_mod_ir.push_str(")\n")
         ti += 1
     }
-    let sum_sym = intern_cstr(str_concat("test result: ok. ", str_concat(i64_to_str(test_nodes.len()), " passed; 0 failed")))
+    let sum_sym = intern_cstr(str.concat("test result: ok. ", str.concat(str.from_i64(test_nodes.len()), " passed; 0 failed")))
     g_mod_ir.push_str("  call void @grace_println_str(ptr ")
     g_mod_ir.push_str(sum_sym)
     g_mod_ir.push_str(")\n  ret i32 0\n}\n")
 
     let hdr = emit_runtime_header(false, false)
-    var out = StringBuilder.with_capacity(g_mod_ir.len() + g_glob.len() + str_len(hdr) + 256)
+    var out = StringBuilder.with_capacity(g_mod_ir.len() + g_glob.len() + str.len(hdr) + 256)
     out.push_str(hdr)
     out.push_byte(10)
     out.push_str(g_glob.finish())

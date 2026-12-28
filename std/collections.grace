@@ -6,12 +6,13 @@
 //! - `HashMap`     : 16-way SSE2 SwissTable open-addressing map (WyHash)
 //! - `SecureMap`   : 16-way SSE2 SwissTable with keyed SipHash-1-3 (DoS-resistant)
 //! - `StrMap`      : String-keyed 16-way SSE2 SwissTable
+//! - `Dict`        : String->String 16-way SSE2 SwissTable
 //! - `HashSet`     : 16-way SSE2 SwissTable set
 //! - `Deque`       : Power-of-2 ring buffer (`push/pop` both ends in O(1))
 //! - `BinaryHeap`  : Cache-friendly 4-ary max-heap (`push`, `pop`, `peek`)
 
 /// Sums all `i64` elements in `v` (DBM proves loop bounds for AVX2 vectorization).
-pub fn vec_sum_i64(v: Vec[i64]) -> i64 {
+pub fn sum_i64(v: Vec[i64]) -> i64 {
     var acc: i64 = 0
     for i in 0..v.len() {
         acc += v[i]
@@ -20,7 +21,7 @@ pub fn vec_sum_i64(v: Vec[i64]) -> i64 {
 }
 
 /// Returns the minimum value in non-empty `v`, or `default_val` if empty.
-pub fn vec_min_i64(v: Vec[i64], default_val: i64) -> i64 {
+pub fn min_i64(v: Vec[i64], default_val: i64) -> i64 {
     let n = v.len()
     if n == 0 {
         return default_val
@@ -35,7 +36,7 @@ pub fn vec_min_i64(v: Vec[i64], default_val: i64) -> i64 {
 }
 
 /// Returns the maximum value in non-empty `v`, or `default_val` if empty.
-pub fn vec_max_i64(v: Vec[i64], default_val: i64) -> i64 {
+pub fn max_i64(v: Vec[i64], default_val: i64) -> i64 {
     let n = v.len()
     if n == 0 {
         return default_val
@@ -50,7 +51,7 @@ pub fn vec_max_i64(v: Vec[i64], default_val: i64) -> i64 {
 }
 
 /// Reverses `v` in place in O(n) time and O(1) memory.
-pub fn vec_reverse(mut v: Vec[i64]) {
+pub fn reverse(mut v: Vec[i64]) {
     let n = v.len()
     if n <= 1 {
         return

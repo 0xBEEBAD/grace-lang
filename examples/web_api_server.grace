@@ -29,7 +29,7 @@ fn init_store() {
 fn render_dashboard(req: Request) -> Response {
     let filter = req.query("q").to_lower()
     let keys = g_tasks.keys()
-    let now_str = format_iso8601_utc(unix_now_sec())
+    let now_str = time.format_iso8601(time.unix_sec())
 
     let body = html {
         main.wrap {
@@ -51,7 +51,7 @@ fn render_dashboard(req: Request) -> Response {
         }
     }
     let css = "body{font-family:system-ui,sans-serif;max-width:680px;margin:40px auto;padding:0 16px;background:#faf8f4;color:#111}li{padding:8px 0;border-bottom:1px solid #e5e1d8}.tid{font-weight:700;color:#c23b22}"
-    Response.html(web_document("Grace Task API", "REST + SSR Demo", css, body, ""))
+    Response.html(web.document("Grace Task API", "REST + SSR Demo", css, body, ""))
 }
 
 fn api_list_tasks(req: Request) -> Response {
@@ -94,7 +94,7 @@ fn api_create_task(req: Request) -> Response {
     if title.is_empty() {
         return Response.json(422, "{\"error\":\"title is required\"}")
     }
-    let id = i64_to_str(g_next_id)
+    let id = str.from_i64(g_next_id)
     g_next_id += 1
     g_tasks.set(id, title)
     var jb = JsonBuilder.new()
@@ -130,34 +130,34 @@ fn run_self_test() -> i64 {
     let port = app.start_bg(0)
     assert(port > 0)
     defer { app.stop() }
-    let base = "http://127.0.0.1:" + i64_to_str(port)
+    let base = "http://127.0.0.1:" + str.from_i64(port)
 
-    let h = http_get(base + "/health")
+    let h = http.get(base + "/health")
     assert(h.status() == 200)
     assert(h.json().get_str("status") == "ok")
 
-    let list1 = http_get(base + "/api/tasks")
+    let list1 = http.get(base + "/api/tasks")
     assert(list1.status() == 200)
     assert(list1.json().get_i64("count") == 3)
 
-    let created = http_post_json(base + "/api/tasks", "{\"title\":\"Benchmark web latency\"}")
+    let created = http.post_json(base + "/api/tasks", "{\"title\":\"Benchmark web latency\"}")
     assert(created.status() == 201)
     let new_id = created.json().get_str("id")
     assert(new_id == "4")
 
-    let fetched = http_get(base + "/api/tasks/" + new_id)
+    let fetched = http.get(base + "/api/tasks/" + new_id)
     assert(fetched.status() == 200)
     assert(fetched.json().get_str("title") == "Benchmark web latency")
 
-    let dash = http_get(base + "/?q=Benchmark")
+    let dash = http.get(base + "/?q=Benchmark")
     assert(dash.status() == 200)
     assert(dash.body().contains("Benchmark web latency"))
     assert(!dash.body().contains("Ship self-hosted"))
 
-    let del = http_request("DELETE", base + "/api/tasks/" + new_id, "", "", "")
+    let del = http.request("DELETE", base + "/api/tasks/" + new_id, "", "", "")
     assert(del.status() == 204)
 
-    let gone = http_get(base + "/api/tasks/" + new_id)
+    let gone = http.get(base + "/api/tasks/" + new_id)
     assert(gone.status() == 404)
 
     println("web_api_server self-test passed (7/7 endpoints verified on port $port)")
@@ -167,28 +167,28 @@ fn run_self_test() -> i64 {
 fn main() -> i64 {
     init_store()
 
-    var cli = Cli.new("grace-tasks", "0.2.1", "Zero-dependency REST JSON + SSR Task API in Grace")
-    cli.opt("host", "H", "127.0.0.1", "Bind host address")
-    cli.opt("port", "p", "8080", "Listen TCP port")
-    cli.flag("quiet", "q", "Disable HTTP request logs")
-    cli.flag("self-test", "t", "Boot on an ephemeral port, run CRUD HTTP checks, and exit")
-    let _ = cli.parse()
+    var cmd = Cli.new("grace-tasks", "0.2.2", "Zero-dependency REST JSON + SSR Task API in Grace")
+    cmd.opt("host", "H", "127.0.0.1", "Bind host address")
+    cmd.opt("port", "p", "8080", "Listen TCP port")
+    cmd.flag("quiet", "q", "Disable HTTP request logs")
+    cmd.flag("self-test", "t", "Boot on an ephemeral port, run CRUD HTTP checks, and exit")
+    let _ = cmd.parse()
 
-    if cli.wants_help() {
-        print(cli.help_text())
+    if cmd.wants_help() {
+        print(cmd.help_text())
         return 0
     }
-    if cli.wants_version() {
-        println("grace-tasks 0.2.1")
+    if cmd.wants_version() {
+        println("grace-tasks 0.2.2")
         return 0
     }
-    if cli.has("self-test") {
+    if cmd.has("self-test") {
         return run_self_test()
     }
 
-    let host = cli.get("host")
-    let port = cli.get_i64("port", 8080)
+    let host = cmd.get("host")
+    let port = cmd.get_i64("port", 8080)
     var app = build_app()
-    if !cli.has("quiet") { app.logger(true) }
+    if !cmd.has("quiet") { app.logger(true) }
     app.listen_host(host, port)
 }

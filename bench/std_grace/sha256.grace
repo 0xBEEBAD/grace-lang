@@ -10,7 +10,7 @@ pub fn main() -> i64 {
         b[i] = (i * 31 + 17) & 255
         i += 4096
     }
-    let hex = sha256_bytes(b)
+    let hex = crypto.sha256_bytes(b)
     println(hex)
     0
 }

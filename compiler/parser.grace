@@ -4,10 +4,10 @@
 
 use std.str
 use std.fs
-use compiler.embedded
-use compiler.tokens
-use compiler.lexer
-use compiler.ast
+use compiler.embedded.*
+use compiler.tokens.*
+use compiler.lexer.*
+use compiler.ast.*
 
 // Parser cursor & state
 static mut g_p_pos: i64 = 0
@@ -47,7 +47,7 @@ fn p_at(k: i64) -> bool { g_tok_kind[g_p_pos] == k }
 fn p_eof() -> bool { g_tok_kind[g_p_pos] == TK_EOF }
 
 fn p_at_word(w: str) -> bool {
-    g_tok_kind[g_p_pos] == TK_IDENT && str_eq(g_tok_text.get(g_p_pos), w)
+    g_tok_kind[g_p_pos] == TK_IDENT && str.eq(g_tok_text.get(g_p_pos), w)
 }
 
 fn p_bump() {
@@ -70,7 +70,7 @@ fn p_expect(k: i64, what: str) -> i64 {
         p_bump()
         return sp
     }
-    diag_error("syntax_error", str_concat("expected ", what), p_start(), p_end(), "")
+    diag_error("syntax_error", str.concat("expected ", what), p_start(), p_end(), "")
     sp
 }
 
@@ -320,7 +320,7 @@ fn parse_base_pattern() -> i64 {
     if p_at(TK_MINUS) && (p_peek_kind(1) == TK_INT || p_peek_kind(1) == TK_FLOAT) {
         p_bump()
         let v = 0 - p_int()
-        let raw = str_concat("-", p_text())
+        let raw = str.concat("-", p_text())
         p_bump()
         let lit = ast_new(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, raw, "")
         if p_at(TK_DOTDOT) || p_at(TK_DOTDOTEQ) {
@@ -439,7 +439,7 @@ fn parse_pat_lit_expr() -> i64 {
     let st = p_start()
     if p_eat(TK_MINUS) {
         let v = 0 - p_int()
-        let raw = str_concat("-", p_text())
+        let raw = str.concat("-", p_text())
         p_bump()
         return ast_new(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, raw, "")
     }
@@ -494,7 +494,7 @@ fn parse_block() -> i64 {
         if k == TK_LET || k == TK_VAR || k == TK_DEFER || k == TK_ERRDEFER || k == TK_CHECK || k == TK_USE {
             stmts.push(parse_stmt())
             let _ = p_eat(TK_SEMI)
-        } else if k == TK_IDENT && str_eq(p_text(), "assert") {
+        } else if k == TK_IDENT && str.eq(p_text(), "assert") {
             stmts.push(parse_stmt())
             let _ = p_eat(TK_SEMI)
         } else if k == TK_FN || k == TK_STRUCT || k == TK_ENUM || k == TK_CONST || k == TK_TYPE {
@@ -560,7 +560,7 @@ fn parse_stmt() -> i64 {
         let else_e = parse_expr()
         return ast_new(NK_STMT_CHECK, st, p_prev_end(), cond, else_e, 0, 0, "", "")
     }
-    if k == TK_IDENT && str_eq(p_text(), "assert") {
+    if k == TK_IDENT && str.eq(p_text(), "assert") {
         p_bump()
         var cond: i64 = -1
         var msg: i64 = -1
@@ -857,8 +857,8 @@ fn parse_postfix() -> i64 {
             // Do not steal a newline-prefixed `.Variant` match arm onto previous expression!
             if p_nl() {
                 let nt = p_peek_text(1)
-                if str_len(nt) > 0 {
-                    let c0 = str_byte_at(nt, 0)
+                if str.len(nt) > 0 {
+                    let c0 = str.byte_at(nt, 0)
                     if c0 >= 65 && c0 <= 90 { break }
                 }
             }
@@ -891,6 +891,29 @@ fn parse_postfix() -> i64 {
                 args.push(ast_new(NK_ARG, g_n_start[cl], g_n_end[cl], cl, 0, 0, 0, "", ""))
                 let id = ast_new(NK_METHOD_CALL, st, p_prev_end(), expr, 0, 0, 0, mem, "")
                 ast_set_children(id, args)
+                expr = id
+            } else if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() && is_struct_lit_ahead() && g_n_kind[expr] == NK_PATH {
+                // Module-qualified struct literal: `models.User { name: "Ada" }`
+                let mod_alias = g_n_s0.get(expr)
+                p_bump()
+                var fields = Vec.new()
+                while !p_at(TK_RBRACE) && !p_eof() {
+                    if p_eat(TK_DOTDOT) {
+                        let _rest = parse_expr()
+                        let _ = p_eat(TK_COMMA)
+                        break
+                    }
+                    let fst = p_start()
+                    let fname = p_ident()
+                    var fval: i64 = -1
+                    if p_eat(TK_COLON) { fval = parse_expr() }
+                    else { fval = ast_new(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fname, fname) }
+                    fields.push(ast_new(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fname, ""))
+                    if !p_eat(TK_COMMA) { break }
+                }
+                p_expect(TK_RBRACE, "`}`")
+                let id = ast_new(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, mem, mod_alias)
+                ast_set_children(id, fields)
                 expr = id
             } else {
                 expr = ast_new(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, mem, "")
@@ -959,12 +982,12 @@ fn is_method_turbofish() -> bool {
 }
 
 fn resolve_include_str(rel: str, cur_dir: str, st: i64, en: i64) -> str with fs.Read {
-    if fs_exists(rel) { return fs_read_text(rel) }
-    if str_len(cur_dir) > 0 {
-        let cand = path_join(cur_dir, rel)
-        if fs_exists(cand) { return fs_read_text(cand) }
+    if fs.exists(rel) { return fs.read_text(rel) }
+    if str.len(cur_dir) > 0 {
+        let cand = fs.path_join(cur_dir, rel)
+        if fs.exists(cand) { return fs.read_text(cand) }
     }
-    diag_error("include_str_missing", str_concat("cannot read include_str file: ", rel), st, en, "")
+    diag_error("include_str_missing", str.concat("cannot read include_str file: ", rel), st, en, "")
     ""
 }
 
@@ -973,7 +996,7 @@ fn expand_include_strs_range(start_id: i64, end_id: i64, cur_dir: str) with fs.R
     while id < end_id {
         if g_n_kind[id] == NK_CALL && ast_clen(id) == 1 {
             let callee: i64 = g_n_i0[id]
-            if callee >= 0 && g_n_kind[callee] == NK_PATH && str_eq(g_n_s0.get(callee), "include_str") {
+            if callee >= 0 && g_n_kind[callee] == NK_PATH && str.eq(g_n_s0.get(callee), "include_str") {
                 let arg = ast_child(id, 0)
                 let a0: i64 = g_n_i0[arg]
                 if a0 >= 0 && g_n_kind[a0] == NK_LIT_STR {
@@ -990,15 +1013,15 @@ fn expand_include_strs_range(start_id: i64, end_id: i64, cur_dir: str) with fs.R
 
 // Parse interpolated string raw body `"hello $name, 1+2=${1 + 2}!"`
 fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
-    let n = str_len(raw)
+    let n = str.len(raw)
     var parts = Vec.new()
     var lit = StringBuilder.with_capacity(64)
     var i: i64 = 0
 
     while i < n {
-        let c = str_byte_at(raw, i)
+        let c = str.byte_at(raw, i)
         if c == 92 && i + 1 < n { // escape
-            let nc = str_byte_at(raw, i + 1)
+            let nc = str.byte_at(raw, i + 1)
             if nc == 110 { lit.push_byte(10) }
             else if nc == 114 { lit.push_byte(13) }
             else if nc == 116 { lit.push_byte(9) }
@@ -1011,7 +1034,7 @@ fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
             continue
         }
         if c == 36 && i + 1 < n { // $
-            let nc = str_byte_at(raw, i + 1)
+            let nc = str.byte_at(raw, i + 1)
             if nc == 36 {
                 lit.push_byte(36)
                 i += 2
@@ -1027,13 +1050,13 @@ fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
                 let expr_st = i
                 var depth: i64 = 1
                 while i < n && depth > 0 {
-                    let cc = str_byte_at(raw, i)
+                    let cc = str.byte_at(raw, i)
                     if cc == 123 { depth += 1 }
                     else if cc == 125 { depth -= 1 }
                     if depth > 0 { i += 1 }
                 }
-                let expr_src = str_slice(raw, expr_st, i)
-                if i < n && str_byte_at(raw, i) == 125 { i += 1 }
+                let expr_src = str.slice(raw, expr_st, i)
+                if i < n && str.byte_at(raw, i) == 125 { i += 1 }
                 let sub = parse_embedded_expr(expr_src, st)
                 parts.push(sub)
                 continue
@@ -1047,14 +1070,14 @@ fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
                 i += 1
                 let id_st = i
                 while i < n {
-                    let cc = str_byte_at(raw, i)
+                    let cc = str.byte_at(raw, i)
                     if (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122) || (cc >= 48 && cc <= 57) || cc == 95 {
                         i += 1
                     } else {
                         break
                     }
                 }
-                let id_name = str_slice(raw, id_st, i)
+                let id_name = str.slice(raw, id_st, i)
                 parts.push(ast_new(NK_PATH, st, en, 0, 0, 0, 0, id_name, id_name))
                 continue
             }
@@ -1181,9 +1204,9 @@ fn parse_primary() -> i64 {
     }
 
     // Unified View DSL: `html { ... }` or `ui { ... }`
-    if k == TK_IDENT && (str_eq(p_text(), "html") || str_eq(p_text(), "ui")) && p_peek_kind(1) == TK_LBRACE {
+    if k == TK_IDENT && (str.eq(p_text(), "html") || str.eq(p_text(), "ui")) && p_peek_kind(1) == TK_LBRACE {
         var vkind = VIEW_HTML
-        if str_eq(p_text(), "ui") { vkind = VIEW_UI }
+        if str.eq(p_text(), "ui") { vkind = VIEW_UI }
         p_bump()
         p_bump()
         let vnodes = parse_view_nodes()
@@ -1344,6 +1367,12 @@ fn parse_primary() -> i64 {
             return id
         }
         return ast_new(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, vname, vname)
+    }
+
+    // Module alias `test.assert_eq(...)` when `use std.test` is in scope
+    if k == TK_TEST && p_peek_kind(1) == TK_DOT {
+        p_bump()
+        return ast_new(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, "test", "test")
     }
 
     // Identifier / path / struct literal
@@ -1527,7 +1556,7 @@ fn parse_trailing_closure_block() -> i64 {
         if p_eat(TK_SEMI) { continue }
         let k = p_kind()
         if k == TK_LET || k == TK_VAR || k == TK_DEFER || k == TK_ERRDEFER || k == TK_CHECK || k == TK_USE ||
-            (k == TK_IDENT && str_eq(p_text(), "assert"))
+            (k == TK_IDENT && str.eq(p_text(), "assert"))
         {
             stmts.push(parse_stmt())
             let _ = p_eat(TK_SEMI)
@@ -1631,6 +1660,29 @@ fn parse_view_component_expr() -> i64 {
                 let id = ast_new(NK_METHOD_CALL, st, p_prev_end(), expr, 0, 0, 0, mem, "")
                 ast_set_children(id, args)
                 expr = id
+            } else if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() && is_struct_lit_ahead() && g_n_kind[expr] == NK_PATH {
+                // Module-qualified struct literal: `models.User { name: "Ada" }`
+                let mod_alias = g_n_s0.get(expr)
+                p_bump()
+                var fields = Vec.new()
+                while !p_at(TK_RBRACE) && !p_eof() {
+                    if p_eat(TK_DOTDOT) {
+                        let _rest = parse_expr()
+                        let _ = p_eat(TK_COMMA)
+                        break
+                    }
+                    let fst = p_start()
+                    let fname = p_ident()
+                    var fval: i64 = -1
+                    if p_eat(TK_COLON) { fval = parse_expr() }
+                    else { fval = ast_new(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fname, fname) }
+                    fields.push(ast_new(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fname, ""))
+                    if !p_eat(TK_COMMA) { break }
+                }
+                p_expect(TK_RBRACE, "`}`")
+                let id = ast_new(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, mem, mod_alias)
+                ast_set_children(id, fields)
+                expr = id
             } else {
                 expr = ast_new(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, mem, "")
             }
@@ -1695,8 +1747,8 @@ fn parse_view_nodes() -> Vec {
         } else if k == TK_AT {
             let st = p_start()
             p_bump()
-            if p_at(TK_IDENT) && (str_eq(p_text(), "raw") || str_eq(p_text(), "code")) && p_peek_kind(1) == TK_LPAREN {
-                let is_code = str_eq(p_text(), "code")
+            if p_at(TK_IDENT) && (str.eq(p_text(), "raw") || str.eq(p_text(), "code")) && p_peek_kind(1) == TK_LPAREN {
+                let is_code = str.eq(p_text(), "code")
                 p_bump()
                 p_bump()
                 let saved = g_p_no_struct
@@ -1807,7 +1859,7 @@ fn parse_view_element() -> i64 {
         last_end = g_tok_end[g_p_pos - 1]
         if is_hash {
             elem_id = w
-        } else if str_len(w) > 0 {
+        } else if str.len(w) > 0 {
             if cls_sb.len() > 0 { cls_sb.push_byte(32) }
             cls_sb.push_str(w)
         }
@@ -1826,7 +1878,7 @@ fn parse_view_element() -> i64 {
         while !p_at(TK_RPAREN) && !p_eof() {
             let ast_st = p_start()
             let aname = parse_view_word()
-            if str_len(aname) == 0 { p_bump(); continue }
+            if str.len(aname) == 0 { p_bump(); continue }
             var aval: i64 = -1
             if p_eat(TK_COLON) || p_eat(TK_EQ) {
                 aval = parse_expr()
@@ -1860,7 +1912,7 @@ fn parse_attrs_export() -> bool {
     while p_at(TK_AT) || p_at(TK_ATBANG) {
         p_bump()
         let aname = p_ident()
-        if str_eq(aname, "export") || str_eq(aname, "wasm") { is_export = true }
+        if str.eq(aname, "export") || str.eq(aname, "wasm") { is_export = true }
         if p_at(TK_LPAREN) { p_skip_balanced(TK_LPAREN, TK_RPAREN) }
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
     }
@@ -1876,13 +1928,28 @@ fn parse_import_paths(prefix: str, mut out_items: Vec) {
     sb.push_str(seg)
     while p_eat(TK_DOT) {
         if p_eat(TK_STAR) {
-            out_items.push(ast_new(NK_USE, st, p_prev_end(), 0, 0, 0, 0, sb.finish(), ""))
+            out_items.push(ast_new(NK_USE, st, p_prev_end(), USE_GLOB, 0, 0, 0, sb.finish(), "*"))
             return
         }
         if p_eat(TK_LBRACE) {
-            let pfx = sb.finish()
+            let mod_pfx = sb.finish()
             while !p_at(TK_RBRACE) && !p_eof() {
-                parse_import_paths(pfx, out_items)
+                let ist = p_start()
+                if p_eat(TK_STAR) {
+                    out_items.push(ast_new(NK_USE, ist, p_prev_end(), USE_GLOB, 0, 0, 0, mod_pfx, "*"))
+                } else if p_eat(TK_SELF_LOWER) {
+                    var al: str = ""
+                    if p_eat(TK_AS) { al = p_ident() }
+                    out_items.push(ast_new(NK_USE, ist, p_prev_end(), USE_MODULE, 0, 0, 0, mod_pfx, al))
+                } else {
+                    let sym = p_ident()
+                    var spec: str = sym
+                    if p_eat(TK_AS) {
+                        let al = p_ident()
+                        spec = str.concat(sym, str.concat("=", al))
+                    }
+                    out_items.push(ast_new(NK_USE, ist, p_prev_end(), USE_SYMBOL, 0, 0, 0, mod_pfx, spec))
+                }
                 if !p_eat(TK_COMMA) { break }
             }
             p_expect(TK_RBRACE, "`}`")
@@ -1891,8 +1958,9 @@ fn parse_import_paths(prefix: str, mut out_items: Vec) {
         sb.push_byte(46)
         sb.push_str(p_ident())
     }
-    if p_eat(TK_AS) { let _ = p_ident() }
-    out_items.push(ast_new(NK_USE, st, p_prev_end(), 0, 0, 0, 0, sb.finish(), ""))
+    var alias: str = ""
+    if p_eat(TK_AS) { alias = p_ident() }
+    out_items.push(ast_new(NK_USE, st, p_prev_end(), USE_AUTO, 0, 0, 0, sb.finish(), alias))
 }
 
 fn parse_fn_item(flags_in: i64, owner: str) -> i64 {
@@ -2045,7 +2113,7 @@ fn parse_struct_item(is_pub: i64) -> i64 {
             }
             let fst = p_start()
             let fty = parse_type()
-            fields.push(ast_new(NK_FIELD, fst, p_prev_end(), fty, fpub, 0, 0, i64_to_str(idx), ""))
+            fields.push(ast_new(NK_FIELD, fst, p_prev_end(), fty, fpub, 0, 0, str.from_i64(idx), ""))
             idx += 1
             if !p_eat(TK_COMMA) { break }
         }
@@ -2072,7 +2140,7 @@ fn parse_enum_item(is_pub: i64) -> i64 {
                 while !p_at(TK_RPAREN) && !p_eof() {
                     let fst = p_start()
                     let fty = parse_type()
-                    vfields.push(ast_new(NK_FIELD, fst, p_prev_end(), fty, 0, 0, 0, i64_to_str(idx), ""))
+                    vfields.push(ast_new(NK_FIELD, fst, p_prev_end(), fty, 0, 0, 0, str.from_i64(idx), ""))
                     idx += 1
                     if !p_eat(TK_COMMA) { break }
                 }
@@ -2132,7 +2200,7 @@ fn parse_item() -> i64 {
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
         p_expect(TK_EQ, "`=`")
         let ty = parse_type()
-        return ast_new(NK_TYPE_ALIAS, st, p_prev_end(), ty, 0, 0, 0, name, "")
+        return ast_new(NK_TYPE_ALIAS, st, p_prev_end(), ty, is_pub, 0, 0, name, "")
     }
     if k == TK_CONST {
         p_bump()
@@ -2144,7 +2212,7 @@ fn parse_item() -> i64 {
         return ast_new(NK_CONST, st, p_prev_end(), ty, init_e, is_pub, 0, name, "")
     }
     // `static [mut] name: Ty = init`
-    if k == TK_IDENT && str_eq(p_text(), "static") {
+    if k == TK_IDENT && str.eq(p_text(), "static") {
         p_bump()
         var is_mut: i64 = 0
         if p_eat(TK_MUT) { is_mut = 1 }
@@ -2170,7 +2238,7 @@ fn parse_item() -> i64 {
         if p_eat(TK_LBRACE) {
             while !p_at(TK_RBRACE) && !p_eof() {
                 let loop_pos = g_p_pos
-                if p_at(TK_IDENT) && (str_eq(p_text(), "once") || str_eq(p_text(), "multi") || str_eq(p_text(), "tail")) {
+                if p_at(TK_IDENT) && (str.eq(p_text(), "once") || str.eq(p_text(), "multi") || str.eq(p_text(), "tail")) {
                     p_bump()
                 }
                 if p_at(TK_FN) { ops.push(parse_fn_item(0, name)) }
@@ -2179,7 +2247,7 @@ fn parse_item() -> i64 {
             }
             p_expect(TK_RBRACE, "`}`")
         }
-        let id = ast_new(NK_EFFECT, st, p_prev_end(), 0, 0, 0, 0, name, "")
+        let id = ast_new(NK_EFFECT, st, p_prev_end(), is_pub, 0, 0, 0, name, "")
         ast_set_children(id, ops)
         return id
     }
@@ -2187,7 +2255,7 @@ fn parse_item() -> i64 {
         p_bump()
         var name: str = p_ident()
         while p_eat(TK_DOT) {
-            name = str_concat(name, str_concat(".", p_ident()))
+            name = str.concat(name, str.concat(".", p_ident()))
         }
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
         if p_at(TK_LPAREN) { p_skip_balanced(TK_LPAREN, TK_RPAREN) }
@@ -2215,7 +2283,7 @@ fn parse_item() -> i64 {
             }
             p_expect(TK_RBRACE, "`}`")
         }
-        let id = ast_new(NK_TRAIT, st, p_prev_end(), 0, 0, 0, 0, name, "")
+        let id = ast_new(NK_TRAIT, st, p_prev_end(), is_pub, 0, 0, 0, name, "")
         ast_set_children(id, methods)
         return id
     }
@@ -2272,14 +2340,14 @@ fn parse_item() -> i64 {
         ast_set_children(id, fns)
         return id
     }
-    if k == TK_IDENT && str_eq(p_text(), "bench") {
+    if k == TK_IDENT && str.eq(p_text(), "bench") {
         p_bump()
         if p_at(TK_STR) { p_bump() }
         if p_at(TK_LBRACE) { p_skip_balanced(TK_LBRACE, TK_RBRACE) }
         return -1
     }
 
-    diag_error("unexpected_token", str_concat("unexpected top-level token `", str_concat(p_text(), "`")), p_start(), p_end(), "")
+    diag_error("unexpected_token", str.concat("unexpected top-level token `", str.concat(p_text(), "`")), p_start(), p_end(), "")
     p_bump()
     -1
 }
@@ -2307,7 +2375,7 @@ pub fn parse_file_into_ast(src: str, file_dir: str, span_base: i64) -> i64 {
         if it >= 0 { items.push(it) }
         if g_p_pos == loop_pos { p_bump() }
     }
-    let m = ast_new(NK_MODULE, span_base, span_base + str_len(src), 0, 0, 0, 0, "", "")
+    let m = ast_new(NK_MODULE, span_base, span_base + str.len(src), 0, 0, 0, 0, "", "")
     ast_set_children(m, items)
     m
 }
@@ -2326,90 +2394,250 @@ fn item_def_name(id: i64) -> str {
 }
 
 fn resolve_local_module_path(use_path: str, entry_dir: str) -> str with fs.Read {
-    let rel_slashes = str_replace_all(use_path, ".", "/")
-    let cand1 = str_concat(rel_slashes, ".grace")
-    if fs_exists(cand1) { return cand1 }
-    if str_len(entry_dir) > 0 {
-        let cand2 = path_join(entry_dir, cand1)
-        if fs_exists(cand2) { return cand2 }
-        let parent = path_parent(entry_dir)
-        if str_len(parent) > 0 {
-            let cand3 = path_join(parent, cand1)
-            if fs_exists(cand3) { return cand3 }
+    let rel_slashes = str.replace_all(use_path, ".", "/")
+    let cand1 = str.concat(rel_slashes, ".grace")
+    if fs.exists(cand1) { return cand1 }
+    let cand1_mod = fs.path_join(rel_slashes, "mod.grace")
+    if fs.exists(cand1_mod) { return cand1_mod }
+    if str.len(entry_dir) > 0 {
+        let cand2 = fs.path_join(entry_dir, cand1)
+        if fs.exists(cand2) { return cand2 }
+        let cand2_mod = fs.path_join(entry_dir, cand1_mod)
+        if fs.exists(cand2_mod) { return cand2_mod }
+        let parent = fs.path_parent(entry_dir)
+        if str.len(parent) > 0 {
+            let cand3 = fs.path_join(parent, cand1)
+            if fs.exists(cand3) { return cand3 }
+            let cand3_mod = fs.path_join(parent, cand1_mod)
+            if fs.exists(cand3_mod) { return cand3_mod }
         }
+    }
+    ""
+}
+
+fn path_last_segment(path: str) -> str {
+    let n = str.len(path)
+    var i: i64 = n - 1
+    while i >= 0 {
+        if str.byte_at(path, i) == 46 {
+            return str.slice(path, i + 1, n)
+        }
+        i -= 1
+    }
+    path
+}
+
+fn path_strip_last_segment(path: str) -> str {
+    let n = str.len(path)
+    var i: i64 = n - 1
+    while i >= 0 {
+        if str.byte_at(path, i) == 46 {
+            return str.slice(path, 0, i)
+        }
+        i -= 1
     }
     ""
 }
 
 static mut g_link_span_cursor: i64 = 0
 
-fn load_imports_recursive(
-    mod_node: i64,
-    entry_dir: str,
-    mut visited: StrMap,
-    mut defined: StrMap,
-    mut out_items: Vec
-) with fs.Read {
+// Loads module `mod_path` if it exists (embedded `std.<name>` or local `.grace` file).
+// Returns its `mod_id` (>= 0), or `-1` if `mod_path` is not a module.
+fn ensure_module_loaded(mod_path: str, entry_dir: str) -> i64 with fs.Read {
+    if str.len(mod_path) == 0 { return -1 }
+    if str.starts_with(mod_path, "std.") {
+        let rest = str.slice(mod_path, 4, str.len(mod_path))
+        if str.find(rest, ".") >= 0 { return -1 } // `std.fs.foo` is a symbol, not a module!
+        if !embedded_has_std(rest) { return -1 }
+        let canon = str.concat("std.", rest)
+        if g_mod_by_key.contains(canon) { return g_mod_by_key.get_or(canon, -1) }
+        let mid = mod_register_module(canon)
+        let src = embedded_std_source(rest)
+        let base = g_link_span_cursor
+        g_link_span_cursor += str.len(src) + 16
+        ast_register_source(base, base + str.len(src), str.concat("std/", str.concat(rest, ".grace")), src)
+        let saved_mod = g_cur_parse_mod
+        g_cur_parse_mod = mid
+        let sub = parse_file_into_ast(src, "", base)
+        g_cur_parse_mod = saved_mod
+        g_mod_root[mid] = sub
+        load_module_deps(mid, entry_dir)
+        return mid
+    }
+    let fpath = resolve_local_module_path(mod_path, entry_dir)
+    if str.len(fpath) == 0 { return -1 }
+    if g_mod_by_key.contains(mod_path) { return g_mod_by_key.get_or(mod_path, -1) }
+    let mid = mod_register_module(mod_path)
+    let src = fs.read_text(fpath)
+    let base = g_link_span_cursor
+    g_link_span_cursor += str.len(src) + 16
+    ast_register_source(base, base + str.len(src), fpath, src)
+    let saved_mod = g_cur_parse_mod
+    g_cur_parse_mod = mid
+    let sub_st = g_n_kind.len()
+    let fdir = fs.path_parent(fpath)
+    let sub = parse_file_into_ast(src, fdir, base)
+    expand_include_strs_range(sub_st, g_n_kind.len(), fdir)
+    g_cur_parse_mod = saved_mod
+    g_mod_root[mid] = sub
+    load_module_deps(mid, entry_dir)
+    mid
+}
+
+fn load_module_deps(mid: i64, entry_dir: str) with fs.Read {
+    let mod_node: i64 = g_mod_root[mid]
+    if mod_node < 0 { return }
     let n = ast_clen(mod_node)
     var i: i64 = 0
     while i < n {
         let it = ast_child(mod_node, i)
         if g_n_kind[it] == NK_USE {
+            let uk: i64 = g_n_i0[it]
             let upath = g_n_s0.get(it)
-            if str_starts_with(upath, "std.") {
-                // Extract second segment e.g. `std.str` or `std.str.foo` -> `str`
-                let rest = str_slice(upath, 4, str_len(upath))
-                let dot = str_find(rest, ".")
-                var mname: str = rest
-                if dot >= 0 { mname = str_slice(rest, 0, dot) }
-                let key = str_concat("std:", mname)
-                if !visited.contains(key) {
-                    visited.insert(key, 1)
-                    let src = embedded_std_source(mname)
-                    if str_len(src) > 0 {
-                        let base = g_link_span_cursor
-                        g_link_span_cursor += str_len(src) + 16
-                        ast_register_source(base, base + str_len(src), str_concat("std/", str_concat(mname, ".grace")), src)
-                        let sub = parse_file_into_ast(src, "", base)
-                        load_imports_recursive(sub, entry_dir, visited, defined, out_items)
-                        let sn = ast_clen(sub)
-                        var j: i64 = 0
-                        while j < sn {
-                            let sit = ast_child(sub, j)
-                            if g_n_kind[sit] != NK_USE {
-                                let dn = item_def_name(sit)
-                                if str_len(dn) == 0 || !defined.contains(dn) {
-                                    if str_len(dn) > 0 { defined.insert(dn, 1) }
-                                    out_items.push(sit)
-                                }
-                            }
-                            j += 1
+            if uk == USE_AUTO {
+                let tmod = ensure_module_loaded(upath, entry_dir)
+                if tmod >= 0 {
+                    // Resolved as a module import (`use std.fs` or `use app.routes as r`)
+                    g_n_i0[it] = USE_MODULE
+                    g_n_i1[it] = tmod
+                } else {
+                    // Try stripping final segment as a symbol import (`use std.fs.read_text`)
+                    let parent_mod = path_strip_last_segment(upath)
+                    let sym = path_last_segment(upath)
+                    let pmod = ensure_module_loaded(parent_mod, entry_dir)
+                    if pmod >= 0 {
+                        let al = g_n_s1.get(it)
+                        g_n_i0[it] = USE_SYMBOL
+                        g_n_i1[it] = pmod
+                        g_n_s0.set(it, parent_mod)
+                        if str.len(al) > 0 {
+                            g_n_s1.set(it, str.concat(sym, str.concat("=", al)))
+                        } else {
+                            g_n_s1.set(it, sym)
                         }
+                    } else {
+                        g_n_i1[it] = -1
+                        diag_error(
+                            "module_not_found",
+                            str.concat("cannot find module `", str.concat(upath, "`")),
+                            g_n_start[it], g_n_end[it],
+                            "check the module path or file name"
+                        )
                     }
                 }
             } else {
-                // Local project module e.g. `compiler.lexer`
-                let fpath = resolve_local_module_path(upath, entry_dir)
-                if str_len(fpath) > 0 && !visited.contains(fpath) {
-                    visited.insert(fpath, 1)
-                    let src = fs_read_text(fpath)
-                    let base = g_link_span_cursor
-                    g_link_span_cursor += str_len(src) + 16
-                    ast_register_source(base, base + str_len(src), fpath, src)
-                    let sub_st = g_n_kind.len()
-                    let fdir = path_parent(fpath)
-                    let sub = parse_file_into_ast(src, fdir, base)
-                    expand_include_strs_range(sub_st, g_n_kind.len(), fdir)
-                    load_imports_recursive(sub, entry_dir, visited, defined, out_items)
-                    let sn = ast_clen(sub)
+                let tmod = ensure_module_loaded(upath, entry_dir)
+                g_n_i1[it] = tmod
+                if tmod < 0 {
+                    diag_error(
+                        "module_not_found",
+                        str.concat("cannot find module `", str.concat(upath, "`")),
+                        g_n_start[it], g_n_end[it],
+                        "check the module path or file name"
+                    )
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+fn register_module_defs(mid: i64) {
+    let mod_node: i64 = g_mod_root[mid]
+    if mod_node < 0 { return }
+    let n = ast_clen(mod_node)
+    var i: i64 = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        let dn = item_def_name(it)
+        if str.len(dn) > 0 {
+            mod_register_def(mid, dn, it, mod_item_is_pub(it))
+        }
+        if g_n_kind[it] == NK_ENUM {
+            let nv = ast_clen(it)
+            var vi: i64 = 0
+            while vi < nv {
+                let v = ast_child(it, vi)
+                let vname = g_n_s0.get(v)
+                g_mod_var_enum.insert(mod_key_of(mid, vname), it)
+                vi += 1
+            }
+        }
+        i += 1
+    }
+}
+
+fn bind_module_imports(mid: i64) {
+    let mod_node: i64 = g_mod_root[mid]
+    if mod_node < 0 { return }
+    let n = ast_clen(mod_node)
+    var i: i64 = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        if g_n_kind[it] == NK_USE {
+            let uk: i64 = g_n_i0[it]
+            let tmod: i64 = g_n_i1[it]
+            if tmod < 0 { i += 1; continue }
+            let upath = g_n_s0.get(it)
+            let spec = g_n_s1.get(it)
+            if uk == USE_MODULE {
+                var al: str = spec
+                if str.len(al) == 0 { al = path_last_segment(upath) }
+                mod_add_alias(mid, al, tmod)
+            } else if uk == USE_SYMBOL {
+                let eq = str.find(spec, "=")
+                var orig: str = spec
+                var local: str = spec
+                if eq >= 0 {
+                    orig = str.slice(spec, 0, eq)
+                    local = str.slice(spec, eq + 1, str.len(spec))
+                }
+                let target_node = mod_resolve_member(tmod, orig)
+                if target_node < 0 {
+                    diag_error(
+                        "unknown_module_item",
+                        str.concat("module `", str.concat(g_mod_key.get(tmod), str.concat("` has no item `", str.concat(orig, "`")))),
+                        g_n_start[it], g_n_end[it],
+                        ""
+                    )
+                } else if tmod != mid && g_res_pub == 0 {
+                    diag_error(
+                        "private_item",
+                        str.concat("item `", str.concat(orig, str.concat("` in module `", str.concat(g_mod_key.get(tmod), "` is private")))),
+                        g_n_start[it], g_n_end[it],
+                        "mark the item `pub` to import it"
+                    )
+                } else {
+                    mod_add_sym_import(mid, local, tmod, orig)
+                    // If importing a pub enum, also make its variants resolvable
+                    if g_n_kind[target_node] == NK_ENUM {
+                        let nv = ast_clen(target_node)
+                        var vi: i64 = 0
+                        while vi < nv {
+                            let vname = g_n_s0.get(ast_child(target_node, vi))
+                            g_mod_var_enum.insert(mod_key_of(mid, vname), target_node)
+                            vi += 1
+                        }
+                    }
+                }
+            } else if uk == USE_GLOB {
+                let troot: i64 = g_mod_root[tmod]
+                if troot >= 0 {
+                    let tn = ast_clen(troot)
                     var j: i64 = 0
-                    while j < sn {
-                        let sit = ast_child(sub, j)
-                        if g_n_kind[sit] != NK_USE {
-                            let dn = item_def_name(sit)
-                            if str_len(dn) == 0 || !defined.contains(dn) {
-                                if str_len(dn) > 0 { defined.insert(dn, 1) }
-                                out_items.push(sit)
+                    while j < tn {
+                        let tit = ast_child(troot, j)
+                        let dn = item_def_name(tit)
+                        if str.len(dn) > 0 && (tmod == mid || mod_item_is_pub(tit) != 0) {
+                            mod_add_sym_import(mid, dn, tmod, dn)
+                            if g_n_kind[tit] == NK_ENUM {
+                                let nv = ast_clen(tit)
+                                var vi: i64 = 0
+                                while vi < nv {
+                                    let vname = g_n_s0.get(ast_child(tit, vi))
+                                    g_mod_var_enum.insert(mod_key_of(mid, vname), tit)
+                                    vi += 1
+                                }
                             }
                         }
                         j += 1
@@ -2422,44 +2650,65 @@ fn load_imports_recursive(
 }
 
 /// Parses `entry_src` (at `entry_path`), recursively links all `use std.*` and local
-/// multi-file project imports, expands `include_str(...)`, and returns the unified
-/// root `NK_MODULE` node ID.
+/// multi-file project imports with real per-module namespaces and `pub` visibility,
+/// expands `include_str(...)`, and returns the unified root `NK_MODULE` node ID.
 pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
     ast_init()
-    let entry_dir = path_parent(entry_path)
-    g_link_span_cursor = str_len(entry_src) + 16
+    let entry_dir = fs.path_parent(entry_path)
+    g_link_span_cursor = str.len(entry_src) + 16
 
-    // Parse root file first with span_base = 0 so diagnostics map 1:1 to entry_src!
-    ast_register_source(0, str_len(entry_src), entry_path, entry_src)
+    // Module 0 is always the entry file
+    let root_mid = mod_register_module("main")
+    ast_register_source(0, str.len(entry_src), entry_path, entry_src)
+    g_cur_parse_mod = root_mid
     let root_st = g_n_kind.len()
     let root = parse_file_into_ast(entry_src, entry_dir, 0)
     expand_include_strs_range(root_st, g_n_kind.len(), entry_dir)
+    g_mod_root[root_mid] = root
 
-    var visited = StrMap.with_capacity(64)
-    if str_len(entry_path) > 0 { visited.insert(entry_path, 1) }
+    // Pass 1: Recursively parse every reachable module file (handles cycles cleanly)
+    load_module_deps(root_mid, entry_dir)
 
-    // Pre-register root top-level definitions so imported stdlib items never shadow user code
-    var defined = StrMap.with_capacity(256)
+    // Pass 2: Register every module's own top-level definitions & pub flags
+    var m: i64 = 0
+    while m < g_mod_count {
+        register_module_defs(m)
+        m += 1
+    }
+
+    // Pass 3: Bind every module's `use` aliases, selective imports, and glob imports
+    m = 0
+    while m < g_mod_count {
+        bind_module_imports(m)
+        m += 1
+    }
+
+    // Collect all items across all modules (imported modules first, then entry module)
+    var all_items = Vec.with_capacity(256)
+    m = 1
+    while m < g_mod_count {
+        let mroot: i64 = g_mod_root[m]
+        if mroot >= 0 {
+            let mn = ast_clen(mroot)
+            var j: i64 = 0
+            while j < mn {
+                let it = ast_child(mroot, j)
+                if g_n_kind[it] != NK_USE { all_items.push(it) }
+                j += 1
+            }
+        }
+        m += 1
+    }
     let rn = ast_clen(root)
-    var i: i64 = 0
-    while i < rn {
-        let it = ast_child(root, i)
-        let dn = item_def_name(it)
-        if str_len(dn) > 0 { defined.insert(dn, 1) }
-        i += 1
+    var ri: i64 = 0
+    while ri < rn {
+        let it = ast_child(root, ri)
+        if g_n_kind[it] != NK_USE { all_items.push(it) }
+        ri += 1
     }
 
-    var all_items = Vec.with_capacity(rn + 128)
-    load_imports_recursive(root, entry_dir, visited, defined, all_items)
-
-    // Append root items after dependencies
-    i = 0
-    while i < rn {
-        all_items.push(ast_child(root, i))
-        i += 1
-    }
-
-    let unified = ast_new(NK_MODULE, 0, str_len(entry_src), 0, 0, 0, 0, entry_path, "")
+    g_cur_parse_mod = 0
+    let unified = ast_new(NK_MODULE, 0, str.len(entry_src), 0, 0, 0, 0, entry_path, "")
     ast_set_children(unified, all_items)
     unified
 }

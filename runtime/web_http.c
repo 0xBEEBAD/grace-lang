@@ -1581,7 +1581,7 @@ static void grace_http_send_full(
     grace_sb_push_str(sb, "Content-Length: ");
     grace_sb_push_i64(sb, (int64_t)blen);
     grace_sb_push_mem(sb, "\r\n", 2);
-    grace_sb_push_str(sb, "X-Powered-By: Grace/0.2.1\r\n");
+    grace_sb_push_str(sb, "X-Powered-By: Grace/0.2.2\r\n");
     if (cors_origin && cors_origin[0]) {
         grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
         grace_sb_push_str(sb, cors_origin);
@@ -1602,7 +1602,7 @@ static void grace_http_send_full(
     }
 }
 
-typedef int64_t (*GraceHttpRawHandler)(int64_t);
+typedef int64_t (*GraceHttpClosureFn)(void *, int64_t);
 
 typedef struct {
     char *method; /* "*" matches any */
@@ -1610,7 +1610,7 @@ typedef struct {
     char *ctype;
     char *body;
     size_t blen;
-    GraceHttpRawHandler handler; /* NULL for static inline route */
+    GraceClosure *closure; /* NULL for static inline route */
 } GraceHttpRoute;
 
 typedef struct {
@@ -1651,7 +1651,7 @@ void grace_http_route(GraceHttpServer *s, const char *method, const char *patter
     GraceHttpRoute *r = grace_http_alloc_route(s);
     r->method = grace_http_dup((method && method[0]) ? method : "*");
     r->pattern = grace_http_dup(pattern);
-    r->handler = (GraceHttpRawHandler)(uintptr_t)handler_fn;
+    r->closure = (GraceClosure *)(uintptr_t)handler_fn;
 }
 
 void grace_http_add_route(GraceHttpServer *s, const char *path, const char *ctype, const char *body) {
@@ -1942,8 +1942,9 @@ static void *grace_http_conn_worker(void *arg) {
                                 (head_only && strcmp(rt->method, "GET") == 0);
                 if (!method_ok) continue;
                 if (grace_http_match_pattern(rt->pattern, req.path, &req)) {
-                    if (rt->handler) {
-                        int64_t raw_resp = rt->handler((int64_t)(uintptr_t)&req);
+                    if (rt->closure && rt->closure->fn) {
+                        GraceHttpClosureFn fn = (GraceHttpClosureFn)rt->closure->fn;
+                        int64_t raw_resp = fn(rt->closure->env, (int64_t)(uintptr_t)&req);
                         GraceHttpResp *resp = (GraceHttpResp *)(uintptr_t)raw_resp;
                         if (resp) {
                             resp_status = resp->status;
@@ -2251,7 +2252,7 @@ GraceHttpClientResp *grace_http_client_request(
         grace_sb_push_byte(req_sb, ':');
         grace_sb_push_str(req_sb, port_str);
     }
-    grace_sb_push_str(req_sb, "\r\nUser-Agent: Grace/0.2.1\r\nConnection: close\r\n");
+    grace_sb_push_str(req_sb, "\r\nUser-Agent: Grace/0.2.2\r\nConnection: close\r\n");
     if (ctype && ctype[0]) {
         grace_sb_push_str(req_sb, "Content-Type: ");
         grace_sb_push_str(req_sb, ctype);

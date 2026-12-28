@@ -1,5 +1,7 @@
-// examples/deterministic_sim.grace — Deterministic concurrency that compiles & runs
-// IDENTICALLY in both the VM AND native LLVM x86_64 machine code!
+// examples/deterministic_sim.grace — Native deterministic virtual-time concurrency.
+//
+// `with task.deterministic(seed: 0)` executes cooperative fibers deterministically
+// in native compiled code, advancing virtual time cleanly to the winning branch.
 
 pub fn race_replicas() -> i64 with task.Async + Clock {
     task.race(

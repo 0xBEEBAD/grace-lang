@@ -1,11 +1,11 @@
 //! Grace Fast Deterministic PRNG (`std.rand`).
 //!
 //! - `splitmix64`: stateless 64-bit mixer & seeder (passes BigCrush)
-//! - `Rng`: Xoshiro256++ 256-bit state generator (`Rng.seeded(seed)`, `next_i64`, `range`, `shuffle`)
+//! - `Rng`: Xoshiro256++ 256-bit state generator (`Rng.seeded(seed)`, `next_i64`, `range`)
 
 /// Pure SplitMix64 hash/step function (stateless 64-bit bijection).
 pub fn splitmix64(x: i64) -> i64 {
-    rand.splitmix64(x)
+    __rt.rand_splitmix64(x)
 }
 
 /// Fisher-Yates in-place shuffle of `v` using deterministic `rng`.

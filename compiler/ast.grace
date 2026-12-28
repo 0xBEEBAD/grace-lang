@@ -29,6 +29,12 @@ pub const NK_STATIC: i64     = 15   // s0=name, i0=ty_node, i1=init_expr, i2=is_
 pub const NK_EXTERN: i64     = 16   // s0=abi; children=[NK_FN...]
 pub const NK_PARAM: i64      = 17   // s0=name, i0=mode(0=read,1=mut,2=take), i1=ty_node, i2=is_self
 
+// Use import kinds (stored in NK_USE.i0)
+pub const USE_AUTO: i64      = 0    // s0=full_path, s1=alias_or_empty (resolved to module or symbol)
+pub const USE_MODULE: i64    = 1    // s0=mod_path, s1=alias
+pub const USE_SYMBOL: i64    = 2    // s0=mod_path, s1="sym" or "sym=alias"
+pub const USE_GLOB: i64      = 3    // s0=mod_path, s1="*"
+
 // Fn flags (bitmask in NK_FN.i0)
 pub const FN_PUB: i64        = 1
 pub const FN_MUST: i64       = 2
@@ -184,40 +190,60 @@ pub const AOP_SHR: i64          = 11
 // ---------------------------------------------------------------------------
 // Global SoA AST Pools
 // ---------------------------------------------------------------------------
-static mut g_n_kind: Vec     = 0
-static mut g_n_start: Vec    = 0
-static mut g_n_end: Vec      = 0
-static mut g_n_i0: Vec       = 0
-static mut g_n_i1: Vec       = 0
-static mut g_n_i2: Vec       = 0
-static mut g_n_i3: Vec       = 0
-static mut g_n_cstart: Vec   = 0
-static mut g_n_clen: Vec     = 0
-static mut g_n_s0: StrVec    = 0
-static mut g_n_s1: StrVec    = 0
-static mut g_ch: Vec         = 0
-static mut g_ast_inited: i64 = 0
+pub static mut g_n_kind: Vec     = 0
+pub static mut g_n_start: Vec    = 0
+pub static mut g_n_end: Vec      = 0
+pub static mut g_n_i0: Vec       = 0
+pub static mut g_n_i1: Vec       = 0
+pub static mut g_n_i2: Vec       = 0
+pub static mut g_n_i3: Vec       = 0
+pub static mut g_n_cstart: Vec   = 0
+pub static mut g_n_clen: Vec     = 0
+pub static mut g_n_s0: StrVec    = 0
+pub static mut g_n_s1: StrVec    = 0
+pub static mut g_n_mod: Vec      = 0    // owning module ID (0 = entry file, 1.. = imported modules)
+pub static mut g_ch: Vec         = 0
+pub static mut g_cur_parse_mod: i64 = 0
+pub static mut g_ast_inited: i64 = 0
+
+// Real Namespaced Module Registry & Per-Module Symbol Tables (shared by parser, checker, codegen)
+pub static mut g_mod_count: i64           = 0
+pub static mut g_mod_key: StrVec          = 0 // mod_id -> canonical module key ("main", "std.fs", "app.routes")
+pub static mut g_mod_root: Vec            = 0 // mod_id -> NK_MODULE AST node ID
+pub static mut g_mod_by_key: StrMap       = 0 // key -> mod_id
+pub static mut g_mod_sym_node: StrMap     = 0 // "<mod_id>:<name>" -> top-level AST node ID
+pub static mut g_mod_sym_pub: StrMap      = 0 // "<mod_id>:<name>" -> 1 if pub else 0
+pub static mut g_mod_alias_target: StrMap = 0 // "<cur_mod>:<alias>" -> target mod_id
+pub static mut g_mod_imp_mod: StrMap      = 0 // "<cur_mod>:<local_name>" -> source mod_id
+pub static mut g_mod_imp_orig_idx: StrMap = 0 // "<cur_mod>:<local_name>" -> idx into g_mod_imp_orig_str
+pub static mut g_mod_imp_orig_str: StrVec = 0
+pub static mut g_mod_var_enum: StrMap     = 0 // "<mod_id>:<VarName>" -> enum AST node ID
+
+// Last resolution result from `mod_resolve_*`
+pub static mut g_res_mod: i64    = -1
+pub static mut g_res_name: str   = ""
+pub static mut g_res_pub: i64    = 0
 
 // Diagnostics pool
-static mut g_diag_sev: Vec   = 0 // 0=warning, 1=error
-static mut g_diag_st: Vec    = 0
-static mut g_diag_en: Vec    = 0
-static mut g_diag_code: StrVec = 0
-static mut g_diag_msg: StrVec  = 0
-static mut g_diag_help: StrVec = 0
-static mut g_diag_file: StrVec = 0
+pub static mut g_diag_sev: Vec   = 0 // 0=warning, 1=error
+pub static mut g_diag_st: Vec    = 0
+pub static mut g_diag_en: Vec    = 0
+pub static mut g_diag_code: StrVec = 0
+pub static mut g_diag_msg: StrVec  = 0
+pub static mut g_diag_help: StrVec = 0
+pub static mut g_diag_file: StrVec = 0
 
 // Multi-file source span registry (maps global byte offsets -> exact imported file + text)
-static mut g_src_base: Vec    = 0
-static mut g_src_end: Vec     = 0
-static mut g_src_path: StrVec = 0
-static mut g_src_text: StrVec = 0
+pub static mut g_src_base: Vec    = 0
+pub static mut g_src_end: Vec     = 0
+pub static mut g_src_path: StrVec = 0
+pub static mut g_src_text: StrVec = 0
 
 // DBM Proof Report pools (span_key = (start << 32) | (end & 0xFFFFFFFF))
-static mut g_proved_bounds: HashSet = 0
-static mut g_proved_div0: HashSet   = 0
-static mut g_proved_preconds: i64   = 0
-static mut g_proved_refines: i64    = 0
+pub static mut g_proved_bounds: HashSet = 0
+pub static mut g_proved_div0: HashSet   = 0
+pub static mut g_proved_preconds: i64   = 0
+pub static mut g_proved_refines: i64    = 0
 
 pub fn ast_init() {
     if g_ast_inited == 1 {
@@ -232,7 +258,23 @@ pub fn ast_init() {
         g_n_clen.clear()
         g_n_s0.clear()
         g_n_s1.clear()
+        g_n_mod.clear()
         g_ch.clear()
+        g_cur_parse_mod = 0
+        g_mod_count = 0
+        g_mod_key.clear()
+        g_mod_root.clear()
+        g_mod_by_key.clear()
+        g_mod_sym_node.clear()
+        g_mod_sym_pub.clear()
+        g_mod_alias_target.clear()
+        g_mod_imp_mod.clear()
+        g_mod_imp_orig_idx.clear()
+        g_mod_imp_orig_str.clear()
+        g_mod_var_enum.clear()
+        g_res_mod = -1
+        g_res_name = ""
+        g_res_pub = 0
         g_diag_sev.clear()
         g_diag_st.clear()
         g_diag_en.clear()
@@ -261,7 +303,24 @@ pub fn ast_init() {
     g_n_clen   = Vec.with_capacity(16384)
     g_n_s0     = StrVec.with_capacity(16384)
     g_n_s1     = StrVec.with_capacity(16384)
+    g_n_mod    = Vec.with_capacity(16384)
     g_ch       = Vec.with_capacity(32768)
+    g_cur_parse_mod = 0
+
+    g_mod_count        = 0
+    g_mod_key          = StrVec.with_capacity(32)
+    g_mod_root         = Vec.with_capacity(32)
+    g_mod_by_key       = StrMap.with_capacity(32)
+    g_mod_sym_node     = StrMap.with_capacity(512)
+    g_mod_sym_pub      = StrMap.with_capacity(512)
+    g_mod_alias_target = StrMap.with_capacity(128)
+    g_mod_imp_mod      = StrMap.with_capacity(512)
+    g_mod_imp_orig_idx = StrMap.with_capacity(512)
+    g_mod_imp_orig_str = StrVec.with_capacity(512)
+    g_mod_var_enum     = StrMap.with_capacity(128)
+    g_res_mod          = -1
+    g_res_name         = ""
+    g_res_pub          = 0
 
     g_diag_sev  = Vec.with_capacity(64)
     g_diag_st   = Vec.with_capacity(64)
@@ -296,7 +355,136 @@ pub fn ast_new(kind: i64, start: i64, end_pos: i64, i0: i64, i1: i64, i2: i64, i
     g_n_clen.push(0)
     g_n_s0.push(s0)
     g_n_s1.push(s1)
+    g_n_mod.push(g_cur_parse_mod)
     id
+}
+
+pub fn mod_key_of(mid: i64, name: str) -> str {
+    var sb = StringBuilder.with_capacity(str.len(name) + 12)
+    sb.push_i64(mid)
+    sb.push_byte(58)
+    sb.push_str(name)
+    sb.finish()
+}
+
+pub fn mod_mangle(mid: i64, name: str) -> str {
+    if mid <= 0 { return str.concat("", name) }
+    var sb = StringBuilder.with_capacity(str.len(name) + 12)
+    sb.push_byte(109) // 'm'
+    sb.push_i64(mid)
+    sb.push_str("__")
+    sb.push_str(name)
+    sb.finish()
+}
+
+pub fn mod_item_is_pub(id: i64) -> i64 {
+    let k: i64 = g_n_kind[id]
+    if k == NK_FN {
+        if (g_n_i0[id] & FN_PUB) != 0 { return 1 }
+        return 0
+    }
+    if k == NK_STRUCT || k == NK_ENUM || k == NK_EFFECT || k == NK_TRAIT {
+        if g_n_i0[id] != 0 { return 1 }
+        return 0
+    }
+    if k == NK_TYPE_ALIAS {
+        if g_n_i1[id] != 0 { return 1 }
+        return 0
+    }
+    if k == NK_CONST {
+        if g_n_i2[id] != 0 { return 1 }
+        return 0
+    }
+    if k == NK_STATIC {
+        if g_n_i3[id] != 0 { return 1 }
+        return 0
+    }
+    0
+}
+
+pub fn mod_register_module(key: str) -> i64 {
+    if g_mod_by_key.contains(key) {
+        return g_mod_by_key.get_or(key, 0)
+    }
+    let id = g_mod_count
+    g_mod_count += 1
+    g_mod_key.push(key)
+    g_mod_root.push(-1)
+    g_mod_by_key.insert(key, id)
+    id
+}
+
+pub fn mod_register_def(mid: i64, name: str, node_id: i64, is_pub: i64) {
+    let k = mod_key_of(mid, name)
+    g_mod_sym_node.insert(k, node_id)
+    g_mod_sym_pub.insert(k, is_pub)
+}
+
+pub fn mod_add_alias(cur_mod: i64, alias: str, target_mod: i64) {
+    g_mod_alias_target.insert(mod_key_of(cur_mod, alias), target_mod)
+}
+
+pub fn mod_add_sym_import(cur_mod: i64, local_name: str, src_mod: i64, orig_name: str) {
+    let k = mod_key_of(cur_mod, local_name)
+    // Never overwrite a local definition in cur_mod
+    if g_mod_sym_node.contains(k) { return }
+    g_mod_imp_mod.insert(k, src_mod)
+    let oidx = g_mod_imp_orig_str.len()
+    g_mod_imp_orig_str.push(orig_name)
+    g_mod_imp_orig_idx.insert(k, oidx)
+}
+
+pub fn mod_resolve_alias(cur_mod: i64, alias: str) -> i64 {
+    g_mod_alias_target.get_or(mod_key_of(cur_mod, alias), -1)
+}
+
+pub fn mod_resolve_member(target_mod: i64, member: str) -> i64 {
+    let k = mod_key_of(target_mod, member)
+    let nid = g_mod_sym_node.get_or(k, -1)
+    if nid >= 0 {
+        g_res_mod = target_mod
+        g_res_name = g_n_s0.get(nid)
+        g_res_pub = g_mod_sym_pub.get_or(k, 0)
+    } else {
+        g_res_mod = -1
+        g_res_name = ""
+        g_res_pub = 0
+    }
+    nid
+}
+
+pub fn mod_resolve_local(cur_mod: i64, name: str) -> i64 {
+    let k = mod_key_of(cur_mod, name)
+    let own = g_mod_sym_node.get_or(k, -1)
+    if own >= 0 {
+        g_res_mod = cur_mod
+        g_res_name = g_n_s0.get(own)
+        g_res_pub = 1
+        return own
+    }
+    let smod = g_mod_imp_mod.get_or(k, -1)
+    if smod >= 0 {
+        let oidx = g_mod_imp_orig_idx.get_or(k, -1)
+        var orig: str = name
+        if oidx >= 0 { orig = g_mod_imp_orig_str.get(oidx) }
+        return mod_resolve_member(smod, orig)
+    }
+    g_res_mod = -1
+    g_res_name = ""
+    g_res_pub = 0
+    -1
+}
+
+pub fn mod_resolve_variant_in_mod(cur_mod: i64, vname: str) -> i64 {
+    let k = mod_key_of(cur_mod, vname)
+    let en = g_mod_var_enum.get_or(k, -1)
+    if en >= 0 { return en }
+    // Also check if an enum was imported into cur_mod via symbol/glob import
+    let smod = g_mod_imp_mod.get_or(k, -1)
+    if smod >= 0 {
+        return g_mod_var_enum.get_or(mod_key_of(smod, vname), -1)
+    }
+    -1
 }
 
 pub fn ast_set_children(id: i64, kids: Vec) {
@@ -344,17 +532,17 @@ pub fn ast_format_loc(raw_st: i64) -> str {
         if raw_st >= lo && raw_st <= hi {
             let src = g_src_text.get(si)
             let path = g_src_path.get(si)
-            let slen = str_len(src)
+            let slen = str.len(src)
             var st: i64 = raw_st - lo
             if st < 0 { st = 0 }
             if st > slen { st = slen }
             var line: i64 = 1
             var p: i64 = 0
             while p < st {
-                if str_byte_at(src, p) == 10 { line += 1 }
+                if str.byte_at(src, p) == 10 { line += 1 }
                 p += 1
             }
-            return str_concat(path, str_concat(":", i64_to_str(line)))
+            return str.concat(path, str.concat(":", str.from_i64(line)))
         }
         si += 1
     }
@@ -434,7 +622,7 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
             }
             si += 1
         }
-        let slen = str_len(use_src)
+        let slen = str.len(use_src)
 
         if sev == 1 { sb.push_str("error[") } else { sb.push_str("warning[") }
         sb.push_str(code)
@@ -450,7 +638,7 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
         if clamped_st < 0 { clamped_st = 0 }
         if clamped_st > slen { clamped_st = slen }
         while p < clamped_st {
-            if str_byte_at(use_src, p) == 10 {
+            if str.byte_at(use_src, p) == 10 {
                 line += 1
                 line_st = p + 1
             }
@@ -458,10 +646,10 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
         }
         let col = clamped_st - line_st + 1
         var line_en = line_st
-        while line_en < slen && str_byte_at(use_src, line_en) != 10 {
+        while line_en < slen && str.byte_at(use_src, line_en) != 10 {
             line_en += 1
         }
-        let line_txt = str_slice(use_src, line_st, line_en)
+        let line_txt = str.slice(use_src, line_st, line_en)
 
         sb.push_str("  --> ")
         sb.push_str(use_path)
@@ -484,7 +672,7 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
         var cc: i64 = 0
         while cc < carets { sb.push_byte(94); cc += 1 }
         sb.push_byte(10)
-        if str_len(help) > 0 {
+        if str.len(help) > 0 {
             sb.push_str("  = help: ")
             sb.push_str(help)
             sb.push_byte(10)

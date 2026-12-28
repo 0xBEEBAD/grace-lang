@@ -6,7 +6,7 @@
 // into a single zero-allocation `.rodata` string literal!
 
 use std.str
-use compiler.ast
+use compiler.ast.*
 
 // Lowered HTML op kinds
 pub const HOP_STATIC: i64       = 1  // s0=literal html bytes
@@ -22,18 +22,18 @@ pub const HOP_FOR_END: i64      = 10
 pub const HOP_STMT: i64         = 11 // expr=stmt_node_id
 
 pub fn is_void_html_tag(tag: str) -> bool {
-    str_eq(tag, "area") || str_eq(tag, "base") || str_eq(tag, "br") ||
-        str_eq(tag, "col") || str_eq(tag, "embed") || str_eq(tag, "hr") ||
-        str_eq(tag, "img") || str_eq(tag, "input") || str_eq(tag, "link") ||
-        str_eq(tag, "meta") || str_eq(tag, "param") || str_eq(tag, "source") ||
-        str_eq(tag, "track") || str_eq(tag, "wbr")
+    str.eq(tag, "area") || str.eq(tag, "base") || str.eq(tag, "br") ||
+        str.eq(tag, "col") || str.eq(tag, "embed") || str.eq(tag, "hr") ||
+        str.eq(tag, "img") || str.eq(tag, "input") || str.eq(tag, "link") ||
+        str.eq(tag, "meta") || str.eq(tag, "param") || str.eq(tag, "source") ||
+        str.eq(tag, "track") || str.eq(tag, "wbr")
 }
 
 pub fn html_escape_into(mut sb: StringBuilder, s: str) {
-    let n = str_len(s)
+    let n = str.len(s)
     var i: i64 = 0
     while i < n {
-        let c = str_byte_at(s, i)
+        let c = str.byte_at(s, i)
         if c == 38 { sb.push_str("&amp;") }       // &
         else if c == 60 { sb.push_str("&lt;") }   // <
         else if c == 62 { sb.push_str("&gt;") }   // >
@@ -45,19 +45,19 @@ pub fn html_escape_into(mut sb: StringBuilder, s: str) {
 }
 
 fn map_island_attr(name: str) -> str {
-    if str_eq(name, "name") { return "data-island" }
-    if str_eq(name, "wasm") { return "data-wasm" }
-    if str_eq(name, "trigger") { return "data-trigger" }
-    if str_eq(name, "props") { return "data-props" }
+    if str.eq(name, "name") { return "data-island" }
+    if str.eq(name, "wasm") { return "data-wasm" }
+    if str.eq(name, "trigger") { return "data-trigger" }
+    if str.eq(name, "props") { return "data-props" }
     name
 }
 
 // Lowered HTML op pools (reset per `html { ... }` expression)
-static mut g_hop_kind: Vec    = 0
-static mut g_hop_expr: Vec    = 0
-static mut g_hop_s0: StrVec   = 0
-static mut g_hop_s1: StrVec   = 0
-static mut g_hop_inited: i64  = 0
+pub static mut g_hop_kind: Vec    = 0
+pub static mut g_hop_expr: Vec    = 0
+pub static mut g_hop_s0: StrVec   = 0
+pub static mut g_hop_s1: StrVec   = 0
+pub static mut g_hop_inited: i64  = 0
 
 pub fn hop_init() {
     if g_hop_inited == 1 {
@@ -124,7 +124,7 @@ fn lower_vnode(vn: i64, mut sb: StringBuilder) {
     let k = g_n_kind[vn]
     if k == NK_VNODE_ELEM {
         let raw_tag = g_n_s0.get(vn)
-        let is_island = str_eq(raw_tag, "island")
+        let is_island = str.eq(raw_tag, "island")
         var tag: str = raw_tag
         if is_island { tag = "grace-island" }
         let elem_id = g_n_s1.get(vn)
@@ -135,7 +135,7 @@ fn lower_vnode(vn: i64, mut sb: StringBuilder) {
         sb.push_byte(60) // <
         sb.push_str(tag)
 
-        if str_len(elem_id) > 0 {
+        if str.len(elem_id) > 0 {
             sb.push_str(" id=\"")
             html_escape_into(sb, elem_id)
             sb.push_byte(34)
@@ -145,7 +145,7 @@ fn lower_vnode(vn: i64, mut sb: StringBuilder) {
         var cls_sb = StringBuilder.with_capacity(64)
         if cls_node >= 0 {
             let cs = g_n_s0.get(cls_node)
-            if str_len(cs) > 0 { cls_sb.push_str(cs) }
+            if str.len(cs) > 0 { cls_sb.push_str(cs) }
         }
         var dyn_class_expr: i64 = -1
         var has_trigger = false
@@ -155,13 +155,13 @@ fn lower_vnode(vn: i64, mut sb: StringBuilder) {
             let raw_an = g_n_s0.get(attr)
             var an: str = raw_an
             if is_island { an = map_island_attr(raw_an) }
-            if str_eq(an, "data-trigger") { has_trigger = true }
-            if str_eq(an, "class") {
+            if str.eq(an, "data-trigger") { has_trigger = true }
+            if str.eq(an, "class") {
                 let av: i64 = g_n_i0[attr]
                 if av >= 0 {
                     if g_n_kind[av] == NK_LIT_STR {
                         let s = g_n_s0.get(av)
-                        if str_len(s) > 0 {
+                        if str.len(s) > 0 {
                             if cls_sb.len() > 0 { cls_sb.push_byte(32) }
                             cls_sb.push_str(s)
                         }
@@ -177,7 +177,7 @@ fn lower_vnode(vn: i64, mut sb: StringBuilder) {
         if dyn_class_expr >= 0 {
             hop_flush(sb)
             hop_emit(HOP_DYN_ATTR, dyn_class_expr, "class", static_cls)
-        } else if str_len(static_cls) > 0 {
+        } else if str.len(static_cls) > 0 {
             sb.push_str(" class=\"")
             html_escape_into(sb, static_cls)
             sb.push_byte(34)
@@ -190,7 +190,7 @@ fn lower_vnode(vn: i64, mut sb: StringBuilder) {
             let raw_an = g_n_s0.get(attr)
             var an: str = raw_an
             if is_island { an = map_island_attr(raw_an) }
-            if str_eq(an, "class") {
+            if str.eq(an, "class") {
                 ai += 1
                 continue
             }
@@ -205,7 +205,7 @@ fn lower_vnode(vn: i64, mut sb: StringBuilder) {
                 }
             } else if g_n_kind[av] == NK_LIT_STR || g_n_kind[av] == NK_LIT_CSTR {
                 let s = g_n_s0.get(av)
-                if !(is_island && str_eq(an, "data-props") && str_len(s) == 0) {
+                if !(is_island && str.eq(an, "data-props") && str.len(s) == 0) {
                     sb.push_byte(32)
                     sb.push_str(an)
                     sb.push_str("=\"")
@@ -346,7 +346,7 @@ pub fn hop_estimate_cap() -> i64 {
     let n = g_hop_kind.len()
     while i < n {
         let k: i64 = g_hop_kind[i]
-        if k == HOP_STATIC { cap += str_len(g_hop_s0.get(i)) }
+        if k == HOP_STATIC { cap += str.len(g_hop_s0.get(i)) }
         else if k == HOP_DYN_TEXT || k == HOP_DYN_ATTR { cap += 64 }
         else if k == HOP_RAW || k == HOP_CODE_GRACE { cap += 512 }
         else if k == HOP_FOR_BEGIN { cap += 512 }

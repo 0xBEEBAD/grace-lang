@@ -120,15 +120,15 @@ pub const TK_SHLEQ: i64 = 128
 pub const TK_SHREQ: i64 = 129
 
 // Global SoA Token Pools (zero per-token heap allocation!)
-static mut g_tok_kind: Vec = 0
-static mut g_tok_start: Vec = 0
-static mut g_tok_end: Vec = 0
-static mut g_tok_nl: Vec = 0
-static mut g_tok_int: Vec = 0
-static mut g_tok_text: StrVec = 0
-static mut g_tok_tag: StrVec = 0
-static mut g_kw_map: StrMap = 0
-static mut g_tok_inited: i64 = 0
+pub static mut g_tok_kind: Vec = 0
+pub static mut g_tok_start: Vec = 0
+pub static mut g_tok_end: Vec = 0
+pub static mut g_tok_nl: Vec = 0
+pub static mut g_tok_int: Vec = 0
+pub static mut g_tok_text: StrVec = 0
+pub static mut g_tok_tag: StrVec = 0
+pub static mut g_kw_map: StrMap = 0
+pub static mut g_tok_inited: i64 = 0
 
 pub fn tok_init() {
     if g_tok_inited == 1 {
@@ -240,7 +240,7 @@ pub fn tok_continues_from_newline(kind: i64, text: str) -> bool {
         return true
     }
     if kind == TK_IDENT {
-        return str_eq(text, "requires") || str_eq(text, "ensures") || str_eq(text, "on_close")
+        return str.eq(text, "requires") || str.eq(text, "ensures") || str.eq(text, "on_close")
     }
     false
 }

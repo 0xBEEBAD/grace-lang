@@ -1,4 +1,7 @@
-// examples/wasm_math.grace — Pure Grace compiled directly to standalone WebAssembly (.wasm)
+// examples/wasm_math.grace — Pure Grace compiled directly to standalone WebAssembly (.wasm).
+//
+// Build: `grace build examples/wasm_math.grace --target wasm32 -o math.wasm`
+// Test:  `grace test examples/wasm_math.grace`
 
 pub fn fib(n: i64) -> i64 {
     var a: i64 = 0
@@ -32,7 +35,7 @@ pub fn factorial(n: i64) -> i64 {
     }
 }
 
-test "math functions verify identically in VM and Wasm32" {
+test "math functions compute exact results" {
     assert fib(10) == 55
     assert fib(30) == 832040
     assert gcd(48, 18) == 6

@@ -20,9 +20,10 @@ Grace is a compiled, zero-GC, capability-tracked systems and web programming lan
 4. **Octagon/DBM Static Relational Verifier:** Statically proves slice/Vec bounds, non-zero divisors, preconditions, and refined types in microseconds without an SMT solver — and elides proved runtime checks directly in LLVM IR.
 5. **Guaranteed Constant-Stack Tail Calls (`become`):** Lowers to `musttail call fastcc` on LLVM for unbounded state machines in O(1) stack.
 6. **Unified Compile-Time View DSL (`html { ... }` & `ui { ... }`):** Pure-static `html { ... }` folds to zero-alloc `.rodata`; dynamic HTML auto-XSS escapes and desugars `island` tags into `<grace-island>` Wasm32 hydration mounts; `ui { ... }` builds retained diffable native widget trees.
-7. **Day-to-Day Batteries Included:** Native `str` operators (`==`, `!=`, `<`, `+`, `+=`) & rich `.split/.lines/.contains/.replace/.trim/.slice` methods, first-class `f64` math, `for item in collection` (in regular code & View DSL), real LIFO `defer`/`errdefer`, function pointers & inline closures (`|req| ...`, `{ x => ... }`), coalesce (`??`), string/OR/range `match`, POSIX HTTP/1.1 dynamic server + client (`std.http`), RFC 8259 `JsonBuilder`, `Dict`, POSIX `Regex`, and declarative `Cli` + ANSI styling (`std.cli`).
-8. **30×–825× Faster Native Builds:** Precompiled `-O3` runtime cache, `llc -O0` + shared runtime fast dev path (~15 ms cold), standalone `-O3` release (~35 ms cold), content-addressed IR-hash binary cache (~0.8 ms warm), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
-9. **100% Self-Hosted, Zero-Rust Bootstrap:** Reproducibly bootstraps from portable target-independent LLVM IR (`bootstrap/grace_stage0.ll.gz`) + `clang` to a bit-for-bit identical Stage-1 == Stage-2 fixed point.
+7. **Real Namespaced Modules & Strict Static Checking:** True per-module namespaces with symbol mangling (`use std.fs` → `fs.read_lines`, `use mod as alias`, `use mod.{a, b as c}`, `use mod.*`), `pub` privacy enforcement, and static `undefined_name`, `undefined_function`, `private_item`, `unknown_module_item`, `arity_mismatch`, and `type_mismatch` diagnostics.
+8. **Day-to-Day Batteries Included:** Native `str` operators (`==`, `!=`, `<`, `+`, `+=`) & rich `.split/.lines/.contains/.replace/.trim/.slice` methods, first-class `f64` math, capturing closures (`|req| ...` capturing outer locals across both higher-order fns & `HttpServer` routes), tuples & destructuring (`let (a, b) = pair()`, `t.0`/`t.1`), string array literals (`["a", "b"]`), smart `[]` indexing (`Vec`/`Bytes`/`StrVec`/`Dict`/`HashMap`/`StrMap`/`str`), `for item in collection` (in regular code & View DSL), real LIFO `defer`/`errdefer`, coalesce (`??`), string/OR/range `match`, POSIX HTTP/1.1 dynamic server + client (`std.http`), RFC 8259 `JsonBuilder`, `Dict`, POSIX `Regex`, and declarative `Cli` + ANSI styling (`std.cli`).
+9. **30×–825× Faster Native Builds:** Precompiled `-O3` runtime cache, `llc -O0` + shared runtime fast dev path (~16 ms cold), standalone `-O3` release (~35 ms cold), content-addressed IR-hash binary cache (~0.8 ms warm), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
+10. **100% Self-Hosted, Zero-Rust Bootstrap:** Reproducibly bootstraps from portable target-independent LLVM IR (`bootstrap/grace_stage0.ll.gz`) + `clang` to a bit-for-bit identical Stage-1 == Stage-2 fixed point.
 
 ---
 
@@ -47,7 +48,7 @@ grace check src/main.grace
 grace run src/main.grace
 grace build src/main.grace --release -o hello
 
-# Run the full Grace-native test suite (29 tests)
+# Run the full Grace-native test suite (33 tests across 4 suites + 5 example tests)
 GRACE_TEST_BIN="$PWD/build/grace" grace test tests/compiler_tests.grace
 grace test tests/stdlib_tests.grace
 grace test tests/view_dsl_tests.grace

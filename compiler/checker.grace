@@ -2,8 +2,8 @@
 // Compile-Time Regex/SQL/HTML Validator, and Octagon/DBM Bounds & Div0 Prover.
 
 use std.str
-use compiler.ast
-use compiler.view_dsl
+use compiler.ast.*
+use compiler.view_dsl.*
 
 // ---------------------------------------------------------------------------
 // Global Checker Symbol Tables
@@ -21,6 +21,15 @@ static mut g_struct_map: StrMap = 0
 // Enum names & variant -> enum
 static mut g_enum_map: StrMap = 0
 
+// Static checker type tags
+const TY_ANY: i64   = 0
+const TY_INT: i64   = 1
+const TY_FLOAT: i64 = 2
+const TY_BOOL: i64  = 3
+const TY_STR: i64   = 4
+const TY_FN: i64    = 5
+const TY_NAMED: i64 = 6
+
 // Per-function local variable stack (lexical scoping via stack frames!)
 // Flags: bit0=is_mut, bit1=is_moved, bit2=is_ref, bit3=is_param, bit4=is_nonneg, bit5=is_nonzero, bit6=is_pos
 static mut g_loc_name: StrVec = 0
@@ -29,6 +38,13 @@ static mut g_loc_prov: StrVec = 0 // provenance root variable name (or "static" 
 static mut g_loc_lt_len: StrVec = 0 // DBM relational fact: this var is `< len(<vec_name>)` (or "")
 static mut g_loc_len_of: StrVec = 0 // DBM fact: this var equals `<vec_name>.len()` (or "")
 static mut g_loc_const: Vec   = 0 // known constant i64 value (if flag bit7 set)
+static mut g_loc_ty: Vec      = 0 // static TY_* tag
+static mut g_loc_tname: StrVec = 0 // named type/struct/container name if TY_NAMED, else ""
+
+// Per-module impl method visibility & node lookup ("<mod_id>:<Type>.<method>")
+static mut g_impl_fn: StrMap  = 0
+static mut g_impl_pub: StrMap = 0
+static mut g_global_ty: StrMap = 0 // "<mod_id>:<name>" -> TY_*
 
 const LF_MUT: i64     = 1
 const LF_MOVED: i64   = 2
@@ -40,8 +56,10 @@ const LF_POS: i64     = 64
 const LF_HAS_CONST: i64 = 128
 
 // Current function context
+static mut g_cur_mod: i64 = 0
 static mut g_cur_fn_is_main_or_test: i64 = 0
 static mut g_cur_fn_ret_is_ref: i64 = 0
+static mut g_cur_fn_ret_ty: i64 = 0
 static mut g_cur_fn_effs: StrVec = 0
 static mut g_active_with_effs: StrVec = 0
 static mut g_chk_fn_count: i64 = 0
@@ -51,43 +69,63 @@ fn chk_init() {
         g_fn_map.clear()
         g_eff_map.clear()
         g_global_mut.clear()
+        g_global_ty.clear()
         g_struct_map.clear()
         g_enum_map.clear()
+        g_impl_fn.clear()
+        g_impl_pub.clear()
         g_loc_name.clear()
         g_loc_flags.clear()
         g_loc_prov.clear()
         g_loc_lt_len.clear()
         g_loc_len_of.clear()
         g_loc_const.clear()
+        g_loc_ty.clear()
+        g_loc_tname.clear()
         g_cur_fn_effs.clear()
         g_active_with_effs.clear()
         g_chk_fn_count = 0
+        g_cur_mod = 0
+        g_cur_fn_ret_ty = TY_ANY
         return
     }
     g_fn_map     = StrMap.with_capacity(512)
     g_eff_map    = StrMap.with_capacity(32)
     g_global_mut = StrMap.with_capacity(256)
+    g_global_ty  = StrMap.with_capacity(256)
     g_struct_map = StrMap.with_capacity(64)
     g_enum_map   = StrMap.with_capacity(64)
+    g_impl_fn    = StrMap.with_capacity(128)
+    g_impl_pub   = StrMap.with_capacity(128)
     g_loc_name   = StrVec.with_capacity(128)
     g_loc_flags  = Vec.with_capacity(128)
     g_loc_prov   = StrVec.with_capacity(128)
     g_loc_lt_len = StrVec.with_capacity(128)
     g_loc_len_of = StrVec.with_capacity(128)
     g_loc_const  = Vec.with_capacity(128)
+    g_loc_ty     = Vec.with_capacity(128)
+    g_loc_tname  = StrVec.with_capacity(128)
     g_cur_fn_effs = StrVec.with_capacity(16)
     g_active_with_effs = StrVec.with_capacity(16)
     g_chk_fn_count = 0
+    g_cur_mod = 0
+    g_cur_fn_ret_ty = TY_ANY
     g_chk_inited = 1
 }
 
-fn loc_push(name: str, flags: i64, prov: str, lt_len: str, len_of: str, cval: i64) {
+fn loc_push_ty(name: str, flags: i64, prov: str, lt_len: str, len_of: str, cval: i64, ty: i64, tname: str) {
     g_loc_name.push(name)
     g_loc_flags.push(flags)
     g_loc_prov.push(prov)
     g_loc_lt_len.push(lt_len)
     g_loc_len_of.push(len_of)
     g_loc_const.push(cval)
+    g_loc_ty.push(ty)
+    g_loc_tname.push(tname)
+}
+
+fn loc_push(name: str, flags: i64, prov: str, lt_len: str, len_of: str, cval: i64) {
+    loc_push_ty(name, flags, prov, lt_len, len_of, cval, TY_ANY, "")
 }
 
 fn loc_truncate(mark: i64) {
@@ -98,7 +136,181 @@ fn loc_truncate(mark: i64) {
         let _ = g_loc_lt_len.pop()
         let _ = g_loc_len_of.pop()
         let _ = g_loc_const.pop()
+        let _ = g_loc_ty.pop()
+        let _ = g_loc_tname.pop()
     }
+}
+
+fn chk_ty_from_type_node(ty: i64) -> i64 {
+    if ty < 0 { return TY_ANY }
+    let k: i64 = g_n_kind[ty]
+    if k == NK_TY_REF { return chk_ty_from_type_node(g_n_i1[ty]) }
+    if k == NK_TY_REFINED { return chk_ty_from_type_node(g_n_i0[ty]) }
+    if k == NK_TY_FN { return TY_FN }
+    if k == NK_TY_SLICE || k == NK_TY_ARRAY || k == NK_TY_TUPLE { return TY_NAMED }
+    if k == NK_TY_PATH {
+        let nm = g_n_s1.get(ty)
+        if str.eq(nm, "i64") || str.eq(nm, "i32") || str.eq(nm, "i16") || str.eq(nm, "i8") ||
+            str.eq(nm, "u64") || str.eq(nm, "u32") || str.eq(nm, "u16") || str.eq(nm, "u8") ||
+            str.eq(nm, "usize") || str.eq(nm, "isize") || str.eq(nm, "char")
+        {
+            return TY_INT
+        }
+        if str.eq(nm, "f64") || str.eq(nm, "f32") { return TY_FLOAT }
+        if str.eq(nm, "bool") { return TY_BOOL }
+        if str.eq(nm, "str") { return TY_STR }
+        return TY_NAMED
+    }
+    TY_ANY
+}
+
+fn chk_tname_from_type_node(ty: i64) -> str {
+    if ty < 0 { return "" }
+    let k: i64 = g_n_kind[ty]
+    if k == NK_TY_REF { return chk_tname_from_type_node(g_n_i1[ty]) }
+    if k == NK_TY_PATH { return g_n_s1.get(ty) }
+    ""
+}
+
+fn chk_ty_label(t: i64) -> str {
+    if t == TY_INT { return "i64" }
+    if t == TY_FLOAT { return "f64" }
+    if t == TY_BOOL { return "bool" }
+    if t == TY_STR { return "str" }
+    if t == TY_FN { return "fn" }
+    if t == TY_NAMED { return "struct/container" }
+    "unknown"
+}
+
+fn chk_is_builtin_ns(name: str) -> bool {
+    str.eq(name, "Vec") || str.eq(name, "Bytes") || str.eq(name, "StrVec") ||
+        str.eq(name, "StringBuilder") || str.eq(name, "HashMap") || str.eq(name, "SecureMap") ||
+        str.eq(name, "HashSet") || str.eq(name, "StrMap") || str.eq(name, "Dict") ||
+        str.eq(name, "BitSet") || str.eq(name, "Deque") || str.eq(name, "BinaryHeap") ||
+        str.eq(name, "Arena") || str.eq(name, "Html") || str.eq(name, "UiNode") ||
+        str.eq(name, "HttpServer") || str.eq(name, "Request") || str.eq(name, "Response") ||
+        str.eq(name, "HttpResp") || str.eq(name, "JsonDoc") || str.eq(name, "JsonBuilder") ||
+        str.eq(name, "Regex") || str.eq(name, "Cli") || str.eq(name, "Rng") ||
+        str.eq(name, "AtomicI64") || str.eq(name, "Clock") || str.eq(name, "task") ||
+        str.eq(name, "sim") || str.eq(name, "__rt") ||
+        str.eq(name, "wasm") || str.eq(name, "canvas") || str.eq(name, "dom") || str.eq(name, "mem") ||
+        str.eq(name, "println") || str.eq(name, "print") || str.eq(name, "eprintln") || str.eq(name, "eprint") ||
+        str.eq(name, "self") || str.eq(name, "Self") || str.eq(name, "_")
+}
+
+fn chk_infer_expr_ty(e: i64) -> i64 {
+    if e < 0 { return TY_ANY }
+    let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return TY_INT }
+    if k == NK_LIT_FLOAT { return TY_FLOAT }
+    if k == NK_LIT_BOOL || k == NK_IS { return TY_BOOL }
+    if k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_TAGSTR || k == NK_INTERP_STR { return TY_STR }
+    if k == NK_VIEW {
+        if g_n_i0[e] == VIEW_UI { return TY_NAMED }
+        return TY_STR
+    }
+    if k == NK_CLOSURE { return TY_FN }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_LIT_BSTR { return TY_NAMED }
+    if k == NK_CAST { return chk_ty_from_type_node(g_n_i1[e]) }
+    if k == NK_PATH {
+        let nm = g_n_s0.get(e)
+        let idx = loc_find(nm)
+        if idx >= 0 { return g_loc_ty[idx] }
+        let sym = mod_resolve_local(g_cur_mod, nm)
+        if sym >= 0 {
+            let sk: i64 = g_n_kind[sym]
+            if sk == NK_FN { return TY_FN }
+            if sk == NK_CONST || sk == NK_STATIC {
+                return g_global_ty.get_or(mod_key_of(g_res_mod, g_res_name), TY_ANY)
+            }
+        }
+        return TY_ANY
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[e]
+        if op == UOP_NOT { return TY_BOOL }
+        if op == UOP_NEG { return chk_infer_expr_ty(g_n_i1[e]) }
+        if op == UOP_BITNOT { return TY_INT }
+        return chk_infer_expr_ty(g_n_i1[e])
+    }
+    if k == NK_BINARY {
+        let op: i64 = g_n_i0[e]
+        if op == BOP_COALESCE { return chk_infer_expr_ty(g_n_i1[e]) }
+        if op >= BOP_EQ && op <= BOP_OR { return TY_BOOL }
+        let lt = chk_infer_expr_ty(g_n_i1[e])
+        let rt = chk_infer_expr_ty(g_n_i2[e])
+        if op == BOP_ADD && lt == TY_STR && rt == TY_STR { return TY_STR }
+        if lt == TY_FLOAT || rt == TY_FLOAT { return TY_FLOAT }
+        if lt == TY_INT && rt == TY_INT { return TY_INT }
+        return TY_ANY
+    }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[e]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let cn = g_n_s0.get(cal)
+            let sym = mod_resolve_local(g_cur_mod, cn)
+            if sym >= 0 && g_n_kind[sym] == NK_FN {
+                return chk_ty_from_type_node(g_n_i1[sym])
+            }
+        }
+        return TY_ANY
+    }
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[e]
+        let mth = g_n_s0.get(e)
+        if r >= 0 && g_n_kind[r] == NK_PATH {
+            let rn = g_n_s0.get(r)
+            if loc_find(rn) < 0 {
+                let tmod = mod_resolve_alias(g_cur_mod, rn)
+                if tmod >= 0 {
+                    let sym = mod_resolve_member(tmod, mth)
+                    if sym >= 0 && g_n_kind[sym] == NK_FN {
+                        return chk_ty_from_type_node(g_n_i1[sym])
+                    }
+                }
+            }
+        }
+        if str.eq(mth, "len") || str.eq(mth, "find") || str.eq(mth, "rfind") ||
+            str.eq(mth, "byte_at") || str.eq(mth, "parse_i64") || str.eq(mth, "parse_i64_or") ||
+            str.eq(mth, "get_i64") || str.eq(mth, "get_path_i64") || str.eq(mth, "status") ||
+            str.eq(mth, "pos_count") || str.eq(mth, "child_count") || str.eq(mth, "diff_count")
+        {
+            if str.eq(mth, "status") && r >= 0 && g_n_kind[r] == NK_PATH && str.eq(g_n_s0.get(r), "Response") { return TY_NAMED }
+            return TY_INT
+        }
+        if str.eq(mth, "is_empty") || str.eq(mth, "contains") || str.eq(mth, "starts_with") ||
+            str.eq(mth, "ends_with") || str.eq(mth, "is_valid") || str.eq(mth, "is_match") ||
+            str.eq(mth, "has_key") || str.eq(mth, "has") || str.eq(mth, "ok") ||
+            str.eq(mth, "wants_help") || str.eq(mth, "wants_version") || str.eq(mth, "get_bool") ||
+            str.eq(mth, "has_prop")
+        {
+            return TY_BOOL
+        }
+        if str.eq(mth, "trim") || str.eq(mth, "to_lower") || str.eq(mth, "to_upper") ||
+            str.eq(mth, "replace") || str.eq(mth, "slice") || str.eq(mth, "strip_prefix") ||
+            str.eq(mth, "strip_suffix") || str.eq(mth, "repeat") || str.eq(mth, "finish") ||
+            str.eq(mth, "join") || str.eq(mth, "get_str") || str.eq(mth, "get_path") ||
+            str.eq(mth, "to_str") || str.eq(mth, "body") || str.eq(mth, "param") ||
+            str.eq(mth, "query") || str.eq(mth, "query_or") || str.eq(mth, "help_text")
+        {
+            return TY_STR
+        }
+        if str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or") { return TY_FLOAT }
+        return TY_ANY
+    }
+    if k == NK_IF {
+        let tb: i64 = g_n_i1[e]
+        if tb >= 0 && g_n_i0[tb] >= 0 { return chk_infer_expr_ty(g_n_i0[tb]) }
+    }
+    if k == NK_BLOCK {
+        if g_n_i0[e] >= 0 { return chk_infer_expr_ty(g_n_i0[e]) }
+    }
+    TY_ANY
+}
+
+fn chk_types_compat(expected: i64, actual: i64) -> bool {
+    if expected == TY_ANY || actual == TY_ANY { return true }
+    expected == actual
 }
 
 fn loc_get_flags(idx: i64) -> i64 { g_loc_flags[idx] }
@@ -106,7 +318,7 @@ fn loc_get_flags(idx: i64) -> i64 { g_loc_flags[idx] }
 fn loc_find(name: str) -> i64 {
     var i: i64 = g_loc_flags.len() - 1
     while i >= 0 {
-        if str_eq(g_loc_name.get(i), name) { return i }
+        if str.eq(g_loc_name.get(i), name) { return i }
         i -= 1
     }
     -1
@@ -118,50 +330,50 @@ fn has_effect_in_scope(eff: str) -> bool {
     let n = g_cur_fn_effs.len()
     while i < n {
         let e = g_cur_fn_effs.get(i)
-        if str_eq(e, eff) || str_eq(e, "IO") || str_eq(e, "All") { return true }
+        if str.eq(e, eff) || str.eq(e, "IO") || str.eq(e, "All") { return true }
         i += 1
     }
     i = 0
     let m = g_active_with_effs.len()
     while i < m {
         let e = g_active_with_effs.get(i)
-        if str_eq(e, eff) || str_eq(e, "IO") || str_eq(e, "All") { return true }
+        if str.eq(e, eff) || str.eq(e, "IO") || str.eq(e, "All") { return true }
         i += 1
     }
     false
 }
 
 fn is_mutating_method(m: str) -> bool {
-    str_eq(m, "push") || str_eq(m, "pop") || str_eq(m, "set") || str_eq(m, "clear") ||
-        str_eq(m, "insert") || str_eq(m, "remove") || str_eq(m, "sort") ||
-        str_eq(m, "push_str") || str_eq(m, "push_byte") || str_eq(m, "push_i64") ||
-        str_eq(m, "push_f64") || str_eq(m, "push_bool") || str_eq(m, "push_null") ||
-        str_eq(m, "push_raw") || str_eq(m, "push_slice") || str_eq(m, "push_u32_le") ||
-        str_eq(m, "push_u16_le") || str_eq(m, "push_u64_le") || str_eq(m, "push_bytes") ||
-        str_eq(m, "push_back") || str_eq(m, "push_front") || str_eq(m, "pop_back") ||
-        str_eq(m, "pop_front") || str_eq(m, "reserve") || str_eq(m, "swap") ||
-        str_eq(m, "reverse") || str_eq(m, "raw") || str_eq(m, "text") ||
-        str_eq(m, "open") || str_eq(m, "elem") || str_eq(m, "link") ||
-        str_eq(m, "island") || str_eq(m, "code_grace") || str_eq(m, "route") ||
-        str_eq(m, "static_dir") || str_eq(m, "add") || str_eq(m, "store") ||
-        str_eq(m, "begin_obj") || str_eq(m, "end_obj") || str_eq(m, "begin_arr") ||
-        str_eq(m, "end_arr") || str_eq(m, "key") || str_eq(m, "kv_str") ||
-        str_eq(m, "kv_i64") || str_eq(m, "kv_f64") || str_eq(m, "kv_bool") ||
-        str_eq(m, "kv_null") || str_eq(m, "kv_raw") || str_eq(m, "flag") ||
-        str_eq(m, "opt") || str_eq(m, "cors") || str_eq(m, "logger") ||
-        str_eq(m, "post") || str_eq(m, "put") || str_eq(m, "patch") || str_eq(m, "delete")
+    str.eq(m, "push") || str.eq(m, "pop") || str.eq(m, "set") || str.eq(m, "clear") ||
+        str.eq(m, "insert") || str.eq(m, "remove") || str.eq(m, "sort") ||
+        str.eq(m, "push_str") || str.eq(m, "push_byte") || str.eq(m, "push_i64") ||
+        str.eq(m, "push_f64") || str.eq(m, "push_bool") || str.eq(m, "push_null") ||
+        str.eq(m, "push_raw") || str.eq(m, "push_slice") || str.eq(m, "push_u32_le") ||
+        str.eq(m, "push_u16_le") || str.eq(m, "push_u64_le") || str.eq(m, "push_bytes") ||
+        str.eq(m, "push_back") || str.eq(m, "push_front") || str.eq(m, "pop_back") ||
+        str.eq(m, "pop_front") || str.eq(m, "reserve") || str.eq(m, "swap") ||
+        str.eq(m, "reverse") || str.eq(m, "raw") || str.eq(m, "text") ||
+        str.eq(m, "open") || str.eq(m, "elem") || str.eq(m, "link") ||
+        str.eq(m, "island") || str.eq(m, "code_grace") || str.eq(m, "route") ||
+        str.eq(m, "static_dir") || str.eq(m, "add") || str.eq(m, "store") ||
+        str.eq(m, "begin_obj") || str.eq(m, "end_obj") || str.eq(m, "begin_arr") ||
+        str.eq(m, "end_arr") || str.eq(m, "key") || str.eq(m, "kv_str") ||
+        str.eq(m, "kv_i64") || str.eq(m, "kv_f64") || str.eq(m, "kv_bool") ||
+        str.eq(m, "kv_null") || str.eq(m, "kv_raw") || str.eq(m, "flag") ||
+        str.eq(m, "opt") || str.eq(m, "cors") || str.eq(m, "logger") ||
+        str.eq(m, "post") || str.eq(m, "put") || str.eq(m, "patch") || str.eq(m, "delete")
 }
 
 // ---------------------------------------------------------------------------
 // Compile-Time Tagged String Validation (`re"..."`, `sql"..."`)
 // ---------------------------------------------------------------------------
 fn check_regex_literal(pat: str, st: i64, en: i64) {
-    let n = str_len(pat)
+    let n = str.len(pat)
     var paren: i64 = 0
     var in_class = false
     var i: i64 = 0
     while i < n {
-        let c = str_byte_at(pat, i)
+        let c = str.byte_at(pat, i)
         if c == 92 { // backslash
             if i + 1 >= n {
                 diag_error("invalid_regex", "trailing escape `\\` in regex literal", st, en, "")
@@ -196,11 +408,11 @@ fn check_regex_literal(pat: str, st: i64, en: i64) {
 fn check_sql_literal(query: str, has_interp: i64, st: i64, en: i64) {
     if has_interp != 0 {
         // Verify no raw unparameterized `$` injection inside quotes
-        let n = str_len(query)
+        let n = str.len(query)
         var in_sq = false
         var i: i64 = 0
         while i < n {
-            let c = str_byte_at(query, i)
+            let c = str.byte_at(query, i)
             if c == 39 { in_sq = !in_sq }
             if in_sq && c == 36 {
                 diag_error("sql_injection", "interpolated variable inside SQL string quote risks SQL injection", st, en, "use parameterized `$$var` outside single quotes")
@@ -233,8 +445,8 @@ fn place_proj_key(e: i64) -> str {
     if k == NK_PATH { return g_n_s0.get(e) }
     if k == NK_FIELD_ACCESS {
         let base = place_proj_key(g_n_i0[e])
-        if str_len(base) == 0 { return "" }
-        return str_concat(base, str_concat(".", g_n_s0.get(e)))
+        if str.len(base) == 0 { return "" }
+        return str.concat(base, str.concat(".", g_n_s0.get(e)))
     }
     if k == NK_UNARY && g_n_i0[e] == UOP_MUT {
         return place_proj_key(g_n_i1[e])
@@ -243,18 +455,18 @@ fn place_proj_key(e: i64) -> str {
 }
 
 fn places_overlap(a: str, b: str) -> bool {
-    if str_len(a) == 0 || str_len(b) == 0 { return false }
-    if str_eq(a, b) { return true }
-    let ap = str_concat(a, ".")
-    if str_starts_with(b, ap) { return true }
-    let bp = str_concat(b, ".")
-    if str_starts_with(a, bp) { return true }
+    if str.len(a) == 0 || str.len(b) == 0 { return false }
+    if str.eq(a, b) { return true }
+    let ap = str.concat(a, ".")
+    if str.starts_with(b, ap) { return true }
+    let bp = str.concat(b, ".")
+    if str.starts_with(a, bp) { return true }
     false
 }
 
 fn check_place_mutable(e: i64, st: i64, en: i64) {
     let rname = root_place_name(e)
-    if str_len(rname) == 0 { return }
+    if str.len(rname) == 0 { return }
     let idx = loc_find(rname)
     if idx >= 0 {
         let fl: i64 = g_loc_flags[idx]
@@ -262,30 +474,33 @@ fn check_place_mutable(e: i64, st: i64, en: i64) {
             if (fl & LF_REF) != 0 {
                 diag_error(
                     "cannot_mutate_ref",
-                    str_concat("cannot mutate through immutable reference `", str_concat(rname, "`")),
+                    str.concat("cannot mutate through immutable reference `", str.concat(rname, "`")),
                     st, en,
                     "bind a mutable reference (`var &r = mut place`) or clone explicitly"
                 )
             } else {
                 diag_error(
                     "cannot_mutate_immutable",
-                    str_concat("cannot mutate immutable binding `", str_concat(rname, "` (declared with `let` or read-borrow parameter)")),
+                    str.concat("cannot mutate immutable binding `", str.concat(rname, "` (declared with `let` or read-borrow parameter)")),
                     st, en,
-                    str_concat("declare `", str_concat(rname, "` with `var` or take `mut`"))
+                    str.concat("declare `", str.concat(rname, "` with `var` or take `mut`"))
                 )
             }
         }
         return
     }
-    // Check globals (`const` or immutable `static`)
-    let gm = g_global_mut.get_or(rname, 0)
-    if gm == 1 {
-        diag_error(
-            "cannot_mutate_immutable",
-            str_concat("cannot mutate immutable global `", str_concat(rname, "`")),
-            st, en,
-            "declare with `static mut`"
-        )
+    // Check globals (`const` or immutable `static`) in current module or imports
+    let gsym = mod_resolve_local(g_cur_mod, rname)
+    if gsym >= 0 {
+        let gm = g_global_mut.get_or(mod_key_of(g_res_mod, g_res_name), 0)
+        if gm == 1 {
+            diag_error(
+                "cannot_mutate_immutable",
+                str.concat("cannot mutate immutable global `", str.concat(rname, "`")),
+                st, en,
+                "declare with `static mut`"
+            )
+        }
     }
 }
 
@@ -297,7 +512,7 @@ fn mark_moved(e: i64, st: i64, en: i64) {
         if idx >= 0 {
             let fl = loc_get_flags(idx)
             if (fl & LF_MOVED) != 0 {
-                diag_error("use_after_move", str_concat("use of moved value `", str_concat(name, "`")), st, en, "")
+                diag_error("use_after_move", str.concat("use of moved value `", str.concat(name, "`")), st, en, "")
             } else {
                 g_loc_flags[idx] = fl | LF_MOVED
             }
@@ -309,7 +524,7 @@ fn mark_moved(e: i64, st: i64, en: i64) {
 fn expr_len_of_vec(e: i64) -> str {
     if e < 0 { return "" }
     let k: i64 = g_n_kind[e]
-    if k == NK_METHOD_CALL && str_eq(g_n_s0.get(e), "len") && ast_clen(e) == 0 {
+    if k == NK_METHOD_CALL && str.eq(g_n_s0.get(e), "len") && ast_clen(e) == 0 {
         let r: i64 = g_n_i0[e]
         if r >= 0 && g_n_kind[r] == NK_PATH { return g_n_s0.get(r) }
     }
@@ -343,7 +558,7 @@ fn apply_dbm_guard(cond: i64) {
         let lidx = loc_find(lname)
         if lidx >= 0 {
             let vname = expr_len_of_vec(rhs)
-            if str_len(vname) > 0 {
+            if str.len(vname) > 0 {
                 g_loc_lt_len.set(lidx, vname)
             }
         }
@@ -393,7 +608,7 @@ fn is_expr_nonneg(e: i64) -> bool {
         let idx = loc_find(g_n_s0.get(e))
         if idx >= 0 { return (g_loc_flags[idx] & LF_NONNEG) != 0 }
     }
-    if k == NK_METHOD_CALL && str_eq(g_n_s0.get(e), "len") { return true }
+    if k == NK_METHOD_CALL && str.eq(g_n_s0.get(e), "len") { return true }
     false
 }
 
@@ -421,7 +636,7 @@ fn try_prove_index(id: i64, base: i64, index: i64) {
         let idx = loc_find(g_n_s0.get(index))
         if idx >= 0 {
             let fl: i64 = g_loc_flags[idx]
-            if (fl & LF_NONNEG) != 0 && str_eq(g_loc_lt_len.get(idx), vname) {
+            if (fl & LF_NONNEG) != 0 && str.eq(g_loc_lt_len.get(idx), vname) {
                 g_proved_bounds.insert(ast_span_key(id))
             }
         }
@@ -481,7 +696,7 @@ fn check_stmt(st_id: i64) {
             // Provenance tracking for `let &r = local_var`
             if is_ref != 0 || (ty_node >= 0 && g_n_kind[ty_node] == NK_TY_REF) {
                 let rn = root_place_name(init_e)
-                if str_len(rn) > 0 {
+                if str.len(rn) > 0 {
                     let ridx = loc_find(rn)
                     if ridx >= 0 {
                         if (g_loc_flags[ridx] & LF_PARAM) == 0 {
@@ -495,8 +710,23 @@ fn check_stmt(st_id: i64) {
         if ty_node >= 0 && g_n_kind[ty_node] == NK_TY_REFINED {
             g_proved_refines += 1
         }
-        if str_len(bname) > 0 {
-            loc_push(bname, fl, prov, "", len_of, cval)
+        var decl_ty = chk_ty_from_type_node(ty_node)
+        let init_ty = chk_infer_expr_ty(init_e)
+        if decl_ty != TY_ANY && init_ty != TY_ANY && !chk_types_compat(decl_ty, init_ty) {
+            diag_error(
+                "type_mismatch",
+                str.concat("type mismatch: expected `", str.concat(chk_ty_label(decl_ty), str.concat("`, found `", str.concat(chk_ty_label(init_ty), "`")))),
+                g_n_start[st_id], g_n_end[st_id],
+                ""
+            )
+        }
+        var final_ty = decl_ty
+        if final_ty == TY_ANY { final_ty = init_ty }
+        let pat_node: i64 = g_n_i3[st_id]
+        if pat_node >= 0 && g_n_kind[pat_node] == NK_PAT_TUPLE {
+            bind_pattern_locals(pat_node)
+        } else if str.len(bname) > 0 {
+            loc_push_ty(bname, fl, prov, "", len_of, cval, final_ty, chk_tname_from_type_node(ty_node))
         }
         return
     }
@@ -538,7 +768,7 @@ fn check_view_node(vn: i64, is_html: bool) {
         if is_html && is_void_html_tag(tag) && total > nattr {
             diag_error(
                 "void_html_children",
-                str_concat("HTML void element `<", str_concat(tag, ">` cannot have child nodes")),
+                str.concat("HTML void element `<", str.concat(tag, ">` cannot have child nodes")),
                 g_n_start[vn], g_n_end[vn],
                 "remove the `{ ... }` body on void elements"
             )
@@ -593,21 +823,21 @@ fn check_effect_requirement(eff: str, who: str, st: i64, en: i64) {
     if !has_effect_in_scope(eff) {
         diag_error(
             "unhandled_effect",
-            str_concat("calling `", str_concat(who, str_concat("` requires effect `", str_concat(eff, "`, which is not in scope")))),
+            str.concat("calling `", str.concat(who, str.concat("` requires effect `", str.concat(eff, "`, which is not in scope")))),
             st, en,
-            str_concat("add `with ", str_concat(eff, "` to this function or handle it in a `with ... { ... }` block"))
+            str.concat("add `with ", str.concat(eff, "` to this function or handle it in a `with ... { ... }` block"))
         )
     }
 }
 
 fn check_builtin_effect_call(full_name: str, st: i64, en: i64) {
-    if str_eq(full_name, "fs.read_text") || str_eq(full_name, "fs.read_bytes") {
+    if str.eq(full_name, "fs.read_text") || str.eq(full_name, "fs.read_bytes") {
         check_effect_requirement("fs.Read", full_name, st, en)
-    } else if str_eq(full_name, "fs.write_text") || str_eq(full_name, "fs.write_bytes") {
+    } else if str.eq(full_name, "fs.write_text") || str.eq(full_name, "fs.write_bytes") {
         check_effect_requirement("fs.Write", full_name, st, en)
-    } else if str_eq(full_name, "Clock.now") {
+    } else if str.eq(full_name, "Clock.now") {
         check_effect_requirement("Clock", full_name, st, en)
-    } else if str_eq(full_name, "net.get") || str_eq(full_name, "net.post") {
+    } else if str.eq(full_name, "net.get") || str.eq(full_name, "net.post") {
         check_effect_requirement("net.Http", full_name, st, en)
     }
 }
@@ -621,8 +851,8 @@ fn check_expr(e: i64, discarded: bool) {
     if k == NK_LIT_TAGSTR {
         let tag = g_n_s1.get(e)
         let body = g_n_s0.get(e)
-        if str_eq(tag, "re") { check_regex_literal(body, st, en) }
-        else if str_eq(tag, "sql") { check_sql_literal(body, g_n_i0[e], st, en) }
+        if str.eq(tag, "re") { check_regex_literal(body, st, en) }
+        else if str.eq(tag, "sql") { check_sql_literal(body, g_n_i0[e], st, en) }
         return
     }
 
@@ -636,9 +866,22 @@ fn check_expr(e: i64, discarded: bool) {
     if k == NK_PATH {
         let name = g_n_s0.get(e)
         let idx = loc_find(name)
-        if idx >= 0 && (g_loc_flags[idx] & LF_MOVED) != 0 {
-            diag_error("use_after_move", str_concat("use of moved value `", str_concat(name, "`")), st, en, "")
+        if idx >= 0 {
+            if (g_loc_flags[idx] & LF_MOVED) != 0 {
+                diag_error("use_after_move", str.concat("use of moved value `", str.concat(name, "`")), st, en, "")
+            }
+            return
         }
+        if mod_resolve_local(g_cur_mod, name) >= 0 { return }
+        if mod_resolve_alias(g_cur_mod, name) >= 0 { return }
+        if mod_resolve_variant_in_mod(g_cur_mod, name) >= 0 { return }
+        if chk_is_builtin_ns(name) { return }
+        diag_error(
+            "undefined_name",
+            str.concat("undefined identifier `", str.concat(name, "`")),
+            st, en,
+            "declare it locally or import it with `use`"
+        )
         return
     }
 
@@ -648,6 +891,12 @@ fn check_expr(e: i64, discarded: bool) {
         check_expr(inner, false)
         if op == UOP_TAKE { mark_moved(inner, st, en) }
         else if op == UOP_MUT { check_place_mutable(inner, st, en) }
+        else if op == UOP_NOT {
+            let it = chk_infer_expr_ty(inner)
+            if it != TY_ANY && it != TY_BOOL {
+                diag_error("type_mismatch", str.concat("cannot apply `!` to `", str.concat(chk_ty_label(it), "`")), st, en, "")
+            }
+        }
         return
     }
 
@@ -657,6 +906,21 @@ fn check_expr(e: i64, discarded: bool) {
         let rhs: i64 = g_n_i2[e]
         check_expr(lhs, false)
         check_expr(rhs, false)
+        let lt = chk_infer_expr_ty(lhs)
+        let rt = chk_infer_expr_ty(rhs)
+        if op == BOP_ADD {
+            if lt != TY_ANY && rt != TY_ANY {
+                let both_str = lt == TY_STR && rt == TY_STR
+                let both_num = (lt == TY_INT || lt == TY_FLOAT) && (rt == TY_INT || rt == TY_FLOAT)
+                if !both_str && !both_num {
+                    diag_error("type_mismatch", str.concat("cannot apply `+` to `", str.concat(chk_ty_label(lt), str.concat("` and `", str.concat(chk_ty_label(rt), "`")))), st, en, "")
+                }
+            }
+        } else if op == BOP_SUB || op == BOP_MUL || op == BOP_DIV || op == BOP_MOD {
+            if (lt != TY_ANY && lt != TY_INT && lt != TY_FLOAT) || (rt != TY_ANY && rt != TY_INT && rt != TY_FLOAT) {
+                diag_error("type_mismatch", str.concat("arithmetic operator requires numeric operands, found `", str.concat(chk_ty_label(lt), str.concat("` and `", str.concat(chk_ty_label(rt), "`")))), st, en, "")
+            }
+        }
         if (op == BOP_DIV || op == BOP_MOD) && is_expr_nonzero(rhs) {
             g_proved_div0.insert(ast_span_key(e))
         }
@@ -668,13 +932,21 @@ fn check_expr(e: i64, discarded: bool) {
         let val: i64 = g_n_i2[e]
         check_expr(val, false)
         check_place_mutable(target, g_n_start[target], g_n_end[target])
-        // Update DBM facts on re-assignment to local variable
+        let vt = chk_infer_expr_ty(val)
+        // Update DBM facts and check type on re-assignment to local variable
         if target >= 0 && g_n_kind[target] == NK_PATH {
             let idx = loc_find(g_n_s0.get(target))
             if idx >= 0 {
                 let aop: i64 = g_n_i0[e]
+                let tt: i64 = g_loc_ty[idx]
+                if aop == AOP_ASSIGN && tt != TY_ANY && vt != TY_ANY && !chk_types_compat(tt, vt) {
+                    diag_error(
+                        "type_mismatch",
+                        str.concat("cannot assign `", str.concat(chk_ty_label(vt), str.concat("` to variable of type `", str.concat(chk_ty_label(tt), "`")))),
+                        st, en, ""
+                    )
+                }
                 if aop == AOP_ASSIGN {
-                    // Re-initializing un-moves a moved variable
                     var fl = loc_get_flags(idx) & ~LF_MOVED
                     if is_expr_nonneg(val) { fl = fl | LF_NONNEG }
                     else { fl = fl & ~LF_NONNEG }
@@ -682,10 +954,8 @@ fn check_expr(e: i64, discarded: bool) {
                     g_loc_lt_len.set(idx, "")
                     g_loc_len_of.set(idx, expr_len_of_vec(val))
                 } else if aop == AOP_SUB {
-                    // Decrementing could make nonneg negative
                     g_loc_flags[idx] = g_loc_flags[idx] & ~LF_NONNEG
                 } else if aop == AOP_ADD {
-                    // Incrementing preserves nonneg if rhs >= 0, invalidates `< len`
                     if !is_expr_nonneg(val) {
                         g_loc_flags[idx] = g_loc_flags[idx] & ~LF_NONNEG
                     }
@@ -708,7 +978,32 @@ fn check_expr(e: i64, discarded: bool) {
     }
 
     if k == NK_FIELD_ACCESS {
-        check_expr(g_n_i0[e], false)
+        let base: i64 = g_n_i0[e]
+        let fname = g_n_s0.get(e)
+        check_expr(base, false)
+        // Check module-qualified item access (`mod.CONST`, `mod.Struct`, `mod.Enum`)
+        if base >= 0 && g_n_kind[base] == NK_PATH {
+            let bname = g_n_s0.get(base)
+            if loc_find(bname) < 0 {
+                let tmod = mod_resolve_alias(g_cur_mod, bname)
+                if tmod >= 0 {
+                    let sym = mod_resolve_member(tmod, fname)
+                    if sym < 0 {
+                        diag_error(
+                            "unknown_module_item",
+                            str.concat("module `", str.concat(g_mod_key.get(tmod), str.concat("` has no item `", str.concat(fname, "`")))),
+                            st, en, ""
+                        )
+                    } else if tmod != g_cur_mod && g_res_pub == 0 {
+                        diag_error(
+                            "private_item",
+                            str.concat("item `", str.concat(fname, str.concat("` in module `", str.concat(g_mod_key.get(tmod), "` is private")))),
+                            st, en, "mark it `pub` to access from another module"
+                        )
+                    }
+                }
+            }
+        }
         return
     }
 
@@ -717,19 +1012,61 @@ fn check_expr(e: i64, discarded: bool) {
         let nargs = ast_clen(e)
         var fn_node: i64 = -1
         var cname: str = ""
+        var is_known_callable = false
         if callee >= 0 && g_n_kind[callee] == NK_PATH {
             cname = g_n_s0.get(callee)
-            fn_node = g_fn_map.get_or(cname, -1)
+            if str.eq(cname, "println") || str.eq(cname, "print") || str.eq(cname, "eprintln") || str.eq(cname, "eprint") {
+                is_known_callable = true
+            } else if loc_find(cname) >= 0 {
+                is_known_callable = true
+                check_expr(callee, false)
+            } else {
+                let sym = mod_resolve_local(g_cur_mod, cname)
+                if sym >= 0 {
+                    is_known_callable = true
+                    if g_n_kind[sym] == NK_FN { fn_node = sym }
+                } else if mod_resolve_variant_in_mod(g_cur_mod, cname) >= 0 {
+                    is_known_callable = true
+                }
+            }
+            if !is_known_callable {
+                diag_error(
+                    "undefined_function",
+                    str.concat("undefined function `", str.concat(cname, "`")),
+                    st, en,
+                    "define it or import it with `use`"
+                )
+            }
+        } else {
+            check_expr(callee, false)
         }
 
-        // Check for conflicting mutable borrows across arguments (allowing split-field borrows!)
+        // Check arity when calling a known Grace function
+        if fn_node >= 0 {
+            var expected_params: i64 = 0
+            var pi: i64 = 0
+            let fcl = ast_clen(fn_node)
+            while pi < fcl {
+                if g_n_kind[ast_child(fn_node, pi)] == NK_PARAM { expected_params += 1 }
+                pi += 1
+            }
+            if nargs != expected_params {
+                diag_error(
+                    "arity_mismatch",
+                    str.concat("function `", str.concat(cname, str.concat("` expects ", str.concat(str.from_i64(expected_params), str.concat(" argument(s), got ", str.from_i64(nargs)))))),
+                    st, en, ""
+                )
+            }
+        }
+
+        // Check arguments (modes, conflicting mutable borrows, and static types)
         var mut_projs = StrVec.with_capacity(4)
         var i: i64 = 0
         while i < nargs {
             let arg = ast_child(e, i)
             let aval: i64 = g_n_i0[arg]
             var amode: i64 = g_n_i1[arg]
-            // Check callee parameter mode if known
+            var param_ty: i64 = TY_ANY
             if fn_node >= 0 {
                 var pi: i64 = 0
                 var pcnt: i64 = 0
@@ -740,6 +1077,7 @@ fn check_expr(e: i64, discarded: bool) {
                         if pcnt == i {
                             let pm: i64 = g_n_i0[ch]
                             if pm != PM_READ { amode = pm }
+                            param_ty = chk_ty_from_type_node(g_n_i1[ch])
                             break
                         }
                         pcnt += 1
@@ -748,16 +1086,26 @@ fn check_expr(e: i64, discarded: bool) {
                 }
             }
             check_expr(aval, false)
+            if param_ty != TY_ANY {
+                let aty = chk_infer_expr_ty(aval)
+                if aty != TY_ANY && !chk_types_compat(param_ty, aty) {
+                    diag_error(
+                        "type_mismatch",
+                        str.concat("argument type mismatch for `", str.concat(cname, str.concat("`: expected `", str.concat(chk_ty_label(param_ty), str.concat("`, found `", str.concat(chk_ty_label(aty), "`")))))),
+                        g_n_start[aval], g_n_end[aval], ""
+                    )
+                }
+            }
             if amode == PM_MUT {
                 check_place_mutable(aval, g_n_start[aval], g_n_end[aval])
                 let proj = place_proj_key(aval)
-                if str_len(proj) > 0 {
+                if str.len(proj) > 0 {
                     var j: i64 = 0
                     while j < mut_projs.len() {
                         if places_overlap(mut_projs.get(j), proj) {
                             diag_error(
                                 "conflicting_mut_borrow",
-                                str_concat("cannot mutably borrow `", str_concat(proj, "` more than once at a time")),
+                                str.concat("cannot mutably borrow `", str.concat(proj, "` more than once at a time")),
                                 g_n_start[aval], g_n_end[aval],
                                 "use disjoint struct fields or separate statements"
                             )
@@ -778,7 +1126,7 @@ fn check_expr(e: i64, discarded: bool) {
             if discarded && (fflags & FN_MUST) != 0 {
                 diag_error(
                     "unused_must",
-                    str_concat("unused `must` return value from `", str_concat(cname, "`")),
+                    str.concat("unused `must` return value from `", str.concat(cname, "`")),
                     st, en,
                     "bind, return, or handle the returned value"
                 )
@@ -802,27 +1150,114 @@ fn check_expr(e: i64, discarded: bool) {
     if k == NK_METHOD_CALL {
         let recv: i64 = g_n_i0[e]
         let mname = g_n_s0.get(e)
+        let nargs = ast_clen(e)
         check_expr(recv, false)
+        var mod_fn_node: i64 = -1
+        var mod_call_label: str = mname
+        var is_mod_call = false
         if recv >= 0 && g_n_kind[recv] == NK_PATH {
             let rname = g_n_s0.get(recv)
-            let full = str_concat(rname, str_concat(".", mname))
-            check_builtin_effect_call(full, st, en)
-            if g_eff_map.contains(rname) {
-                check_effect_requirement(rname, full, st, en)
+            let full = str.concat(rname, str.concat(".", mname))
+            mod_call_label = full
+            if loc_find(rname) < 0 {
+                let tmod = mod_resolve_alias(g_cur_mod, rname)
+                if tmod >= 0 {
+                    is_mod_call = true
+                    let sym = mod_resolve_member(tmod, mname)
+                    if sym < 0 {
+                        diag_error(
+                            "unknown_module_item",
+                            str.concat("module `", str.concat(g_mod_key.get(tmod), str.concat("` has no item `", str.concat(mname, "`")))),
+                            st, en, ""
+                        )
+                    } else if tmod != g_cur_mod && g_res_pub == 0 {
+                        diag_error(
+                            "private_item",
+                            str.concat("item `", str.concat(mname, str.concat("` in module `", str.concat(g_mod_key.get(tmod), "` is private")))),
+                            st, en, "mark it `pub` to access from another module"
+                        )
+                    } else if g_n_kind[sym] == NK_FN {
+                        mod_fn_node = sym
+                    }
+                } else {
+                    check_builtin_effect_call(full, st, en)
+                    if g_eff_map.contains(rname) {
+                        check_effect_requirement(rname, full, st, en)
+                    }
+                }
             }
         }
-        if is_mutating_method(mname) {
+        if !is_mod_call && is_mutating_method(mname) {
             check_place_mutable(recv, g_n_start[recv], g_n_end[recv])
         }
-        let nargs = ast_clen(e)
+        if mod_fn_node >= 0 {
+            var expected_params: i64 = 0
+            var pi: i64 = 0
+            let fcl = ast_clen(mod_fn_node)
+            while pi < fcl {
+                if g_n_kind[ast_child(mod_fn_node, pi)] == NK_PARAM { expected_params += 1 }
+                pi += 1
+            }
+            if nargs != expected_params {
+                diag_error(
+                    "arity_mismatch",
+                    str.concat("function `", str.concat(mod_call_label, str.concat("` expects ", str.concat(str.from_i64(expected_params), str.concat(" argument(s), got ", str.from_i64(nargs)))))),
+                    st, en, ""
+                )
+            }
+        }
         var i: i64 = 0
         while i < nargs {
             let arg = ast_child(e, i)
             let aval: i64 = g_n_i0[arg]
+            var amode: i64 = g_n_i1[arg]
+            var param_ty: i64 = TY_ANY
+            if mod_fn_node >= 0 {
+                var pi: i64 = 0
+                var pcnt: i64 = 0
+                let fcl = ast_clen(mod_fn_node)
+                while pi < fcl {
+                    let ch = ast_child(mod_fn_node, pi)
+                    if g_n_kind[ch] == NK_PARAM {
+                        if pcnt == i {
+                            if g_n_i0[ch] != PM_READ { amode = g_n_i0[ch] }
+                            param_ty = chk_ty_from_type_node(g_n_i1[ch])
+                            break
+                        }
+                        pcnt += 1
+                    }
+                    pi += 1
+                }
+            }
             check_expr(aval, false)
-            if g_n_i1[arg] == PM_TAKE { mark_moved(aval, g_n_start[aval], g_n_end[aval]) }
-            else if g_n_i1[arg] == PM_MUT { check_place_mutable(aval, g_n_start[aval], g_n_end[aval]) }
+            if param_ty != TY_ANY {
+                let aty = chk_infer_expr_ty(aval)
+                if aty != TY_ANY && !chk_types_compat(param_ty, aty) {
+                    diag_error(
+                        "type_mismatch",
+                        str.concat("argument type mismatch for `", str.concat(mod_call_label, str.concat("`: expected `", str.concat(chk_ty_label(param_ty), str.concat("`, found `", str.concat(chk_ty_label(aty), "`")))))),
+                        g_n_start[aval], g_n_end[aval], ""
+                    )
+                }
+            }
+            if amode == PM_TAKE { mark_moved(aval, g_n_start[aval], g_n_end[aval]) }
+            else if amode == PM_MUT { check_place_mutable(aval, g_n_start[aval], g_n_end[aval]) }
             i += 1
+        }
+        if mod_fn_node >= 0 {
+            let fflags: i64 = g_n_i0[mod_fn_node]
+            if discarded && (fflags & FN_MUST) != 0 {
+                diag_error("unused_must", str.concat("unused `must` return value from `", str.concat(mod_call_label, "`")), st, en, "bind, return, or handle the returned value")
+            }
+            var ci: i64 = 0
+            let fcl = ast_clen(mod_fn_node)
+            while ci < fcl {
+                let ch = ast_child(mod_fn_node, ci)
+                let ck: i64 = g_n_kind[ch]
+                if ck == NK_CLAUSE_EFF { check_effect_requirement(g_n_s0.get(ch), mod_call_label, st, en) }
+                else if ck == NK_CLAUSE_REQ { g_proved_preconds += 1 }
+                ci += 1
+            }
         }
         return
     }
@@ -834,6 +1269,10 @@ fn check_expr(e: i64, discarded: bool) {
         let then_b: i64 = g_n_i1[e]
         let else_e: i64 = g_n_i2[e]
         check_expr(cond, false)
+        let ct = chk_infer_expr_ty(cond)
+        if ct != TY_ANY && ct != TY_BOOL {
+            diag_error("type_mismatch", str.concat("`if` condition must be `bool`, found `", str.concat(chk_ty_label(ct), "`")), g_n_start[cond], g_n_end[cond], "")
+        }
         // Snapshot DBM facts before narrowing inside `then`
         let nloc = g_loc_flags.len()
         var sv_fl = Vec.with_capacity(nloc)
@@ -861,6 +1300,10 @@ fn check_expr(e: i64, discarded: bool) {
         let cond: i64 = g_n_i0[e]
         let body: i64 = g_n_i1[e]
         check_expr(cond, false)
+        let ct = chk_infer_expr_ty(cond)
+        if ct != TY_ANY && ct != TY_BOOL {
+            diag_error("type_mismatch", str.concat("`while` condition must be `bool`, found `", str.concat(chk_ty_label(ct), "`")), g_n_start[cond], g_n_end[cond], "")
+        }
         let nloc = g_loc_flags.len()
         var sv_fl = Vec.with_capacity(nloc)
         var sv_lt = StrVec.with_capacity(nloc)
@@ -928,6 +1371,12 @@ fn check_expr(e: i64, discarded: bool) {
         if rv >= 0 {
             check_expr(rv, false)
             check_return_escape(rv, st, en)
+            if g_cur_fn_ret_ty != TY_ANY {
+                let rty = chk_infer_expr_ty(rv)
+                if rty != TY_ANY && !chk_types_compat(g_cur_fn_ret_ty, rty) {
+                    diag_error("type_mismatch", str.concat("return type mismatch: expected `", str.concat(chk_ty_label(g_cur_fn_ret_ty), str.concat("`, found `", str.concat(chk_ty_label(rty), "`")))), st, en, "")
+                }
+            }
         }
         return
     }
@@ -944,7 +1393,7 @@ fn check_expr(e: i64, discarded: bool) {
                 let r: i64 = g_n_i0[h]
                 if r >= 0 && g_n_kind[r] == NK_PATH {
                     let rn = g_n_s0.get(r)
-                    if str_eq(rn, "fs") {
+                    if str.eq(rn, "fs") {
                         g_active_with_effs.push("fs.Read")
                         g_active_with_effs.push("fs.Write")
                     } else {
@@ -991,7 +1440,7 @@ fn check_expr(e: i64, discarded: bool) {
         check_expr(g_n_i0[e], false)
         let mark = g_loc_flags.len()
         let bn = g_n_s0.get(e)
-        if str_len(bn) > 0 { loc_push(bn, 0, "", "", "", 0) }
+        if str.len(bn) > 0 { loc_push(bn, 0, "", "", "", 0) }
         check_expr(g_n_i1[e], false)
         loc_truncate(mark)
         return
@@ -1003,16 +1452,20 @@ fn check_expr(e: i64, discarded: bool) {
     }
     if k == NK_CLOSURE {
         let mark = g_loc_flags.len()
+        let saved_ret_ty = g_cur_fn_ret_ty
+        g_cur_fn_ret_ty = TY_ANY
         let n = ast_clen(e)
         var i: i64 = 0
         while i < n {
             let p = ast_child(e, i)
             var fl: i64 = LF_PARAM
             if g_n_i0[p] == PM_MUT { fl = fl | LF_MUT }
-            loc_push(g_n_s0.get(p), fl, "", "", "", 0)
+            let pty: i64 = g_n_i1[p]
+            loc_push_ty(g_n_s0.get(p), fl, "", "", "", 0, chk_ty_from_type_node(pty), chk_tname_from_type_node(pty))
             i += 1
         }
         check_expr(g_n_i0[e], false)
+        g_cur_fn_ret_ty = saved_ret_ty
         loc_truncate(mark)
         return
     }
@@ -1023,7 +1476,7 @@ fn bind_pattern_locals(pat: i64) {
     let k: i64 = g_n_kind[pat]
     if k == NK_PAT_IDENT {
         let name = g_n_s0.get(pat)
-        if !str_eq(name, "_") {
+        if !str.eq(name, "_") {
             var fl: i64 = 0
             if g_n_i0[pat] != 0 { fl = fl | LF_MUT }
             loc_push(name, fl, "", "", "", 0)
@@ -1042,17 +1495,17 @@ fn check_return_escape(rv: i64, st: i64, en: i64) {
         let idx = loc_find(name)
         if idx >= 0 {
             let prov = g_loc_prov.get(idx)
-            if str_len(prov) > 0 {
+            if str.len(prov) > 0 {
                 diag_error(
                     "dangling_ref_escape",
-                    str_concat("cannot return reference `", str_concat(name, str_concat("` borrowing local `", str_concat(prov, "`")))),
+                    str.concat("cannot return reference `", str.concat(name, str.concat("` borrowing local `", str.concat(prov, "`")))),
                     st, en,
                     "return an owned value or borrow from a function parameter"
                 )
             } else if (g_loc_flags[idx] & LF_PARAM) == 0 && (g_loc_flags[idx] & LF_REF) == 0 {
                 diag_error(
                     "dangling_ref_escape",
-                    str_concat("cannot return reference to local variable `", str_concat(name, "`")),
+                    str.concat("cannot return reference to local variable `", str.concat(name, "`")),
                     st, en,
                     "return an owned value instead"
                 )
@@ -1068,14 +1521,16 @@ fn check_fn_node(f: i64) {
     let body: i64 = g_n_i2[f]
     if body < 0 { return }
     g_chk_fn_count += 1
+    g_cur_mod = g_n_mod[f]
 
     let fname = g_n_s0.get(f)
     g_cur_fn_is_main_or_test = 0
-    if str_eq(fname, "main") { g_cur_fn_is_main_or_test = 1 }
+    if g_cur_mod == 0 && str.eq(fname, "main") { g_cur_fn_is_main_or_test = 1 }
 
     let ret_ty: i64 = g_n_i1[f]
     g_cur_fn_ret_is_ref = 0
     if ret_ty >= 0 && g_n_kind[ret_ty] == NK_TY_REF { g_cur_fn_ret_is_ref = 1 }
+    g_cur_fn_ret_ty = chk_ty_from_type_node(ret_ty)
 
     g_cur_fn_effs.clear()
     g_active_with_effs.clear()
@@ -1095,7 +1550,7 @@ fn check_fn_node(f: i64) {
                 g_proved_refines += 1
                 apply_dbm_guard(g_n_i1[pty])
             }
-            loc_push(pname, fl, "", "", "", 0)
+            loc_push_ty(pname, fl, "", "", "", 0, chk_ty_from_type_node(pty), chk_tname_from_type_node(pty))
         } else if ck == NK_CLAUSE_EFF {
             g_cur_fn_effs.push(g_n_s0.get(ch))
         } else if ck == NK_CLAUSE_REQ {
@@ -1107,10 +1562,24 @@ fn check_fn_node(f: i64) {
     if (g_n_i0[f] & FN_EXPR_BODY) != 0 {
         check_expr(body, ret_ty < 0)
         check_return_escape(body, g_n_start[body], g_n_end[body])
+        if g_cur_fn_ret_ty != TY_ANY {
+            let bt = chk_infer_expr_ty(body)
+            if bt != TY_ANY && !chk_types_compat(g_cur_fn_ret_ty, bt) {
+                diag_error("type_mismatch", str.concat("return type mismatch: expected `", str.concat(chk_ty_label(g_cur_fn_ret_ty), str.concat("`, found `", str.concat(chk_ty_label(bt), "`")))), g_n_start[body], g_n_end[body], "")
+            }
+        }
     } else {
         check_block_with_void(body, ret_ty < 0)
         let tail: i64 = g_n_i0[body]
-        if tail >= 0 { check_return_escape(tail, g_n_start[tail], g_n_end[tail]) }
+        if tail >= 0 {
+            check_return_escape(tail, g_n_start[tail], g_n_end[tail])
+            if g_cur_fn_ret_ty != TY_ANY {
+                let tt = chk_infer_expr_ty(tail)
+                if tt != TY_ANY && !chk_types_compat(g_cur_fn_ret_ty, tt) {
+                    diag_error("type_mismatch", str.concat("return type mismatch: expected `", str.concat(chk_ty_label(g_cur_fn_ret_ty), str.concat("`, found `", str.concat(chk_ty_label(tt), "`")))), g_n_start[tail], g_n_end[tail], "")
+                }
+            }
+        }
     }
     loc_truncate(mark)
 }
@@ -1118,24 +1587,44 @@ fn check_fn_node(f: i64) {
 pub fn check_module(mod_node: i64) -> i64 {
     chk_init()
     let n = ast_clen(mod_node)
-    // Pass 1: register top-level items
+    // Pass 1: register top-level items per module
     var i: i64 = 0
     while i < n {
         let it = ast_child(mod_node, i)
         let k: i64 = g_n_kind[it]
+        let mid: i64 = g_n_mod[it]
         if k == NK_FN {
-            g_fn_map.insert(g_n_s0.get(it), it)
+            g_fn_map.insert(mod_key_of(mid, g_n_s0.get(it)), it)
         } else if k == NK_EFFECT {
             g_eff_map.insert(g_n_s0.get(it), 1)
         } else if k == NK_STRUCT {
-            g_struct_map.insert(g_n_s0.get(it), it)
+            g_struct_map.insert(mod_key_of(mid, g_n_s0.get(it)), it)
         } else if k == NK_ENUM {
-            g_enum_map.insert(g_n_s0.get(it), it)
+            g_enum_map.insert(mod_key_of(mid, g_n_s0.get(it)), it)
         } else if k == NK_CONST {
-            g_global_mut.insert(g_n_s0.get(it), 1)
+            let mk = mod_key_of(mid, g_n_s0.get(it))
+            g_global_mut.insert(mk, 1)
+            var cty = chk_ty_from_type_node(g_n_i0[it])
+            if cty == TY_ANY { cty = chk_infer_expr_ty(g_n_i1[it]) }
+            g_global_ty.insert(mk, cty)
         } else if k == NK_STATIC {
-            if g_n_i2[it] != 0 { g_global_mut.insert(g_n_s0.get(it), 2) }
-            else { g_global_mut.insert(g_n_s0.get(it), 1) }
+            let mk = mod_key_of(mid, g_n_s0.get(it))
+            if g_n_i2[it] != 0 { g_global_mut.insert(mk, 2) }
+            else { g_global_mut.insert(mk, 1) }
+            var sty = chk_ty_from_type_node(g_n_i0[it])
+            if sty == TY_ANY { sty = chk_infer_expr_ty(g_n_i1[it]) }
+            g_global_ty.insert(mk, sty)
+        } else if k == NK_IMPL {
+            let target = g_n_s0.get(it)
+            let mn = ast_clen(it)
+            var j: i64 = 0
+            while j < mn {
+                let mf = ast_child(it, j)
+                let mk = mod_key_of(mid, str.concat(target, str.concat(".", g_n_s0.get(mf))))
+                g_impl_fn.insert(mk, mf)
+                g_impl_pub.insert(mk, mod_item_is_pub(mf))
+                j += 1
+            }
         }
         i += 1
     }
@@ -1156,8 +1645,10 @@ pub fn check_module(mod_node: i64) -> i64 {
             }
         } else if k == NK_TEST {
             g_chk_fn_count += 1
+            g_cur_mod = g_n_mod[it]
             g_cur_fn_is_main_or_test = 1
             g_cur_fn_ret_is_ref = 0
+            g_cur_fn_ret_ty = TY_ANY
             g_cur_fn_effs.clear()
             g_active_with_effs.clear()
             check_block(g_n_i0[it])

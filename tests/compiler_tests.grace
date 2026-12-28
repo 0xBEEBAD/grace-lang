@@ -83,7 +83,7 @@ test "const, static mut, structs, impl, short-circuit, interp strings" {
     let name = "Grace"
     let ver: i64 = 2026
     let msg = "Hello $name ${ver + 1} $$ok"
-    assert str_eq(msg, "Hello Grace 2027 $$ok")
+    assert str.eq(msg, "Hello Grace 2027 $$ok")
 }
 
 test "niche-optimized recursive enum with Arena bump + tagged multi-variant enum" {
@@ -126,28 +126,35 @@ test "DBM proved bounds and div0 loops" {
 }
 
 fn check_must_fail(grace_bin: str, tag: str, src: str, expected_code: str) -> bool with fs.Read + fs.Write {
-    let fpath = path_join(sys_temp_dir(), str_concat("grace_neg_", str_concat(tag, ".grace")))
-    let _ = fs_write_text(fpath, src)
+    let fpath = fs.path_join(sys.temp_dir(), str.concat("grace_neg_", str.concat(tag, ".grace")))
+    let _ = fs.write_text(fpath, src)
     var argv = StrVec.with_capacity(3)
     argv.push(grace_bin)
     argv.push("check")
     argv.push(fpath)
-    let rc = sys_exec_capture(argv)
-    let err = sys_last_stderr()
-    let _ = fs_remove(fpath)
-    rc != 0 && str_contains(err, expected_code)
+    let rc = sys.exec_capture(argv)
+    let err = sys.last_stderr()
+    let _ = fs.remove(fpath)
+    rc != 0 && str.contains(err, expected_code)
 }
 
-test "negative compiler safety diagnostics (immutability, move, must, escape, borrow, effects, regex, sql, void html)" {
-    let gbin = sys_env("GRACE_TEST_BIN")
-    if str_len(gbin) == 0 { return }
+test "negative compiler safety diagnostics (immutability, move, must, escape, borrow, effects, modules, types, regex, sql, void html)" {
+    let gbin = sys.env("GRACE_TEST_BIN")
+    if str.len(gbin) == 0 { return }
 
     assert check_must_fail(gbin, "immut", "fn f() { let x = 1; x = 2 }", "cannot_mutate_immutable")
     assert check_must_fail(gbin, "move", "fn eat(take x: i64) -> i64 { x }\nfn f() { let a = 5; let _ = eat(take a); println(a) }", "use_after_move")
     assert check_must_fail(gbin, "must", "must fn token() -> i64 { 1 }\nfn f() { token() }", "unused_must")
     assert check_must_fail(gbin, "escape", "fn bad() -> ref i64 { let x = 1; let &r = x; return r }", "dangling_ref_escape")
     assert check_must_fail(gbin, "borrow", "fn swap(mut a: i64, mut b: i64) {}\nfn f() { var x = 1; swap(mut x, mut x) }", "conflicting_mut_borrow")
-    assert check_must_fail(gbin, "effect", "use std.fs\nfn pure_fn() -> str { fs_read_text(\"a\") }", "unhandled_effect")
+    assert check_must_fail(gbin, "effect", "use std.fs\nfn pure_fn() -> str { fs.read_text(\"a\") }", "unhandled_effect")
+    assert check_must_fail(gbin, "unimp_fs", "fn f() -> str { fs.read_text(\"a\") }", "undefined_name")
+    assert check_must_fail(gbin, "undef_var", "fn f() -> i64 { nope_var + 1 }", "undefined_name")
+    assert check_must_fail(gbin, "undef_fn", "fn f() { nope_fn(1) }", "undefined_function")
+    assert check_must_fail(gbin, "arity", "fn add(a: i64, b: i64) -> i64 { a + b }\nfn f() { let _ = add(1) }", "arity_mismatch")
+    assert check_must_fail(gbin, "type_add", "fn f() { let _ = 1 + \"abc\" }", "type_mismatch")
+    assert check_must_fail(gbin, "type_let", "fn f() { let x: i64 = \"hi\" }", "type_mismatch")
+    assert check_must_fail(gbin, "bad_item", "use std.math.{does_not_exist}\nfn f() {}", "unknown_module_item")
     assert check_must_fail(gbin, "regex", "fn f() { let _ = re\"[unclosed\" }", "invalid_regex")
     assert check_must_fail(gbin, "sql", "fn f(u: str) { let _ = sql\"SELECT * FROM t WHERE name='$$u'\" }", "sql_injection")
     assert check_must_fail(gbin, "void", "fn f() -> str { html { br { \"oops\" } } }", "void_html_children")

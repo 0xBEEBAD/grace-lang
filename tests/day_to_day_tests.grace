@@ -149,10 +149,10 @@ test "native str operators, rich str methods, and coalesce ??" {
     assert(ls.get(0) == "line1")
     assert(ls.get(2) == "line3")
 
-    assert(str_pad_left("7", 3, "0") == "007")
-    assert(str_pad_right("ok", 5, ".") == "ok...")
-    assert(str_is_empty(""))
-    assert(!str_is_empty("x"))
+    assert(str.pad_left("7", 3, "0") == "007")
+    assert(str.pad_right("ok", 5, ".") == "ok...")
+    assert(str.is_empty(""))
+    assert(!str.is_empty("x"))
 
     // Coalesce `??` (short-circuits RHS when LHS is non-empty / non-zero)
     g_coal_calls = 0
@@ -176,7 +176,7 @@ test "first-class f64 arithmetic, comparisons, casts, interpolation, and parsing
     let r: f64 = 2.0
     let area = pi * r * r
     assert(area > 12.56 && area < 12.57)
-    assert(f64_to_str(area, 2) == "12.57")
+    assert(str.from_f64(area, 2) == "12.57")
 
     let neg = -r
     assert(neg < 0.0)
@@ -198,10 +198,10 @@ test "first-class f64 arithmetic, comparisons, casts, interpolation, and parsing
     // String interpolation & parsing
     let msg = "half=$f_val ok=${true}"
     assert(msg == "half=3.5 ok=true")
-    let parsed = parse_f64_or("6.25", 0.0)
+    let parsed = str.parse_f64_or("6.25", 0.0)
     assert(parsed == 6.25)
     assert("1.5".parse_f64() == 1.5)
-    assert(parse_f64_or("nope", -1.5) == -1.5)
+    assert(str.parse_f64_or("nope", -1.5) == -1.5)
 }
 
 test "string match, OR patterns, range patterns, and `is` operator" {
@@ -313,7 +313,7 @@ test "real defer and errdefer LIFO execution on exit, return, break, and throw" 
     // Defer inside loop with break
     var trace: str = ""
     for i in 0..5 {
-        defer { trace += i64_to_str(i) }
+        defer { trace += str.from_i64(i) }
         if i == 2 { break }
     }
     assert(trace == "012")
@@ -363,8 +363,8 @@ test "Dict, JsonBuilder, JsonDoc.get_path, and std.time" {
     jb.end_obj()
 
     let payload = jb.finish()
-    assert(json_validate(payload))
-    let doc = json_parse(payload)
+    assert(json.validate(payload))
+    let doc = json.parse(payload)
     assert(doc.is_valid())
     assert(doc.has_key("user"))
     assert(!doc.has_key("nope"))
@@ -374,13 +374,13 @@ test "Dict, JsonBuilder, JsonDoc.get_path, and std.time" {
     assert(doc.get_path_i64("code") == 200)
 
     // Wall-clock time & formatting
-    let now_s = unix_now_sec()
-    let now_ms = unix_now_ms()
+    let now_s = time.unix_sec()
+    let now_ms = time.unix_ms()
     assert(now_s > 1_700_000_000)
     assert(now_ms >= now_s * 1000)
-    assert(format_iso8601_utc(0) == "1970-01-01T00:00:00Z")
-    assert(format_http_date(0) == "Thu, 01 Jan 1970 00:00:00 GMT")
-    sleep_ms(1)
+    assert(time.format_iso8601(0) == "1970-01-01T00:00:00Z")
+    assert(time.format_http_date(0) == "Thu, 01 Jan 1970 00:00:00 GMT")
+    time.sleep_ms(1)
 }
 
 test "Regex, extended std.fs (walk/glob/lines/append), and std.sys" {
@@ -397,50 +397,50 @@ test "Regex, extended std.fs (walk/glob/lines/append), and std.sys" {
     assert(all.len() == 3)
     assert(all.get(2) == "c=333")
     assert(re.replace_all("a=1 b=2", "X") == "X X")
-    assert(regex_is_match("^grace-[0-9]+$", "grace-42"))
-    assert(regex_replace_all("[0-9]+", "v1.2.3", "#") == "v#.#.#")
+    assert(regex.is_match("^grace-[0-9]+$", "grace-42"))
+    assert(regex.replace_all("[0-9]+", "v1.2.3", "#") == "v#.#.#")
 
     // Glob matching
-    assert(fs_glob_match("*.grace", "main.grace"))
-    assert(!fs_glob_match("*.grace", "dir/main.grace"))
-    assert(fs_glob_match("**/*.grace", "compiler/ast.grace"))
-    assert(fs_glob_match("test_?.txt", "test_1.txt"))
-    assert(fs_glob_match("file[0-9].log", "file7.log"))
+    assert(fs.glob_match("*.grace", "main.grace"))
+    assert(!fs.glob_match("*.grace", "dir/main.grace"))
+    assert(fs.glob_match("**/*.grace", "compiler/ast.grace"))
+    assert(fs.glob_match("test_?.txt", "test_1.txt"))
+    assert(fs.glob_match("file[0-9].log", "file7.log"))
 
     // Temp directory walk, append, read_lines, abs_path
-    let base = path_join(sys_temp_dir(), "grace_d2d_test_" + i64_to_str(sys_pid()))
-    defer { let _ = fs_remove_all(base) }
-    assert(fs_mkdir_all(path_join(base, "sub")))
-    let f1 = path_join(base, "a.txt")
-    let f2 = path_join(path_join(base, "sub"), "b.grace")
-    assert(fs_write_text(f1, "line1\n"))
-    assert(fs_append_text(f1, "line2\n"))
-    assert(fs_write_text(f2, "fn main() {}\n"))
+    let base = fs.path_join(sys.temp_dir(), "grace_d2d_test_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    assert(fs.mkdir_all(fs.path_join(base, "sub")))
+    let f1 = fs.path_join(base, "a.txt")
+    let f2 = fs.path_join(fs.path_join(base, "sub"), "b.grace")
+    assert(fs.write_text(f1, "line1\n"))
+    assert(fs.append_text(f1, "line2\n"))
+    assert(fs.write_text(f2, "fn main() {}\n"))
 
-    let lines = fs_read_lines(f1)
+    let lines = fs.read_lines(f1)
     assert(lines.len() == 2)
     assert(lines.get(0) == "line1")
     assert(lines.get(1) == "line2")
 
-    let walked = fs_walk_dir(base)
+    let walked = fs.walk_dir(base)
     assert(walked.len() == 2)
     assert(walked.get(0).ends_with("a.txt"))
     assert(walked.get(1).ends_with("sub/b.grace"))
-    assert(fs_abs_path(f1).starts_with("/"))
+    assert(fs.abs_path(f1).starts_with("/"))
 
     // Env mutation
-    assert(sys_set_env("GRACE_TEST_KEY", "ok123"))
-    assert(sys_env("GRACE_TEST_KEY") == "ok123")
-    assert(sys_unset_env("GRACE_TEST_KEY"))
-    assert(!sys_has_env("GRACE_TEST_KEY"))
+    assert(sys.set_env("GRACE_TEST_KEY", "ok123"))
+    assert(sys.env("GRACE_TEST_KEY") == "ok123")
+    assert(sys.unset_env("GRACE_TEST_KEY"))
+    assert(!sys.has_env("GRACE_TEST_KEY"))
 }
 
 test "Cli argument parser and ANSI terminal helpers" {
-    var cli = Cli.new("demo", "0.2.1", "Demo CLI utility")
-    cli.flag("verbose", "v", "Enable verbose logs")
-    cli.flag("json", "j", "Output JSON")
-    cli.opt("port", "p", "3000", "Listen port")
-    cli.opt("host", "H", "127.0.0.1", "Bind address")
+    var cmd = Cli.new("demo", "0.2.2", "Demo CLI utility")
+    cmd.flag("verbose", "v", "Enable verbose logs")
+    cmd.flag("json", "j", "Output JSON")
+    cmd.opt("port", "p", "3000", "Listen port")
+    cmd.opt("host", "H", "127.0.0.1", "Bind address")
 
     var args = StrVec.new()
     args.push("serve")
@@ -451,34 +451,34 @@ test "Cli argument parser and ANSI terminal helpers" {
     args.push("--")
     args.push("--literal-file")
 
-    assert(cli.parse_args(args))
-    assert(cli.subcommand() == "serve")
-    assert(cli.has("verbose"))
-    assert(cli.has("json"))
-    assert(cli.get("port") == "9090")
-    assert(cli.get_i64("port", 0) == 9090)
-    assert(cli.get("host") == "0.0.0.0")
-    assert(cli.pos_count() == 2)
-    assert(cli.pos(1) == "--literal-file")
-    assert(!cli.wants_help())
-    assert(!cli.wants_version())
-    assert(cli.help_text().contains("--port <VAL>"))
+    assert(cmd.parse_args(args))
+    assert(cmd.subcommand() == "serve")
+    assert(cmd.has("verbose"))
+    assert(cmd.has("json"))
+    assert(cmd.get("port") == "9090")
+    assert(cmd.get_i64("port", 0) == 9090)
+    assert(cmd.get("host") == "0.0.0.0")
+    assert(cmd.pos_count() == 2)
+    assert(cmd.pos(1) == "--literal-file")
+    assert(!cmd.wants_help())
+    assert(!cmd.wants_version())
+    assert(cmd.help_text().contains("--port <VAL>"))
 
     // ANSI strip & NO_COLOR / FORCE_COLOR
-    assert(sys_set_env("FORCE_COLOR", "1"))
-    let _ = sys_unset_env("NO_COLOR")
-    let colored = ansi_red("boom")
+    assert(sys.set_env("FORCE_COLOR", "1"))
+    let _ = sys.unset_env("NO_COLOR")
+    let colored = cli.red("boom")
     assert(colored.contains("boom"))
-    assert(ansi_strip(colored) == "boom")
-    assert(sys_set_env("NO_COLOR", "1"))
-    assert(ansi_bold("plain") == "plain")
-    let _ = sys_unset_env("NO_COLOR")
-    let _ = sys_unset_env("FORCE_COLOR")
+    assert(cli.strip_ansi(colored) == "boom")
+    assert(sys.set_env("NO_COLOR", "1"))
+    assert(cli.bold("plain") == "plain")
+    let _ = sys.unset_env("NO_COLOR")
+    let _ = sys.unset_env("FORCE_COLOR")
 }
 
 test "live POSIX HTTP/1.1 multi-route server + client over loopback TCP" {
-    assert(url_encode("hello world&a=1") == "hello%20world%26a%3D1")
-    assert(url_decode("hello+world%26a%3D1") == "hello world&a=1")
+    assert(http.url_encode("hello world&a=1") == "hello%20world%26a%3D1")
+    assert(http.url_decode("hello+world%26a%3D1") == "hello world&a=1")
 
     var app = HttpServer.new()
     app.cors("*")
@@ -506,17 +506,17 @@ test "live POSIX HTTP/1.1 multi-route server + client over loopback TCP" {
     let port = app.start_bg(0)
     assert(port > 0)
     defer { app.stop() }
-    let base = "http://127.0.0.1:" + i64_to_str(port)
+    let base = "http://127.0.0.1:" + str.from_i64(port)
 
     // 1. GET /health (inline closure)
-    let r1 = http_get(base + "/health")
+    let r1 = http.get(base + "/health")
     assert(r1.ok())
     assert(r1.status() == 200)
     assert(r1.body() == "{\"status\":\"ok\"}")
     assert(r1.header("Access-Control-Allow-Origin") == "*")
 
     // 2. GET /users/:id with query, custom header, and Cookie
-    let r2 = http_request(
+    let r2 = http.request(
         "GET",
         base + "/users/42?role=admin&limit=25",
         "",
@@ -535,7 +535,7 @@ test "live POSIX HTTP/1.1 multi-route server + client over loopback TCP" {
     assert(udoc.get_str("sid") == "abc999")
 
     // 3. POST /echo with JSON body
-    let r3 = http_post_json(base + "/echo", "{\"name\":\"Grace\",\"count\":21}")
+    let r3 = http.post_json(base + "/echo", "{\"name\":\"Grace\",\"count\":21}")
     assert(r3.status() == 201)
     let edoc = r3.json()
     assert(edoc.get_bool("ok"))
@@ -543,54 +543,195 @@ test "live POSIX HTTP/1.1 multi-route server + client over loopback TCP" {
     assert(edoc.get_i64("doubled") == 42)
 
     // 4. Wildcard route /files/*rest
-    let r4 = http_get(base + "/files/docs/2026/readme.md")
+    let r4 = http.get(base + "/files/docs/2026/readme.md")
     assert(r4.status() == 200)
     assert(r4.body() == "docs/2026/readme.md")
 
     // 5. SSR View DSL route
-    let r5 = http_get(base + "/ssr?who=Ashcroft")
+    let r5 = http.get(base + "/ssr?who=Ashcroft")
     assert(r5.status() == 200)
     assert(r5.header("Content-Type").contains("text/html"))
     assert(r5.body() == "<main id=\"app\"><h1>Hello, Ashcroft</h1><ul><li>one</li><li>two</li></ul></main>")
 
     // 6. DELETE -> 204 No Content + custom header
-    let r6 = http_request("DELETE", base + "/items/7", "", "", "")
+    let r6 = http.request("DELETE", base + "/items/7", "", "", "")
     assert(r6.status() == 204)
     assert(r6.header("X-Deleted") == "7")
 
     // 7. Redirect 302
-    let r7 = http_get(base + "/go")
+    let r7 = http.get(base + "/go")
     assert(r7.status() == 302)
     assert(r7.header("Location") == "/health")
 
     // 8. OPTIONS CORS preflight
-    let r8 = http_request("OPTIONS", base + "/echo", "", "", "")
+    let r8 = http.request("OPTIONS", base + "/echo", "", "", "")
     assert(r8.status() == 204)
     assert(r8.header("Access-Control-Allow-Origin") == "*")
 
     // 9. 404 Not Found
-    let r9 = http_get(base + "/does-not-exist")
+    let r9 = http.get(base + "/does-not-exist")
     assert(r9.status() == 404)
 }
 
 test "multi-file error diagnostics report exact imported filename and line" {
-    let base = path_join(sys_temp_dir(), "grace_mf_diag_" + i64_to_str(sys_pid()))
-    defer { let _ = fs_remove_all(base) }
-    assert(fs_mkdir_all(base))
-    let lib_f = path_join(base, "bad_mod.grace")
-    let main_f = path_join(base, "entry.grace")
-    assert(fs_write_text(lib_f, "pub fn bad() -> i64 {\n    let x: i64 = 1\n    x = 2\n    x\n}\n"))
-    assert(fs_write_text(main_f, "use bad_mod\nfn main() -> i64 { bad() }\n"))
+    let base = fs.path_join(sys.temp_dir(), "grace_mf_diag_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    assert(fs.mkdir_all(base))
+    let lib_f = fs.path_join(base, "bad_mod.grace")
+    let main_f = fs.path_join(base, "entry.grace")
+    assert(fs.write_text(lib_f, "pub fn bad() -> i64 {\n    let x: i64 = 1\n    x = 2\n    x\n}\n"))
+    assert(fs.write_text(main_f, "use bad_mod\nfn main() -> i64 { bad_mod.bad() }\n"))
 
-    let grace_bin = sys_env("GRACE_TEST_BIN") ?? "./build/grace"
+    let grace_bin = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
     var argv = StrVec.new()
     argv.push(grace_bin)
     argv.push("check")
     argv.push(main_f)
-    let rc = sys_exec_capture(argv)
+    let rc = sys.exec_capture(argv)
     assert(rc != 0)
-    let err = sys_last_stderr()
+    let err = sys.last_stderr()
     assert(err.contains("cannot_mutate_immutable"))
     assert(err.contains("bad_mod.grace:3:"))
+}
+
+struct Author {
+    pub name: str,
+    pub score: i64,
+}
+
+impl Author {
+    pub fn new(name: str, score: i64) -> Author {
+        Author { name: name, score: score }
+    }
+    pub fn badge(self) -> str {
+        self.name + ":" + str.from_i64(self.score)
+    }
+}
+
+struct Article {
+    pub title: str,
+    pub author: Author,
+}
+
+fn make_article(title: str, who: str) -> Article {
+    Article { title: title, author: Author.new(who, 99) }
+}
+
+fn pair_result(x: i64) -> (i64, str, bool) {
+    (x * 2, "val=" + str.from_i64(x), x > 0)
+}
+
+fn apply_i64(f: fn(i64) -> i64, x: i64) -> i64 {
+    f(x)
+}
+
+test "capturing closures, tuples, destructuring, chained structs, and smart [] indexing" {
+    // 1. Capturing closures (i64, str, AtomicI64) + live HttpServer route capture!
+    let bias: i64 = 100
+    let scale: i64 = 3
+    let affine = |x: i64| x * scale + bias
+    assert(apply_i64(affine, 7) == 121)
+
+    let counter = AtomicI64.new(0)
+    let banner = "GraceClosure"
+    var app = HttpServer.new()
+    app.get("/ping/:id", |req| {
+        let hit = counter.fetch_add(1) + 1
+        let id = req.param("id")
+        Response.text("$banner:$id#$hit")
+    })
+    let port = app.start_bg(0)
+    assert(port > 0)
+    defer { app.stop() }
+    let r1 = http.get("http://127.0.0.1:" + str.from_i64(port) + "/ping/a")
+    assert(r1.status() == 200)
+    assert(r1.body() == "GraceClosure:a#1")
+    let r2 = http.get("http://127.0.0.1:" + str.from_i64(port) + "/ping/b")
+    assert(r2.status() == 200)
+    assert(r2.body() == "GraceClosure:b#2")
+
+    // 2. Tuples & destructuring
+    let tup = pair_result(21)
+    assert(tup.0 == 42)
+    assert(tup.1 == "val=21")
+    assert(tup.2)
+    let (n, label, ok) = pair_result(5)
+    assert(n == 10)
+    assert(label == "val=5")
+    assert(ok)
+
+    // 3. Exact chained struct field & method calls
+    assert(Author.new("Ada", 42).badge() == "Ada:42")
+    assert(make_article("Grace", "Ashcroft").author.name == "Ashcroft")
+    assert(make_article("Grace", "Ashcroft").author.badge() == "Ashcroft:99")
+
+    // 4. String array literals & smart [] read/write indexing
+    var tags = ["fast", "safe", "modular"]
+    assert(tags.len() == 3)
+    assert(tags[0] == "fast")
+    tags[1] = "verified"
+    assert(tags[1] == "verified")
+    var out: str = ""
+    for t in ["x", "y", "z"] { out += t }
+    assert(out == "xyz")
+
+    let rendered = html {
+        ul {
+            for item in ["alpha", "beta"] {
+                li { { item } }
+            }
+        }
+    }
+    assert(rendered == "<ul><li>alpha</li><li>beta</li></ul>")
+
+    var d = Dict.new()
+    d["k1"] = "v1"
+    d["k2"] = "v2"
+    assert(d["k1"] == "v1")
+    assert(d["k2"] == "v2")
+
+    var hm = HashMap.new()
+    hm[10] = 5
+    hm[10] += 7
+    assert(hm[10] == 12)
+
+    var sm = StrMap.new()
+    sm["count"] = 1
+    sm["count"] += 41
+    assert(sm["count"] == 42)
+
+    assert("GRACE"[0] == 71)
+    assert("GRACE"[4] == 69)
+}
+
+test "real namespaced multi-file module isolation and pub visibility enforcement" {
+    let base = fs.path_join(sys.temp_dir(), "grace_mod_iso_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    assert(fs.mkdir_all(base))
+
+    let a_f = fs.path_join(base, "alpha.grace")
+    let b_f = fs.path_join(base, "beta.grace")
+    let ok_f = fs.path_join(base, "ok_main.grace")
+    let priv_f = fs.path_join(base, "priv_main.grace")
+
+    assert(fs.write_text(a_f, "fn secret() -> i64 { 100 }\nstatic mut g_val: i64 = 10\npub struct Box { pub x: i64 }\nimpl Box { pub fn new(x: i64) -> Box { Box { x: x } }\npub fn get(self) -> i64 { self.x } }\npub fn next() -> i64 { g_val += 1; secret() + g_val }\n"))
+    assert(fs.write_text(b_f, "fn secret() -> i64 { 200 }\nstatic mut g_val: i64 = 20\npub fn next() -> i64 { g_val += 1; secret() + g_val }\n"))
+    assert(fs.write_text(ok_f, "use alpha\nuse beta as b\nuse std.math.{gcd, abs as my_abs}\nfn main() -> i64 {\n    assert alpha.next() == 111\n    assert b.next() == 221\n    assert alpha.Box.new(7).get() == 7\n    let bx = alpha.Box { x: 9 }\n    assert bx.x == 9\n    assert gcd(18, 24) == 6\n    assert my_abs(-5) == 5\n    0\n}\n"))
+    assert(fs.write_text(priv_f, "use alpha\nfn main() -> i64 { alpha.secret() }\n"))
+
+    let grace_bin = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+
+    var run_argv = StrVec.new()
+    run_argv.push(grace_bin)
+    run_argv.push("run")
+    run_argv.push(ok_f)
+    assert(sys.exec_capture(run_argv) == 0)
+
+    var chk_argv = StrVec.new()
+    chk_argv.push(grace_bin)
+    chk_argv.push("check")
+    chk_argv.push(priv_f)
+    assert(sys.exec_capture(chk_argv) != 0)
+    assert(sys.last_stderr().contains("private_item"))
 }
 

@@ -14,26 +14,26 @@ pub struct IoError {
 }
 
 /// Writes `msg` to stdout without a trailing newline.
-pub fn io_print(msg: str) {
-    io.print(msg)
+pub fn print(msg: str) {
+    __rt.io_print(msg)
 }
 
 /// Writes `msg` followed by `\n` to stdout.
-pub fn io_println(msg: str) {
-    io.println(msg)
+pub fn println(msg: str) {
+    __rt.io_println(msg)
 }
 
 /// Writes `msg` followed by `\n` to stderr.
-pub fn io_eprintln(msg: str) {
-    io.eprintln(msg)
+pub fn eprintln(msg: str) {
+    __rt.io_eprintln(msg)
 }
 
 /// Writes `msg` to stderr without a trailing newline.
-pub fn io_eprint(msg: str) {
-    io.eprint(msg)
+pub fn eprint(msg: str) {
+    __rt.io_eprint(msg)
 }
 
 /// Flushes buffered stdout.
-pub fn io_flush() {
-    io.flush()
+pub fn flush() {
+    __rt.io_flush()
 }

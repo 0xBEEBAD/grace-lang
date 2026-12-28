@@ -5,26 +5,26 @@
 //! `JsonDoc` is RAII-freed automatically at scope exit.
 
 /// Validates strict RFC 8259 JSON syntax without allocating a DOM.
-pub fn json_validate(s: str) -> bool {
-    json.validate(s)
+pub fn validate(s: str) -> bool {
+    __rt.json_validate(s)
 }
 
 /// Parses `s` into a flat-tape `JsonDoc` handle (RAII-freed on scope exit).
-pub fn json_parse(s: str) -> JsonDoc {
-    JsonDoc.parse(s)
+pub fn parse(s: str) -> JsonDoc {
+    __rt.json_parse(s)
 }
 
 /// Minifies valid JSON `s` by stripping insignificant whitespace.
-pub fn json_minify(s: str) -> str {
-    json.minify(s)
+pub fn minify(s: str) -> str {
+    __rt.json_minify(s)
 }
 
 /// Serializes a `Vec[i64]` directly into compact JSON `[a,b,c]`.
-pub fn json_stringify_i64_vec(v: Vec[i64]) -> str {
-    json.stringify_i64_vec(v)
+pub fn stringify_i64_vec(v: Vec[i64]) -> str {
+    __rt.json_stringify_i64_vec(v)
 }
 
 /// Creates a new RFC 8259 streaming `JsonBuilder` (RAII-freed on scope exit).
-pub fn json_builder() -> JsonBuilder {
+pub fn builder() -> JsonBuilder {
     JsonBuilder.new()
 }

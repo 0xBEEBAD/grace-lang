@@ -7,17 +7,17 @@
 //! - Insertion sort cutoff for small partitions (`<= 24`) & Tukey Ninther pivots
 
 /// Sorts `v` in ascending order using branchless `pdqsort`.
-pub fn sort_i64(mut v: Vec[i64]) {
-    sort.i64_asc(v)
+pub fn asc(mut v: Vec[i64]) {
+    __rt.sort_i64_asc(v)
 }
 
 /// Sorts `v` in descending order using branchless `pdqsort`.
-pub fn sort_i64_desc(mut v: Vec[i64]) {
-    sort.i64_desc(v)
+pub fn desc(mut v: Vec[i64]) {
+    __rt.sort_i64_desc(v)
 }
 
 /// Returns `true` if `v` is sorted in non-decreasing order.
-pub fn is_sorted_i64(v: Vec[i64]) -> bool {
+pub fn is_sorted(v: Vec[i64]) -> bool {
     let n = v.len()
     var i: i64 = 1
     while i < n {
@@ -30,7 +30,7 @@ pub fn is_sorted_i64(v: Vec[i64]) -> bool {
 }
 
 /// Binary searches sorted `v` for `target`; returns index or `-1` if absent.
-pub fn binary_search_i64(v: Vec[i64], target: i64) -> i64 {
+pub fn binary_search(v: Vec[i64], target: i64) -> i64 {
     var lo: i64 = 0
     var hi: i64 = v.len()
     while lo < hi {
@@ -48,7 +48,7 @@ pub fn binary_search_i64(v: Vec[i64], target: i64) -> i64 {
 }
 
 /// First index `i` where `v[i] >= target` (or `v.len()` if all elements `< target`).
-pub fn lower_bound_i64(v: Vec[i64], target: i64) -> i64 {
+pub fn lower_bound(v: Vec[i64], target: i64) -> i64 {
     var lo: i64 = 0
     var hi: i64 = v.len()
     while lo < hi {
@@ -63,7 +63,7 @@ pub fn lower_bound_i64(v: Vec[i64], target: i64) -> i64 {
 }
 
 /// First index `i` where `v[i] > target` (or `v.len()` if all elements `<= target`).
-pub fn upper_bound_i64(v: Vec[i64], target: i64) -> i64 {
+pub fn upper_bound(v: Vec[i64], target: i64) -> i64 {
     var lo: i64 = 0
     var hi: i64 = v.len()
     while lo < hi {
@@ -78,6 +78,6 @@ pub fn upper_bound_i64(v: Vec[i64], target: i64) -> i64 {
 }
 
 /// Partitions `v` in O(n) expected time so `v[k]` holds the `k`-th smallest element.
-pub fn nth_element_i64(mut v: Vec[i64], k: i64) -> i64 {
-    sort.nth_i64(v, k)
+pub fn nth_element(mut v: Vec[i64], k: i64) -> i64 {
+    __rt.sort_nth_i64(v, k)
 }

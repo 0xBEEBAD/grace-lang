@@ -124,6 +124,25 @@ void grace_str_free(char *s) {
     free(s);
 }
 
+char *grace_str_dup(const char *s) {
+    if (!s) {
+        char *z = (char *)malloc(1);
+        if (!z) grace_trap("oom", "failed to allocate str dup");
+        z[0] = '\0';
+        return z;
+    }
+    size_t n = strlen(s);
+    char *out = (char *)malloc(n + 1);
+    if (!out) grace_trap("oom", "failed to allocate str dup");
+    memcpy(out, s, n + 1);
+    return out;
+}
+
+typedef struct {
+    void *fn;
+    void *env;
+} GraceClosure;
+
 /* ---------- Growable Vec[i64] (24B header: data, len, cap) ---------- */
 
 typedef struct {

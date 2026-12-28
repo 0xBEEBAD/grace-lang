@@ -11,20 +11,20 @@ pub fn zigzag_encode(n: i64) -> i64 {
 
 /// Inverse of `zigzag_encode`.
 pub fn zigzag_decode(z: i64) -> i64 {
-    bits.zigzag_decode(z)
+    __rt.bits_zigzag_decode(z)
 }
 
 /// Returns the encoded byte length (1..=10) of an unsigned 64-bit LEB128 varint.
 pub fn varint_len(v0: i64) -> i64 {
-    bits.varint_len(v0)
+    __rt.bits_varint_len(v0)
 }
 
 /// Byte-swaps a 64-bit word (endian conversion).
 pub fn bswap64(x: i64) -> i64 {
-    bits.bswap64(x)
+    __rt.bits_bswap64(x)
 }
 
 /// Byte-swaps the low 32 bits of `x`.
 pub fn bswap32(x: i64) -> i64 {
-    bits.bswap32(x)
+    __rt.bits_bswap32(x)
 }

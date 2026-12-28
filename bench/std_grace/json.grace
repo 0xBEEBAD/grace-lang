@@ -4,8 +4,8 @@ use std.json
 use std.fs
 
 pub fn main() -> i64 with fs.Read {
-    let raw = fs_read_text("/tmp/grace_std_bench/payload.json")
-    let doc = json_parse(raw)
+    let raw = fs.read_text("/tmp/grace_std_bench/payload.json")
+    let doc = json.parse(raw)
     if !doc.is_valid() {
         return 2
     }

@@ -10,7 +10,7 @@ pub fn main() -> i64 {
         st = (st * 1103515245 + 12345) & 2147483647
         a.push(st)
     }
-    sort_i64(mut a)
+    sort.asc(mut a)
     var checksum: i64 = 0
     for i in 0..a.len() {
         if i > 0 && a[i - 1] > a[i] {

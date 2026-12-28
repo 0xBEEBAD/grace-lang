@@ -5,30 +5,30 @@ use std.io
 use std.fs
 use std.sys
 use std.json
-use compiler.ast
-use compiler.parser
-use compiler.checker
-use compiler.llvm_codegen
-use compiler.build_pipe
+use compiler.ast.*
+use compiler.parser.*
+use compiler.checker.*
+use compiler.llvm_codegen.*
+use compiler.build_pipe.*
 
 // ---------------------------------------------------------------------------
 // `grace fmt` — Canonical 4-Space Grace Source Formatter
 // ---------------------------------------------------------------------------
 pub fn format_grace_source(src: str) -> str {
-    let n = str_len(src)
+    let n = str.len(src)
     var out = StringBuilder.with_capacity(n + 64)
     var i: i64 = 0
     var blank_run: i64 = 0
 
     while i < n {
         let ls = i
-        while i < n && str_byte_at(src, i) != 10 { i += 1 }
+        while i < n && str.byte_at(src, i) != 10 { i += 1 }
         var le = i
-        if i < n && str_byte_at(src, i) == 10 { i += 1 }
+        if i < n && str.byte_at(src, i) == 10 { i += 1 }
 
         // Trim trailing whitespace (spaces, tabs, CR)
         while le > ls {
-            let c = str_byte_at(src, le - 1)
+            let c = str.byte_at(src, le - 1)
             if c == 32 || c == 9 || c == 13 { le -= 1 } else { break }
         }
 
@@ -42,7 +42,7 @@ pub fn format_grace_source(src: str) -> str {
         blank_run = 0
         // Normalize leading tabs to 4 spaces
         var p = ls
-        while p < le && str_byte_at(src, p) == 9 {
+        while p < le && str.byte_at(src, p) == 9 {
             out.push_str("    ")
             p += 1
         }
@@ -53,25 +53,25 @@ pub fn format_grace_source(src: str) -> str {
 }
 
 pub fn cmd_fmt(path: str, check_only: bool) -> i64 with fs.Read + fs.Write {
-    if !fs_is_file(path) {
-        io_eprintln(str_concat("error: cannot read ", path))
+    if !fs.is_file(path) {
+        io.eprintln(str.concat("error: cannot read ", path))
         return 1
     }
-    let src = fs_read_text(path)
+    let src = fs.read_text(path)
     let formatted = format_grace_source(src)
-    if str_eq(src, formatted) {
-        if check_only { println(str_concat("ok: ", str_concat(path, " is formatted"))) }
+    if str.eq(src, formatted) {
+        if check_only { println(str.concat("ok: ", str.concat(path, " is formatted"))) }
         return 0
     }
     if check_only {
-        io_eprintln(str_concat("needs formatting: ", path))
+        io.eprintln(str.concat("needs formatting: ", path))
         return 1
     }
-    if !fs_write_text(path, formatted) {
-        io_eprintln(str_concat("error: cannot write ", path))
+    if !fs.write_text(path, formatted) {
+        io.eprintln(str.concat("error: cannot write ", path))
         return 1
     }
-    println(str_concat("formatted ", path))
+    println(str.concat("formatted ", path))
     0
 }
 
@@ -79,11 +79,11 @@ pub fn cmd_fmt(path: str, check_only: bool) -> i64 with fs.Read + fs.Write {
 // `grace lint` — Static Lints + Semantic Checks
 // ---------------------------------------------------------------------------
 pub fn cmd_lint(path: str) -> i64 with fs.Read {
-    if !fs_is_file(path) {
-        io_eprintln(str_concat("error: cannot read ", path))
+    if !fs.is_file(path) {
+        io.eprintln(str.concat("error: cannot read ", path))
         return 1
     }
-    let src = fs_read_text(path)
+    let src = fs.read_text(path)
     let mod_node = parse_program(path, src)
     let errs = check_module(mod_node)
 
@@ -94,11 +94,11 @@ pub fn cmd_lint(path: str) -> i64 with fs.Read {
         let it = ast_child(mod_node, i)
         let k: i64 = g_n_kind[it]
         // Only lint items originating in root file (start < str_len(src))
-        if g_n_start[it] < str_len(src) {
+        if g_n_start[it] < str.len(src) {
             if k == NK_FN {
                 let body: i64 = g_n_i2[it]
                 if body >= 0 && g_n_kind[body] == NK_BLOCK && ast_clen(body) == 0 && g_n_i0[body] < 0 {
-                    diag_warn("empty_fn_body", str_concat("function `", str_concat(g_n_s0.get(it), "` has an empty body")), g_n_start[it], g_n_end[it], "")
+                    diag_warn("empty_fn_body", str.concat("function `", str.concat(g_n_s0.get(it), "` has an empty body")), g_n_start[it], g_n_end[it], "")
                     warns += 1
                 }
             }
@@ -107,7 +107,7 @@ pub fn cmd_lint(path: str) -> i64 with fs.Read {
     }
 
     let rendered = diag_render_all(src, path)
-    if str_len(rendered) > 0 { io_eprint(rendered) }
+    if str.len(rendered) > 0 { io.eprint(rendered) }
     if errs > 0 { return 1 }
     var msg = StringBuilder.with_capacity(64)
     msg.push_str("lint ok: ")
@@ -123,19 +123,19 @@ pub fn cmd_lint(path: str) -> i64 with fs.Read {
 // `grace audit` — Effect & Capability Security Audit
 // ---------------------------------------------------------------------------
 pub fn cmd_audit(path: str) -> i64 with fs.Read {
-    if !fs_is_file(path) {
-        io_eprintln(str_concat("error: cannot read ", path))
+    if !fs.is_file(path) {
+        io.eprintln(str.concat("error: cannot read ", path))
         return 1
     }
-    let src = fs_read_text(path)
+    let src = fs.read_text(path)
     let mod_node = parse_program(path, src)
-    let slen = str_len(src)
+    let slen = str.len(src)
 
     var pure_fns: i64 = 0
     var eff_fns: i64 = 0
     var ext_blocks: i64 = 0
 
-    println(str_concat("Grace Capability Audit: ", path))
+    println(str.concat("Grace Capability Audit: ", path))
     let n = ast_clen(mod_node)
     var i: i64 = 0
     while i < n {
@@ -168,7 +168,7 @@ pub fn cmd_audit(path: str) -> i64 with fs.Read {
             }
         } else if k == NK_EXTERN {
             ext_blocks += 1
-            println(str_concat("  [FFI] extern \"", str_concat(g_n_s0.get(it), "\" block")))
+            println(str.concat("  [FFI] extern \"", str.concat(g_n_s0.get(it), "\" block")))
         }
         i += 1
     }
@@ -191,19 +191,19 @@ pub fn cmd_repl() -> i64 with fs.Read + fs.Write {
     println("Grace 0.1.0 REPL (self-hosted native LLVM) — type `:quit` to exit")
     var history = StringBuilder.with_capacity(1024)
     loop {
-        io_print("grace> ")
-        io_flush()
-        let line = sys_read_stdin_line()
-        if sys_stdin_eof() && str_len(line) == 0 { break }
-        let trimmed = str_trim(line)
-        if str_len(trimmed) == 0 { continue }
-        if str_eq(trimmed, ":quit") || str_eq(trimmed, ":q") || str_eq(trimmed, "exit") { break }
-        if str_eq(trimmed, ":clear") { history.clear(); println("cleared"); continue }
+        io.print("grace> ")
+        io.flush()
+        let line = sys.read_stdin_line()
+        if sys.stdin_eof() && str.len(line) == 0 { break }
+        let trimmed = str.trim(line)
+        if str.len(trimmed) == 0 { continue }
+        if str.eq(trimmed, ":quit") || str.eq(trimmed, ":q") || str.eq(trimmed, "exit") { break }
+        if str.eq(trimmed, ":clear") { history.clear(); println("cleared"); continue }
 
-        var prog = StringBuilder.with_capacity(history.len() + str_len(trimmed) + 128)
+        var prog = StringBuilder.with_capacity(history.len() + str.len(trimmed) + 128)
         prog.push_str("use std.str\nuse std.math\n")
-        if str_starts_with(trimmed, "fn ") || str_starts_with(trimmed, "struct ") ||
-            str_starts_with(trimmed, "enum ") || str_starts_with(trimmed, "const ")
+        if str.starts_with(trimmed, "fn ") || str.starts_with(trimmed, "struct ") ||
+            str.starts_with(trimmed, "enum ") || str.starts_with(trimmed, "const ")
         {
             history.push_str(trimmed)
             history.push_byte(10)
@@ -213,8 +213,8 @@ pub fn cmd_repl() -> i64 with fs.Read + fs.Write {
         let hsrc = history.finish()
         prog.push_str(hsrc)
         prog.push_str("fn main() {\n")
-        if str_starts_with(trimmed, "let ") || str_starts_with(trimmed, "var ") ||
-            str_starts_with(trimmed, "println") || str_starts_with(trimmed, "print")
+        if str.starts_with(trimmed, "let ") || str.starts_with(trimmed, "var ") ||
+            str.starts_with(trimmed, "println") || str.starts_with(trimmed, "print")
         {
             prog.push_str("    ")
             prog.push_str(trimmed)
@@ -230,18 +230,18 @@ pub fn cmd_repl() -> i64 with fs.Read + fs.Write {
         let m = parse_program("<repl>", full)
         let errs = check_module(m)
         if errs > 0 {
-            io_eprint(diag_render_all(full, "<repl>"))
+            io.eprint(diag_render_all(full, "<repl>"))
             continue
         }
         let ir = cg_emit_module(m, false, false)
         let bin = bp_compile_ir_to_cached_bin(ir, 0, false)
-        if str_len(bin) == 0 {
-            io_eprintln(bp_last_error())
+        if str.len(bin) == 0 {
+            io.eprintln(bp_last_error())
             continue
         }
         var argv = StrVec.with_capacity(1)
         argv.push(bin)
-        let _ = sys_exec_argv(argv)
+        let _ = sys.exec_argv(argv)
     }
     0
 }
@@ -250,21 +250,21 @@ pub fn cmd_repl() -> i64 with fs.Read + fs.Write {
 // `grace lsp` — JSON-RPC 2.0 Language Server over stdio
 // ---------------------------------------------------------------------------
 fn lsp_send(json_body: str) {
-    var msg = StringBuilder.with_capacity(str_len(json_body) + 48)
+    var msg = StringBuilder.with_capacity(str.len(json_body) + 48)
     msg.push_str("Content-Length: ")
-    msg.push_i64(str_len(json_body))
+    msg.push_i64(str.len(json_body))
     msg.push_str("\r\n\r\n")
     msg.push_str(json_body)
-    io_print(msg.finish())
-    io_flush()
+    io.print(msg.finish())
+    io.flush()
 }
 
 fn lsp_json_escape(s: str) -> str {
-    let n = str_len(s)
+    let n = str.len(s)
     var sb = StringBuilder.with_capacity(n + 16)
     var i: i64 = 0
     while i < n {
-        let c = str_byte_at(s, i)
+        let c = str.byte_at(s, i)
         if c == 34 { sb.push_str("\\\"") }
         else if c == 92 { sb.push_str("\\\\") }
         else if c == 10 { sb.push_str("\\n") }
@@ -284,7 +284,7 @@ fn lsp_publish_diags(uri: str, src: str) with fs.Read {
     sb.push_str(lsp_json_escape(uri))
     sb.push_str("\",\"diagnostics\":[")
     let total = g_diag_sev.len()
-    let slen = str_len(src)
+    let slen = str.len(src)
     var i: i64 = 0
     while i < total {
         if i > 0 { sb.push_byte(44) }
@@ -295,7 +295,7 @@ fn lsp_publish_diags(uri: str, src: str) with fs.Read {
         var col: i64 = 0
         var p: i64 = 0
         while p < st {
-            if str_byte_at(src, p) == 10 { line += 1; col = 0 } else { col += 1 }
+            if str.byte_at(src, p) == 10 { line += 1; col = 0 } else { col += 1 }
             p += 1
         }
         var sev: i64 = 2
@@ -323,55 +323,55 @@ pub fn cmd_lsp() -> i64 with fs.Read {
     loop {
         var content_len: i64 = 0
         loop {
-            let line = sys_read_stdin_line()
-            if sys_stdin_eof() && str_len(line) == 0 { return 0 }
-            let trimmed = str_trim(line)
-            if str_len(trimmed) == 0 { break }
-            if str_starts_with(trimmed, "Content-Length:") {
-                let val_s = str_trim(str_slice(trimmed, 15, str_len(trimmed)))
-                content_len = parse_i64_or(val_s, 0)
+            let line = sys.read_stdin_line()
+            if sys.stdin_eof() && str.len(line) == 0 { return 0 }
+            let trimmed = str.trim(line)
+            if str.len(trimmed) == 0 { break }
+            if str.starts_with(trimmed, "Content-Length:") {
+                let val_s = str.trim(str.slice(trimmed, 15, str.len(trimmed)))
+                content_len = str.parse_i64_or(val_s, 0)
             }
         }
         if content_len <= 0 { continue }
-        let body = sys_read_stdin_bytes(content_len)
+        let body = sys.read_stdin_bytes(content_len)
         let doc = JsonDoc.parse(body)
         if !doc.is_valid() { continue }
         let method = doc.get_str("method")
-        if str_eq(method, "initialize") {
+        if str.eq(method, "initialize") {
             let id = doc.get_i64("id")
             var resp = StringBuilder.with_capacity(256)
             resp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
             resp.push_i64(id)
             resp.push_str(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"grace-lsp\",\"version\":\"0.1.0\"}}}")
             lsp_send(resp.finish())
-        } else if str_eq(method, "shutdown") {
+        } else if str.eq(method, "shutdown") {
             let id = doc.get_i64("id")
             var resp = StringBuilder.with_capacity(64)
             resp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
             resp.push_i64(id)
             resp.push_str(",\"result\":null}")
             lsp_send(resp.finish())
-        } else if str_eq(method, "exit") {
+        } else if str.eq(method, "exit") {
             return 0
-        } else if str_eq(method, "textDocument/didOpen") || str_eq(method, "textDocument/didChange") {
-            let uri_pos = str_find(body, "\"uri\":\"")
-            let txt_pos = str_find(body, "\"text\":\"")
+        } else if str.eq(method, "textDocument/didOpen") || str.eq(method, "textDocument/didChange") {
+            let uri_pos = str.find(body, "\"uri\":\"")
+            let txt_pos = str.find(body, "\"text\":\"")
             if uri_pos >= 0 && txt_pos >= 0 {
                 let u_st = uri_pos + 7
-                let u_en = str_find_from(body, "\"", u_st)
+                let u_en = str.find_from(body, "\"", u_st)
                 if u_en > u_st {
-                    let uri = str_slice(body, u_st, u_en)
+                    let uri = str.slice(body, u_st, u_en)
                     let t_st = txt_pos + 8
                     var t_en = t_st
-                    let blen = str_len(body)
+                    let blen = str.len(body)
                     while t_en < blen {
-                        let c = str_byte_at(body, t_en)
+                        let c = str.byte_at(body, t_en)
                         if c == 92 { t_en += 2; continue }
                         if c == 34 { break }
                         t_en += 1
                     }
-                    let raw_src = str_slice(body, t_st, t_en)
-                    let unesc = str_replace_all(str_replace_all(raw_src, "\\n", "\n"), "\\\"", "\"")
+                    let raw_src = str.slice(body, t_st, t_en)
+                    let unesc = str.replace_all(str.replace_all(raw_src, "\\n", "\n"), "\\\"", "\"")
                     lsp_publish_diags(uri, unesc)
                 }
             }

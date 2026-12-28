@@ -8,36 +8,36 @@
 
 /// Computes the 64-character lowercase hex SHA-256 digest of `s`.
 pub fn sha256_str(s: str) -> str {
-    crypto.sha256_str(s)
+    __rt.crypto_sha256_str(s)
 }
 
 /// Computes the 64-character lowercase hex SHA-256 digest of `b`.
 pub fn sha256_bytes(b: Bytes) -> str {
-    crypto.sha256_bytes(b)
+    __rt.crypto_sha256_bytes(b)
 }
 
 /// Computes the 32-byte raw SHA-256 digest of `b` into an owned `Bytes` buffer.
 pub fn sha256_raw(b: Bytes) -> Bytes {
-    crypto.sha256_raw(b)
+    __rt.crypto_sha256_raw(b)
 }
 
 /// Computes the 64-character lowercase hex HMAC-SHA256 of `msg` with `key`.
 pub fn hmac_sha256_str(key: str, msg: str) -> str {
-    crypto.hmac_sha256_str(key, msg)
+    __rt.crypto_hmac_sha256_str(key, msg)
 }
 
 /// Applies RFC 8439 ChaCha20 XOR stream cipher to `data` in place given
 /// 32-byte `key`, 12-byte `nonce`, and initial 32-bit block `counter`.
 pub fn chacha20_xor(mut data: Bytes, key: Bytes, nonce: Bytes, counter: i64) {
-    crypto.chacha20_xor(data, key, nonce, counter)
+    __rt.crypto_chacha20_xor(data, key, nonce, counter)
 }
 
 /// Constant-time equality comparison over two `Bytes` buffers (no timing side channel).
 pub fn ct_eq_bytes(a: Bytes, b: Bytes) -> bool {
-    crypto.ct_eq_bytes(a, b)
+    __rt.crypto_ct_eq_bytes(a, b)
 }
 
 /// Constant-time equality comparison over two strings.
 pub fn ct_eq_str(a: str, b: str) -> bool {
-    crypto.ct_eq_str(a, b)
+    __rt.crypto_ct_eq_str(a, b)
 }

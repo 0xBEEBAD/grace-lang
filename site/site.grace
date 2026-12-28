@@ -347,15 +347,15 @@ fn build_home_body() -> str {
 }
 
 fn build_doc_page(title: str, desc: str, md_path: str, css: str) -> str with fs.Read {
-    let md = fs_read_text(md_path)
+    let md = fs.read_text(md_path)
     let body = html {
         @corner_bar(true)
         main.wrap.doc-body {
-            @raw(web_markdown_to_html(md))
+            @raw(web.markdown_to_html(md))
         }
         @footer()
     }
-    web_document(title, desc, css, body, ui_script_html())
+    web.document(title, desc, css, body, ui_script_html())
 }
 
 fn build_404_page(css: str) -> str {
@@ -370,16 +370,16 @@ fn build_404_page(css: str) -> str {
         }
         @footer()
     }
-    web_document("404 · grace", "Not found.", css, body, "")
+    web.document("404 · grace", "Not found.", css, body, "")
 }
 
 pub fn main() -> i64 with fs.Read + fs.Write {
-    let _ = fs_mkdir_all("site/dist")
-    let css = fs_read_text("site/styles.css")
+    let _ = fs.mkdir_all("site/dist")
+    let css = fs.read_text("site/styles.css")
 
-    assert fs_write_text(
+    assert fs.write_text(
         "site/dist/index.html",
-        web_document(
+        web.document(
             "grace — a faster language that proves its own code",
             "Grace (inspired by Grace Ashcroft): zero-GC systems language with DBM proofs, scoped arenas, typed effects, unified html & native ui view DSL, 21 stdlib modules, and pure-Rust Wasm32 web publishing.",
             css,
@@ -387,15 +387,15 @@ pub fn main() -> i64 with fs.Read + fs.Write {
             ui_script_html()
         )
     )
-    assert fs_write_text("site/dist/stdlib.html", build_doc_page("stdlib · grace", "Grace 21-module standard library and benchmarks.", "STDLIB.md", css))
-    assert fs_write_text("site/dist/spec.html", build_doc_page("spec · grace", "Grace language design and grammar.", "DESIGN.md", css))
-    assert fs_write_text("site/dist/404.html", build_404_page(css))
-    assert fs_write_text("site/dist/grace-islands.js", web_islands_runtime_js())
-    let _ = fs_copy_file("bench/grace_vs_blood_stdlib.png", "site/dist/bench-stdlib.png")
+    assert fs.write_text("site/dist/stdlib.html", build_doc_page("stdlib · grace", "Grace 21-module standard library and benchmarks.", "STDLIB.md", css))
+    assert fs.write_text("site/dist/spec.html", build_doc_page("spec · grace", "Grace language design and grammar.", "DESIGN.md", css))
+    assert fs.write_text("site/dist/404.html", build_404_page(css))
+    assert fs.write_text("site/dist/grace-islands.js", web.islands_runtime_js())
+    let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", "site/dist/bench-stdlib.png")
 
     let llms = "# Grace v0.1.0 (inspired by Grace Ashcroft)\n\na faster language that proves its own code.\nmemory-safe with scoped arenas and typed effects. no garbage collector. native llvm and wasm32.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- unified compile-time `html { ... }` and native `ui { ... }` view DSL\n- 8/8 stdlib speed and peak rss wins vs blood 0.0.25\n- 21 embedded std modules (vm + llvm parity)\n- built-in `grace web build` / `grace web dev` (zero node, zero wasm-ld)\n"
-    assert fs_write_text("site/dist/llms.txt", llms)
-    assert fs_write_text("site/dist/sitemap.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://grace.egoist.dev/</loc></url><url><loc>https://grace.egoist.dev/stdlib.html</loc></url><url><loc>https://grace.egoist.dev/spec.html</loc></url></urlset>\n")
+    assert fs.write_text("site/dist/llms.txt", llms)
+    assert fs.write_text("site/dist/sitemap.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://grace.egoist.dev/</loc></url><url><loc>https://grace.egoist.dev/stdlib.html</loc></url><url><loc>https://grace.egoist.dev/spec.html</loc></url></urlset>\n")
 
     println("built minimalist grace site -> site/dist")
     0
