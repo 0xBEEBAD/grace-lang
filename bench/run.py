@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GRACE = str(ROOT / "target/release/grace")
+GRACE = str(ROOT / "build/grace")
 BLOOD = os.environ.get(
     "BLOOD_BIN",
     "/home/egoist/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/5b2ac84d-49d3-4ac8-bda3-7d564021fa70/scratch/blood-bin/blood",

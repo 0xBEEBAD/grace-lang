@@ -28,6 +28,11 @@ pub fn io_eprintln(msg: str) {
     io.eprintln(msg)
 }
 
+/// Writes `msg` to stderr without a trailing newline.
+pub fn io_eprint(msg: str) {
+    io.eprint(msg)
+}
+
 /// Flushes buffered stdout.
 pub fn io_flush() {
     io.flush()

@@ -73,3 +73,38 @@ pub fn to_ascii_upper(s: str) -> str {
 pub fn i64_to_str(n: i64) -> str {
     text.from_i64(n)
 }
+
+/// Returns byte value (`0..255`) at `idx` in `s`, or `-1`.
+pub fn str_byte_at(s: str, idx: i64) -> i64 {
+    text.byte_at(s, idx)
+}
+
+/// Returns substring slice `s[start..end]`.
+pub fn str_slice(s: str, start: i64, end: i64) -> str {
+    text.slice(s, start, end)
+}
+
+/// Concatenates two UTF-8 strings `a` and `b`.
+pub fn str_concat(a: str, b: str) -> str {
+    text.concat(a, b)
+}
+
+/// Returns a 1-byte string containing ASCII byte `b`.
+pub fn str_from_byte(b: i64) -> str {
+    text.from_byte(b)
+}
+
+/// Returns index of `needle` in `haystack` starting from `from`, or `-1`.
+pub fn str_find_from(haystack: str, needle: str, from: i64) -> i64 {
+    text.find_from(haystack, needle, from)
+}
+
+/// Replaces all occurrences of `from` with `to` in `s`.
+pub fn str_replace_all(s: str, from: str, to: str) -> str {
+    text.replace_all(s, from, to)
+}
+
+/// Parses a decimal float string to its IEEE-754 f64 bit pattern as `i64`.
+pub fn str_parse_f64_bits(s: str) -> i64 {
+    text.parse_f64_bits(s)
+}

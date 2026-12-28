@@ -47,3 +47,63 @@ pub fn fs_mkdir_all(path: str) -> bool with fs.Write {
 pub fn fs_copy_file(src: str, dst: str) -> bool with fs.Read + fs.Write {
     fs.copy_file(src, dst)
 }
+
+/// Returns `true` if `path` is a regular file.
+pub fn fs_is_file(path: str) -> bool with fs.Read {
+    fs.is_file(path)
+}
+
+/// Returns `true` if `path` is a directory.
+pub fn fs_is_dir(path: str) -> bool with fs.Read {
+    fs.is_dir(path)
+}
+
+/// Returns last modification time in Unix seconds (or 0 if missing).
+pub fn fs_mtime_sec(path: str) -> i64 with fs.Read {
+    fs.mtime_sec(path)
+}
+
+/// Atomically renames `from` to `to`.
+pub fn fs_rename(from: str, to: str) -> bool with fs.Write {
+    fs.rename(from, to)
+}
+
+/// Creates a hard link `dst` pointing to `src`.
+pub fn fs_hard_link(src: str, dst: str) -> bool with fs.Write {
+    fs.hard_link(src, dst)
+}
+
+/// Marks `path` executable (`0755`).
+pub fn fs_chmod_exec(path: str) -> bool with fs.Write {
+    fs.chmod_exec(path)
+}
+
+/// Recursively removes a file or directory tree.
+pub fn fs_remove_all(path: str) -> bool with fs.Write {
+    fs.remove_all(path)
+}
+
+/// Returns sorted entry names inside directory `path`.
+pub fn fs_list_dir(path: str) -> StrVec with fs.Read {
+    fs.list_dir(path)
+}
+
+/// Returns parent directory of `path`.
+pub fn path_parent(path: str) -> str {
+    fs.path_parent(path)
+}
+
+/// Returns filename stem without extension.
+pub fn path_stem(path: str) -> str {
+    fs.path_stem(path)
+}
+
+/// Returns file extension without leading dot.
+pub fn path_ext(path: str) -> str {
+    fs.path_ext(path)
+}
+
+/// Joins two path segments.
+pub fn path_join(a: str, b: str) -> str {
+    fs.path_join(a, b)
+}

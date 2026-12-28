@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0). Defaults to v<Cargo.toml version>."
+        description: "Release tag (e.g. v0.2.0). Defaults to v<package.grace version>."
         required: false
         type: string
 
@@ -17,9 +17,6 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
-
-env:
-  CARGO_TERM_COLOR: always
 
 jobs:
   prepare:
@@ -37,7 +34,7 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             TAG="${{ inputs.tag }}"
             if [[ -z "$TAG" ]]; then
-              VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+              VER="$(sed -n 's/.*version: "\([^"]*\)".*/\1/p' package.grace | head -n 1)"
               TAG="v${VER}"
             fi
           else
@@ -51,7 +48,7 @@ jobs:
           echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build (${{ matrix.target }})
+    name: Self-Hosted Build (${{ matrix.target }})
     needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
@@ -60,114 +57,69 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            archive: tar.gz
-            run_tests: true
-            rustflags: ""
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-musl
-            archive: tar.gz
-            run_tests: false
-            rustflags: "-C target-feature=+crt-static"
+            cross_flag: ""
+            bin_path: build/grace
+            verify: true
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            archive: tar.gz
-            run_tests: true
-            rustflags: ""
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            archive: tar.gz
-            run_tests: false
-            rustflags: "-C target-feature=+crt-static"
+            cross_flag: ""
+            bin_path: build/grace
+            verify: true
           - os: macos-15
             target: aarch64-apple-darwin
-            archive: tar.gz
-            run_tests: true
-            rustflags: ""
+            cross_flag: ""
+            bin_path: build/grace
+            verify: true
           - os: macos-15
             target: x86_64-apple-darwin
-            archive: tar.gz
-            run_tests: false
-            rustflags: ""
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: zip
-            run_tests: false
-            rustflags: ""
+            cross_flag: "--cross-macos-x86_64"
+            bin_path: build/grace-x86_64-apple-darwin
+            verify: false
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Ensure clang is installed (Linux test runners)
-        if: matrix.run_tests && runner.os == 'Linux'
+      - name: Ensure clang & llvm tools are installed (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          if ! command -v clang >/dev/null 2>&1; then
+          set -euo pipefail
+          if ! command -v clang >/dev/null 2>&1 || ! command -v llc >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y clang
+            sudo apt-get install -y clang llvm
           fi
           clang --version
 
-      - name: Run release test suite
-        if: matrix.run_tests
-        shell: bash
-        run: cargo test --release --locked
-
-      - name: Build release binary
-        shell: bash
-        env:
-          RUSTFLAGS: ${{ matrix.rustflags }}
-        run: cargo build --release --locked --target "${{ matrix.target }}"
-
-      - name: Smoke test & verify static linkage
-        if: runner.os != 'Windows'
+      - name: Bootstrap & verify self-hosted Grace compiler (zero Rust!)
         shell: bash
         run: |
           set -euo pipefail
-          BIN="target/${{ matrix.target }}/release/grace"
-          file "$BIN"
-          if [[ "${{ matrix.target }}" == *"-musl" ]]; then
-            file "$BIN" | grep -qiE "statically linked|static-pie linked"
+          ARGS=()
+          if [[ "${{ matrix.verify }}" == "true" ]]; then
+            ARGS+=(--verify)
           fi
-          if [[ "${{ matrix.run_tests }}" == "true" ]]; then
-            "$BIN" --version
+          if [[ -n "${{ matrix.cross_flag }}" ]]; then
+            ARGS+=("${{ matrix.cross_flag }}")
           fi
+          sh bootstrap/build.sh "${ARGS[@]}"
 
-      - name: Smoke test (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          & "target\${{ matrix.target }}\release\grace.exe" --version
-
-      - name: Package tar.gz
-        if: matrix.archive == 'tar.gz'
+      - name: Inspect & package release tarball
         shell: bash
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           TARGET: ${{ matrix.target }}
+          BIN_PATH: ${{ matrix.bin_path }}
         run: |
           set -euo pipefail
+          file "$BIN_PATH"
+          if [[ "${{ matrix.verify }}" == "true" ]]; then
+            "$BIN_PATH" --version
+          fi
           mkdir -p dist stage
-          cp "target/${TARGET}/release/grace" stage/grace
+          cp "$BIN_PATH" stage/grace
           chmod +x stage/grace
           tar -czf "dist/grace-${TAG}-${TARGET}.tar.gz" -C stage grace
           ls -lh dist/
-
-      - name: Package zip
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
-          Copy-Item "target\${env:TARGET}\release\grace.exe" "stage\grace.exe"
-          Compress-Archive -Path "stage\grace.exe" -DestinationPath "dist\grace-${env:TAG}-${env:TARGET}.zip" -Force
-          Get-ChildItem dist
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

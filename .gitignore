@@ -1,4 +1,4 @@
-/target
+/build
 .grace-cache/
 .cloudflare/
 *.wasm

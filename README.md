@@ -1,10 +1,12 @@
 # Grace
 
-**Effortless speed. Modular safety. Unified effects.**
+**Effortless speed. Modular safety. Unified effects. 100% self-hosted.**
 
-Grace is a compiled, zero-GC, capability-tracked systems programming language designed to preserve [Blood](https://github.com/anomalyco/blood)'s biggest breakthroughs (sub-second incremental verification, unique value semantics, deterministic simulation, SMT-free IR proof checking, least-privilege packages) while solving its ten core architectural tensions from first principles.
+Grace is a compiled, zero-GC, capability-tracked systems and web programming language with a **100% self-hosted compiler written in pure Grace** (`compiler/*.grace`) plus a lean C/SIMD runtime (`runtime/*.c`) — zero Rust, zero Node, zero `wasm-ld`.
 
+- **Live Website:** [grace.egoist.dev](https://grace.egoist.dev)
 - **Specification & Full EBNF Grammar:** [GRACE.md](GRACE.md)
+- **Standard Library Reference (22 modules):** [STDLIB.md](STDLIB.md)
 - **Architectural Comparison (Blood vs. Rust vs. Grace):** [DESIGN.md](DESIGN.md)
 - **Runnable Examples:** [`examples/`](examples/)
 
@@ -12,14 +14,14 @@ Grace is a compiled, zero-GC, capability-tracked systems programming language de
 
 ## Core Innovations
 
-1. **Lifetime-Free Modular Provenance & Split Borrows (`ref T of(a, b)`, `self.{mut score, level}`):** Full memory safety without `'a` lifetime syntax *or* hidden interprocedural body inference. Editing a function body never breaks callers or invalidates caller type/borrow caches. Caller-owned arenas (`-> [Token[of(src)]] of(arena)`), first-class storable closures (`own fn`), `dyn Trait`, and zero-alloc lazy iterators all work cleanly.
-2. **Unified Typed Algebraic Effects (`abort`, `sync`, `ctl`):** One orthogonal primitive replaces separate error rows, static DI services, magic arenas, hardwired concurrency, and missing generators. One-shot linear `ctl` continuations remain 100% sound with unique ownership and execute deterministically at **native compiled LLVM speed** (zero VM-vs-native divergence).
-3. **Affine RAII + `must` Obligations:** `Shared`, `Mutex`, and `Channel` auto-release via `Drop`; `must` obligations (`File`, `Task`, `Secret`) enforce explicit consumption via checked `use mut` scopes, with conditional linearity in generics (`Vec[File]` is automatically `must`—zero `_linear` API duplication).
-4. **Deterministic Octagon/DBM Static Relational Verifier:** Statically proves `requires`, `ensures`, refined `where` types, slice bounds, and non-zero divisors in microseconds with zero SMT solver—and elides proved runtime checks directly in LLVM IR.
-5. **Guaranteed Constant-Stack Tail Calls (`become`):** Lowers to `musttail call fastcc` on LLVM for unbounded state machines and interpreters in O(1) stack.
-6. **Pure `comptime` Reflection & Typed Tagged Literals:** `comptime for i, field in Type.fields(T)`, compile-time validated regex DFAs (`re"..."`), and compile-time checked parameterized SQL (`sql"..."`).
-7. **Least-Privilege Packages & Two-Tier FFI:** Every package defaults to `caps: []` (pure), capabilities attenuate dynamically (`fs.scoped_dir`, `net.allow_hosts`), and third-party FFI defaults to `ffi(sandbox: wasm)`.
-8. **Zero-Dependency Self-Contained Toolchain:** Compiles to native x86_64 ELF via LLVM (`clang`) AND directly to tiny standalone `.wasm` binaries (232 bytes for `fib` + `gcd` + `factorial`, zero `wasm-ld` needed).
+1. **Lifetime-Free Modular Provenance & Split Borrows (`ref T of(a, b)`, `self.{mut rx_bytes, mut frames}`):** Full memory safety without `'a` lifetime syntax or hidden interprocedural body inference.
+2. **Unified Typed Algebraic Effects (`abort`, `sync`, `ctl`):** One orthogonal primitive for errors, capabilities (`with fs.Read + fs.Write`), scoped arenas (`with Arena.new()`), deterministic virtual-time concurrency (`with task.deterministic`), and generators.
+3. **Affine RAII + `must` Obligations + Non-Lexical Last-Use Drops:** Deterministic drops at last use (zero GC pauses, minimal Peak RSS) and statically checked linear `must` obligations.
+4. **Octagon/DBM Static Relational Verifier:** Statically proves slice/Vec bounds, non-zero divisors, preconditions, and refined types in microseconds without an SMT solver — and elides proved runtime checks directly in LLVM IR.
+5. **Guaranteed Constant-Stack Tail Calls (`become`):** Lowers to `musttail call fastcc` on LLVM for unbounded state machines in O(1) stack.
+6. **Unified Compile-Time View DSL (`html { ... }` & `ui { ... }`):** Pure-static `html { ... }` folds to zero-alloc `.rodata`; dynamic HTML auto-XSS escapes and desugars `island` tags into `<grace-island>` Wasm32 hydration mounts; `ui { ... }` builds retained diffable native widget trees.
+7. **30×–825× Faster Native Builds:** Precompiled `-O3` runtime cache, `llc -O0` + shared runtime fast dev path (~14 ms cold), standalone `-O3` release (~28 ms cold), content-addressed IR-hash binary cache (~0.7 ms warm), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
+8. **100% Self-Hosted, Zero-Rust Bootstrap:** Reproducibly bootstraps from portable target-independent LLVM IR (`bootstrap/grace_stage0.ll.gz`) + `clang` to a bit-for-bit identical Stage-1 == Stage-2 fixed point.
 
 ---
 
@@ -32,51 +34,46 @@ mise use -g github:egoist/grace
 grace --version
 ```
 
-### Or build from source
+### Build from source (requires only `clang` and `gzip` — zero Rust!)
 
 ```sh
-cargo build --release
-export PATH="$PWD/target/release:$PATH"
+sh bootstrap/build.sh --verify
+export PATH="$PWD/build:$PATH"
 
-# Create and run a new least-privilege Grace project
+# Create and run a new Grace project
 grace new hello && cd hello
-grace check
-grace test
-grace run
-grace audit
+grace check src/main.grace
+grace run src/main.grace
+grace build src/main.grace --release -o hello
 
-# Run Grace's built-in showcase programs
-grace test examples/tour.grace
-grace test examples/frame_parser.grace
-grace test examples/effects_and_generators.grace
-grace test examples/linear_resources.grace
-grace test examples/comptime_sql_regex.grace
+# Run the full Grace-native test suite
+GRACE_TEST_BIN="$PWD/build/grace" grace test tests/compiler_tests.grace
+grace test tests/stdlib_tests.grace
+grace test tests/view_dsl_tests.grace
 
-# Execute native compiled LLVM x86_64 deterministic concurrency & 5M tail calls
-grace run --native examples/deterministic_sim.grace
-grace run --native examples/tailcall_vm.grace
+# Build the Grace website + 5 Wasm32 browser islands (~4 ms warm, zero Node/wasm-ld)
+grace web build site -o site/dist
 
-# Emit standalone WebAssembly (zero external linker!)
+# Emit standalone WebAssembly directly (0.3 ms, zero wasm-ld)
 grace build examples/wasm_math.grace --target wasm32 -o math.wasm
-
-# Inspect statically DBM-elided LLVM IR
-grace build examples/tailcall_vm.grace --emit-ir
 ```
 
 ---
 
-## Compiler & Toolchain Layout
+## Self-Hosted Compiler Layout
 
-| Module | Responsibility |
+| File | Responsibility |
 |---|---|
-| `src/lexer.rs`, `src/token.rs` | Full UTF-8 lexer, nestable `/* */`, interpolation (`$x`, `${e}`, `$$`), `r#"..."#`, `"""`, `b"..."`, `c"..."`, `sql"..."`/`re"..."` |
-| `src/parser.rs`, `src/ast.rs` | Complete recursive-descent + Pratt parser matching [GRACE.md](GRACE.md) EBNF |
-| `src/hash.rs` | Pure-Rust SHA-256 + span-free modular incremental query cache (`sig_hash` firewall + reaching tests) |
-| `src/manifest.rs`, `src/module.rs` | `package.grace` least-privilege capability & FFI policy, folder=module loader, `grace audit` |
-| `src/types.rs`, `src/checker.rs` | Modular type, provenance, split-borrow, Polonius last-use, conditional `must`, effect & one-shot `resume` checker |
-| `src/prove.rs` | Octagon / Difference-Bound Matrix (DBM) static relational verifier |
-| `src/comptime.rs` | Pure `comptime` reflection, `@derive`, compile-time `re"..."` & `sql"..."` validators |
-| `src/vm.rs` | Algebraic-effect VM, one-shot `ctl` coroutines, deterministic virtual-time scheduler, property shrinker & `gt1_` replay |
-| `src/llvm_codegen.rs`, `src/runtime_c.rs` | LLVM 23 native codegen (`musttail`, DBM check elision, native `ucontext` discrete-event fiber runtime) |
-| `src/wasm_codegen.rs` | Direct pure-Rust WebAssembly binary emitter (`--target wasm32`) |
-| `src/fmt.rs`, `src/lint.rs`, `src/lsp.rs`, `src/repl.rs` | Canonical formatter, static linter, JSON-RPC 2.0 LSP server, and interactive REPL |
+| `compiler/tokens.grace`, `compiler/lexer.grace` | UTF-8 lexer, nestable `/* */`, interpolation (`$x`, `${e}`, `$$`), `r#"..."#`, `"""`, `re"..."`/`sql"..."` |
+| `compiler/ast.grace` | Data-Oriented SoA flat `Vec`/`StrVec` AST, diagnostics, and DBM proof report pools |
+| `compiler/parser.grace` | Recursive-descent + Pratt parser, unified View DSL parser, recursive module linker, `include_str` expander |
+| `compiler/view_dsl.grace` | Compile-time HTML static chunk coalescer, XSS escaper, `island` desugarer, void-element validator |
+| `compiler/checker.grace` | Immutability, move/`take`, `must`, provenance escape, split-borrow, algebraic effects, `re`/`sql`, & Octagon/DBM prover |
+| `compiler/llvm_runtime.grace`, `compiler/llvm_codegen.grace` | Native LLVM IR emitter (entry-block `alloca` hoisting, stack-unboxed `Vec`/`Bytes`, NLL early drops, inline Arena bump, niche enums, `musttail`, DBM elision, `--portable-ir`) |
+| `compiler/build_pipe.grace` | Precompiled runtime cache, `llc -O0` fast dev linker, `-O3` release pipeline, content-addressed binary cache |
+| `compiler/wasm_codegen.grace` | Direct pure-Grace WebAssembly 1.0 binary emitter (`--target wasm32` & browser islands) |
+| `compiler/fmt_lint_lsp.grace`, `compiler/main.grace` | CLI driver (`new`, `check`, `test`, `run`, `build`, `web`, `fmt`, `lint`, `audit`, `repl`, `lsp`) |
+| `compiler/embedded.grace` | Compile-time `include_str` embedding of all 22 `std/*.grace` modules & 6 `runtime/*.c` kernels |
+| `std/*.grace` | 22-module Grace standard library |
+| `runtime/*.c` | SIMD-accelerated C runtime (SwissTable, AVX2 Base64/UTF-8, SHA-NI/SHA-256, Flat-Tape JSON, Arena, Fibers, Web/UI/HTTP, POSIX CLI) |
+| `bootstrap/` | Portable `grace_stage0.ll.gz` seed & zero-Rust `build.sh` fixed-point bootstrap script |
