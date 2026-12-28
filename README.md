@@ -25,6 +25,15 @@ Grace is a compiled, zero-GC, capability-tracked systems programming language de
 
 ## Quick Start
 
+### Install via [mise](https://mise.jdx.dev)
+
+```sh
+mise use -g github:egoist/grace
+grace --version
+```
+
+### Or build from source
+
 ```sh
 cargo build --release
 export PATH="$PWD/target/release:$PATH"

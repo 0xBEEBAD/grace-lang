@@ -47,7 +47,8 @@ pub fn run_lsp_stdio() -> io::Result<()> {
         if msg.contains("\"method\":\"initialize\"") {
             let id = extract_json_id(&msg).unwrap_or_else(|| "1".to_string());
             let resp = format!(
-                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"documentSymbolProvider\":true}},\"serverInfo\":{{\"name\":\"grace-lsp\",\"version\":\"0.1.0\"}}}}}}"
+                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"capabilities\":{{\"textDocumentSync\":1,\"documentSymbolProvider\":true}},\"serverInfo\":{{\"name\":\"grace-lsp\",\"version\":\"{}\"}}}}}}",
+                env!("CARGO_PKG_VERSION")
             );
             send_lsp(&mut writer, &resp)?;
         } else if msg.contains("\"method\":\"shutdown\"") {

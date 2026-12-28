@@ -292,6 +292,30 @@ static uint64_t *j_grow_tape(uint64_t *tape, uint32_t *cap_out) {
     return nn;
 }
 
+static inline const char *j_scan_str_chunk(const char *p, const char *end) {
+#if defined(__SSE2__)
+    const __m128i vquote = _mm_set1_epi8('"');
+    const __m128i vslash = _mm_set1_epi8('\\');
+    const __m128i vctrl  = _mm_set1_epi8(0x1f);
+    while (p + 16 <= end) {
+        __m128i ch = _mm_loadu_si128((const __m128i *)p);
+        __m128i eq = _mm_cmpeq_epi8(ch, vquote);
+        __m128i es = _mm_cmpeq_epi8(ch, vslash);
+        __m128i ec = _mm_cmpeq_epi8(_mm_max_epu8(ch, vctrl), vctrl);
+        int m = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(eq, es), ec));
+        if (m != 0) return p + __builtin_ctz((unsigned int)m);
+        p += 16;
+    }
+#else
+    while (p < end) {
+        uint8_t c = (uint8_t)*p;
+        if (c == '"' || c == '\\' || c < 0x20u) return p;
+        p++;
+    }
+#endif
+    return p;
+}
+
 /* Fully iterative, register-cached, SSE2-accelerated RFC 8259 flat-tape parser.
  * Zero recursion, zero aliased struct reloads, zero src copying. */
 static const char *j_parse_iterative(GraceJsonDoc *doc, const char *p, const char *end) {
@@ -301,12 +325,6 @@ static const char *j_parse_iterative(GraceJsonDoc *doc, const char *p, const cha
     uint64_t *tape = doc->tape;
     uint32_t count = doc->count;
     uint32_t cap = doc->cap;
-
-#if defined(__SSE2__)
-    const __m128i vquote = _mm_set1_epi8('"');
-    const __m128i vslash = _mm_set1_epi8('\\');
-    const __m128i vctrl  = _mm_set1_epi8(0x1f);
-#endif
 
 #define J_PUSH(word) do { \
     if (__builtin_expect(count >= cap, 0)) tape = j_grow_tape(tape, &cap); \
@@ -318,16 +336,7 @@ static const char *j_parse_iterative(GraceJsonDoc *doc, const char *p, const cha
     p++; \
     const char *_st = p; \
     while (1) { \
-        /* Fast SSE2 16-byte string scan */ \
-        while (p + 16 <= end) { \
-            __m128i _ch = _mm_loadu_si128((const __m128i *)p); \
-            __m128i _eq = _mm_cmpeq_epi8(_ch, vquote); \
-            __m128i _es = _mm_cmpeq_epi8(_ch, vslash); \
-            __m128i _ec = _mm_cmpeq_epi8(_mm_max_epu8(_ch, vctrl), vctrl); \
-            int _m = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(_eq, _es), _ec)); \
-            if (_m != 0) { p += __builtin_ctz((unsigned int)_m); break; } \
-            p += 16; \
-        } \
+        p = j_scan_str_chunk(p, end); \
         if (__builtin_expect(p >= end, 0)) goto fail; \
         uint8_t _c = (uint8_t)*p; \
         if (__builtin_expect(_c == '"', 1)) { \

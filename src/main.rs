@@ -28,7 +28,10 @@ fn main() -> ExitCode {
 
     match args[0].as_str() {
         "--version" | "-V" | "version" => {
-            println!("grace 0.1.0 (llvm-23, wasm32, dbm-verifier, algebraic-effects)");
+            println!(
+                "grace {} (llvm, wasm32, dbm-verifier, algebraic-effects)",
+                env!("CARGO_PKG_VERSION")
+            );
             ExitCode::SUCCESS
         }
         "new" => cmd_new(&args[1..]),
@@ -57,7 +60,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        r#"Grace 0.1.0 — Effortless speed. Modular safety. Unified effects.
+        r#"Grace {} — Effortless speed. Modular safety. Unified effects.
 
 USAGE:
     grace <COMMAND> [OPTIONS]
@@ -68,14 +71,15 @@ COMMANDS:
     test <FILE> [-k STR] [--replay TOK]   Run tests with incremental skipping & shrinking
     run <FILE> [--native]                 Run `main()` (VM or compiled native LLVM binary)
     build <FILE> [-o OUT] [--dev|--release] [--emit-ir] [--target wasm32]
-                                          Compile to native x86_64 ELF, LLVM IR, or Wasm32
+                                          Compile to native binary, LLVM IR, or Wasm32
     web <build|dev> [DIR] [-o OUT] [--port N]
                                           Build full-stack SSR + Wasm32 islands website & dev server
     fmt <FILE> [--check]                  Canonical AST source formatter
     lint <FILE> [--json]                  Run static style & zero-clone lints
     audit [DIR]                           Print package capability & FFI trust audit
     repl                                  Start interactive Grace REPL
-    lsp                                   Start JSON-RPC 2.0 Language Server on stdio"#
+    lsp                                   Start JSON-RPC 2.0 Language Server on stdio"#,
+        env!("CARGO_PKG_VERSION")
     );
 }
 

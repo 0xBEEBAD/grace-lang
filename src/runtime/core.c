@@ -1,5 +1,8 @@
 #define _GNU_SOURCE
 #define _XOPEN_SOURCE 700
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -9,7 +12,12 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
+#if defined(__linux__) && defined(__GLIBC__)
 #include <ucontext.h>
+#else
+#include <pthread.h>
+#include <setjmp.h>
+#endif
 #include <unistd.h>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -903,6 +911,8 @@ int64_t grace_clock_now_ns(void) { return g_sim_now_ns; }
 
 typedef int64_t (*GraceFiberFn)(void);
 
+#if defined(__linux__) && defined(__GLIBC__)
+
 typedef struct {
     ucontext_t ctx;
     ucontext_t *sched_ctx;
@@ -977,3 +987,121 @@ int64_t grace_sim_race2(GraceFiberFn fn0, GraceFiberFn fn1) {
     for (int i = 0; i < 2; i++) free(fibers[i].stack);
     return winner_val;
 }
+
+#else
+
+/* Portable lockstep cooperative fiber scheduler (macOS arm64/x86_64, musl Linux, BSD) */
+typedef struct {
+    pthread_t thread;
+    pthread_mutex_t *mu;
+    pthread_cond_t *cv;
+    int *turn;
+    int id;
+    GraceFiberFn fn;
+    int64_t wake_ns;
+    int64_t result;
+    int done;
+    int sleeping;
+    int cancelled;
+    jmp_buf cancel_jmp;
+} GraceFiber;
+
+static GraceFiber *g_cur_fiber = NULL;
+
+static void *fiber_thread_entry(void *arg) {
+    GraceFiber *volatile f = (GraceFiber *)arg;
+    pthread_mutex_lock(f->mu);
+    while (*f->turn != f->id && !f->cancelled) {
+        pthread_cond_wait(f->cv, f->mu);
+    }
+    if (!f->cancelled) {
+        g_cur_fiber = (GraceFiber *)f;
+        if (setjmp(f->cancel_jmp) == 0) {
+            pthread_mutex_unlock(f->mu);
+            int64_t res = f->fn();
+            pthread_mutex_lock(f->mu);
+            f->result = res;
+            f->done = 1;
+        }
+        g_cur_fiber = NULL;
+        *f->turn = -1;
+        pthread_cond_broadcast(f->cv);
+    }
+    pthread_mutex_unlock(f->mu);
+    return NULL;
+}
+
+void grace_task_sleep_ns(int64_t dur_ns) {
+    if (g_cur_fiber) {
+        GraceFiber *f = g_cur_fiber;
+        pthread_mutex_lock(f->mu);
+        f->wake_ns = g_sim_now_ns + dur_ns;
+        f->sleeping = 1;
+        g_cur_fiber = NULL;
+        *f->turn = -1;
+        pthread_cond_broadcast(f->cv);
+        while (*f->turn != f->id && !f->cancelled) {
+            pthread_cond_wait(f->cv, f->mu);
+        }
+        if (f->cancelled) {
+            longjmp(f->cancel_jmp, 1);
+        }
+        g_cur_fiber = f;
+        pthread_mutex_unlock(f->mu);
+    } else if (g_sim_active) {
+        g_sim_now_ns += dur_ns;
+    }
+}
+
+int64_t grace_sim_race2(GraceFiberFn fn0, GraceFiberFn fn1) {
+    pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+    int turn = -1;
+    GraceFiber fibers[2];
+    memset(fibers, 0, sizeof(fibers));
+    for (int i = 0; i < 2; i++) {
+        fibers[i].mu = &mu;
+        fibers[i].cv = &cv;
+        fibers[i].turn = &turn;
+        fibers[i].id = i;
+        fibers[i].fn = (i == 0) ? fn0 : fn1;
+        fibers[i].wake_ns = g_sim_now_ns;
+        pthread_create(&fibers[i].thread, NULL, fiber_thread_entry, &fibers[i]);
+    }
+    int64_t winner_val = 0;
+    int finished = 0;
+    pthread_mutex_lock(&mu);
+    while (!finished) {
+        int stepped = 0;
+        for (int i = 0; i < 2; i++) {
+            if (!fibers[i].done && !fibers[i].sleeping) {
+                turn = i;
+                pthread_cond_broadcast(&cv);
+                while (turn != -1) {
+                    pthread_cond_wait(&cv, &mu);
+                }
+                stepped = 1;
+                if (fibers[i].done) {
+                    winner_val = fibers[i].result;
+                    finished = 1;
+                    break;
+                }
+            }
+        }
+        if (finished) break;
+        if (!stepped) {
+            int best = (fibers[0].wake_ns <= fibers[1].wake_ns) ? 0 : 1;
+            g_sim_now_ns = fibers[best].wake_ns;
+            fibers[best].sleeping = 0;
+        }
+    }
+    for (int i = 0; i < 2; i++) fibers[i].cancelled = 1;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+    for (int i = 0; i < 2; i++) pthread_join(fibers[i].thread, NULL);
+    pthread_mutex_destroy(&mu);
+    pthread_cond_destroy(&cv);
+    return winner_val;
+}
+
+#endif
