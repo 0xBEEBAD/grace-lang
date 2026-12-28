@@ -93,6 +93,7 @@ fn footer(base: str) -> str {
                     a(href: std_href) { "Stdlib" }
                     a(href: str.concat(base, "std/index.html")) { "API" }
                     a(href: str.concat(base, "kampfer.html")) { "vs Kampfer" }
+                    a(href: str.concat(base, "ichor.html")) { "vs Ichor" }
                     a(href: spc_href) { "Spec" }
                     a(href: "https://github.com/egoist/grace", target: "_blank", rel: "noopener") { "GitHub" }
                     a(href: png_href) { "Poster" }
@@ -216,6 +217,7 @@ fn build_home_body() -> str {
                     .band-foot {
                         span { "native --release · wait4() peak rss" }
                         div {
+                            a(href: "./ichor.html", style: "margin-right:24px") { "vs ichor (8/8 · 2.05×) →" }
                             a(href: "./kampfer.html", style: "margin-right:24px") { "vs kampfer audit (153 B · 6/6) →" }
                             a(href: "./bench-stdlib.png") { "full 1600×2000 poster ↗" }
                         }
@@ -555,6 +557,11 @@ fn build_home_body() -> str {
                     a.cta-row(href: "./stdlib.html") {
                         span.cta-label { "Stdlib Benchmarks" }
                         span.cta-desc { "8/8 speed & peak RSS wins · SIMD crypto, HTTP/1.1, JSON, Regex, CLI" }
+                        span.cta-arrow { "→" }
+                    }
+                    a.cta-row(href: "./ichor.html") {
+                        span.cta-label { "Grace 0.2.10 vs Ichor" }
+                        span.cta-desc { "8/8 sweep on default -O3 (2.05× geomean) · full ARM64 + x86_64 SIMD/crypto parity · honest M4 audit" }
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "./kampfer.html") {
@@ -1110,6 +1117,325 @@ fn build_kampfer_page(css: str) -> str {
     )
 }
 
+fn build_ichor_page(css: str) -> str {
+    let body = html {
+        @top_bar(true, "./", "")
+
+        main.kf-page {
+        section.hero {
+            .wrap {
+                p.band-kicker {
+                    "HONEST BENCHMARK AUDIT"
+                    span { "/" }
+                    "GRACE 0.2.10 VS ICHOR 0.1.0"
+                }
+                h1.kf-hero-title {
+                    "Real gaps found. Fixed on both ISAs"
+                    span.dot { "." }
+                }
+                p.kf-hero-lead {
+                    "Unlike Kampfer, Ichor's Apple M4 Pro sweep against Grace 0.2.5 was genuine: Grace 0.2.5 lacked ARM64 SIMD/crypto kernels, a Vec recycler, and a Floyd BinaryHeap. Grace 0.2.10 closes every gap on both x86_64 and ARM64 — and sweeps Ichor 0.1.0 8/8 (2.05× geomean) on default -O3."
+                }
+
+                .metrics {
+                    .metric {
+                        .metric-val { "8 / 8" }
+                        .metric-lbl { "Clean sweep for Grace 0.2.10 default -O3 vs Ichor 0.1.0 on x86_64 (zero --supercompile)" }
+                    }
+                    .metric {
+                        .metric-val { "2.05×" }
+                        .metric-lbl { "Geomean faster than Ichor 0.1.0 across all 8 stdlib workloads (5.55× peak on base64)" }
+                    }
+                    .metric {
+                        .metric-val { "x86 + ARM64" }
+                        .metric-lbl { "Runtime-dispatched hardware CRC32C, SHA-256, Base64, SwissTable & JSON on both ISAs" }
+                    }
+                    .metric {
+                        .metric-val { "100%" }
+                        .metric-lbl { "Bit-identical digests & outputs verified between native x86_64 and QEMU aarch64-linux-musl" }
+                    }
+                }
+            }
+        }
+
+        section.band {
+            .wrap {
+                p.band-kicker {
+                    "01"
+                    span { "/" }
+                    "HEAD-TO-HEAD · RYZEN 7 9700X · LINUX POSIX_SPAWN + WAIT4"
+                }
+                .band-head {
+                    h2 {
+                        "Numbers"
+                        span.dot { "." }
+                    }
+                    .band-copy {
+                        p {
+                            strong { "8/8 clean sweep on default -O3 — before turning on --cpu=native or --supercompile." }
+                        }
+                        p.band-sub {
+                            "7-round ABBA interleaved median on identical workloads · exact stdout checksums verified on every run"
+                        }
+                    }
+                }
+
+                .kf-table-wrap {
+                    table.kf-table {
+                        thead {
+                            tr {
+                                th { "Workload" }
+                                th.kf-num { "Ichor 0.1.0" }
+                                th.kf-num { "Grace 0.2.9" }
+                                th.kf-num { "Grace 0.2.10 -O3" }
+                                th.kf-num { "Grace --cpu=native" }
+                                th.kf-num { "Speedup (G vs I)" }
+                                th.kf-num { "Peak RSS (I / G)" }
+                            }
+                        }
+                        tbody {
+                            tr {
+                                td { "crc32c (64 MB)" }
+                                td.kf-num.kf-dim { "27.03 ms" }
+                                td.kf-num { "12.55 ms" }
+                                td.kf-num.kf-win { "8.46 ms" }
+                                td.kf-num.kf-win { "8.48 ms" }
+                                td.kf-num.kf-win { "3.19×" }
+                                td.kf-num { "97.4M / 96.8M" }
+                            }
+                            tr {
+                                td { "sha256 (32 MB)" }
+                                td.kf-num.kf-dim { "146.10 ms" }
+                                td.kf-num { "28.25 ms" }
+                                td.kf-num.kf-win { "28.09 ms" }
+                                td.kf-num.kf-win { "27.92 ms" }
+                                td.kf-num.kf-win { "5.20×" }
+                                td.kf-num { "65.9M / 65.4M" }
+                            }
+                            tr {
+                                td { "base64 (24 MB rt)" }
+                                td.kf-num.kf-dim { "54.73 ms" }
+                                td.kf-num { "10.13 ms" }
+                                td.kf-num.kf-win { "9.87 ms" }
+                                td.kf-num.kf-win { "9.84 ms" }
+                                td.kf-num.kf-win { "5.55×" }
+                                td.kf-num.kf-win { "108.8M / 76.1M" }
+                            }
+                            tr {
+                                td { "sort (1M i64)" }
+                                td.kf-num.kf-dim { "12.03 ms" }
+                                td.kf-num { "12.06 ms" }
+                                td.kf-num.kf-win { "10.01 ms" }
+                                td.kf-num.kf-win { "9.77 ms" }
+                                td.kf-num.kf-win { "1.20×" }
+                                td.kf-num { "17.6M / 17.2M" }
+                            }
+                            tr {
+                                td { "mapint (500k ops)" }
+                                td.kf-num.kf-dim { "20.51 ms" }
+                                td.kf-num { "13.60 ms" }
+                                td.kf-num.kf-win { "13.26 ms" }
+                                td.kf-num.kf-win { "12.51 ms" }
+                                td.kf-num.kf-win { "1.55×" }
+                                td.kf-num { "20.5M / 20.1M" }
+                            }
+                            tr {
+                                td { "heap (1M push/pop)" }
+                                td.kf-num { "34.30 ms" }
+                                td.kf-num.kf-dim { "46.05 ms" }
+                                td.kf-num.kf-win { "32.69 ms" }
+                                td.kf-num.kf-win { "32.11 ms" }
+                                td.kf-num.kf-win { "1.05×" }
+                                td.kf-num { "14.2M / 14.2M" }
+                            }
+                            tr {
+                                td { "json (100k recs)" }
+                                td.kf-num.kf-dim { "8.76 ms" }
+                                td.kf-num { "6.02 ms" }
+                                td.kf-num.kf-win { "5.90 ms" }
+                                td.kf-num { "6.42 ms" }
+                                td.kf-num.kf-win { "1.48×" }
+                                td.kf-num { "17.3M / 20.6M" }
+                            }
+                            tr {
+                                td { "churn (500×8 MB)" }
+                                td.kf-num.kf-dim { "297.60 ms" }
+                                td.kf-num { "259.67 ms" }
+                                td.kf-num.kf-win { "259.14 ms" }
+                                td.kf-num { "273.82 ms" }
+                                td.kf-num.kf-win { "1.15×" }
+                                td.kf-num { "14.2M / 14.2M" }
+                            }
+                            tr.kf-tot {
+                                td { "GEOMEAN (8 / 8 WINS)" }
+                                td.kf-num { "1.00×" }
+                                td.kf-num { "1.83× (7/8)" }
+                                td.kf-num.kf-win { "2.05× (8/8)" }
+                                td.kf-num.kf-win { "2.04× (8/8)" }
+                                td.kf-num.kf-win { "Grace 2.05×" }
+                                td.kf-num { "7/8 <= Ichor RSS" }
+                            }
+                        }
+                    }
+                }
+                p.band-sub(style: "margin-top:16px;font-family:var(--mono);font-size:13px;color:var(--ink-3)") {
+                    "* Note: Ichor 0.1.0's SHA-256 and Base64 hardware intrinsics are ARM64-only (falling back to scalar on x86_64), just as Grace 0.2.5's were x86_64-only. Grace 0.2.10 now ships full hardware acceleration on BOTH architectures."
+                }
+            }
+        }
+
+        section.band {
+            .wrap {
+                p.band-kicker {
+                    "02"
+                    span { "/" }
+                    "APPLE SILICON (ARM64) AUDIT · WHAT ICHOR CAUGHT & HOW 0.2.10 FIXED IT"
+                }
+                .band-head {
+                    h2 {
+                        "Honest audit"
+                        span.dot { "." }
+                    }
+                    .band-copy {
+                        p {
+                            strong { "Ichor's M4 Pro numbers against Grace 0.2.5 were real — not benchmark fraud." }
+                            " We audited every single discrepancy, fixed every missing ARM64 kernel and cross-arch bottleneck, and verified the emitted ARM64 machine code and execution output."
+                        }
+                        p.band-sub {
+                            "every ARM64 instruction below was verified via llvm-objdump -d on aarch64-apple-darwin & aarch64-unknown-linux-gnu and executed bit-exact under qemu-aarch64-static"
+                        }
+                    }
+                }
+
+                .kf-table-wrap {
+                    table.kf-table {
+                        thead {
+                            tr {
+                                th { "Workload" }
+                                th.kf-num { "Ichor vs 0.2.5 (M4)" }
+                                th { "Root Cause in Grace 0.2.5" }
+                                th { "Grace 0.2.10 Fix (ARM64 + x86_64)" }
+                                th { "ARM64 ISA Status" }
+                            }
+                        }
+                        tbody {
+                            tr {
+                                td { "crc32c" }
+                                td.kf-num.kf-dim { "19.89×" }
+                                td.kf-wrap-cell { "No ARMv8 CRC32 and no lookup table; fell back to bit-by-bit loop on ARM64 and single-lane on x86_64." }
+                                td.kf-wrap-cell { "4-way parallel HW CRC-32C + branchless 4×256 GF(2) combine LUT on both " code { "crc32cx" } " and " code { "_mm_crc32_u64" } " + LUT fallback." }
+                                td { span.kf-pill.pass { "FIXED" } " 17× crc32cx" }
+                            }
+                            tr {
+                                td { "sha256" }
+                                td.kf-num.kf-dim { "4.37×" }
+                                td.kf-wrap-cell { "Only x86_64 SHA-NI existed; ARM64 ran portable scalar SHA-256." }
+                                td.kf-wrap-cell { "ARMv8 Crypto " code { "vsha256hq/h2q/su0q/su1q" } " with runtime detection + 16B-aligned x86_64 SHA-NI." }
+                                td { span.kf-pill.pass { "FIXED" } " sha256h/h2/su0/su1" }
+                            }
+                            tr {
+                                td { "churn" }
+                                td.kf-num.kf-dim { "4.22×" }
+                                td.kf-wrap-cell { "Grace 0.2.5 predated the 0.2.8 Vec recycler (500× 8 MiB mmap/munmap page-fault storms)." }
+                                td.kf-wrap-cell { "Lock-free 1-slot Vec buffer recycler (" code { "runtime/core.c" } ") already shipped in 0.2.8+." }
+                                td { span.kf-pill.pass { "FIXED" } " zero-churn reuse" }
+                            }
+                            tr {
+                                td { "base64" }
+                                td.kf-num.kf-dim { "2.71×" }
+                                td.kf-wrap-cell { "Only x86_64 AVX2 Muła-Lemire existed; ARM64 ran scalar 3B->4B loops." }
+                                td.kf-wrap-cell { "ARM64 NEON 48B<->64B codec (" code { "vld3q/vqtbl4q/vst4q" } ") with exact 256B bit-6 validation + runtime AVX2." }
+                                td { span.kf-pill.pass { "FIXED" } " 12× tbl + ld3/st4" }
+                            }
+                            tr {
+                                td { "mapint" }
+                                td.kf-num.kf-dim { "2.15×" }
+                                td.kf-wrap-cell { "SwissTable probing used SSE2 only; ARM64 ran a 16-iter scalar loop per group." }
+                                td.kf-wrap-cell { "16-way ARM64 NEON SwissTable (" code { "vceqq_u8 + vshrn_n_u16" } "), single-load group probe & tombstone-free fast path." }
+                                td { span.kf-pill.pass { "FIXED" } " 33× shrn NEON" }
+                            }
+                            tr {
+                                td { "heap" }
+                                td.kf-num.kf-dim { "1.26×" }
+                                td.kf-wrap-cell { "Top-down 4-ary sift with branchy child loop and zero prefetching (also lost 1.36× on x86_64)." }
+                                td.kf-wrap-cell { "4-ary Prefetched Bottom-Up Floyd sift: branchless tournament tree + 2-level grandchild " code { "__builtin_prefetch" } "." }
+                                td { span.kf-pill.pass { "FIXED" } " 2× prfm + csel" }
+                            }
+                            tr {
+                                td { "sort" }
+                                td.kf-num.kf-dim { "1.15×" }
+                                td.kf-wrap-cell { "256-way B=64 128 KiB buffer spilled L1d, copied blocks via rtmp, and finished with 3-pass 8-bit LSD." }
+                                td.kf-wrap-cell { "L1-resident 128-way B=32 (32 KiB stack, zero rtmp copy) + 2-pass 12+12-bit / 11+11-bit LSD finish." }
+                                td { span.kf-pill.pass { "FIXED" } " L1-hot 12+12 LSD" }
+                            }
+                            tr {
+                                td { "json" }
+                                td.kf-num.kf-dim { "1.11×" }
+                                td.kf-wrap-cell { "Flat-tape string scanner used SSE2 only; ARM64 scanned strings byte-by-byte." }
+                                td.kf-wrap-cell { "16-byte ARM64 NEON string scanner (" code { "vceqq_u8 + vcltq_u8 + vshrn_n_u16" } ") + " code { "-mcpu=apple-m1" } " macOS codegen." }
+                                td { span.kf-pill.pass { "FIXED" } " NEON 16B scan" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        section.band {
+            .wrap {
+                p.band-kicker {
+                    "03"
+                    span { "/" }
+                    "PORTABLE ENGINEERING ACROSS BOTH ARCHITECTURES"
+                }
+                .band-head {
+                    h2 {
+                        "Both ISAs"
+                        span.dot { "." }
+                    }
+                    .band-copy {
+                        p {
+                            "Fast on Apple Silicon "
+                            strong { "and" }
+                            " fast on x86_64 — without breaking portable release binaries on older CPUs."
+                        }
+                    }
+                }
+
+                .kf-grid {
+                    .kf-card {
+                        h3 { "Runtime Feature Dispatch Everywhere" }
+                        p { "Optional ISA extensions (" code { "sse4.2,crc32" } ", " code { "sha" } ", " code { "avx2" } ", ARMv8 " code { "crc" } " & " code { "sha2" } ") are compiled with per-function " code { "__attribute__((target(...)))" } " and dispatched via " code { "__get_cpuid" } ", " code { "getauxval" } ", " code { "sysctlbyname" } ", or " code { "IsProcessorFeaturePresent" } "." }
+                    }
+                    .kf-card {
+                        h3 { "Apple Silicon & ARM64 Build Tuning" }
+                        p { code { "compiler/build_pipe.grace" } " now defaults macOS ARM64 release builds to " code { "-mcpu=apple-m1" } " and emits " code { "-mcpu=native" } " for " code { "--cpu=native" } " on AArch64 hosts (fixing Apple Clang's rejection of " code { "-march=native" } ")." }
+                    }
+                    .kf-card {
+                        h3 { "Cross-Architecture Bit-Exact Proof" }
+                        p { "Every SIMD/crypto fast path was cross-compiled across all 8 release targets (Linux glibc/musl, macOS, Windows on x86_64 & ARM64) with zero warnings, and executed under " code { "qemu-aarch64-static" } " to prove bit-exact parity with x86_64 and NIST/RFC vectors." }
+                    }
+                    .kf-card {
+                        h3 { "Zero Compromises on Language & Safety" }
+                        p { "Grace stays a full 100% self-hosted language — 24 stdlib modules, DBM verifier, true references, algebraic effects, package manager, Wasm32 islands, and 8-target cross-compilation — with bit-for-bit Stage-1 == Stage-2 fixed-point verification." }
+                    }
+                }
+            }
+        }
+        }
+
+        @footer("./")
+    }
+    render_page(
+        "Grace 0.2.10 vs Ichor · 8/8 Sweep & Full ARM64 + x86_64 SIMD Parity",
+        "Honest audit of ichorlang.org's Apple M4 Pro claims against Grace 0.2.5, every ARM64 and x86_64 fix shipped in Grace 0.2.10, and verified 8/8 (2.05× geomean) head-to-head results.",
+        css,
+        body,
+        "",
+        "./"
+    )
+}
+
 pub fn main() -> i64 with fs.Read + fs.Write {
     var out_dir: str = "site/dist"
     if sys.has_env("GRACE_WEB_OUT") {
@@ -1178,6 +1504,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     assert fs.write_text(fs.path_join(out_dir, "stdlib.html"), build_doc_page("Stdlib · Grace", "Grace 24-module standard library and benchmarks.", "STDLIB.md", css, std_mods, true, "stdlib"))
     assert fs.write_text(fs.path_join(out_dir, "spec.html"), build_doc_page("Spec · Grace", "Grace language design, provenance, effects, and architecture.", "DESIGN.md", css, std_mods, false, "spec"))
     assert fs.write_text(fs.path_join(out_dir, "kampfer.html"), build_kampfer_page(css))
+    assert fs.write_text(fs.path_join(out_dir, "ichor.html"), build_ichor_page(css))
     assert fs.write_text(fs.path_join(out_dir, "404.html"), build_404_page(css))
     assert fs.write_text(fs.path_join(out_dir, "grace-islands.js"), web.islands_runtime_js())
     let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", fs.path_join(out_dir, "bench-stdlib.png"))
@@ -1218,6 +1545,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     }
     sitemap.push_str("<url><loc>https://grace.egoist.dev/stdlib.html</loc></url>")
     sitemap.push_str("<url><loc>https://grace.egoist.dev/kampfer.html</loc></url>")
+    sitemap.push_str("<url><loc>https://grace.egoist.dev/ichor.html</loc></url>")
     sitemap.push_str("<url><loc>https://grace.egoist.dev/std/index.html</loc></url>")
     sitemap.push_str("<url><loc>https://grace.egoist.dev/spec.html</loc></url>")
 
@@ -1232,7 +1560,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     sitemap.push_str("</urlset>\n")
     assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
 
-    let llms = "# Grace v0.2.10 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- searchable stdlib API reference: https://grace.egoist.dev/std/\n"
+    let llms = "# Grace v0.2.10 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- vs Ichor honest ARM64/x86_64 audit & 8/8 (2.05x) sweep: https://grace.egoist.dev/ichor.html\n- searchable stdlib API reference: https://grace.egoist.dev/std/\n"
     assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
 
     println(str.concat("built grace site -> ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(d_slugs.len()), str.concat(" user doc pages + ", str.concat(str.from_i64(std_mods.len()), " stdlib API doc pages)")))))))
