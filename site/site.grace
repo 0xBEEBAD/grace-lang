@@ -579,14 +579,14 @@ fn docs_toc_html(md: str) -> str {
     if headings.len() < 2 { return "" }
     let n = headings.len()
     html {
-        nav.docs-toc(aria-label: "On this page") {
+        aside.docs-toc-rail(aria-label: "On this page") {
             .docs-toc-label { "On this page" }
-            .docs-toc-links {
+            ul.docs-toc-list {
                 for i in 0..n {
                     let h = headings.get(i)
                     let id = web.slugify(h)
                     let clean = h.replace("`", "")
-                    a(href: str.concat("#", id)) { { clean } }
+                    li { a(href: str.concat("#", id)) { { clean } } }
                 }
             }
         }
@@ -638,7 +638,6 @@ fn build_user_doc_page(
                             span { "/" }
                             { kicker }
                         }
-                        @raw(toc)
                         @raw(rendered)
                         if has_prev || has_next {
                             nav.docs-pager(aria-label: "Page navigation") {
@@ -658,6 +657,7 @@ fn build_user_doc_page(
                         }
                     }
                 }
+                @raw(toc)
             }
         }
         @footer("../")
