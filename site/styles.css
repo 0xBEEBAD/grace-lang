@@ -653,6 +653,36 @@ th {
   font-weight: 700;
 }
 
+/* ── STD MODULE PAGES (`/std/*.html`) ──────────────────────────────────── */
+.std-page { max-width: 1040px; }
+.std-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+  font-family: var(--mono);
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.std-actions { display: flex; gap: 20px; }
+.std-import { margin: 0 0 28px; }
+.std-import code { font-size: 15px; padding: 6px 12px; color: var(--accent); }
+.std-src pre { margin: 0; font-size: 14px; line-height: 1.68; }
+.std-pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-top: 48px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 14px;
+}
+
 /* ── 404 PAGE ──────────────────────────────────────────────────────────── */
 .not-found {
   padding: clamp(72px, 12vh, 140px) 0 clamp(96px, 14vh, 160px);

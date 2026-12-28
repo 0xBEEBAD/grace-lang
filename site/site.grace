@@ -6,9 +6,11 @@
 use std.web
 use std.fs
 use std.str
+use std.sys
 
-fn render_page(title: str, desc: str, css: str, body: str, scripts: str) -> str {
+fn render_page(title: str, desc: str, css: str, body: str, scripts: str, base: str) -> str {
     let min_css = web.minify_css(css)
+    let fav = str.concat(base, "favicon.svg")
     html {
         @raw("<!DOCTYPE html>")
         html(lang: "en") {
@@ -16,7 +18,7 @@ fn render_page(title: str, desc: str, css: str, body: str, scripts: str) -> str 
                 meta(charset: "utf-8")
                 meta(name: "viewport", content: "width=device-width,initial-scale=1")
                 meta(name: "theme-color", content: "#050505")
-                link(rel: "icon", type: "image/svg+xml", href: "./favicon.svg")
+                link(rel: "icon", type: "image/svg+xml", href: fav)
                 title { {title} }
                 meta(name: "description", content: desc)
                 meta(property: "og:title", content: title)
@@ -33,27 +35,30 @@ fn render_page(title: str, desc: str, css: str, body: str, scripts: str) -> str 
     }
 }
 
-fn top_bar(show_home: bool) -> str {
+fn top_bar(show_home: bool, base: str) -> str {
+    let idx_href = str.concat(base, "index.html")
+    let std_href = str.concat(base, "stdlib.html")
+    let spc_href = str.concat(base, "spec.html")
     html {
         header.top-bar {
             .wrap.top-inner {
                 if show_home {
-                    a.brand(href: "./index.html") {
+                    a.brand(href: idx_href) {
                         span { "← GRACE" }
-                        span.brand-ver { "0.2.2" }
+                        span.brand-ver { "0.2.4" }
                     }
                 } else {
-                    a.brand(href: "./index.html") {
+                    a.brand(href: idx_href) {
                         span {
                             "GRACE"
                             span.dot { "." }
                         }
-                        span.brand-ver { "0.2.2" }
+                        span.brand-ver { "0.2.4" }
                     }
                 }
                 nav.nav-links {
-                    a(href: "./stdlib.html") { "Stdlib" }
-                    a(href: "./spec.html") { "Spec" }
+                    a(href: std_href) { "Stdlib" }
+                    a(href: spc_href) { "Spec" }
                     a(href: "https://github.com/egoist/grace", target: "_blank", rel: "noopener") { "GitHub" }
                 }
             }
@@ -61,17 +66,21 @@ fn top_bar(show_home: bool) -> str {
     }
 }
 
-fn footer() -> str {
+fn footer(base: str) -> str {
+    let std_href = str.concat(base, "stdlib.html")
+    let spc_href = str.concat(base, "spec.html")
+    let png_href = str.concat(base, "bench-stdlib.png")
+    let llm_href = str.concat(base, "llms.txt")
     html {
         .wrap {
             footer.colophon {
-                span { "Grace 0.2.2 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
+                span { "Grace 0.2.4 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
                 .colophon-links {
-                    a(href: "./stdlib.html") { "Stdlib" }
-                    a(href: "./spec.html") { "Spec" }
+                    a(href: std_href) { "Stdlib" }
+                    a(href: spc_href) { "Spec" }
                     a(href: "https://github.com/egoist/grace", target: "_blank", rel: "noopener") { "GitHub" }
-                    a(href: "./bench-stdlib.png") { "Poster" }
-                    a(href: "./llms.txt") { "llms.txt" }
+                    a(href: png_href) { "Poster" }
+                    a(href: llm_href) { "llms.txt" }
                 }
             }
         }
@@ -89,7 +98,7 @@ fn ui_script_html() -> str {
 
 fn build_home_body() -> str {
     html {
-        @top_bar(false)
+        @top_bar(false, "./")
 
         // ── HERO: Monumental Typography ───────────────────────────────────
         section.hero {
@@ -399,7 +408,7 @@ fn build_home_body() -> str {
                             button.tab(type: "button", data-tour: "tail") { "musttail" }
                             button.tab(type: "button", data-tour: "web") { "html & ui dsl" }
                         }
-                        span.stage-hint { "grace 0.2.2 · syntax highlighted at build time" }
+                        span.stage-hint { "grace 0.2.4 · syntax highlighted at build time" }
                     }
 
                     .tour-pane.active(data-pane: "arenas") {
@@ -448,27 +457,94 @@ fn build_home_body() -> str {
             }
         }
 
-        @footer()
+        @footer("./")
     }
 }
 
-fn build_doc_page(title: str, desc: str, md_path: str, css: str) -> str with fs.Read {
+fn rewrite_doc_links(rendered: str, std_mods: StrVec) -> str {
+    var out = rendered
+    var i: i64 = 0
+    while i < std_mods.len() {
+        let m = std_mods.get(i)
+        let old_href = str.concat("href=\"std/", str.concat(m, ".grace\""))
+        let new_href = str.concat("href=\"./std/", str.concat(m, ".html\""))
+        out = out.replace(old_href, new_href)
+        i += 1
+    }
+    out = out.replace("href=\"examples/\"", "href=\"https://github.com/egoist/grace/tree/master/examples\"")
+    out
+}
+
+fn build_doc_page(title: str, desc: str, md_path: str, css: str, std_mods: StrVec) -> str with fs.Read {
     let md = fs.read_text(md_path)
+    let rendered = rewrite_doc_links(web.markdown_to_html(md), std_mods)
     let body = html {
-        @top_bar(true)
+        @top_bar(true, "./")
         main.wrap {
             article.doc-body {
-                @raw(web.markdown_to_html(md))
+                @raw(rendered)
             }
         }
-        @footer()
+        @footer("./")
     }
-    render_page(title, desc, css, body, "")
+    render_page(title, desc, css, body, "", "./")
+}
+
+fn build_std_module_page(name: str, src: str, prev_name: str, next_name: str, css: str) -> str {
+    let mod_title = str.concat("std.", name)
+    let page_title = str.concat(mod_title, " · Grace Stdlib")
+    let desc = str.concat("Grace standard library module ", str.concat(mod_title, " source and API definitions."))
+    let raw_href = str.concat("./", str.concat(name, ".grace"))
+    let gh_href = str.concat("https://github.com/egoist/grace/blob/master/std/", str.concat(name, ".grace"))
+    let import_line = str.concat("use std.", name)
+    let prev_href = str.concat("./", str.concat(prev_name, ".html"))
+    let prev_lbl = str.concat("← std.", prev_name)
+    let next_href = str.concat("./", str.concat(next_name, ".html"))
+    let next_lbl = str.concat("std.", str.concat(next_name, " →"))
+    let body = html {
+        @top_bar(true, "../")
+        main.wrap {
+            article.doc-body.std-page {
+                .std-meta {
+                    a.std-back(href: "../stdlib.html") { "← Stdlib Overview" }
+                    .std-actions {
+                        a(href: raw_href) { "Raw .grace" }
+                        a(href: gh_href, target: "_blank", rel: "noopener") { "GitHub ↗" }
+                    }
+                }
+                h1 {
+                    "std."
+                    {name}
+                    span.dot { "." }
+                }
+                p.std-import {
+                    code { {import_line} }
+                }
+                .std-src {
+                    @code(src)
+                }
+                nav.std-pager {
+                    if str.len(prev_name) > 0 {
+                        a.std-pager-link(href: prev_href) { {prev_lbl} }
+                    } else {
+                        span {}
+                    }
+                    if str.len(next_name) > 0 {
+                        a.std-pager-link(href: next_href) { {next_lbl} }
+                    } else {
+                        span {}
+                    }
+                }
+            }
+        }
+        @footer("../")
+    }
+    render_page(page_title, desc, css, body, "", "../")
 }
 
 fn build_404_page(css: str) -> str {
     let body = html {
-        @top_bar(true)
+        @top_bar(true, "./")
         main.wrap {
             section.not-found {
                 h1 {
@@ -479,35 +555,84 @@ fn build_404_page(css: str) -> str {
                 a(href: "./index.html") { "Return to Grace" }
             }
         }
-        @footer()
+        @footer("./")
     }
-    render_page("404 · Grace", "Not found.", css, body, "")
+    render_page("404 · Grace", "Not found.", css, body, "", "./")
 }
 
 pub fn main() -> i64 with fs.Read + fs.Write {
-    let _ = fs.mkdir_all("site/dist")
+    var out_dir: str = "site/dist"
+    if sys.has_env("GRACE_WEB_OUT") {
+        let env_out = sys.env("GRACE_WEB_OUT")
+        if str.len(env_out) > 0 { out_dir = env_out }
+    }
+    let std_out = fs.path_join(out_dir, "std")
+    let _ = fs.mkdir_all(out_dir)
+    let _ = fs.mkdir_all(std_out)
     let css = fs.read_text("site/styles.css")
 
+    // Collect all std/*.grace modules in sorted order
+    let std_files = fs.list_dir("std")
+    var std_mods = StrVec.with_capacity(24)
+    var fi: i64 = 0
+    while fi < std_files.len() {
+        let fname = std_files.get(fi)
+        if str.ends_with(fname, ".grace") {
+            std_mods.push(fs.path_stem(fname))
+        }
+        fi += 1
+    }
+
     assert fs.write_text(
-        "site/dist/index.html",
+        fs.path_join(out_dir, "index.html"),
         render_page(
             "Grace — A systems language that proves its own code",
-            "Grace 0.2.2: 100% self-hosted, zero-GC systems and web language with DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, and direct LLVM & Wasm32 compilation.",
+            "Grace 0.2.4: 100% self-hosted, zero-GC systems and web language with DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), and direct LLVM & Wasm32 compilation.",
             css,
             build_home_body(),
-            ui_script_html()
+            ui_script_html(),
+            "./"
         )
     )
-    assert fs.write_text("site/dist/stdlib.html", build_doc_page("Stdlib · Grace", "Grace 24-module standard library and benchmarks.", "STDLIB.md", css))
-    assert fs.write_text("site/dist/spec.html", build_doc_page("Spec · Grace", "Grace language design, provenance, effects, and architecture.", "DESIGN.md", css))
-    assert fs.write_text("site/dist/404.html", build_404_page(css))
-    assert fs.write_text("site/dist/grace-islands.js", web.islands_runtime_js())
-    let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", "site/dist/bench-stdlib.png")
+    assert fs.write_text(fs.path_join(out_dir, "stdlib.html"), build_doc_page("Stdlib · Grace", "Grace 24-module standard library and benchmarks.", "STDLIB.md", css, std_mods))
+    assert fs.write_text(fs.path_join(out_dir, "spec.html"), build_doc_page("Spec · Grace", "Grace language design, provenance, effects, and architecture.", "DESIGN.md", css, std_mods))
+    assert fs.write_text(fs.path_join(out_dir, "404.html"), build_404_page(css))
+    assert fs.write_text(fs.path_join(out_dir, "grace-islands.js"), web.islands_runtime_js())
+    let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", fs.path_join(out_dir, "bench-stdlib.png"))
 
-    let llms = "# Grace v0.2.2 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- unified compile-time `html { ... }` and native `ui { ... }` view DSL\n- 8/8 stdlib speed and peak RSS wins vs Blood 0.0.25\n- 24 embedded stdlib modules (real namespaced modules, closures, tuples, HTTP/1.1, Regex, CLI)\n- built-in `grace web build` / `grace web dev` (zero Rust, zero Node, zero wasm-ld)\n"
-    assert fs.write_text("site/dist/llms.txt", llms)
-    assert fs.write_text("site/dist/sitemap.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://grace.egoist.dev/</loc></url><url><loc>https://grace.egoist.dev/stdlib.html</loc></url><url><loc>https://grace.egoist.dev/spec.html</loc></url></urlset>\n")
+    // Emit syntax-highlighted HTML pages AND raw `.grace` source files for all 24 stdlib modules!
+    var sitemap = StringBuilder.with_capacity(2048)
+    sitemap.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">")
+    sitemap.push_str("<url><loc>https://grace.egoist.dev/</loc></url>")
+    sitemap.push_str("<url><loc>https://grace.egoist.dev/stdlib.html</loc></url>")
+    sitemap.push_str("<url><loc>https://grace.egoist.dev/spec.html</loc></url>")
 
-    println("built grace site -> site/dist")
+    var mi: i64 = 0
+    while mi < std_mods.len() {
+        let mname = std_mods.get(mi)
+        let src_path = str.concat("std/", str.concat(mname, ".grace"))
+        let msrc = fs.read_text(src_path)
+        var prev_m: str = ""
+        var next_m: str = ""
+        if mi > 0 { prev_m = std_mods.get(mi - 1) }
+        if mi + 1 < std_mods.len() { next_m = std_mods.get(mi + 1) }
+
+        let html_dest = fs.path_join(std_out, str.concat(mname, ".html"))
+        let raw_dest = fs.path_join(std_out, str.concat(mname, ".grace"))
+        assert fs.write_text(html_dest, build_std_module_page(mname, msrc, prev_m, next_m, css))
+        assert fs.write_text(raw_dest, msrc)
+
+        sitemap.push_str("<url><loc>https://grace.egoist.dev/std/")
+        sitemap.push_str(mname)
+        sitemap.push_str(".html</loc></url>")
+        mi += 1
+    }
+    sitemap.push_str("</urlset>\n")
+    assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
+
+    let llms = "# Grace v0.2.4 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- unified compile-time `html { ... }` and native `ui { ... }` view DSL\n- per-module `.gmeta` + `.o` caching with early-cutoff ABI hashing & parallel compilation\n- first-class cross-compilation (`--target linux-x64|linux-arm64|linux-*-musl|macos-arm64|macos-x64|windows-x64|windows-arm64|wasm32`)\n- 8/8 stdlib speed and peak RSS wins vs Blood 0.0.25\n- 24 embedded stdlib modules (real namespaced modules, closures, tuples, HTTP/1.1, Regex, CLI)\n- built-in `grace web build` / `grace web dev` (zero Rust, zero Node, zero wasm-ld)\n"
+    assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
+
+    println(str.concat("built grace site -> ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(std_mods.len()), " stdlib pages)")))))
     0
 }
