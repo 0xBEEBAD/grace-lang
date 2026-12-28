@@ -5,6 +5,8 @@
 Grace is a compiled, zero-GC, capability-tracked systems and web programming language with a **100% self-hosted compiler written in pure Grace** (`compiler/*.grace`) plus a lean C/SIMD runtime (`runtime/*.c`) — zero Rust, zero Node, zero `wasm-ld`.
 
 - **Live Website:** [grace.egoist.dev](https://grace.egoist.dev)
+- **User Documentation & Language Tour:** [grace.egoist.dev/docs](https://grace.egoist.dev/docs/) ([`docs/`](docs/))
+- **Searchable Stdlib API Reference:** [grace.egoist.dev/std](https://grace.egoist.dev/std/)
 - **Specification & Full EBNF Grammar:** [GRACE.md](GRACE.md)
 - **Standard Library Reference (24 modules):** [STDLIB.md](STDLIB.md)
 - **Architectural Comparison (Blood vs. Rust vs. Grace):** [DESIGN.md](DESIGN.md)

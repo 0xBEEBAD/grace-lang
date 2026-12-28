@@ -1,0 +1,138 @@
+# Guide: Building Native CLI Tools
+
+Grace compiles CLI utilities into fast, zero-dependency single binaries (~30ms release compile, instant startup, ~1–2 MiB RSS) with built-in argument parsing, POSIX extended regex, recursive directory walking, glob filtering, and TTY-aware ANSI colors.
+
+## Declarative Argument Parsing (`std.cli`)
+
+Import `Cli` from [std.cli](../std/cli.html) to declare boolean flags, value options with defaults, positional arguments, and automatic `--help` / `--version` output:
+
+```grace
+use std.str
+use std.fs
+use std.sys
+use std.cli
+use std.cli.{Cli}
+use std.regex.{Regex}
+
+fn main() -> i64 {
+    var cmd = Cli.new("ggrep", "0.2.6", "Fast native regex file search")
+    cmd.opt("glob", "g", "*.grace", "Only scan files matching glob")
+    cmd.flag("line-number", "n", "Print 1-based line numbers")
+    cmd.flag("count", "c", "Print match count per file")
+
+    if !cmd.parse() {
+        eprintln(cmd.help_text())
+        return 1
+    }
+    if cmd.wants_help() {
+        println(cmd.help_text())
+        return 0
+    }
+    if cmd.wants_version() {
+        println("ggrep 0.2.6")
+        return 0
+    }
+    if cmd.pos_count() < 1 {
+        eprintln("error: missing search pattern")
+        return 2
+    }
+
+    let pattern = cmd.pos(0)
+    let root = if cmd.pos_count() >= 2 { cmd.pos(1) } else { "." }
+    let glob = cmd.get("glob")
+    let show_line = cmd.has("line-number")
+    let count_only = cmd.has("count")
+
+    let re = Regex.compile(pattern)
+    if !re.is_valid() {
+        eprintln("error: invalid regex `$pattern`")
+        return 2
+    }
+
+    let files = fs.walk_dir(root)
+    var total_matches: i64 = 0
+    for path in files {
+        if !fs.glob_match(glob, path) { continue }
+        let lines = fs.read_lines(path)
+        var file_hits: i64 = 0
+        var ln_no: i64 = 0
+        for line in lines {
+            ln_no += 1
+            if re.is_match(line) {
+                file_hits += 1
+                total_matches += 1
+                if !count_only {
+                    if show_line {
+                        println("${cli.cyan(path)}:${cli.yellow(str.from_i64(ln_no))}:$line")
+                    } else {
+                        println("${cli.cyan(path)}:$line")
+                    }
+                }
+            }
+        }
+        if count_only && file_hits > 0 {
+            println("${cli.cyan(path)}:${cli.green(str.from_i64(file_hits))}")
+        }
+    }
+    if total_matches == 0 { return 1 }
+    0
+}
+```
+
+Build and run it right away:
+
+```bash
+grace build ggrep.grace --release -o ggrep
+./ggrep -g "*.grace" -n "pub struct" std
+```
+
+## Subcommands, Short Flag Bundling & `--`
+
+`Cli` handles POSIX/GNU conventions automatically:
+
+- Combined short flags: `-vj` sets both `-v` (`verbose`) and `-j` (`json`).
+- Inline or separated options: `--port=9090`, `--port 9090`, or `-p 9090`.
+- End-of-options separator `--`: everything after `--` is captured verbatim as positional arguments.
+- `cmd.subcommand()` returns the first positional argument (e.g. `"serve"`).
+
+## TTY-Aware ANSI Colors & Prompts
+
+All helpers in [std.cli](../std/cli.html) (`cli.bold`, `cli.dim`, `cli.red`, `cli.green`, `cli.yellow`, `cli.blue`, `cli.magenta`, `cli.cyan`, `cli.gray`) automatically inspect stdout TTY status plus the `NO_COLOR` and `FORCE_COLOR` environment variables — outputting plain text when piped to files or CI logs.
+
+- `cli.is_tty()` — `true` if stdout is an interactive terminal.
+- `cli.term_width()` — current terminal width in columns (defaults to `80`).
+- `cli.strip_ansi(s)` — strips ANSI CSI escape codes for clean width measurement or logging.
+- `cli.prompt("Name: ")` — prints label and reads a line from stdin.
+- `cli.confirm("Continue?", true)` — interactive yes/no confirmation with default.
+
+## Unit-Testing Your CLI Parser
+
+Pass an explicit `StrVec` to `cmd.parse_args(args)` inside a `test "..."` block so you can test flag parsing, defaults, and subcommands without spawning a subprocess:
+
+```grace
+use std.str
+use std.cli
+use std.cli.{Cli}
+
+test "cli parser handles bundled flags, options, and --" {
+    var cmd = Cli.new("demo", "0.2.6", "Demo CLI")
+    cmd.flag("verbose", "v", "Verbose logs")
+    cmd.opt("port", "p", "3000", "Listen port")
+
+    var args = StrVec.new()
+    args.push("serve")
+    args.push("-v")
+    args.push("--port=8080")
+    args.push("--")
+    args.push("--raw-arg")
+
+    assert cmd.parse_args(args)
+    assert cmd.subcommand() == "serve"
+    assert cmd.has("verbose")
+    assert cmd.get_i64("port", 0) == 8080
+    assert cmd.pos(1) == "--raw-arg"
+    assert cmd.help_text().contains("--port <VAL>")
+}
+```
+
+See the full working tool in [examples/cli_grep_tool.grace](https://github.com/egoist/grace/blob/master/examples/cli_grep_tool.grace).

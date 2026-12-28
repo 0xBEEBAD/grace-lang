@@ -95,3 +95,35 @@ test "retained native UI widget tree and diffing" {
     assert str.contains(u0.to_json(), "\"tag\":\"VStack\"")
     assert str.contains(u0.to_html(), "Count = 0")
 }
+
+test "scoped drops inside if-within-for in html and ui views" {
+    var items = StrVec.new()
+    items.push("a")
+    items.push("b")
+    items.push("c")
+    let n = items.len()
+    let out = html {
+        ul {
+            for i in 0..n {
+                if i != 1 {
+                    let s = items.get(i)
+                    let href = str.concat("/", s)
+                    li { a(href: href) { { s } } }
+                }
+            }
+        }
+    }
+    assert out == "<ul><li><a href=\"/a\">a</a></li><li><a href=\"/c\">c</a></li></ul>"
+
+    let tree = ui {
+        VStack {
+            for i in 0..n {
+                if i != 1 {
+                    let s = items.get(i)
+                    Text { { s } }
+                }
+            }
+        }
+    }
+    assert tree.child_count() == 2
+}

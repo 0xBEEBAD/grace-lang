@@ -319,6 +319,7 @@ fn emit_drop_one(kind: i64, slot: str) {
     ir_s("  br i1 "); ir_s(nz); ir_s(", label %"); ir_s(do_l); ir_s(", label %"); ir_ln(sk_l)
     ir_s(do_l); ir_ln(":")
     ir_s("  call void "); ir_s(dfn); ir_s("(ptr "); ir_s(p); ir_ln(")")
+    ir_s("  store i64 0, ptr "); ir_ln(slot)
     ir_s("  br label %"); ir_ln(sk_l)
     ir_s(sk_l); ir_ln(":")
 }
@@ -1628,6 +1629,8 @@ fn emit_html_view(view_node: i64) -> str {
     var if_else_lbls = StrVec.with_capacity(8)
     var if_end_lbls = StrVec.with_capacity(8)
     var if_has_else = Vec.with_capacity(8)
+    var if_loc_marks = Vec.with_capacity(8)
+    var if_drop_marks = Vec.with_capacity(8)
     var for_hdr_lbls = StrVec.with_capacity(8)
     var for_done_lbls = StrVec.with_capacity(8)
     var for_slots = StrVec.with_capacity(8)
@@ -1752,9 +1755,16 @@ fn emit_html_view(view_node: i64) -> str {
             if_else_lbls.push(el)
             if_end_lbls.push(dl)
             if_has_else.push(0)
+            if_loc_marks.push(g_cg_loc_kind.len())
+            if_drop_marks.push(g_drop_kind.len())
         } else if k == HOP_IF_ELSE {
             let el = if_else_lbls.get(if_else_lbls.len() - 1)
             let dl = if_end_lbls.get(if_end_lbls.len() - 1)
+            let lm: i64 = if_loc_marks[if_loc_marks.len() - 1]
+            let dm: i64 = if_drop_marks[if_drop_marks.len() - 1]
+            emit_drops_from(dm, "")
+            cg_drop_truncate(dm)
+            cg_loc_truncate(lm)
             if_has_else[if_has_else.len() - 1] = 1
             ir_s("  br label %"); ir_ln(dl)
             ir_s(el); ir_ln(":")
@@ -1762,6 +1772,11 @@ fn emit_html_view(view_node: i64) -> str {
             let el = if_else_lbls.pop()
             let dl = if_end_lbls.pop()
             let he = if_has_else.pop()
+            let lm = if_loc_marks.pop()
+            let dm = if_drop_marks.pop()
+            emit_drops_from(dm, "")
+            cg_drop_truncate(dm)
+            cg_loc_truncate(lm)
             ir_s("  br label %"); ir_ln(dl)
             if he == 0 {
                 ir_s(el); ir_ln(":")
@@ -2022,11 +2037,19 @@ fn emit_ui_node_into(parent: str, vn: i64) {
         let dl = next_lbl("ui.end")
         ir_s("  br i1 "); ir_s(b); ir_s(", label %"); ir_s(tl); ir_s(", label %"); ir_ln(el)
         ir_s(tl); ir_ln(":")
+        let lmark = g_cg_loc_kind.len()
+        let dmark = g_drop_kind.len()
         var i: i64 = 0
         while i < then_n { emit_ui_node_into(parent, ast_child(vn, i)); i += 1 }
+        emit_drops_from(dmark, "")
+        cg_drop_truncate(dmark)
+        cg_loc_truncate(lmark)
         ir_s("  br label %"); ir_ln(dl)
         ir_s(el); ir_ln(":")
         while i < total { emit_ui_node_into(parent, ast_child(vn, i)); i += 1 }
+        emit_drops_from(dmark, "")
+        cg_drop_truncate(dmark)
+        cg_loc_truncate(lmark)
         ir_s("  br label %"); ir_ln(dl)
         ir_s(dl); ir_ln(":")
         return
