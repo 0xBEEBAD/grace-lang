@@ -19,6 +19,7 @@ fn corner_bar_html(show_home: bool) -> str {
     h.open("nav", "corner-links")
     h.link("", "./stdlib.html", "stdlib")
     h.link("", "./spec.html", "spec")
+    h.raw("<a href=\"https://github.com/egoist/grace\" target=\"_blank\" rel=\"noopener\">github</a>")
     h.raw("<button id=\"uv-toggle\" type=\"button\">uv</button>")
     h.raw("<button id=\"snd-toggle\" type=\"button\">sound</button>")
     h.close("nav")
@@ -35,6 +36,7 @@ fn footer_html() -> str {
     h.open("div", "colophon-links")
     h.link("", "./stdlib.html", "stdlib")
     h.link("", "./spec.html", "spec")
+    h.raw("<a href=\"https://github.com/egoist/grace\" target=\"_blank\" rel=\"noopener\">github</a>")
     h.link("", "./bench-stdlib.png", "poster")
     h.link("", "./llms.txt", "llms.txt")
     h.close("div")
@@ -224,7 +226,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     assert fs_write_text("site/dist/grace-islands.js", web_islands_runtime_js())
     let _ = fs_copy_file("bench/grace_vs_blood_stdlib.png", "site/dist/bench-stdlib.png")
 
-    let llms = "# Grace v0.1.0 (inspired by Grace Ashcroft)\n\na faster language that proves its own code.\nmemory-safe with scoped arenas and typed effects. no garbage collector. native llvm and wasm32.\n\n- 8/8 stdlib speed and peak rss wins vs blood 0.0.25\n- 21 embedded std modules (vm + llvm parity)\n- built-in `grace web build` / `grace web dev` (zero node, zero wasm-ld)\n"
+    let llms = "# Grace v0.1.0 (inspired by Grace Ashcroft)\n\na faster language that proves its own code.\nmemory-safe with scoped arenas and typed effects. no garbage collector. native llvm and wasm32.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- 8/8 stdlib speed and peak rss wins vs blood 0.0.25\n- 21 embedded std modules (vm + llvm parity)\n- built-in `grace web build` / `grace web dev` (zero node, zero wasm-ld)\n"
     assert fs_write_text("site/dist/llms.txt", llms)
     assert fs_write_text("site/dist/sitemap.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://grace.egoist.dev/</loc></url><url><loc>https://grace.egoist.dev/stdlib.html</loc></url><url><loc>https://grace.egoist.dev/spec.html</loc></url></urlset>\n")
 
