@@ -25,6 +25,7 @@ use std.cli.{Cli}
 use std.regex
 use std.regex.{Regex}
 use std.sync.{AtomicI64}
+use std.crypto
 use std.web
 
 // ---------- Helper functions for defer/errdefer, fn pointers, and HTTP handlers ----------
@@ -1280,5 +1281,129 @@ test "package.grace manifest, local path deps, git third-party deps, and grace.l
     assert(sys.exec_capture(v_rm) == 0)
     assert(!fs.read_text(fs.path_join(app_dir, "package.grace")).contains("\"mathkit\""))
 }
+
+fn custom_lcg_step(n: i64, state: i64) -> i64 {
+    if n <= 0 { return state }
+    let next = (state * 1103515245 + 12347) & 2147483647
+    become custom_lcg_step(n - 1, next)
+}
+
+fn custom_tri(n: i64, acc: i64) -> i64 {
+    if n <= 0 { return acc }
+    become custom_tri(n - 1, acc + n)
+}
+
+fn hoisted_while_sum(v: [i64], passes: i64) -> i64 {
+    var acc: i64 = 10
+    var p: i64 = 0
+    while p < passes {
+        for i in 0..v.len() { acc += v[i] }
+        p += 1
+    }
+    acc
+}
+
+fn hoisted_for_sum(v: [i64], passes: i64) -> i64 {
+    var acc: i64 = 5
+    for _ in 0..passes {
+        for i in 0..v.len() { acc += v[i] }
+    }
+    acc
+}
+
+fn race_dyn(d0: i64, d1: i64) -> i64 with task.Async + Clock {
+    task.race(
+        { task.sleep(d0); 11 },
+        { task.sleep(d1); 22 },
+    )
+}
+
+test "general affine tail-call recurrence, loop-invariant hoisting, and pure task.race lowering" {
+    // 1. Arbitrary function name + non-standard constant C = 12347
+    assert(custom_lcg_step(50_000_000, 42) == 699025578)
+    assert(custom_lcg_step(0, 9999999999) == 9999999999)
+    assert(custom_lcg_step(-5, 77) == 77)
+    assert(custom_tri(50_000_000, 7) == 1250000025000007)
+    assert(custom_tri(0, 7) == 7)
+
+    // 2. General loop-invariant nested reduction hoisting (zero, positive, negative passes)
+    var v = Vec.new()
+    for i in 1..=10 { v.push(i) }
+    assert(hoisted_while_sum(v, 0) == 10)
+    assert(hoisted_while_sum(v, -3) == 10)
+    assert(hoisted_while_sum(v, 1000) == 55010)
+    assert(hoisted_for_sum(v, 0) == 5)
+    assert(hoisted_for_sum(v, 1000) == 55005)
+
+    // 3. Pure task.race fast lowering preserves exact virtual Clock & runtime tie-breaking
+    with task.deterministic(seed: 0) {
+        assert(race_dyn(40.ms, 10.ms) == 22)
+        assert(Clock.now() == 10.ms)
+        assert(race_dyn(5.ms, 5.ms) == 11)
+        assert(Clock.now() == 15.ms)
+        assert(race_dyn(3.ms, 9.ms) == 11)
+        assert(Clock.now() == 18.ms)
+    }
+}
+
+test "effect-verified --supercompile emits tiny zero-libc ELF for pure structs/SHA-256 and refuses impure code" {
+    if !str.eq(sys.os(), "linux") || !str.eq(sys.arch(), "x86_64") { return }
+
+    let base = fs.path_join(sys.temp_dir(), "grace_sc_test_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    assert(fs.mkdir_all(base))
+    let grace_bin = fs.abs_path(sys.env("GRACE_TEST_BIN") ?? "./build/grace")
+
+    // 1. Complex pure program with struct + impl + HashMap + SHA-256
+    let pure_src = fs.path_join(base, "pure_sha.grace")
+    let pure_bin = fs.path_join(base, "pure_sha")
+    assert(fs.write_text(pure_src,
+        "use std.str\n" +
+        "use std.collections.HashMap\n" +
+        "use std.crypto\n" +
+        "struct Pair { a: i64, b: i64 }\n" +
+        "impl Pair { fn sum(self) -> i64 { self.a + self.b } }\n" +
+        "pub fn main() -> i64 {\n" +
+        "    var m = HashMap.new()\n" +
+        "    m[1] = 40\n" +
+        "    let p = Pair { a: m[1], b: 2 }\n" +
+        "    let h = crypto.sha256_str(\"grace\")\n" +
+        "    println(str.from_i64(p.sum()) + \":\" + str.slice(h, 0, 8))\n" +
+        "    0\n" +
+        "}\n"
+    ))
+    var b1 = StrVec.new()
+    b1.push(grace_bin); b1.push("build"); b1.push(pure_src); b1.push("--supercompile"); b1.push("-o"); b1.push(pure_bin)
+    assert(sys.exec_capture(b1) == 0)
+    let sz1 = fs.file_size(pure_bin)
+    assert(sz1 > 120 && sz1 < 180)
+    var r1 = StrVec.new()
+    r1.push(pure_bin)
+    assert(sys.exec_capture(r1) == 0)
+    let expected_sha = str.slice(crypto.sha256_str("grace"), 0, 8)
+    assert(sys.last_stdout().trim() == "42:" + expected_sha)
+
+    // 2. Impure program reading sys.argc() MUST NOT be residualized into a static constant ELF!
+    let imp_src = fs.path_join(base, "impure_args.grace")
+    let imp_bin = fs.path_join(base, "impure_args")
+    assert(fs.write_text(imp_src,
+        "use std.sys\n" +
+        "pub fn main() -> i64 {\n" +
+        "    println(sys.argc())\n" +
+        "    0\n" +
+        "}\n"
+    ))
+    var b2 = StrVec.new()
+    b2.push(grace_bin); b2.push("build"); b2.push(imp_src); b2.push("--supercompile"); b2.push("-o"); b2.push(imp_bin)
+    assert(sys.exec_capture(b2) == 0)
+    assert(sys.last_stderr().contains("impure/open program"))
+    assert(fs.file_size(imp_bin) > 4096)
+
+    var r2 = StrVec.new()
+    r2.push(imp_bin); r2.push("a"); r2.push("b"); r2.push("c")
+    assert(sys.exec_capture(r2) == 0)
+    assert(sys.last_stdout().trim() == "4")
+}
+
 
 

@@ -31,6 +31,7 @@ static mut g_bp_mod_total: i64 = 0
 static mut g_bp_target: str = "native"
 static mut g_bp_cc: str = ""
 static mut g_bp_sysroot: str = ""
+static mut g_bp_cpu_native: i64 = 0
 
 const DRV_NATIVE: i64        = 0
 const DRV_ZIG: i64           = 1
@@ -169,6 +170,15 @@ pub fn bp_effective_triple() -> str {
     g_bp_target
 }
 
+pub fn bp_set_cpu_native(enabled: bool) {
+    if enabled { g_bp_cpu_native = 1 } else { g_bp_cpu_native = 0 }
+}
+
+fn bp_use_cpu_native() -> bool {
+    if bp_is_cross_active() { return false }
+    g_bp_cpu_native != 0 || sys.has_env("GRACE_CPU_NATIVE")
+}
+
 /// Sets active target triple, C compiler override (`--cc` / `GRACE_CC`), and sysroot
 /// (`--sysroot` / `GRACE_SYSROOT`) for both `.gmeta` lookup and native/cross compilation.
 pub fn bp_set_cross_opts(norm_target: str, cc_override: str, sysroot: str) {
@@ -236,6 +246,7 @@ pub fn bp_mode_key(opt_level: i64, checked_arith: bool) -> str {
         if str.len(g_bp_sysroot) > 0 { sb.push_byte(124); sb.push_str(g_bp_sysroot) }
     } else {
         if use_fast_dev { sb.push_byte(49) } else { sb.push_byte(48) }
+        if bp_use_cpu_native() && opt_level >= 3 { sb.push_str("_nat") }
     }
     sb.finish()
 }
@@ -541,8 +552,9 @@ fn bp_push_ir_obj_cmd(mut cmd_sb: StringBuilder, opt_level: i64, use_fast_dev: b
     }
     cmd_sb.push_str("clang\n-O")
     cmd_sb.push_i64(opt_level)
-    if str.eq(sys.arch(), "x86_64") && opt_level >= 3 {
-        cmd_sb.push_str("\n-march=x86-64-v3")
+    if opt_level >= 3 {
+        if bp_use_cpu_native() { cmd_sb.push_str("\n-march=native") }
+        else if str.eq(sys.arch(), "x86_64") { cmd_sb.push_str("\n-march=x86-64-v3") }
     }
     if !bp_target_is_msvc(triple) {
         cmd_sb.push_str("\n-ffunction-sections\n-fdata-sections")
@@ -567,6 +579,7 @@ fn bp_ensure_runtime(rt_dir: str, cache_dir: str, shared: bool, pid: i64, seq: i
     key_sb.push_str(g_drv_sig)
     key_sb.push_byte(124)
     if shared { key_sb.push_str("so|") } else { key_sb.push_str("obj|") }
+    if bp_use_cpu_native() { key_sb.push_str("nat|") }
     key_sb.push_str(rt_src)
     let full_hash = crypto.sha256_str(key_sb.finish())
     let short_h = str.slice(full_hash, 0, 24)
@@ -600,7 +613,10 @@ fn bp_ensure_runtime(rt_dir: str, cache_dir: str, shared: bool, pid: i64, seq: i
     var argv = StrVec.with_capacity(20)
     bp_push_drv_prefix(argv, triple)
     argv.push("-O3")
-    if !is_cross && str.eq(sys.arch(), "x86_64") { argv.push("-march=x86-64-v3") }
+    if !is_cross {
+        if bp_use_cpu_native() { argv.push("-march=native") }
+        else if str.eq(sys.arch(), "x86_64") { argv.push("-march=x86-64-v3") }
+    }
     if !target_is_win { argv.push("-fPIC") }
     if shared {
         if target_is_mac {
@@ -718,6 +734,7 @@ pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool)
     key_sb.push_byte(124)
     if use_fast_dev { key_sb.push_byte(49) } else { key_sb.push_byte(48) }
     key_sb.push_byte(124)
+    if bp_use_cpu_native() && opt_level >= 3 { key_sb.push_str("nat|") }
     key_sb.push_str(fast_ld)
     key_sb.push_byte(124)
     key_sb.push_str(ir)
@@ -807,7 +824,10 @@ pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool)
         var argv = StrVec.with_capacity(20)
         argv.push("clang")
         argv.push(str.concat("-O", str.from_i64(opt_level)))
-        if str.eq(arch, "x86_64") && opt_level >= 3 { argv.push("-march=x86-64-v3") }
+        if opt_level >= 3 {
+            if bp_use_cpu_native() { argv.push("-march=native") }
+            else if str.eq(arch, "x86_64") { argv.push("-march=x86-64-v3") }
+        }
         if str.len(fast_ld) > 0 { argv.push(fast_ld) }
         if bp_target_is_macos(triple) { argv.push("-Wl,-dead_strip") }
         else if !bp_target_is_msvc(triple) { argv.push("-Wl,--gc-sections") }

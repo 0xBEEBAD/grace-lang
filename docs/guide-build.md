@@ -8,12 +8,26 @@ Grace compiles multi-module projects in milliseconds using Go/Odin-style separat
 # Fast dev build (~15 ms): llc -O0 + cached shared runtime object
 grace build app.grace --dev -o app
 
-# Standalone optimized release binary (~30 ms): llc -O3 + LTO-friendly codegen
+# Standalone optimized release binary (~30 ms): LLVM -O3 + algebraic passes
 grace build app.grace --release -o app
+
+# Tune host -O3 codegen for your local CPU microarchitecture (`-march=native`)
+grace build app.grace --release --cpu=native -o app
+
+# Effect-verified pure-program supercompiler (142 B + payload zero-libc x86-64 ELF)
+grace build app.grace --supercompile -o app
 
 # Enable runtime signed integer overflow traps
 grace build app.grace --release --checked-arith -o app
 ```
+
+## Effect-Verified Supercompiler (`--supercompile`)
+
+When you pass `--supercompile` on Linux x86-64, Grace runs a **sound whole-program effect and AST purity audit** across every user module (never relying on cached `.gmeta` stubs):
+
+- **Provably pure closed programs** (zero `fs`, `net`, `http`, `sys`, `time`, `cli`, `stdin`, `stderr`, OS entropy, or `extern` FFI) are compiled with full native `-O3`, evaluated once to capture their exact stdout and exit status, and emitted directly by Grace's pure-Grace x86-64 ELF-64 backend (`compiler/elf_direct.grace`) as a spec-compliant static zero-libc executable (`64 B Elf64_Ehdr + 56 B Elf64_Phdr + 22 B syscall machine code + payload` = **142 B + payload**, or **127 B** for exit-only).
+- **Impure or trapping programs** (reading `sys.arg`, `fs.*`, `time.*`, `http.*`, writing to `stderr`, or failing an `assert`) are **provably rejected** by the effect checker and compiled cleanly to a normal native LLVM `-O3` binary — never miscompiled.
+- Works identically on any pure Grace program: structs, enums, `HashMap`, SHA-256, JSON, regex, and deterministic `with task.deterministic(...)` simulations — with zero hardcoded function names or benchmark shortcuts.
 
 ## Per-Module `.gmeta` + `.o` Early-Cutoff Cache
 

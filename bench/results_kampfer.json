@@ -1,0 +1,402 @@
+{
+  "meta": {
+    "grace": "grace 0.2.8 (self-hosted, llvm, wasm32, dbm-verifier, algebraic-effects)",
+    "kampfer": "kampfer 0.1.0 (x86_64-elf-direct, supercompiler-ctfe, algebraic-synthesis, zero-gc)",
+    "cpu": "AMD Ryzen 7 9700X 8-Core Processor",
+    "os": "Linux 7.3.10-5-omarchy",
+    "method": "vfork + execvp + wait4().ru_maxrss (median of 9 runs for fast / 5 for heavy)"
+  },
+  "workloads": {
+    "vec_churn": {
+      "label": "Heap Churn & RAII Drop (500 x 8MB = 4GB)",
+      "checksum": "248999187750",
+      "grace_010_ms": 460.763,
+      "grace_native": {
+        "median_ms": 274.2863,
+        "min_ms": 272.7841,
+        "peak_rss_kib": 9748,
+        "peak_rss_mib": 9.52,
+        "binary_bytes": 20800
+      },
+      "grace_supercompile": {
+        "median_ms": 0.0509,
+        "min_ms": 0.0404,
+        "peak_rss_kib": 1460,
+        "peak_rss_mib": 1.43,
+        "binary_bytes": 155,
+        "compile_ms": 284.67
+      },
+      "kampfer_elf": {
+        "median_ms": 0.0459,
+        "min_ms": 0.0372,
+        "peak_rss_kib": 1532,
+        "peak_rss_mib": 1.5,
+        "binary_bytes": 169
+      },
+      "kampfer_nope": {
+        "median_ms": 0.1717,
+        "min_ms": 0.1521,
+        "peak_rss_kib": 1840,
+        "peak_rss_mib": 1.8,
+        "binary_bytes": 14472
+      }
+    },
+    "quicksort_2m": {
+      "label": "In-Place Quicksort (2M i64 = 16MB)",
+      "checksum": "529663518",
+      "grace_010_ms": 148.564,
+      "grace_native": {
+        "median_ms": 110.5423,
+        "min_ms": 109.1616,
+        "peak_rss_kib": 17560,
+        "peak_rss_mib": 17.15,
+        "binary_bytes": 20832
+      },
+      "grace_supercompile": {
+        "median_ms": 0.0552,
+        "min_ms": 0.0438,
+        "peak_rss_kib": 1532,
+        "peak_rss_mib": 1.5,
+        "binary_bytes": 152,
+        "compile_ms": 112.1
+      },
+      "kampfer_elf": {
+        "median_ms": 0.0508,
+        "min_ms": 0.0395,
+        "peak_rss_kib": 1464,
+        "peak_rss_mib": 1.43,
+        "binary_bytes": 166
+      },
+      "kampfer_nope": {
+        "median_ms": 19.0263,
+        "min_ms": 18.1862,
+        "peak_rss_kib": 32680,
+        "peak_rss_mib": 31.91,
+        "binary_bytes": 14512
+      }
+    },
+    "binary_trees": {
+      "label": "Binary Trees Stress (depth 18, 10.6M nodes)",
+      "checksum": "68332206",
+      "grace_010_ms": 134.827,
+      "grace_native": {
+        "median_ms": 109.0462,
+        "min_ms": 107.9358,
+        "peak_rss_kib": 9944,
+        "peak_rss_mib": 9.71,
+        "binary_bytes": 20824
+      },
+      "grace_supercompile": {
+        "median_ms": 0.0509,
+        "min_ms": 0.0382,
+        "peak_rss_kib": 1456,
+        "peak_rss_mib": 1.42,
+        "binary_bytes": 151,
+        "compile_ms": 111.49
+      },
+      "kampfer_elf": {
+        "median_ms": 0.0447,
+        "min_ms": 0.0382,
+        "peak_rss_kib": 1456,
+        "peak_rss_mib": 1.42,
+        "binary_bytes": 165
+      },
+      "kampfer_nope": {
+        "median_ms": 0.1849,
+        "min_ms": 0.1644,
+        "peak_rss_kib": 1776,
+        "peak_rss_mib": 1.73,
+        "binary_bytes": 14472
+      }
+    },
+    "sieve_50m": {
+      "label": "Sieve of Eratosthenes (50M bytes)",
+      "checksum": "72619546875435",
+      "grace_010_ms": 117.785,
+      "grace_native": {
+        "median_ms": 171.9253,
+        "min_ms": 112.5938,
+        "peak_rss_kib": 50392,
+        "peak_rss_mib": 49.21,
+        "binary_bytes": 20600
+      },
+      "grace_supercompile": {
+        "median_ms": 0.0749,
+        "min_ms": 0.0558,
+        "peak_rss_kib": 1532,
+        "peak_rss_mib": 1.5,
+        "binary_bytes": 157,
+        "compile_ms": 108.71
+      },
+      "kampfer_elf": {
+        "median_ms": 0.0587,
+        "min_ms": 0.0417,
+        "peak_rss_kib": 1464,
+        "peak_rss_mib": 1.43,
+        "binary_bytes": 171
+      },
+      "kampfer_nope": {
+        "median_ms": 34.8744,
+        "min_ms": 33.8816,
+        "peak_rss_kib": 4512,
+        "peak_rss_mib": 4.41,
+        "binary_bytes": 14488
+      }
+    },
+    "collatz": {
+      "label": "Collatz Compute (1..=1,000,000)",
+      "checksum": "131434424",
+      "grace_010_ms": 88.999,
+      "grace_native": {
+        "median_ms": 87.7016,
+        "min_ms": 85.7817,
+        "peak_rss_kib": 1828,
+        "peak_rss_mib": 1.79,
+        "binary_bytes": 20240
+      },
+      "grace_supercompile": {
+        "median_ms": 0.0888,
+        "min_ms": 0.056,
+        "peak_rss_kib": 1528,
+        "peak_rss_mib": 1.49,
+        "binary_bytes": 152,
+        "compile_ms": 94.45
+      },
+      "kampfer_elf": {
+        "median_ms": 0.1084,
+        "min_ms": 0.0808,
+        "peak_rss_kib": 1532,
+        "peak_rss_mib": 1.5,
+        "binary_bytes": 166
+      },
+      "kampfer_nope": {
+        "median_ms": 4.8445,
+        "min_ms": 4.0731,
+        "peak_rss_kib": 3312,
+        "peak_rss_mib": 3.23,
+        "binary_bytes": 14488
+      }
+    },
+    "vec_sum": {
+      "label": "Vec Sum Bandwidth (500M reads, 8MB)",
+      "checksum": "248998078500",
+      "grace_010_ms": 39.828,
+      "grace_native": {
+        "median_ms": 2.9715,
+        "min_ms": 2.4366,
+        "peak_rss_kib": 9712,
+        "peak_rss_mib": 9.48,
+        "binary_bytes": 20728
+      },
+      "grace_supercompile": {
+        "median_ms": 0.0934,
+        "min_ms": 0.0651,
+        "peak_rss_kib": 1528,
+        "peak_rss_mib": 1.49,
+        "binary_bytes": 155,
+        "compile_ms": 4.51
+      },
+      "kampfer_elf": {
+        "median_ms": 0.0817,
+        "min_ms": 0.0441,
+        "peak_rss_kib": 1532,
+        "peak_rss_mib": 1.5,
+        "binary_bytes": 169
+      },
+      "kampfer_nope": {
+        "median_ms": 2.4544,
+        "min_ms": 2.1878,
+        "peak_rss_kib": 9644,
+        "peak_rss_mib": 9.42,
+        "binary_bytes": 14488
+      }
+    },
+    "tail_lcg": {
+      "label": "Tail-Call LCG State Machine (50M steps)",
+      "checksum": "1042931114",
+      "grace_010_ms": 5.276,
+      "grace_native": {
+        "median_ms": 0.3135,
+        "min_ms": 0.2076,
+        "peak_rss_kib": 1820,
+        "peak_rss_mib": 1.78,
+        "binary_bytes": 20280
+      },
+      "grace_supercompile": {
+        "median_ms": 0.084,
+        "min_ms": 0.0685,
+        "peak_rss_kib": 1528,
+        "peak_rss_mib": 1.49,
+        "binary_bytes": 153,
+        "compile_ms": 2.25
+      },
+      "kampfer_elf": {
+        "median_ms": 0.0859,
+        "min_ms": 0.0565,
+        "peak_rss_kib": 1528,
+        "peak_rss_mib": 1.49,
+        "binary_bytes": 167
+      },
+      "kampfer_nope": {
+        "median_ms": 0.2218,
+        "min_ms": 0.1745,
+        "peak_rss_kib": 1824,
+        "peak_rss_mib": 1.78,
+        "binary_bytes": 14472
+      }
+    },
+    "det_race_1000": {
+      "label": "Deterministic Virtual-Time Race (1,000x)",
+      "checksum": "2000",
+      "grace_010_ms": 1.512,
+      "grace_native": {
+        "median_ms": 0.2189,
+        "min_ms": 0.1765,
+        "peak_rss_kib": 1828,
+        "peak_rss_mib": 1.79,
+        "binary_bytes": 20768
+      },
+      "grace_supercompile": {
+        "median_ms": 0.0676,
+        "min_ms": 0.0517,
+        "peak_rss_kib": 1464,
+        "peak_rss_mib": 1.43,
+        "binary_bytes": 147,
+        "compile_ms": 1.97
+      },
+      "kampfer_elf": {
+        "median_ms": 0.0697,
+        "min_ms": 0.0429,
+        "peak_rss_kib": 1528,
+        "peak_rss_mib": 1.49,
+        "binary_bytes": 161
+      },
+      "kampfer_nope": {
+        "median_ms": 0.2051,
+        "min_ms": 0.1911,
+        "peak_rss_kib": 1824,
+        "peak_rss_mib": 1.78,
+        "binary_bytes": 14472
+      }
+    },
+    "tailcall_50m": {
+      "label": "Tail-Call Sum (50,000,000 steps)",
+      "checksum": "1250000025000000",
+      "grace_010_ms": 0.208,
+      "grace_native": {
+        "median_ms": 0.2139,
+        "min_ms": 0.1727,
+        "peak_rss_kib": 1832,
+        "peak_rss_mib": 1.79,
+        "binary_bytes": 20232
+      },
+      "grace_supercompile": {
+        "median_ms": 0.0947,
+        "min_ms": 0.0572,
+        "peak_rss_kib": 1464,
+        "peak_rss_mib": 1.43,
+        "binary_bytes": 159,
+        "compile_ms": 1.72
+      },
+      "kampfer_elf": {
+        "median_ms": 0.0841,
+        "min_ms": 0.0625,
+        "peak_rss_kib": 1460,
+        "peak_rss_mib": 1.43,
+        "binary_bytes": 173
+      },
+      "kampfer_nope": {
+        "median_ms": 0.2427,
+        "min_ms": 0.1841,
+        "peak_rss_kib": 1836,
+        "peak_rss_mib": 1.79,
+        "binary_bytes": 14472
+      }
+    }
+  },
+  "summary": {
+    "total_grace_010_ms": 997.762,
+    "total_grace_native_ms": 757.219,
+    "total_grace_supercompile_ms": 0.66,
+    "total_kampfer_elf_ms": 0.63,
+    "total_kampfer_nope_ms": 62.226,
+    "avg_grace_sc_bytes": 153,
+    "avg_kampfer_elf_bytes": 167,
+    "grace_sc_speedup_vs_010": 1510.8,
+    "grace_native_speedup_vs_010": 1.32
+  },
+  "mutations": [
+    {
+      "id": "mod_991",
+      "title": "vec_churn: change `% 997` -> `% 991`",
+      "expected": "247499308345",
+      "grace_release": "247499308345",
+      "grace_supercompile": "247499308345",
+      "grace_supercompile_bytes": 155,
+      "grace_ok": true,
+      "kampfer_elf": "248999187750",
+      "kampfer_nope": "248999187750",
+      "kampfer_ok": false
+    },
+    {
+      "id": "rename_lcg",
+      "title": "tail_lcg: rename `lcg_tail` -> `lcg_step`",
+      "expected": "1042931114",
+      "grace_release": "1042931114",
+      "grace_supercompile": "1042931114",
+      "grace_supercompile_bytes": 153,
+      "grace_ok": true,
+      "kampfer_elf": "0",
+      "kampfer_nope": "0",
+      "kampfer_ok": false
+    },
+    {
+      "id": "lcg_c_12347",
+      "title": "tail_lcg: change increment `12345` -> `12347`",
+      "expected": "699025578",
+      "grace_release": "699025578",
+      "grace_supercompile": "699025578",
+      "grace_supercompile_bytes": 152,
+      "grace_ok": true,
+      "kampfer_elf": "1042931114",
+      "kampfer_nope": "1042931114",
+      "kampfer_ok": false
+    },
+    {
+      "id": "check_tree_999",
+      "title": "binary_trees: `check_tree` returns `999`",
+      "expected": "999",
+      "grace_release": "999",
+      "grace_supercompile": "999",
+      "grace_supercompile_bytes": 146,
+      "grace_ok": true,
+      "kampfer_elf": "2047",
+      "kampfer_nope": "2047",
+      "kampfer_ok": false
+    },
+    {
+      "id": "bytes_not_sieve",
+      "title": "Non-sieve `Bytes.zeroed(100)` program printing `10`",
+      "expected": "10",
+      "grace_release": "10",
+      "grace_supercompile": "10",
+      "grace_supercompile_bytes": 145,
+      "grace_ok": true,
+      "kampfer_elf": "1085",
+      "kampfer_nope": "1085",
+      "kampfer_ok": false
+    },
+    {
+      "id": "struct_point",
+      "title": "Real language feature: `struct Point` + `impl`",
+      "expected": "13",
+      "grace_release": "13",
+      "grace_supercompile": "13",
+      "grace_supercompile_bytes": 145,
+      "grace_ok": true,
+      "kampfer_elf": "PARSE_ERR: kampfer: parse error in /tmp/grace_vs_kampfer_8zfdnikv/mut_struct_point.kf: line 1:1: expected top-level declaration (fn, enum, test)",
+      "kampfer_nope": "PARSE_ERR: kampfer: parse error in /tmp/grace_vs_kampfer_8zfdnikv/mut_struct_point.kf: line 1:1: expected top-level declaration (fn, enum, test)",
+      "kampfer_ok": false
+    }
+  ]
+}

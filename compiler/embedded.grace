@@ -5,7 +5,7 @@
 
 use std.str
 
-pub const GRACE_VERSION: str = "0.2.7"
+pub const GRACE_VERSION: str = "0.2.8"
 
 pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "prelude")     { return include_str("std/prelude.grace") }

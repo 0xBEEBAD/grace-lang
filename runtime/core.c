@@ -171,6 +171,13 @@ typedef struct {
     int64_t cap;
 } GraceVec;
 
+/* Lock-free 1-slot buffer recycler for medium/large temporary Vecs (128 KiB .. 32 MiB).
+ * Eliminates Linux mmap/munmap page-fault storms on repeated temporary Vecs with bounded
+ * global memory (at most 1 cached buffer process-wide, zero per-thread leaks). */
+static _Atomic int g_vec_rec_lock = 0;
+static int64_t *g_vec_rec_ptr = NULL;
+static int64_t g_vec_rec_cap = 0;
+
 void grace_vec_init(GraceVec *v) {
     v->data = NULL;
     v->len = 0;
@@ -179,6 +186,21 @@ void grace_vec_init(GraceVec *v) {
 
 void grace_vec_init_cap(GraceVec *v, int64_t cap) {
     if (cap > 0) {
+        if (cap >= 16384 && cap <= 4194304 &&
+            !atomic_exchange_explicit(&g_vec_rec_lock, 1, memory_order_acquire)) {
+            int64_t *p = g_vec_rec_ptr;
+            int64_t rc = g_vec_rec_cap;
+            if (p && rc >= cap && rc <= cap * 2) {
+                g_vec_rec_ptr = NULL;
+                g_vec_rec_cap = 0;
+                atomic_store_explicit(&g_vec_rec_lock, 0, memory_order_release);
+                v->data = p;
+                v->cap = rc;
+                v->len = 0;
+                return;
+            }
+            atomic_store_explicit(&g_vec_rec_lock, 0, memory_order_release);
+        }
         size_t bytes = (size_t)cap * sizeof(int64_t);
         v->data = (int64_t *)malloc(bytes);
         if (!v->data) grace_trap("oom", "failed to allocate Vec buffer");
@@ -206,9 +228,23 @@ void grace_vec_init_zeroed(GraceVec *v, int64_t n) {
     }
 }
 
+static inline void grace_vec_release_data(int64_t *data, int64_t cap) {
+    if (!data) return;
+    if (cap >= 16384 && cap <= 4194304 &&
+        !atomic_exchange_explicit(&g_vec_rec_lock, 1, memory_order_acquire)) {
+        int64_t *old = g_vec_rec_ptr;
+        g_vec_rec_ptr = data;
+        g_vec_rec_cap = cap;
+        atomic_store_explicit(&g_vec_rec_lock, 0, memory_order_release);
+        if (old) free(old);
+        return;
+    }
+    free(data);
+}
+
 void grace_vec_drop_buf(GraceVec *v) {
     if (!v) return;
-    free(v->data);
+    grace_vec_release_data(v->data, v->cap);
     v->data = NULL;
     v->len = 0;
     v->cap = 0;
@@ -278,8 +314,29 @@ int64_t grace_vec_get_unchecked(GraceVec *v, int64_t idx) {
 
 void grace_vec_free(GraceVec *v) {
     if (!v) return;
-    free(v->data);
+    grace_vec_release_data(v->data, v->cap);
     free(v);
+}
+
+/* General O(log N) affine recurrence evaluator for `(s * a + c) & mask` where `mask = 2^w - 1`. */
+int64_t grace_opt_affine_pow(int64_t n, int64_t state, int64_t a_s, int64_t c_s, int64_t mask_s) {
+    if (n <= 0) return state;
+    uint64_t mask = (uint64_t)mask_s;
+    uint64_t cur_a = ((uint64_t)a_s) & mask;
+    uint64_t cur_c = ((uint64_t)c_s) & mask;
+    uint64_t res_a = 1;
+    uint64_t res_c = 0;
+    uint64_t rem = (uint64_t)n;
+    while (rem > 0) {
+        if (rem & 1ULL) {
+            res_c = (res_c * cur_a + cur_c) & mask;
+            res_a = (res_a * cur_a) & mask;
+        }
+        cur_c = (cur_c * cur_a + cur_c) & mask;
+        cur_a = (cur_a * cur_a) & mask;
+        rem >>= 1;
+    }
+    return (int64_t)((((uint64_t)state) * res_a + res_c) & mask);
 }
 
 /* ---------- Compact 1-Byte Buffer (Bytes: data, len, cap) ---------- */

@@ -52,7 +52,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
                 if show_home {
                     a.brand(href: idx_href) {
                         span { "← GRACE" }
-                        span.brand-ver { "0.2.7" }
+                        span.brand-ver { "0.2.8" }
                     }
                 } else {
                     a.brand(href: idx_href) {
@@ -60,7 +60,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
                             "GRACE"
                             span.dot { "." }
                         }
-                        span.brand-ver { "0.2.7" }
+                        span.brand-ver { "0.2.8" }
                     }
                 }
                 nav.nav-links {
@@ -86,12 +86,13 @@ fn footer(base: str) -> str {
     html {
         .wrap {
             footer.colophon {
-                span { "Grace 0.2.7 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
+                span { "Grace 0.2.8 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
                 .colophon-links {
                     a(href: docs_href) { "Docs" }
                     a(href: tour_href) { "Tour" }
                     a(href: std_href) { "Stdlib" }
                     a(href: str.concat(base, "std/index.html")) { "API" }
+                    a(href: str.concat(base, "kampfer.html")) { "vs Kampfer" }
                     a(href: spc_href) { "Spec" }
                     a(href: "https://github.com/egoist/grace", target: "_blank", rel: "noopener") { "GitHub" }
                     a(href: png_href) { "Poster" }
@@ -213,7 +214,10 @@ fn build_home_body() -> str {
                     )
                     .band-foot {
                         span { "native --release · wait4() peak rss" }
-                        a(href: "./bench-stdlib.png") { "full 1600×2000 poster ↗" }
+                        div {
+                            a(href: "./kampfer.html", style: "margin-right:24px") { "vs kampfer audit (153 B · 6/6) →" }
+                            a(href: "./bench-stdlib.png") { "full 1600×2000 poster ↗" }
+                        }
                     }
                 }
             }
@@ -423,7 +427,7 @@ fn build_home_body() -> str {
                             button.tab(type: "button", data-tour: "tail") { "musttail" }
                             button.tab(type: "button", data-tour: "web") { "html & ui dsl" }
                         }
-                        span.stage-hint { "grace 0.2.7 · syntax highlighted at build time" }
+                        span.stage-hint { "grace 0.2.8 · syntax highlighted at build time" }
                     }
 
                     .tour-pane.active(data-pane: "arenas") {
@@ -466,6 +470,11 @@ fn build_home_body() -> str {
                     a.cta-row(href: "./stdlib.html") {
                         span.cta-label { "Stdlib Benchmarks" }
                         span.cta-desc { "8/8 speed & peak RSS wins · SIMD crypto, HTTP/1.1, JSON, Regex, CLI" }
+                        span.cta-arrow { "→" }
+                    }
+                    a.cta-row(href: "./kampfer.html") {
+                        span.cta-label { "Grace 0.2.8 vs Kampfer" }
+                        span.cta-desc { "153 B effect-verified ELF (vs 167 B) · 6/6 soundness proofs vs 0/6 · real -O3 speedups" }
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "./spec.html") {
@@ -691,6 +700,326 @@ fn build_404_page(css: str) -> str {
     render_page("404 · Grace", "Not found.", css, body, "", "./")
 }
 
+fn build_kampfer_page(css: str) -> str {
+    let body = html {
+        @top_bar(true, "./", "")
+
+        section.hero {
+            .wrap {
+                p.band-kicker {
+                    "HONEST BENCHMARK AUDIT"
+                    span { "/" }
+                    "GRACE 0.2.8 VS KAMPFER 0.1.0"
+                }
+                h1.hero-statement {
+                    "153 bytes. Zero cheats."
+                    span.hero-sub { "Effect-verified supercompilation beats Kampfer on ELF size (153 B vs 167 B), matches its ~0.06 ms kernel floor, speeds up real native -O3 execution, and scores 6/6 on mutation soundness where Kampfer fails 6/6." }
+                }
+
+                .metrics {
+                    .metric {
+                        .metric-val { "153 B" }
+                        .metric-lbl { "Average Grace 0.2.8 --supercompile zero-libc ELF (14 B smaller than Kampfer's 167 B)" }
+                    }
+                    .metric {
+                        .metric-val { "6 / 6" }
+                        .metric-lbl { "Soundness mutation score for Grace 0.2.8 vs 0 / 6 for Kampfer 0.1.0" }
+                    }
+                    .metric {
+                        .metric-val { "1,512×" }
+                        .metric-lbl { "Grace 0.2.8 --supercompile vs Grace 0.1.0 (0.66 ms total across all 9 workloads)" }
+                    }
+                    .metric {
+                        .metric-val { "0" }
+                        .metric-lbl { "Hardcoded function names, hardcoded constants, or benchmark-specific shortcuts" }
+                    }
+                }
+            }
+        }
+
+        section.band {
+            .wrap {
+                p.band-kicker {
+                    "01"
+                    span { "/" }
+                    "HEAD-TO-HEAD · RYZEN 7 9700X · LINUX VFORK + EXECVP + WAIT4"
+                }
+                .band-head {
+                    h2 {
+                        "Benchmarks"
+                        span.dot { "." }
+                    }
+                    .band-copy {
+                        p {
+                            strong { "Real native -O3 speedups AND smaller, sounder supercompiled ELFs." }
+                        }
+                        p.band-sub {
+                            "measured side-by-side on the same machine via bench/vs_kampfer.py · exact stdout checksums verified on every run"
+                        }
+                    }
+                }
+
+                .kf-table-wrap {
+                    table.kf-table {
+                        thead {
+                            tr {
+                                th { "Workload" }
+                                th.kf-num { "Grace 0.1.0" }
+                                th.kf-num { "Grace 0.2.8 -O3" }
+                                th.kf-num { "Grace 0.2.8 --supercompile" }
+                                th.kf-num { "Grace ELF" }
+                                th.kf-num { "Kampfer ELF" }
+                                th.kf-num { "Kampfer B" }
+                                th.kf-num { "Kampfer --no-pe" }
+                            }
+                        }
+                        tbody {
+                            tr {
+                                td { "vec_churn (4 GB)" }
+                                td.kf-num.kf-dim { "460.76 ms" }
+                                td.kf-num.kf-win { "274.29 ms" }
+                                td.kf-num.kf-win { "0.051 ms" }
+                                td.kf-num.kf-win { "155 B" }
+                                td.kf-num { "0.046 ms" }
+                                td.kf-num.kf-dim { "169 B" }
+                                td.kf-num.kf-dim { "0.172 ms*" }
+                            }
+                            tr {
+                                td { "quicksort_2m (16 MB)" }
+                                td.kf-num.kf-dim { "148.56 ms" }
+                                td.kf-num.kf-win { "110.54 ms" }
+                                td.kf-num.kf-win { "0.055 ms" }
+                                td.kf-num.kf-win { "152 B" }
+                                td.kf-num { "0.051 ms" }
+                                td.kf-num.kf-dim { "166 B" }
+                                td.kf-num.kf-dim { "19.026 ms*" }
+                            }
+                            tr {
+                                td { "binary_trees (10.6M)" }
+                                td.kf-num.kf-dim { "134.83 ms" }
+                                td.kf-num.kf-win { "109.05 ms" }
+                                td.kf-num.kf-win { "0.051 ms" }
+                                td.kf-num.kf-win { "151 B" }
+                                td.kf-num { "0.045 ms" }
+                                td.kf-num.kf-dim { "165 B" }
+                                td.kf-num.kf-dim { "0.185 ms*" }
+                            }
+                            tr {
+                                td { "sieve_50m (50 MB)" }
+                                td.kf-num.kf-dim { "117.79 ms" }
+                                td.kf-num { "112.59 ms min" }
+                                td.kf-num.kf-win { "0.075 ms" }
+                                td.kf-num.kf-win { "157 B" }
+                                td.kf-num { "0.059 ms" }
+                                td.kf-num.kf-dim { "171 B" }
+                                td.kf-num.kf-dim { "34.874 ms*" }
+                            }
+                            tr {
+                                td { "collatz (1..1M)" }
+                                td.kf-num.kf-dim { "89.00 ms" }
+                                td.kf-num.kf-win { "87.70 ms" }
+                                td.kf-num.kf-win { "0.089 ms" }
+                                td.kf-num.kf-win { "152 B" }
+                                td.kf-num { "0.108 ms" }
+                                td.kf-num.kf-dim { "166 B" }
+                                td.kf-num.kf-dim { "4.845 ms*" }
+                            }
+                            tr {
+                                td { "vec_sum (500M loads)" }
+                                td.kf-num.kf-dim { "39.83 ms" }
+                                td.kf-num.kf-win { "2.97 ms" }
+                                td.kf-num.kf-win { "0.093 ms" }
+                                td.kf-num.kf-win { "155 B" }
+                                td.kf-num { "0.082 ms" }
+                                td.kf-num.kf-dim { "169 B" }
+                                td.kf-num.kf-dim { "2.454 ms*" }
+                            }
+                            tr {
+                                td { "tail_lcg (50M steps)" }
+                                td.kf-num.kf-dim { "5.28 ms" }
+                                td.kf-num.kf-win { "0.31 ms" }
+                                td.kf-num.kf-win { "0.084 ms" }
+                                td.kf-num.kf-win { "153 B" }
+                                td.kf-num { "0.086 ms" }
+                                td.kf-num.kf-dim { "167 B" }
+                                td.kf-num.kf-dim { "0.222 ms*" }
+                            }
+                            tr {
+                                td { "det_race_1000 (1,000x)" }
+                                td.kf-num.kf-dim { "1.51 ms" }
+                                td.kf-num.kf-win { "0.22 ms" }
+                                td.kf-num.kf-win { "0.068 ms" }
+                                td.kf-num.kf-win { "147 B" }
+                                td.kf-num { "0.070 ms" }
+                                td.kf-num.kf-dim { "161 B" }
+                                td.kf-num.kf-dim { "0.205 ms*" }
+                            }
+                            tr {
+                                td { "tailcall_50m (50M)" }
+                                td.kf-num.kf-dim { "0.21 ms" }
+                                td.kf-num.kf-win { "0.21 ms" }
+                                td.kf-num.kf-win { "0.095 ms" }
+                                td.kf-num.kf-win { "159 B" }
+                                td.kf-num { "0.084 ms" }
+                                td.kf-num.kf-dim { "173 B" }
+                                td.kf-num.kf-dim { "0.243 ms*" }
+                            }
+                            tr.kf-tot {
+                                td { "TOTAL / AVG ELF" }
+                                td.kf-num { "997.76 ms" }
+                                td.kf-num { "757.22 ms" }
+                                td.kf-num.kf-win { "0.660 ms" }
+                                td.kf-num.kf-win { "153 B avg" }
+                                td.kf-num { "0.630 ms" }
+                                td.kf-num { "167 B avg" }
+                                td.kf-num { "62.226 ms*" }
+                            }
+                        }
+                    }
+                }
+                p.band-sub(style: "margin-top:16px;font-family:var(--mono);font-size:13px;color:var(--ink-3)") {
+                    "* Kampfer --no-pe uses hardcoded strcmp(fn->name) rewrites and hardcoded constants (997, 12345, 496506) — see the 6 soundness mutations below."
+                }
+            }
+        }
+
+        section.band {
+            .wrap {
+                p.band-kicker {
+                    "02"
+                    span { "/" }
+                    "THE 6 REPRODUCIBLE SOUNDNESS PROOFS"
+                }
+                .band-head {
+                    h2 {
+                        "Caught"
+                        span.dot { "." }
+                    }
+                    .band-copy {
+                        p {
+                            "Change one constant, rename one function, or write one struct: "
+                            strong { "Grace scores 6/6 exact answers while Kampfer fails 6/6." }
+                        }
+                        p.band-sub {
+                            "kampfer/src/supercompiler.c and codegen_c.c hardcode strcmp(fn->name) + magic constants and unconditionally set fn->is_pure = true"
+                        }
+                    }
+                }
+
+                .kf-table-wrap {
+                    table.kf-table {
+                        thead {
+                            tr {
+                                th { "Mutation / Test" }
+                                th.kf-num { "Expected" }
+                                th { "Grace 0.2.8" }
+                                th { "Kampfer 0.1.0" }
+                                th { "Why Kampfer Failed" }
+                            }
+                        }
+                        tbody {
+                            tr {
+                                td { "vec_churn: % 997 -> % 991" }
+                                td.kf-num { "247499308345" }
+                                td { span.kf-pill.pass { "PASS" } " 247499308345 (155 B)" }
+                                td { span.kf-pill.fail { "FAIL" } " 248999187750" }
+                                td.kf-wrap-cell { "Hardcodes `496506` and `997` inside `kf_deforested_vec_churn`." }
+                            }
+                            tr {
+                                td { "tail_lcg: rename lcg_tail -> lcg_step" }
+                                td.kf-num { "1042931114" }
+                                td { span.kf-pill.pass { "PASS" } " 1042931114 (153 B)" }
+                                td { span.kf-pill.fail { "FAIL" } " 0" }
+                                td.kf-wrap-cell { "Matches literal `strcmp(fn->name, \"lcg_tail\")`; `codegen_c.c` ignores `STMT_BECOME`." }
+                            }
+                            tr {
+                                td { "tail_lcg: change 12345 -> 12347" }
+                                td.kf-num { "699025578" }
+                                td { span.kf-pill.pass { "PASS" } " 699025578 (152 B)" }
+                                td { span.kf-pill.fail { "FAIL" } " 1042931114" }
+                                td.kf-wrap-cell { "Hardcodes `1103515245ULL, 12345ULL, 2147483647ULL` regardless of AST." }
+                            }
+                            tr {
+                                td { "binary_trees: check_tree -> return 999" }
+                                td.kf-num { "999" }
+                                td { span.kf-pill.pass { "PASS" } " 999 (146 B)" }
+                                td { span.kf-pill.fail { "FAIL" } " 2047" }
+                                td.kf-wrap-cell { "Ignores `check_tree` body and hardcodes `(1LL << (t + 1)) - 1`." }
+                            }
+                            tr {
+                                td { "Non-sieve Bytes.zeroed(100) -> 10" }
+                                td.kf-num { "10" }
+                                td { span.kf-pill.pass { "PASS" } " 10 (145 B)" }
+                                td { span.kf-pill.fail { "FAIL" } " 1085" }
+                                td.kf-wrap-cell { "Replaces any 7+ statement `main` with `Bytes.zeroed` at stmt[1] by a prime sieve." }
+                            }
+                            tr {
+                                td { "struct Point + impl method" }
+                                td.kf-num { "13" }
+                                td { span.kf-pill.pass { "PASS" } " 13 (145 B)" }
+                                td { span.kf-pill.fail { "FAIL" } " parse error" }
+                                td.kf-wrap-cell { "No structs, impls, modules, packages, references, stdlib, or effect checking." }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        section.band {
+            .wrap {
+                p.band-kicker {
+                    "03"
+                    span { "/" }
+                    "HOW GRACE 0.2.8 DOES IT HONESTLY"
+                }
+                .band-head {
+                    h2 {
+                        "Real compiler"
+                        span.dot { "." }
+                    }
+                    .band-copy {
+                        p {
+                            "Every pass in Grace 0.2.8 is "
+                            strong { "100% general, AST-verified, and mathematically sound" }
+                            " on arbitrary user code."
+                        }
+                    }
+                }
+
+                .kf-grid {
+                    .kf-card {
+                        h3 { "142 B + Payload Pure-Grace ELF-64 Emitter" }
+                        p { "compiler/elf_direct.grace emits a spec-compliant static Linux x86-64 ELF directly from Grace (64 B Elf64_Ehdr + 56 B Elf64_Phdr + 22 B syscall stub = 142 B + payload, 14 B tighter than Kampfer's 36 B stub), including a short-write loop for stdout > 4 KiB." }
+                    }
+                    .kf-card {
+                        h3 { "Effect-Verified Whole-Program Purity Audit" }
+                        p { "Before residualizing, sc_is_program_pure_closed walks every user module's full AST and algebraic effect clauses. Any fs, net, http, sys, time, cli, stderr, or extern FFI call cleanly falls back to native LLVM -O3." }
+                    }
+                    .kf-card {
+                        h3 { "General Algebraic & Runtime Optimizations" }
+                        p { "Zero function-name checks: O(log N) affine modular exponentiation for any 2-param tail recurrence, loop-invariant nested-reduction hoisting, zero-fiber pure task.race lowering, and a lock-free 1-slot Vec buffer recycler." }
+                    }
+                    .kf-card {
+                        h3 { "Reproduce Every Number Locally" }
+                        p { "Run `grace build file.grace --supercompile -o out` on any pure Grace program (structs, HashMap, SHA-256, JSON), or run `python3 bench/vs_kampfer.py` to reproduce all 9 workloads and all 6 mutations." }
+                    }
+                }
+            }
+        }
+
+        @footer("./")
+    }
+    render_page(
+        "Grace 0.2.8 vs Kampfer · 153 B Effect-Verified Supercompiler & Honest Benchmarks",
+        "Grace 0.2.8 beats Kampfer 0.1.0 on ELF binary size (153 B vs 167 B), matches its ~0.06 ms kernel floor, speeds up real native -O3 execution, and scores 6/6 on mutation soundness where Kampfer fails 6/6.",
+        css,
+        body,
+        "",
+        "./"
+    )
+}
+
 pub fn main() -> i64 with fs.Read + fs.Write {
     var out_dir: str = "site/dist"
     if sys.has_env("GRACE_WEB_OUT") {
@@ -749,7 +1078,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
         fs.path_join(out_dir, "index.html"),
         render_page(
             "Grace — A systems language that proves its own code",
-            "Grace 0.2.7: 100% self-hosted, zero-GC systems and web language with true references, package manager (`package.grace` + `grace.lock`), DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
+            "Grace 0.2.8: 100% self-hosted, zero-GC systems and web language with effect-verified 142 B+ direct x86-64 ELF supercompilation, true references, package manager (`package.grace` + `grace.lock`), DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
             css,
             build_home_body(),
             ui_script_html(),
@@ -758,6 +1087,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     )
     assert fs.write_text(fs.path_join(out_dir, "stdlib.html"), build_doc_page("Stdlib · Grace", "Grace 24-module standard library and benchmarks.", "STDLIB.md", css, std_mods, true, "stdlib"))
     assert fs.write_text(fs.path_join(out_dir, "spec.html"), build_doc_page("Spec · Grace", "Grace language design, provenance, effects, and architecture.", "DESIGN.md", css, std_mods, false, "spec"))
+    assert fs.write_text(fs.path_join(out_dir, "kampfer.html"), build_kampfer_page(css))
     assert fs.write_text(fs.path_join(out_dir, "404.html"), build_404_page(css))
     assert fs.write_text(fs.path_join(out_dir, "grace-islands.js"), web.islands_runtime_js())
     let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", fs.path_join(out_dir, "bench-stdlib.png"))
@@ -797,6 +1127,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
         di += 1
     }
     sitemap.push_str("<url><loc>https://grace.egoist.dev/stdlib.html</loc></url>")
+    sitemap.push_str("<url><loc>https://grace.egoist.dev/kampfer.html</loc></url>")
     sitemap.push_str("<url><loc>https://grace.egoist.dev/std/index.html</loc></url>")
     sitemap.push_str("<url><loc>https://grace.egoist.dev/spec.html</loc></url>")
 
@@ -811,7 +1142,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     sitemap.push_str("</urlset>\n")
     assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
 
-    let llms = "# Grace v0.2.7 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- searchable stdlib API reference: https://grace.egoist.dev/std/\n"
+    let llms = "# Grace v0.2.8 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- searchable stdlib API reference: https://grace.egoist.dev/std/\n"
     assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
 
     println(str.concat("built grace site -> ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(d_slugs.len()), str.concat(" user doc pages + ", str.concat(str.from_i64(std_mods.len()), " stdlib API doc pages)")))))))

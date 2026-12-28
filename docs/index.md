@@ -19,14 +19,14 @@ Download the latest standalone archive from [GitHub Releases](https://github.com
 
 | Platform | Target Archive |
 |---|---|
-| Linux x86_64 (glibc) | `grace-v0.2.7-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux x86_64 (static musl) | `grace-v0.2.7-x86_64-unknown-linux-musl.tar.gz` |
-| Linux ARM64 (glibc) | `grace-v0.2.7-aarch64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 (static musl) | `grace-v0.2.7-aarch64-unknown-linux-musl.tar.gz` |
-| macOS Apple Silicon | `grace-v0.2.7-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `grace-v0.2.7-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `grace-v0.2.7-x86_64-pc-windows-gnu.zip` |
-| Windows ARM64 | `grace-v0.2.7-aarch64-pc-windows-gnu.zip` |
+| Linux x86_64 (glibc) | `grace-v0.2.8-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux x86_64 (static musl) | `grace-v0.2.8-x86_64-unknown-linux-musl.tar.gz` |
+| Linux ARM64 (glibc) | `grace-v0.2.8-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 (static musl) | `grace-v0.2.8-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Apple Silicon | `grace-v0.2.8-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `grace-v0.2.8-x86_64-apple-darwin.tar.gz` |
+| Windows x86_64 | `grace-v0.2.8-x86_64-pc-windows-gnu.zip` |
+| Windows ARM64 | `grace-v0.2.8-aarch64-pc-windows-gnu.zip` |
 
 > Note: Native compilation uses `clang` / `llc` (or `zig cc` for zero-setup cross-compilation). On Linux/macOS, ensure `clang` and `llc` are installed in your `PATH`.
 

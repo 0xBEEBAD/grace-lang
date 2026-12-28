@@ -819,6 +819,84 @@ th {
 }
 .code-copy-btn:hover { color: var(--ink); border-color: var(--ink); }
 .code-copy-btn.done { color: var(--ok); border-color: var(--ok); }
+
+/* ── KAMPFER AUDIT & COMPARISON TABLES ─────────────────────────────────── */
+.kf-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.kf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.kf-table th, .kf-table td {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+.kf-table th {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+  background: #090909;
+}
+.kf-table tr:last-child td { border-bottom: 0; }
+.kf-table tr.kf-tot td {
+  font-weight: 700;
+  color: var(--ink);
+  background: #101010;
+  border-top: 1px solid var(--line-2);
+}
+.kf-num { text-align: right !important; font-variant-numeric: tabular-nums; }
+.kf-win { color: var(--ok); font-weight: 700; }
+.kf-bad { color: var(--accent); font-weight: 700; }
+.kf-dim { color: var(--ink-3); }
+.kf-wrap-cell { white-space: normal !important; min-width: 220px; font-family: var(--sans); font-size: 14.5px; color: var(--ink-2); }
+.kf-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border: 1px solid currentColor;
+}
+.kf-pill.pass { color: var(--ok); }
+.kf-pill.fail { color: var(--accent); }
+.kf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 32px;
+}
+.kf-card {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 28px;
+}
+.kf-card h3 {
+  font-family: var(--sans);
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin-bottom: 10px;
+  color: var(--ink);
+}
+.kf-card p {
+  font-size: 15.5px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+@media (max-width: 820px) {
+  .kf-grid { grid-template-columns: 1fr; }
+}
 .docs-pager {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

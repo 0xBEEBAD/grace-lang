@@ -18,6 +18,7 @@ use compiler.parser.*
 use compiler.checker.*
 use compiler.llvm_codegen.*
 use compiler.wasm_codegen.*
+use compiler.elf_direct.*
 use compiler.build_pipe.*
 use compiler.fmt_lint_lsp.*
 use compiler.docgen.*
@@ -45,6 +46,8 @@ fn print_help() {
     println("  build [file] [flags]     Compile to native binary, cross-target, LLVM IR, or Wasm32")
     println("    --dev / -O0              Fast dev build (~15 ms via llc -O0 + shared runtime)")
     println("    --release / -O3          Standalone optimized binary (~30 ms)")
+    println("    --cpu=native             Tune host `-O3` codegen for local CPU (`-march=native`)")
+    println("    --supercompile           Effect-verified pure-program residualizer (142 B+ zero-libc ELF)")
     println("    --target <target>        Cross-target: linux-x64, linux-arm64, linux-x64-musl,")
     println("                             linux-arm64-musl, macos-arm64, macos-x64, windows-x64,")
     println("                             windows-arm64, wasm32, or any LLVM target triple")
@@ -125,6 +128,7 @@ fn cmd_test(path: str) -> i64 with fs.Read + fs.Write {
         return 1
     }
     bp_set_cross_opts("native", "", "")
+    bp_set_cpu_native(false)
     let src = fs.read_text(path)
     let use_sep = !sys.has_env("GRACE_MONOLITHIC")
     var mod_node: i64 = 0
@@ -155,6 +159,7 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write {
     var path: str = ""
     var opt_level: i64 = 0
     var checked_arith = false
+    var cpu_native = false
     var prog_args = StrVec.with_capacity(8)
     var pass_through = false
 
@@ -173,6 +178,8 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write {
             opt_level = 2
         } else if str.eq(a, "--checked-arith") {
             checked_arith = true
+        } else if str.eq(a, "--cpu=native") {
+            cpu_native = true
         } else if str.len(path) == 0 && !str.starts_with(a, "-") {
             path = a
         } else {
@@ -194,6 +201,7 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write {
     }
 
     bp_set_cross_opts("native", "", "")
+    bp_set_cpu_native(cpu_native)
     let src = fs.read_text(path)
     let use_sep = !sys.has_env("GRACE_MONOLITHIC")
     var mod_node: i64 = 0
@@ -237,6 +245,8 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     var emit_ir = false
     var portable_ir = false
     var checked_arith = false
+    var cpu_native = false
+    var supercompile = false
 
     var i: i64 = 2
     while i < argc {
@@ -248,6 +258,8 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         else if str.eq(a, "--emit-ir") { emit_ir = true }
         else if str.eq(a, "--portable-ir") { portable_ir = true }
         else if str.eq(a, "--checked-arith") { checked_arith = true }
+        else if str.eq(a, "--cpu=native") { cpu_native = true }
+        else if str.eq(a, "--supercompile") || str.eq(a, "--pe") { supercompile = true; opt_level = 3 }
         else if str.eq(a, "-o") || str.eq(a, "--output") {
             if i + 1 < argc { i += 1; out_path = sys.arg(i) }
         } else if str.eq(a, "--target") {
@@ -283,12 +295,14 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     let is_wasm = str.eq(norm_target, "wasm32")
     if is_wasm {
         bp_set_cross_opts("native", "", "")
+        bp_set_cpu_native(false)
     } else {
         bp_set_cross_opts(norm_target, cc_override, sysroot)
+        bp_set_cpu_native(cpu_native)
     }
 
     let src = fs.read_text(path)
-    let want_sep = !emit_ir && !portable_ir && !is_wasm && !sys.has_env("GRACE_MONOLITHIC")
+    let want_sep = !emit_ir && !portable_ir && !is_wasm && !supercompile && !sys.has_env("GRACE_MONOLITHIC")
     var mod_node: i64 = 0
     if want_sep { mod_node = parse_program_cached(path, src, bp_mode_key(opt_level, checked_arith)) }
     else { mod_node = parse_program(path, src) }
@@ -357,6 +371,46 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
             out_path = str.concat(out_path, ".exe")
         }
     }
+
+    // Sound Effect-Verified Pure-Program Supercompiler -> Direct Zero-Libc x86-64 ELF-64 (142 B+ payload)
+    if supercompile && !emit_ir && !portable_ir && !is_wasm {
+        let host_linux_x64 = str.eq(sys.os(), "linux") && str.eq(sys.arch(), "x86_64")
+        let target_linux_x64 = !bp_is_cross_active() || str.eq(bp_effective_triple(), "x86_64-unknown-linux-gnu") || str.eq(bp_effective_triple(), "x86_64-unknown-linux-musl")
+        if !host_linux_x64 || !target_linux_x64 {
+            io.eprintln("note: --supercompile direct ELF currently requires Linux x86-64; falling back to native LLVM build")
+        } else if !sc_is_program_pure_closed(mod_node) {
+            io.eprintln(str.concat("note: --supercompile skipped (impure/open program: ", str.concat(sc_last_reject_reason(), "); building native LLVM binary")))
+        } else {
+            let ir = cg_emit_module(mod_node, false, checked_arith)
+            let eval_bin = bp_compile_ir_to_cached_bin(ir, 3, checked_arith)
+            if str.len(eval_bin) == 0 {
+                io.eprintln(bp_last_error())
+                return 1
+            }
+            var ev_argv = StrVec.with_capacity(1)
+            ev_argv.push(eval_bin)
+            let ev_rc = sys.exec_capture(ev_argv)
+            let ev_out = sys.last_stdout()
+            let ev_err = sys.last_stderr()
+            if str.len(ev_err) == 0 && ev_rc >= 0 && ev_rc <= 125 {
+                let elf_sz = elf_emit_x64_stdout(out_path, ev_out, ev_rc)
+                if elf_sz > 0 {
+                    let dt = time.now_ns() - t0
+                    var sb = StringBuilder.with_capacity(128)
+                    sb.push_str("supercompiled ")
+                    sb.push_str(out_path)
+                    sb.push_str(" (")
+                    sb.push_i64(elf_sz)
+                    sb.push_str(" B zero-libc x86-64 ELF, pure-effect verified) in ")
+                    sb.push_str(format_ms_tenths(dt))
+                    println(sb.finish())
+                    return 0
+                }
+            }
+            io.eprintln("note: --supercompile evaluation trapped or wrote stderr; falling back to native LLVM binary")
+        }
+    }
+
     var ok = false
     if want_sep && g_mod_count >= 2 {
         ok = bp_compile_separate_to_binary(mod_node, out_path, opt_level, checked_arith)

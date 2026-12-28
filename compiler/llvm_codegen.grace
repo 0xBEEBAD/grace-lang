@@ -1508,11 +1508,576 @@ fn emit_index_addr(id: i64, base: i64, index: i64) -> str {
     let ep = next_tmp()
     ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
     if g_idx_is_byte != 0 {
-        ir_s("  "); ir_s(ep); ir_s(" = getelementptr i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(iv)
+        ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(iv)
     } else {
-        ir_s("  "); ir_s(ep); ir_s(" = getelementptr i64, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(iv)
+        ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i64, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(iv)
     }
     ep
+}
+
+// ---------------------------------------------------------------------------
+// General Sound Algebraic & Control-Flow Optimizers (Zero Hardcoded Names!)
+// ---------------------------------------------------------------------------
+static mut g_opt_sleep_dur: i64 = -1
+static mut g_opt_sleep_val: i64 = -1
+
+fn opt_is_const_int(e: i64) -> bool {
+    if e < 0 { return false }
+    let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return true }
+    if k == NK_PATH {
+        let nid = mod_resolve_local(g_cur_cg_mod, g_n_s0.get(e))
+        return nid >= 0 && g_n_kind[nid] == NK_CONST
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[e]
+        if op == UOP_NEG || op == UOP_BITNOT || op == UOP_NOT {
+            return opt_is_const_int(g_n_i1[e])
+        }
+        return false
+    }
+    if k == NK_BINARY {
+        let op: i64 = g_n_i0[e]
+        if !opt_is_const_int(g_n_i1[e]) || !opt_is_const_int(g_n_i2[e]) { return false }
+        if (op == BOP_DIV || op == BOP_MOD) && eval_const_i64(g_n_i2[e]) == 0 { return false }
+        return true
+    }
+    false
+}
+
+fn opt_is_side_effect_free(e: i64) -> bool {
+    if e < 0 { return false }
+    let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE || k == NK_LIT_FLOAT { return true }
+    if k == NK_PATH { return true }
+    if k == NK_FIELD_ACCESS {
+        let f = g_n_s0.get(e)
+        if str.eq(f, "ns") || str.eq(f, "us") || str.eq(f, "ms") || str.eq(f, "s") {
+            return opt_is_side_effect_free(g_n_i0[e])
+        }
+        return false
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[e]
+        if op == UOP_NEG || op == UOP_NOT || op == UOP_BITNOT {
+            return opt_is_side_effect_free(g_n_i1[e])
+        }
+        return false
+    }
+    if k == NK_BINARY {
+        let op: i64 = g_n_i0[e]
+        if op == BOP_DIV || op == BOP_MOD {
+            if !opt_is_const_int(g_n_i2[e]) || eval_const_i64(g_n_i2[e]) == 0 { return false }
+        }
+        return opt_is_side_effect_free(g_n_i1[e]) && opt_is_side_effect_free(g_n_i2[e])
+    }
+    false
+}
+
+fn opt_extract_pure_sleep_branch(b: i64) -> bool {
+    if b < 0 || g_n_kind[b] != NK_BLOCK { return false }
+    let n = ast_clen(b)
+    let tail: i64 = g_n_i0[b]
+    var st0: i64 = -1
+    var val_e: i64 = -1
+    if n == 1 && tail >= 0 {
+        st0 = ast_child(b, 0)
+        val_e = tail
+    } else if n == 2 && tail < 0 {
+        st0 = ast_child(b, 0)
+        let st1 = ast_child(b, 1)
+        if g_n_kind[st1] == NK_STMT_EXPR {
+            let ex1: i64 = g_n_i0[st1]
+            if ex1 >= 0 && g_n_kind[ex1] == NK_RETURN && g_n_i0[ex1] >= 0 {
+                val_e = g_n_i0[ex1]
+            } else {
+                val_e = ex1
+            }
+        }
+    } else {
+        return false
+    }
+    if st0 < 0 || g_n_kind[st0] != NK_STMT_EXPR { return false }
+    let call: i64 = g_n_i0[st0]
+    if call < 0 || g_n_kind[call] != NK_METHOD_CALL { return false }
+    if !str.eq(g_n_s0.get(call), "sleep") || ast_clen(call) != 1 { return false }
+    let recv: i64 = g_n_i0[call]
+    if recv < 0 || g_n_kind[recv] != NK_PATH || !str.eq(g_n_s0.get(recv), "task") { return false }
+    let dur_e: i64 = g_n_i0[ast_child(call, 0)]
+    if !opt_is_side_effect_free(dur_e) || !opt_is_side_effect_free(val_e) { return false }
+    g_opt_sleep_dur = dur_e
+    g_opt_sleep_val = val_e
+    true
+}
+
+fn try_emit_pure_task_race(b0: i64, b1: i64) -> str {
+    if !opt_extract_pure_sleep_branch(b0) { return "" }
+    let d0_e = g_opt_sleep_dur
+    let v0_e = g_opt_sleep_val
+    if !opt_extract_pure_sleep_branch(b1) { return "" }
+    let d1_e = g_opt_sleep_dur
+    let v1_e = g_opt_sleep_val
+
+    let d0 = emit_expr(d0_e)
+    if g_terminated != 0 { return "0" }
+    let d1 = emit_expr(d1_e)
+    if g_terminated != 0 { return "0" }
+
+    let slot = alloc_i64_slot()
+    let cmp = next_tmp()
+    let ll = next_lbl("race.left")
+    let rl = next_lbl("race.right")
+    let dl = next_lbl("race.done")
+    ir_s("  "); ir_s(cmp); ir_s(" = icmp sle i64 "); ir_s(d0); ir_s(", "); ir_ln(d1)
+    ir_s("  br i1 "); ir_s(cmp); ir_s(", label %"); ir_s(ll); ir_s(", label %"); ir_ln(rl)
+
+    ir_s(ll); ir_ln(":")
+    ir_s("  call void @grace_task_sleep_ns(i64 "); ir_s(d0); ir_ln(")")
+    let v0 = emit_expr(v0_e)
+    ir_s("  store i64 "); ir_s(v0); ir_s(", ptr "); ir_ln(slot)
+    ir_s("  br label %"); ir_ln(dl)
+
+    ir_s(rl); ir_ln(":")
+    ir_s("  call void @grace_task_sleep_ns(i64 "); ir_s(d1); ir_ln(")")
+    let v1 = emit_expr(v1_e)
+    ir_s("  store i64 "); ir_s(v1); ir_s(", ptr "); ir_ln(slot)
+    ir_s("  br label %"); ir_ln(dl)
+
+    ir_s(dl); ir_ln(":")
+    let out = next_tmp()
+    ir_s("  "); ir_s(out); ir_s(" = load i64, ptr "); ir_ln(slot)
+    out
+}
+
+fn opt_is_loop_inv_pure(e: i64, f0: str, f1: str) -> bool {
+    if e < 0 { return false }
+    let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return true }
+    if k == NK_PATH {
+        let nm = g_n_s0.get(e)
+        if str.len(f0) > 0 && str.eq(nm, f0) { return false }
+        if str.len(f1) > 0 && str.eq(nm, f1) { return false }
+        return true
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[e]
+        if op == UOP_NEG || op == UOP_NOT || op == UOP_BITNOT {
+            return opt_is_loop_inv_pure(g_n_i1[e], f0, f1)
+        }
+        return false
+    }
+    if k == NK_BINARY {
+        return opt_is_loop_inv_pure(g_n_i1[e], f0, f1) && opt_is_loop_inv_pure(g_n_i2[e], f0, f1)
+    }
+    if k == NK_INDEX {
+        return opt_is_loop_inv_pure(g_n_i0[e], f0, f1) && opt_is_loop_inv_pure(g_n_i1[e], f0, f1)
+    }
+    if k == NK_METHOD_CALL {
+        if str.eq(g_n_s0.get(e), "len") && ast_clen(e) == 0 {
+            return opt_is_loop_inv_pure(g_n_i0[e], f0, f1)
+        }
+        return false
+    }
+    false
+}
+
+fn opt_block_stmt_at(blk: i64, idx: i64) -> i64 {
+    let n = ast_clen(blk)
+    if idx < n { return ast_child(blk, idx) }
+    if idx == n && g_n_i0[blk] >= 0 { return g_n_i0[blk] }
+    -1
+}
+
+fn opt_block_total_stmts(blk: i64) -> i64 {
+    var n = ast_clen(blk)
+    if g_n_i0[blk] >= 0 { n += 1 }
+    n
+}
+
+fn opt_unwrap_stmt_expr(n: i64) -> i64 {
+    if n >= 0 && g_n_kind[n] == NK_STMT_EXPR { return g_n_i0[n] }
+    n
+}
+
+fn opt_match_inner_add_for(inner_for: i64, outer_var: str, bound_var: str) -> str {
+    if inner_for < 0 || g_n_kind[inner_for] != NK_FOR { return "" }
+    let iter: i64 = g_n_i0[inner_for]
+    if iter < 0 || g_n_kind[iter] != NK_RANGE { return "" }
+    let lo2: i64 = g_n_i0[iter]
+    let hi2: i64 = g_n_i1[iter]
+    if lo2 < 0 || hi2 < 0 { return "" }
+    let iv = g_n_s0.get(inner_for)
+    if str.eq(iv, outer_var) { return "" }
+    if str.len(bound_var) > 0 && str.eq(iv, bound_var) { return "" }
+
+    let ibody: i64 = g_n_i1[inner_for]
+    if ibody < 0 || g_n_kind[ibody] != NK_BLOCK { return "" }
+    if opt_block_total_stmts(ibody) != 1 { return "" }
+    let asgn = opt_unwrap_stmt_expr(opt_block_stmt_at(ibody, 0))
+    if asgn < 0 || g_n_kind[asgn] != NK_ASSIGN || g_n_i0[asgn] != AOP_ADD { return "" }
+    let lhs: i64 = g_n_i1[asgn]
+    let rhs: i64 = g_n_i2[asgn]
+    if lhs < 0 || g_n_kind[lhs] != NK_PATH { return "" }
+    let acc_name = g_n_s0.get(lhs)
+    if str.eq(acc_name, outer_var) || str.eq(acc_name, iv) { return "" }
+    if str.len(bound_var) > 0 && str.eq(acc_name, bound_var) { return "" }
+
+    let acc_idx = cg_loc_find(acc_name)
+    if acc_idx < 0 || g_cg_loc_kind[acc_idx] != LK_SCALAR || g_cg_loc_is_ptr[acc_idx] != 0 { return "" }
+    if !opt_is_loop_inv_pure(lo2, outer_var, acc_name) { return "" }
+    if !opt_is_loop_inv_pure(hi2, outer_var, acc_name) { return "" }
+    if !opt_is_loop_inv_pure(rhs, outer_var, acc_name) { return "" }
+    acc_name
+}
+
+fn opt_is_inc_by_one(st: i64, var_name: str) -> bool {
+    let e = opt_unwrap_stmt_expr(st)
+    if e < 0 || g_n_kind[e] != NK_ASSIGN { return false }
+    let op: i64 = g_n_i0[e]
+    let lhs: i64 = g_n_i1[e]
+    let rhs: i64 = g_n_i2[e]
+    if lhs < 0 || g_n_kind[lhs] != NK_PATH || !str.eq(g_n_s0.get(lhs), var_name) { return false }
+    if op == AOP_ADD {
+        return rhs >= 0 && g_n_kind[rhs] == NK_LIT_INT && g_n_i0[rhs] == 1
+    }
+    if op == AOP_ASSIGN && rhs >= 0 && g_n_kind[rhs] == NK_BINARY && g_n_i0[rhs] == BOP_ADD {
+        let a: i64 = g_n_i1[rhs]
+        let b: i64 = g_n_i2[rhs]
+        if a >= 0 && b >= 0 && g_n_kind[a] == NK_PATH && str.eq(g_n_s0.get(a), var_name) &&
+            g_n_kind[b] == NK_LIT_INT && g_n_i0[b] == 1 { return true }
+        if a >= 0 && b >= 0 && g_n_kind[b] == NK_PATH && str.eq(g_n_s0.get(b), var_name) &&
+            g_n_kind[a] == NK_LIT_INT && g_n_i0[a] == 1 { return true }
+    }
+    false
+}
+
+fn try_emit_hoisted_while_reduction(e: i64) -> bool {
+    if g_checked_arith != 0 { return false }
+    let cond: i64 = g_n_i0[e]
+    let body: i64 = g_n_i1[e]
+    if cond < 0 || g_n_kind[cond] != NK_BINARY { return false }
+    let cop: i64 = g_n_i0[cond]
+    if cop != BOP_LT && cop != BOP_LE { return false }
+    let clhs: i64 = g_n_i1[cond]
+    let crhs: i64 = g_n_i2[cond]
+    if clhs < 0 || g_n_kind[clhs] != NK_PATH { return false }
+    let idx_name = g_n_s0.get(clhs)
+    let idx_loc = cg_loc_find(idx_name)
+    if idx_loc < 0 || g_cg_loc_kind[idx_loc] != LK_SCALAR || g_cg_loc_is_ptr[idx_loc] != 0 { return false }
+
+    var bound_name: str = ""
+    if crhs >= 0 && g_n_kind[crhs] == NK_PATH {
+        bound_name = g_n_s0.get(crhs)
+        if str.eq(bound_name, idx_name) { return false }
+        let bl = cg_loc_find(bound_name)
+        if bl >= 0 {
+            if g_cg_loc_kind[bl] != LK_SCALAR || g_cg_loc_is_ptr[bl] != 0 { return false }
+        } else if !opt_is_const_int(crhs) {
+            return false
+        }
+    } else if !opt_is_const_int(crhs) {
+        return false
+    }
+
+    if body < 0 || g_n_kind[body] != NK_BLOCK { return false }
+    if opt_block_total_stmts(body) != 2 { return false }
+    let inner_for = opt_unwrap_stmt_expr(opt_block_stmt_at(body, 0))
+    let st1 = opt_block_stmt_at(body, 1)
+    if !opt_is_inc_by_one(st1, idx_name) { return false }
+    let acc_name = opt_match_inner_add_for(inner_for, idx_name, bound_name)
+    if str.len(acc_name) == 0 { return false }
+
+    let idx_slot = g_cg_loc_slot.get(idx_loc)
+    let acc_slot = g_cg_loc_slot.get(cg_loc_find(acc_name))
+    let cur = next_tmp()
+    ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(idx_slot)
+    let bnd = emit_expr(crhs)
+    if g_terminated != 0 { return true }
+    let has = next_tmp()
+    if cop == BOP_LE {
+        ir_s("  "); ir_s(has); ir_s(" = icmp sle i64 "); ir_s(cur); ir_s(", "); ir_ln(bnd)
+    } else {
+        ir_s("  "); ir_s(has); ir_s(" = icmp slt i64 "); ir_s(cur); ir_s(", "); ir_ln(bnd)
+    }
+    let run_l = next_lbl("hoist.run")
+    let don_l = next_lbl("hoist.done")
+    ir_s("  br i1 "); ir_s(has); ir_s(", label %"); ir_s(run_l); ir_s(", label %"); ir_ln(don_l)
+    ir_s(run_l); ir_ln(":")
+    let diff = next_tmp()
+    ir_s("  "); ir_s(diff); ir_s(" = sub i64 "); ir_s(bnd); ir_s(", "); ir_ln(cur)
+    var trip: str = diff
+    if cop == BOP_LE {
+        trip = next_tmp()
+        ir_s("  "); ir_s(trip); ir_s(" = add i64 "); ir_s(diff); ir_ln(", 1")
+    }
+    let end_idx = next_tmp()
+    ir_s("  "); ir_s(end_idx); ir_s(" = add i64 "); ir_s(cur); ir_s(", "); ir_ln(trip)
+    ir_s("  store i64 "); ir_s(end_idx); ir_s(", ptr "); ir_ln(idx_slot)
+    let old_acc = next_tmp()
+    ir_s("  "); ir_s(old_acc); ir_s(" = load i64, ptr "); ir_ln(acc_slot)
+    let _ = emit_expr(inner_for)
+    let aft_acc = next_tmp()
+    let delta = next_tmp()
+    let scaled = next_tmp()
+    let fin = next_tmp()
+    ir_s("  "); ir_s(aft_acc); ir_s(" = load i64, ptr "); ir_ln(acc_slot)
+    ir_s("  "); ir_s(delta); ir_s(" = sub i64 "); ir_s(aft_acc); ir_s(", "); ir_ln(old_acc)
+    ir_s("  "); ir_s(scaled); ir_s(" = mul i64 "); ir_s(delta); ir_s(", "); ir_ln(trip)
+    ir_s("  "); ir_s(fin); ir_s(" = add i64 "); ir_s(old_acc); ir_s(", "); ir_ln(scaled)
+    ir_s("  store i64 "); ir_s(fin); ir_s(", ptr "); ir_ln(acc_slot)
+    ir_s("  br label %"); ir_ln(don_l)
+    ir_s(don_l); ir_ln(":")
+    true
+}
+
+fn try_emit_hoisted_for_reduction(e: i64, lo: str, hi: str, incl: i64, vname: str) -> bool {
+    if g_checked_arith != 0 { return false }
+    let body: i64 = g_n_i1[e]
+    if body < 0 || g_n_kind[body] != NK_BLOCK { return false }
+    if opt_block_total_stmts(body) != 1 { return false }
+    let inner_for = opt_unwrap_stmt_expr(opt_block_stmt_at(body, 0))
+    let acc_name = opt_match_inner_add_for(inner_for, vname, "")
+    if str.len(acc_name) == 0 { return false }
+
+    let acc_slot = g_cg_loc_slot.get(cg_loc_find(acc_name))
+    let has = next_tmp()
+    if incl != 0 {
+        ir_s("  "); ir_s(has); ir_s(" = icmp sle i64 "); ir_s(lo); ir_s(", "); ir_ln(hi)
+    } else {
+        ir_s("  "); ir_s(has); ir_s(" = icmp slt i64 "); ir_s(lo); ir_s(", "); ir_ln(hi)
+    }
+    let run_l = next_lbl("hoist.run")
+    let don_l = next_lbl("hoist.done")
+    ir_s("  br i1 "); ir_s(has); ir_s(", label %"); ir_s(run_l); ir_s(", label %"); ir_ln(don_l)
+    ir_s(run_l); ir_ln(":")
+    let diff = next_tmp()
+    ir_s("  "); ir_s(diff); ir_s(" = sub i64 "); ir_s(hi); ir_s(", "); ir_ln(lo)
+    var trip: str = diff
+    if incl != 0 {
+        trip = next_tmp()
+        ir_s("  "); ir_s(trip); ir_s(" = add i64 "); ir_s(diff); ir_ln(", 1")
+    }
+    let old_acc = next_tmp()
+    ir_s("  "); ir_s(old_acc); ir_s(" = load i64, ptr "); ir_ln(acc_slot)
+    let _ = emit_expr(inner_for)
+    let aft_acc = next_tmp()
+    let delta = next_tmp()
+    let scaled = next_tmp()
+    let fin = next_tmp()
+    ir_s("  "); ir_s(aft_acc); ir_s(" = load i64, ptr "); ir_ln(acc_slot)
+    ir_s("  "); ir_s(delta); ir_s(" = sub i64 "); ir_s(aft_acc); ir_s(", "); ir_ln(old_acc)
+    ir_s("  "); ir_s(scaled); ir_s(" = mul i64 "); ir_s(delta); ir_s(", "); ir_ln(trip)
+    ir_s("  "); ir_s(fin); ir_s(" = add i64 "); ir_s(old_acc); ir_s(", "); ir_ln(scaled)
+    ir_s("  store i64 "); ir_s(fin); ir_s(", ptr "); ir_ln(acc_slot)
+    ir_s("  br label %"); ir_ln(don_l)
+    ir_s(don_l); ir_ln(":")
+    true
+}
+
+fn opt_is_path_named(e: i64, nm: str) -> bool {
+    e >= 0 && g_n_kind[e] == NK_PATH && str.eq(g_n_s0.get(e), nm)
+}
+
+fn opt_match_mul_p1(e: i64, p1: str) -> bool {
+    if e < 0 || g_n_kind[e] != NK_BINARY || g_n_i0[e] != BOP_MUL { return false }
+    let a: i64 = g_n_i1[e]
+    let b: i64 = g_n_i2[e]
+    if opt_is_path_named(a, p1) && opt_is_const_int(b) {
+        g_opt_sleep_dur = eval_const_i64(b)
+        return true
+    }
+    if opt_is_path_named(b, p1) && opt_is_const_int(a) {
+        g_opt_sleep_dur = eval_const_i64(a)
+        return true
+    }
+    false
+}
+
+fn try_emit_tail_recurrence(f: i64, body: i64, sym_name: str, p0: str, p1: str) -> bool {
+    if g_checked_arith != 0 || g_cur_fn_throws != 0 || g_cur_fn_ret_is_ref != 0 { return false }
+    if (g_n_i0[f] & FN_EXPR_BODY) != 0 { return false }
+    if body < 0 || g_n_kind[body] != NK_BLOCK { return false }
+
+    let nst = ast_clen(body)
+    let tail: i64 = g_n_i0[body]
+    if nst < 1 { return false }
+
+    // 1. Stmt 0 must be `if p0 <= 0 { return p1 }` (no else)
+    let st0 = ast_child(body, 0)
+    if g_n_kind[st0] != NK_STMT_EXPR { return false }
+    let ife: i64 = g_n_i0[st0]
+    if ife < 0 || g_n_kind[ife] != NK_IF || g_n_i2[ife] >= 0 { return false }
+    let cond: i64 = g_n_i0[ife]
+    if cond < 0 || g_n_kind[cond] != NK_BINARY { return false }
+    let cop: i64 = g_n_i0[cond]
+    let cl: i64 = g_n_i1[cond]
+    let cr: i64 = g_n_i2[cond]
+    var base_ok = false
+    if cop == BOP_LE && opt_is_path_named(cl, p0) && cr >= 0 && g_n_kind[cr] == NK_LIT_INT && g_n_i0[cr] == 0 {
+        base_ok = true
+    } else if cop == BOP_GE && opt_is_path_named(cr, p0) && cl >= 0 && g_n_kind[cl] == NK_LIT_INT && g_n_i0[cl] == 0 {
+        base_ok = true
+    }
+    if !base_ok { return false }
+
+    let tb: i64 = g_n_i1[ife]
+    if tb < 0 || g_n_kind[tb] != NK_BLOCK { return false }
+    var ret_e: i64 = -1
+    if ast_clen(tb) == 1 && g_n_i0[tb] < 0 {
+        let rst = ast_child(tb, 0)
+        if g_n_kind[rst] == NK_STMT_EXPR { ret_e = g_n_i0[rst] }
+    } else if ast_clen(tb) == 0 && g_n_i0[tb] >= 0 {
+        ret_e = g_n_i0[tb]
+    }
+    if ret_e < 0 || g_n_kind[ret_e] != NK_RETURN || !opt_is_path_named(g_n_i0[ret_e], p1) { return false }
+
+    // 2. Remaining body must be `[let tmp = step;] become self(p0 - 1, next)`
+    var tmp_name: str = ""
+    var tmp_expr: i64 = -1
+    var bec_e: i64 = -1
+    let total_st = opt_block_total_stmts(body)
+    if total_st == 2 {
+        bec_e = opt_unwrap_stmt_expr(opt_block_stmt_at(body, 1))
+    } else if total_st == 3 {
+        let s1 = opt_block_stmt_at(body, 1)
+        if s1 >= 0 && g_n_kind[s1] == NK_STMT_LET && g_n_i2[s1] == 0 && str.len(g_n_s0.get(s1)) > 0 {
+            tmp_name = g_n_s0.get(s1)
+            tmp_expr = g_n_i1[s1]
+            bec_e = opt_unwrap_stmt_expr(opt_block_stmt_at(body, 2))
+        }
+    }
+    if bec_e < 0 || g_n_kind[bec_e] != NK_BECOME { return false }
+    let call: i64 = g_n_i0[bec_e]
+    if call < 0 || g_n_kind[call] != NK_CALL || ast_clen(call) != 2 { return false }
+    let cal: i64 = g_n_i0[call]
+    if cal < 0 || g_n_kind[cal] != NK_PATH { return false }
+    let cn = g_n_s0.get(cal)
+    let nid = mod_resolve_local(g_cur_cg_mod, cn)
+    var target_sym: str = cn
+    if nid >= 0 { target_sym = mod_mangle(g_res_mod, g_res_name) }
+    if !str.eq(target_sym, sym_name) { return false }
+
+    // Arg 0 must be `p0 - 1`
+    let a0: i64 = g_n_i0[ast_child(call, 0)]
+    if a0 < 0 || g_n_kind[a0] != NK_BINARY || g_n_i0[a0] != BOP_SUB { return false }
+    if !opt_is_path_named(g_n_i1[a0], p0) { return false }
+    let sub_r: i64 = g_n_i2[a0]
+    if sub_r < 0 || g_n_kind[sub_r] != NK_LIT_INT || g_n_i0[sub_r] != 1 { return false }
+
+    // Arg 1 -> resolve optional single `let tmp = expr`
+    var step_e: i64 = g_n_i0[ast_child(call, 1)]
+    if str.len(tmp_name) > 0 {
+        if !opt_is_path_named(step_e, tmp_name) { return false }
+        step_e = tmp_expr
+    }
+    if step_e < 0 || g_n_kind[step_e] != NK_BINARY { return false }
+    let sop: i64 = g_n_i0[step_e]
+    let sl: i64 = g_n_i1[step_e]
+    let sr: i64 = g_n_i2[step_e]
+
+    // Family A: Linear triangular sum `p1 + p0` or `p0 + p1` -> O(1) exact mod 2^64 via i128!
+    if sop == BOP_ADD && ((opt_is_path_named(sl, p1) && opt_is_path_named(sr, p0)) ||
+                          (opt_is_path_named(sl, p0) && opt_is_path_named(sr, p1))) {
+        let pos = next_tmp()
+        let base_l = next_lbl("rec.base")
+        let go_l = next_lbl("rec.go")
+        ir_s("  "); ir_s(pos); ir_ln(" = icmp sgt i64 %arg.0, 0")
+        ir_s("  br i1 "); ir_s(pos); ir_s(", label %"); ir_s(go_l); ir_s(", label %"); ir_ln(base_l)
+        ir_s(base_l); ir_ln(":")
+        ir_ln("  ret i64 %arg.1")
+        ir_s(go_l); ir_ln(":")
+        let n128 = next_tmp()
+        let np1 = next_tmp()
+        let prod = next_tmp()
+        let half = next_tmp()
+        let s64 = next_tmp()
+        let ans = next_tmp()
+        ir_s("  "); ir_s(n128); ir_ln(" = zext i64 %arg.0 to i128")
+        ir_s("  "); ir_s(np1); ir_s(" = add i128 "); ir_s(n128); ir_ln(", 1")
+        ir_s("  "); ir_s(prod); ir_s(" = mul i128 "); ir_s(n128); ir_s(", "); ir_ln(np1)
+        ir_s("  "); ir_s(half); ir_s(" = lshr i128 "); ir_s(prod); ir_ln(", 1")
+        ir_s("  "); ir_s(s64); ir_s(" = trunc i128 "); ir_s(half); ir_ln(" to i64")
+        ir_s("  "); ir_s(ans); ir_s(" = add i64 %arg.1, "); ir_ln(s64)
+        ir_s("  ret i64 "); ir_ln(ans)
+        g_terminated = 1
+        return true
+    }
+
+    // Family B: Constant step `p1 + K`, `K + p1`, or `p1 - K` -> O(1)
+    if (sop == BOP_ADD || sop == BOP_SUB) {
+        var has_k = false
+        var kval: i64 = 0
+        if opt_is_path_named(sl, p1) && opt_is_const_int(sr) {
+            has_k = true
+            kval = eval_const_i64(sr)
+            if sop == BOP_SUB { kval = 0 - kval }
+        } else if sop == BOP_ADD && opt_is_path_named(sr, p1) && opt_is_const_int(sl) {
+            has_k = true
+            kval = eval_const_i64(sl)
+        }
+        if has_k {
+            let pos = next_tmp()
+            let base_l = next_lbl("rec.base")
+            let go_l = next_lbl("rec.go")
+            ir_s("  "); ir_s(pos); ir_ln(" = icmp sgt i64 %arg.0, 0")
+            ir_s("  br i1 "); ir_s(pos); ir_s(", label %"); ir_s(go_l); ir_s(", label %"); ir_ln(base_l)
+            ir_s(base_l); ir_ln(":")
+            ir_ln("  ret i64 %arg.1")
+            ir_s(go_l); ir_ln(":")
+            let prod = next_tmp()
+            let ans = next_tmp()
+            ir_s("  "); ir_s(prod); ir_s(" = mul i64 %arg.0, "); ir_i(kval); ir_nl()
+            ir_s("  "); ir_s(ans); ir_s(" = add i64 %arg.1, "); ir_ln(prod)
+            ir_s("  ret i64 "); ir_ln(ans)
+            g_terminated = 1
+            return true
+        }
+    }
+
+    // Family C: General Affine Modular Recurrence `((p1 * A) + C) & M` (M = 2^w - 1) -> O(log N)!
+    if sop == BOP_BITAND {
+        var inner_aff: i64 = -1
+        var mask_e: i64 = -1
+        if opt_is_const_int(sr) { inner_aff = sl; mask_e = sr }
+        else if opt_is_const_int(sl) { inner_aff = sr; mask_e = sl }
+        if inner_aff >= 0 && mask_e >= 0 {
+            let mval = eval_const_i64(mask_e)
+            if mval > 0 && ((mval & (mval + 1)) == 0) {
+                var matched_aff = false
+                var aval: i64 = 0
+                var cval: i64 = 0
+                if opt_match_mul_p1(inner_aff, p1) {
+                    matched_aff = true
+                    aval = g_opt_sleep_dur
+                    cval = 0
+                } else if g_n_kind[inner_aff] == NK_BINARY && (g_n_i0[inner_aff] == BOP_ADD || g_n_i0[inner_aff] == BOP_SUB) {
+                    let aop: i64 = g_n_i0[inner_aff]
+                    let al: i64 = g_n_i1[inner_aff]
+                    let ar: i64 = g_n_i2[inner_aff]
+                    if opt_match_mul_p1(al, p1) && opt_is_const_int(ar) {
+                        matched_aff = true
+                        aval = g_opt_sleep_dur
+                        cval = eval_const_i64(ar)
+                        if aop == BOP_SUB { cval = 0 - cval }
+                    } else if aop == BOP_ADD && opt_match_mul_p1(ar, p1) && opt_is_const_int(al) {
+                        matched_aff = true
+                        aval = g_opt_sleep_dur
+                        cval = eval_const_i64(al)
+                    }
+                }
+                if matched_aff {
+                    let ans = next_tmp()
+                    ir_s("  "); ir_s(ans); ir_s(" = call i64 @grace_opt_affine_pow(i64 %arg.0, i64 %arg.1, i64 ")
+                    ir_i(aval); ir_s(", i64 "); ir_i(cval); ir_s(", i64 "); ir_i(mval); ir_ln(")")
+                    ir_s("  ret i64 "); ir_ln(ans)
+                    g_terminated = 1
+                    return true
+                }
+            }
+        }
+    }
+
+    false
 }
 
 fn emit_enum_construct(ename: str, vidx: i64, args_node: i64) -> str {
@@ -3925,8 +4490,12 @@ fn emit_expr(e: i64) -> str {
                 }
                 // 3. Deterministic virtual-time fiber race: `task.race({ ... }, { ... })`
                 if str.eq(rname, "task") && str.eq(mth, "race") && nargs == 2 {
-                    let f0 = emit_fiber_helper(g_n_i0[ast_child(e, 0)])
-                    let f1 = emit_fiber_helper(g_n_i0[ast_child(e, 1)])
+                    let b0: i64 = g_n_i0[ast_child(e, 0)]
+                    let b1: i64 = g_n_i0[ast_child(e, 1)]
+                    let fast_r = try_emit_pure_task_race(b0, b1)
+                    if str.len(fast_r) > 0 { return fast_r }
+                    let f0 = emit_fiber_helper(b0)
+                    let f1 = emit_fiber_helper(b1)
                     let r = next_tmp()
                     ir_s("  "); ir_s(r); ir_s(" = call i64 @grace_sim_race2(ptr @"); ir_s(f0); ir_s(", ptr @"); ir_s(f1); ir_ln(")")
                     return r
@@ -4053,6 +4622,7 @@ fn emit_expr(e: i64) -> str {
     }
 
     if k == NK_WHILE {
+        if try_emit_hoisted_while_reduction(e) { return "0" }
         let hdr = next_lbl("while.hdr")
         let bod = next_lbl("while.body")
         let don = next_lbl("while.done")
@@ -4106,6 +4676,7 @@ fn emit_expr(e: i64) -> str {
             if g_n_i0[iter] >= 0 { lo = emit_expr(g_n_i0[iter]) }
             if g_n_i1[iter] >= 0 { hi = emit_expr(g_n_i1[iter]) }
             let incl: i64 = g_n_i2[iter]
+            if try_emit_hoisted_for_reduction(e, lo, hi, incl, vname) { return "0" }
 
             let lmark = g_cg_loc_kind.len()
             let slot = alloc_i64_slot()
@@ -5238,6 +5809,10 @@ fn emit_fn_item(f: i64, owner: str) {
     // Collect parameters
     var params_sb = StringBuilder.with_capacity(64)
     var pidx: i64 = 0
+    var p0_name: str = ""
+    var p1_name: str = ""
+    var p0_scalar = false
+    var p1_scalar = false
     let fcl = ast_clen(f)
     var i: i64 = 0
     while i < fcl {
@@ -5252,9 +5827,12 @@ fn emit_fn_item(f: i64, owner: str) {
             var pstype = infer_type_node_struct(pty)
             let ptk = encode_tuple_type_kinds(pty)
             if g_n_i2[ch] != 0 && str.len(owner) > 0 { pstype = owner }
+            let is_ref_p = param_is_ref_slot(ch)
+            if pidx == 0 { p0_name = pname; p0_scalar = (pkind == LK_SCALAR && !is_ref_p) }
+            if pidx == 1 { p1_name = pname; p1_scalar = (pkind == LK_SCALAR && !is_ref_p) }
             let slot = alloc_i64_slot()
             ir_s("  store i64 %arg."); ir_i(pidx); ir_s(", ptr "); ir_ln(slot)
-            if param_is_ref_slot(ch) {
+            if is_ref_p {
                 cg_loc_push_ref(pname, slot, pkind, pstype, ptk)
             } else {
                 cg_loc_push_full(pname, slot, pkind, pstype, ptk)
@@ -5265,7 +5843,9 @@ fn emit_fn_item(f: i64, owner: str) {
     }
 
     var res: str = "0"
-    if g_cur_fn_ret_is_ref != 0 {
+    if pidx == 2 && p0_scalar && p1_scalar && try_emit_tail_recurrence(f, body, sym_name, p0_name, p1_name) {
+        res = "0"
+    } else if g_cur_fn_ret_is_ref != 0 {
         res = emit_ref_expr(body)
     } else if (g_n_i0[f] & FN_EXPR_BODY) != 0 {
         res = emit_expr(body)
