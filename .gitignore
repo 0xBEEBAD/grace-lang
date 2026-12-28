@@ -1,5 +1,6 @@
 /target
 .grace-cache/
+.cloudflare/
 *.wasm
 site/dist/
 site/preview-*.png
