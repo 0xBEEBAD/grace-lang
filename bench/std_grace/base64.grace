@@ -10,8 +10,8 @@ pub fn main() -> i64 {
         b[i] = (i * 13 + 5) & 255
         i += 4096
     }
-    let enc = enc.base64_encode_bytes(b)
-    let dec = enc.base64_decode(enc)
+    let encoded = enc.base64_encode_bytes(b)
+    let dec = enc.base64_decode(encoded)
     var sum: i64 = dec.len()
     var j: i64 = 0
     while j < dec.len() {
