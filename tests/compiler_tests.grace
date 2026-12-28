@@ -165,4 +165,13 @@ test "negative compiler safety diagnostics (immutability, move, must, escape, bo
     assert check_must_fail(gbin, "regex", "fn f() { let _ = re\"[unclosed\" }", "invalid_regex")
     assert check_must_fail(gbin, "sql", "fn f(u: str) { let _ = sql\"SELECT * FROM t WHERE name='$$u'\" }", "sql_injection")
     assert check_must_fail(gbin, "void", "fn f() -> str { html { br { \"oops\" } } }", "void_html_children")
+    // Issue #1 soundness regression diagnostics (active-borrow UAF & struct literal/field typing)
+    assert check_must_fail(gbin, "vec_uaf", "fn f() { var v = Vec.new(); v.push(1); let &e = v[0]; v.push(2); println(e) }", "borrow_conflict")
+    assert check_must_fail(gbin, "vec_uaf_mut", "fn f() { var v = Vec.new(); v.push(1); var &e = mut v[0]; v.push(2); e = 9 }", "borrow_conflict")
+    assert check_must_fail(gbin, "vec_uaf_loop", "fn f() { var v = Vec.new(); v.push(1); let &e = v[0]; for k in 0..10 { println(e); v.push(k) } }", "borrow_conflict")
+    assert check_must_fail(gbin, "struct_lit_ty", "struct U { pub name: str, pub n: i64 }\nfn f() { let _ = U { name: 42, n: \"abc\" } }", "type_mismatch")
+    assert check_must_fail(gbin, "struct_fld_asgn", "struct U { pub name: str, pub n: i64 }\nfn f() { var u = U { name: \"ok\", n: 1 }; u.name = 42 }", "type_mismatch")
+    assert check_must_fail(gbin, "struct_unk_fld", "struct U { pub name: str }\nfn f() { let _ = U { name: \"ok\", extra: 1 } }", "unknown_field")
+    assert check_must_fail(gbin, "struct_miss_fld", "struct U { pub name: str, pub n: i64 }\nfn f() { let _ = U { name: \"ok\" } }", "missing_field")
+    assert check_must_fail(gbin, "struct_dup_fld", "struct U { pub name: str }\nfn f() { let _ = U { name: \"a\", name: \"b\" } }", "duplicate_field")
 }

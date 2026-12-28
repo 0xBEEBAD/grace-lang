@@ -36,6 +36,9 @@ const TY_NAMED: i64 = 6
 static mut g_loc_name: StrVec = 0
 static mut g_loc_flags: Vec   = 0
 static mut g_loc_prov: StrVec = 0 // provenance root variable name (or "static" or "")
+static mut g_loc_borrow_proj: StrVec = 0 // borrowed place projection(s) for active LF_REF locals (comma-separated, e.g. "v", "p.x", "a,b")
+static mut g_loc_decl_end: Vec = 0 // declaration end byte offset for NLL borrow liveness
+static mut g_loc_last_use: Vec = 0 // last use end byte offset for NLL borrow liveness
 static mut g_loc_lt_len: StrVec = 0 // DBM relational fact: this var is `< len(<vec_name>)` (or "")
 static mut g_loc_len_of: StrVec = 0 // DBM fact: this var equals `<vec_name>.len()` (or "")
 static mut g_loc_const: Vec   = 0 // known constant i64 value (if flag bit7 set)
@@ -55,14 +58,17 @@ const LF_NONNEG: i64  = 16
 const LF_NONZERO: i64 = 32
 const LF_POS: i64     = 64
 const LF_HAS_CONST: i64 = 128
+const LF_DBM_MASK: i64 = 240 // LF_NONNEG | LF_NONZERO | LF_POS | LF_HAS_CONST
 
 // Current function context
 static mut g_cur_mod: i64 = 0
+static mut g_cur_fn_body: i64 = -1
 static mut g_cur_fn_is_main_or_test: i64 = 0
 static mut g_cur_fn_ret_is_ref: i64 = 0
 static mut g_cur_fn_ret_ty: i64 = 0
 static mut g_cur_fn_effs: StrVec = 0
 static mut g_active_with_effs: StrVec = 0
+static mut g_loop_starts: Vec = 0
 static mut g_chk_fn_count: i64 = 0
 
 fn chk_init() {
@@ -78,6 +84,9 @@ fn chk_init() {
         g_loc_name.clear()
         g_loc_flags.clear()
         g_loc_prov.clear()
+        g_loc_borrow_proj.clear()
+        g_loc_decl_end.clear()
+        g_loc_last_use.clear()
         g_loc_lt_len.clear()
         g_loc_len_of.clear()
         g_loc_const.clear()
@@ -85,8 +94,10 @@ fn chk_init() {
         g_loc_tname.clear()
         g_cur_fn_effs.clear()
         g_active_with_effs.clear()
+        g_loop_starts.clear()
         g_chk_fn_count = 0
         g_cur_mod = 0
+        g_cur_fn_body = -1
         g_cur_fn_ret_ty = TY_ANY
         return
     }
@@ -101,6 +112,9 @@ fn chk_init() {
     g_loc_name   = StrVec.with_capacity(128)
     g_loc_flags  = Vec.with_capacity(128)
     g_loc_prov   = StrVec.with_capacity(128)
+    g_loc_borrow_proj = StrVec.with_capacity(128)
+    g_loc_decl_end    = Vec.with_capacity(128)
+    g_loc_last_use    = Vec.with_capacity(128)
     g_loc_lt_len = StrVec.with_capacity(128)
     g_loc_len_of = StrVec.with_capacity(128)
     g_loc_const  = Vec.with_capacity(128)
@@ -108,8 +122,10 @@ fn chk_init() {
     g_loc_tname  = StrVec.with_capacity(128)
     g_cur_fn_effs = StrVec.with_capacity(16)
     g_active_with_effs = StrVec.with_capacity(16)
+    g_loop_starts = Vec.with_capacity(16)
     g_chk_fn_count = 0
     g_cur_mod = 0
+    g_cur_fn_body = -1
     g_cur_fn_ret_ty = TY_ANY
     g_chk_inited = 1
 }
@@ -118,6 +134,9 @@ fn loc_push_ty(name: str, flags: i64, prov: str, lt_len: str, len_of: str, cval:
     g_loc_name.push(name)
     g_loc_flags.push(flags)
     g_loc_prov.push(prov)
+    g_loc_borrow_proj.push("")
+    g_loc_decl_end.push(0)
+    g_loc_last_use.push(0)
     g_loc_lt_len.push(lt_len)
     g_loc_len_of.push(len_of)
     g_loc_const.push(cval)
@@ -134,6 +153,9 @@ fn loc_truncate(mark: i64) {
         let _ = g_loc_name.pop()
         let _ = g_loc_flags.pop()
         let _ = g_loc_prov.pop()
+        let _ = g_loc_borrow_proj.pop()
+        let _ = g_loc_decl_end.pop()
+        let _ = g_loc_last_use.pop()
         let _ = g_loc_lt_len.pop()
         let _ = g_loc_len_of.pop()
         let _ = g_loc_const.pop()
@@ -279,6 +301,87 @@ fn check_type_node(ty: i64) {
     }
 }
 
+fn chk_resolve_struct_node(tname: str) -> i64 {
+    if str.len(tname) == 0 { return -1 }
+    let dot = str.find(tname, ".")
+    if dot > 0 {
+        let alias = str.slice(tname, 0, dot)
+        let sname = str.slice(tname, dot + 1, str.len(tname))
+        let tmod = mod_resolve_alias(g_cur_mod, alias)
+        if tmod >= 0 {
+            let sym = mod_resolve_member(tmod, sname)
+            if sym >= 0 && g_n_kind[sym] == NK_STRUCT { return sym }
+        }
+        return -1
+    }
+    let sym = mod_resolve_local(g_cur_mod, tname)
+    if sym >= 0 && g_n_kind[sym] == NK_STRUCT { return sym }
+    -1
+}
+
+fn chk_find_struct_field(snode: i64, fname: str) -> i64 {
+    if snode < 0 || g_n_kind[snode] != NK_STRUCT { return -1 }
+    let n = ast_clen(snode)
+    var i: i64 = 0
+    while i < n {
+        let f = ast_child(snode, i)
+        if g_n_kind[f] == NK_FIELD && str.eq(g_n_s0.get(f), fname) { return f }
+        i += 1
+    }
+    -1
+}
+
+fn chk_infer_expr_tname(e: i64) -> str {
+    if e < 0 { return "" }
+    let k: i64 = g_n_kind[e]
+    if k == NK_STRUCT_LIT { return g_n_s0.get(e) }
+    if k == NK_PATH {
+        let idx = loc_find(g_n_s0.get(e))
+        if idx >= 0 { return g_loc_tname.get(idx) }
+        return ""
+    }
+    if k == NK_UNARY && (g_n_i0[e] == UOP_MUT || g_n_i0[e] == UOP_TAKE) {
+        return chk_infer_expr_tname(g_n_i1[e])
+    }
+    if k == NK_FIELD_ACCESS {
+        let base_tn = chk_infer_expr_tname(g_n_i0[e])
+        if str.len(base_tn) > 0 {
+            let snode = chk_resolve_struct_node(base_tn)
+            let fnode = chk_find_struct_field(snode, g_n_s0.get(e))
+            if fnode >= 0 { return chk_tname_from_type_node(g_n_i0[fnode]) }
+        }
+        return ""
+    }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[e]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let sym = mod_resolve_local(g_cur_mod, g_n_s0.get(cal))
+            if sym >= 0 && g_n_kind[sym] == NK_FN {
+                return chk_tname_from_type_node(g_n_i1[sym])
+            }
+        }
+        return ""
+    }
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[e]
+        let mth = g_n_s0.get(e)
+        if r >= 0 && g_n_kind[r] == NK_PATH {
+            let rn = g_n_s0.get(r)
+            if loc_find(rn) < 0 {
+                let tmod = mod_resolve_alias(g_cur_mod, rn)
+                if tmod >= 0 {
+                    let sym = mod_resolve_member(tmod, mth)
+                    if sym >= 0 && g_n_kind[sym] == NK_FN {
+                        return chk_tname_from_type_node(g_n_i1[sym])
+                    }
+                }
+            }
+        }
+        return ""
+    }
+    ""
+}
+
 fn chk_infer_expr_ty(e: i64) -> i64 {
     if e < 0 { return TY_ANY }
     let k: i64 = g_n_kind[e]
@@ -313,6 +416,15 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         if op == UOP_NEG { return chk_infer_expr_ty(g_n_i1[e]) }
         if op == UOP_BITNOT { return TY_INT }
         return chk_infer_expr_ty(g_n_i1[e])
+    }
+    if k == NK_FIELD_ACCESS {
+        let base_tn = chk_infer_expr_tname(g_n_i0[e])
+        if str.len(base_tn) > 0 {
+            let snode = chk_resolve_struct_node(base_tn)
+            let fnode = chk_find_struct_field(snode, g_n_s0.get(e))
+            if fnode >= 0 { return chk_ty_from_type_node(g_n_i0[fnode]) }
+        }
+        return TY_ANY
     }
     if k == NK_BINARY {
         let op: i64 = g_n_i0[e]
@@ -529,8 +641,54 @@ fn place_proj_key(e: i64) -> str {
         if str.len(base) == 0 { return "" }
         return str.concat(base, str.concat(".", g_n_s0.get(e)))
     }
-    if k == NK_UNARY && g_n_i0[e] == UOP_MUT {
+    if k == NK_INDEX {
+        // Borrowing an element `v[i]` borrows the entire backing container `v`
+        return place_proj_key(g_n_i0[e])
+    }
+    if k == NK_UNARY && (g_n_i0[e] == UOP_MUT || g_n_i0[e] == UOP_TAKE) {
         return place_proj_key(g_n_i1[e])
+    }
+    ""
+}
+
+fn collect_ref_borrow_projs(init_e: i64) -> str {
+    if init_e < 0 { return "" }
+    let k: i64 = g_n_kind[init_e]
+    if k == NK_UNARY && g_n_i0[init_e] == UOP_MUT {
+        return collect_ref_borrow_projs(g_n_i1[init_e])
+    }
+    // Reborrow through an existing reference local `let &r2 = r1`: inherit r1's borrowed place(s)!
+    if k == NK_PATH {
+        let idx = loc_find(g_n_s0.get(init_e))
+        if idx >= 0 && (g_loc_flags[idx] & LF_REF) != 0 {
+            let bp = g_loc_borrow_proj.get(idx)
+            if str.len(bp) > 0 { return bp }
+        }
+        return g_n_s0.get(init_e)
+    }
+    let pk = place_proj_key(init_e)
+    if str.len(pk) > 0 { return pk }
+    // Reference returned from a call `let &r = pick(a, b, cond)` -> borrows argument places
+    if k == NK_CALL || k == NK_METHOD_CALL {
+        var sb = StringBuilder.with_capacity(32)
+        if k == NK_METHOD_CALL {
+            let rp = place_proj_key(g_n_i0[init_e])
+            if str.len(rp) > 0 && loc_find(root_place_name(g_n_i0[init_e])) >= 0 {
+                sb.push_str(rp)
+            }
+        }
+        let n = ast_clen(init_e)
+        var i: i64 = 0
+        while i < n {
+            let av: i64 = g_n_i0[ast_child(init_e, i)]
+            let ap = place_proj_key(av)
+            if str.len(ap) > 0 && loc_find(root_place_name(av)) >= 0 {
+                if sb.len() > 0 { sb.push_byte(44) }
+                sb.push_str(ap)
+            }
+            i += 1
+        }
+        return sb.finish()
     }
     ""
 }
@@ -543,6 +701,419 @@ fn places_overlap(a: str, b: str) -> bool {
     let bp = str.concat(b, ".")
     if str.starts_with(a, bp) { return true }
     false
+}
+
+fn borrow_list_overlaps(proj_list: str, target_proj: str) -> bool {
+    if str.len(proj_list) == 0 || str.len(target_proj) == 0 { return false }
+    if str.find(proj_list, ",") < 0 {
+        return places_overlap(proj_list, target_proj)
+    }
+    let parts = str.split(proj_list, ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        if places_overlap(parts.get(i), target_proj) { return true }
+        i += 1
+    }
+    false
+}
+
+// Compute the last byte offset where `name` is referenced after `decl_end` inside `node`
+// (respecting lexical shadowing in blocks, `for` headers, and closures).
+fn find_last_use_after(node: i64, name: str, decl_end: i64) -> i64 {
+    if node < 0 { return 0 }
+    let k: i64 = g_n_kind[node]
+    if k == NK_PATH {
+        if g_n_start[node] > decl_end && str.eq(g_n_s0.get(node), name) {
+            return g_n_end[node]
+        }
+        return 0
+    }
+    var best: i64 = 0
+    if k == NK_BLOCK {
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let st = ast_child(node, i)
+            let sk: i64 = g_n_kind[st]
+            if (sk == NK_STMT_LET || sk == NK_STMT_VAR) && g_n_start[st] > decl_end && str.eq(g_n_s0.get(st), name) {
+                let u0 = find_last_use_after(g_n_i1[st], name, decl_end)
+                if u0 > best { best = u0 }
+                // Shadowed for the remainder of this block
+                return best
+            }
+            let u = find_last_use_after(st, name, decl_end)
+            if u > best { best = u }
+            i += 1
+        }
+        let tu = find_last_use_after(g_n_i0[node], name, decl_end)
+        if tu > best { best = tu }
+        return best
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR {
+        return find_last_use_after(g_n_i1[node], name, decl_end)
+    }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_RETURN || k == NK_THROW ||
+       k == NK_BECOME || k == NK_BREAK || k == NK_TRY || k == NK_COMPTIME ||
+       k == NK_LOOP || k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS ||
+       k == NK_VNODE_TEXT || k == NK_VNODE_RAW || k == NK_VNODE_COMP ||
+       k == NK_VNODE_STMT || k == NK_VNODE_CODE || k == NK_VATTR
+    {
+        return find_last_use_after(g_n_i0[node], name, decl_end)
+    }
+    if k == NK_STMT_ASSERT || k == NK_STMT_CHECK || k == NK_INDEX || k == NK_WHILE || k == NK_RANGE || k == NK_CATCH {
+        let u0 = find_last_use_after(g_n_i0[node], name, decl_end)
+        let u1 = find_last_use_after(g_n_i1[node], name, decl_end)
+        if u0 > u1 { return u0 }
+        return u1
+    }
+    if k == NK_FOR {
+        let u0 = find_last_use_after(g_n_i0[node], name, decl_end)
+        if g_n_start[node] > decl_end && str.eq(g_n_s0.get(node), name) { return u0 }
+        let u1 = find_last_use_after(g_n_i1[node], name, decl_end)
+        if u0 > u1 { return u0 }
+        return u1
+    }
+    if k == NK_UNARY {
+        return find_last_use_after(g_n_i1[node], name, decl_end)
+    }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        let u1 = find_last_use_after(g_n_i1[node], name, decl_end)
+        let u2 = find_last_use_after(g_n_i2[node], name, decl_end)
+        if u1 > u2 { return u1 }
+        return u2
+    }
+    if k == NK_IF {
+        let u0 = find_last_use_after(g_n_i0[node], name, decl_end)
+        let u1 = find_last_use_after(g_n_i1[node], name, decl_end)
+        let u2 = find_last_use_after(g_n_i2[node], name, decl_end)
+        best = u0
+        if u1 > best { best = u1 }
+        if u2 > best { best = u2 }
+        return best
+    }
+    if k == NK_MATCH {
+        best = find_last_use_after(g_n_i0[node], name, decl_end)
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let arm = ast_child(node, i)
+            let ug = find_last_use_after(g_n_i1[arm], name, decl_end)
+            let ub = find_last_use_after(g_n_i2[arm], name, decl_end)
+            if ug > best { best = ug }
+            if ub > best { best = ub }
+            i += 1
+        }
+        return best
+    }
+    if k == NK_CALL || k == NK_METHOD_CALL {
+        best = find_last_use_after(g_n_i0[node], name, decl_end)
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let u = find_last_use_after(g_n_i0[ast_child(node, i)], name, decl_end)
+            if u > best { best = u }
+            i += 1
+        }
+        return best
+    }
+    if k == NK_WITH || k == NK_HANDLE {
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let u = find_last_use_after(ast_child(node, i), name, decl_end)
+            if u > best { best = u }
+            i += 1
+        }
+        let ub = find_last_use_after(g_n_i0[node], name, decl_end)
+        if ub > best { best = ub }
+        return best
+    }
+    if k == NK_CLOSURE {
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let p = ast_child(node, i)
+            if g_n_kind[p] == NK_PARAM && str.eq(g_n_s0.get(p), name) { return 0 }
+            i += 1
+        }
+        return find_last_use_after(g_n_i0[node], name, decl_end)
+    }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_INTERP_STR ||
+       k == NK_VIEW || k == NK_VNODE_ELEM || k == NK_VNODE_IF || k == NK_VNODE_FOR
+    {
+        if k == NK_VNODE_IF || k == NK_VNODE_FOR {
+            let u0 = find_last_use_after(g_n_i0[node], name, decl_end)
+            if u0 > best { best = u0 }
+        }
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let ch = ast_child(node, i)
+            var u: i64 = 0
+            if k == NK_STRUCT_LIT && g_n_kind[ch] == NK_ARG {
+                u = find_last_use_after(g_n_i0[ch], name, decl_end)
+            } else {
+                u = find_last_use_after(ch, name, decl_end)
+            }
+            if u > best { best = u }
+            i += 1
+        }
+        return best
+    }
+    0
+}
+
+fn ref_is_live_at(idx: i64, site_st: i64) -> bool {
+    let lu: i64 = g_loc_last_use[idx]
+    if lu <= 0 { return false }
+    if site_st < lu { return true }
+    // Loop-carried liveness: if declared before an active enclosing loop and used inside/after that loop
+    let de: i64 = g_loc_decl_end[idx]
+    var li: i64 = 0
+    while li < g_loop_starts.len() {
+        let lst: i64 = g_loop_starts[li]
+        if de < lst && lu >= lst { return true }
+        li += 1
+    }
+    false
+}
+
+// Verify no live local reference borrows a place overlapping `target` at mutation/move site `(st, en)`.
+// When `only_mut_refs` is true (taking an immutable `&r`), only conflicts with existing live `var &` refs.
+fn check_active_borrows(target: i64, only_mut_refs: bool, st: i64, en: i64) {
+    let proj = place_proj_key(target)
+    if str.len(proj) == 0 { return }
+    let rroot = root_place_name(target)
+    var i: i64 = 0
+    let n = g_loc_flags.len()
+    while i < n {
+        let fl: i64 = g_loc_flags[i]
+        if (fl & LF_REF) != 0 {
+            let rname = g_loc_name.get(i)
+            // Mutating through the reference itself (`r = 5`) does not conflict with `r`
+            if !str.eq(rname, rroot) {
+                if !only_mut_refs || (fl & LF_MUT) != 0 {
+                    let bproj = g_loc_borrow_proj.get(i)
+                    if borrow_list_overlaps(bproj, proj) && ref_is_live_at(i, st) {
+                        diag_error(
+                            "borrow_conflict",
+                            str.concat("cannot mutate or re-borrow `", str.concat(proj, str.concat("` while reference `", str.concat(rname, "` is still live")))),
+                            st, en,
+                            "finish using the reference before mutating the borrowed value, or copy the value out first"
+                        )
+                        return
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sound DBM Fact Invalidation Helpers
+// ---------------------------------------------------------------------------
+fn is_length_shrinking_method(m: str) -> bool {
+    str.eq(m, "clear") || str.eq(m, "pop") || str.eq(m, "pop_back") ||
+        str.eq(m, "pop_front") || str.eq(m, "remove") || str.eq(m, "truncate") ||
+        str.eq(m, "resize") || str.eq(m, "drain") || str.eq(m, "set_len")
+}
+
+fn dbm_invalidate_vec_len(vname: str) {
+    if str.len(vname) == 0 { return }
+    var i: i64 = 0
+    let n = g_loc_flags.len()
+    while i < n {
+        if str.eq(g_loc_lt_len.get(i), vname) { g_loc_lt_len.set(i, "") }
+        if str.eq(g_loc_len_of.get(i), vname) { g_loc_len_of.set(i, "") }
+        i += 1
+    }
+}
+
+fn dbm_invalidate_vec_len_eq(vname: str) {
+    if str.len(vname) == 0 { return }
+    var i: i64 = 0
+    let n = g_loc_flags.len()
+    while i < n {
+        if str.eq(g_loc_len_of.get(i), vname) { g_loc_len_of.set(i, "") }
+        i += 1
+    }
+}
+
+fn dbm_invalidate_var_slot(idx: i64) {
+    if idx < 0 || idx >= g_loc_flags.len() { return }
+    g_loc_flags[idx] = g_loc_flags[idx] & ~LF_DBM_MASK
+    g_loc_lt_len.set(idx, "")
+    g_loc_len_of.set(idx, "")
+    let vname = g_loc_name.get(idx)
+    dbm_invalidate_vec_len(vname)
+}
+
+fn dbm_invalidate_borrowed_targets(ref_idx: i64) {
+    if ref_idx < 0 || ref_idx >= g_loc_flags.len() { return }
+    if (g_loc_flags[ref_idx] & LF_REF) == 0 { return }
+    let bproj = g_loc_borrow_proj.get(ref_idx)
+    if str.len(bproj) == 0 { return }
+    let parts = str.split(bproj, ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let p = parts.get(i)
+        let dot = str.find(p, ".")
+        var rn = p
+        if dot > 0 { rn = str.slice(p, 0, dot) }
+        let tidx = loc_find(rn)
+        if tidx >= 0 && tidx != ref_idx {
+            dbm_invalidate_var_slot(tidx)
+        }
+        i += 1
+    }
+}
+
+fn dbm_invalidate_var(vname: str) {
+    if str.len(vname) == 0 { return }
+    let idx = loc_find(vname)
+    if idx >= 0 {
+        dbm_invalidate_var_slot(idx)
+        dbm_invalidate_borrowed_targets(idx)
+    } else {
+        dbm_invalidate_vec_len(vname)
+    }
+}
+
+// Pre-scan a loop body before checking it so loop-carried mutations (e.g. `d = 0` or `v.clear()`
+// occurring after a use inside a loop) invalidate stale DBM facts for all iterations.
+fn dbm_prescan_loop_mutations(node: i64, limit: i64) {
+    if node < 0 { return }
+    let k: i64 = g_n_kind[node]
+    if k == NK_ASSIGN {
+        let target: i64 = g_n_i1[node]
+        let aop: i64 = g_n_i0[node]
+        let val: i64 = g_n_i2[node]
+        let rn = root_place_name(target)
+        let idx = loc_find(rn)
+        if idx >= 0 && idx < limit {
+            if aop == AOP_ADD && g_n_kind[target] == NK_PATH && is_expr_nonneg(val) {
+                // `i += nonneg`: preserve LF_NONNEG, clear bounds/nonzero/const
+                g_loc_flags[idx] = g_loc_flags[idx] & ~(LF_NONZERO | LF_POS | LF_HAS_CONST)
+                g_loc_lt_len.set(idx, "")
+                g_loc_len_of.set(idx, "")
+            } else {
+                dbm_invalidate_var_slot(idx)
+                dbm_invalidate_borrowed_targets(idx)
+            }
+        }
+        dbm_prescan_loop_mutations(val, limit)
+        return
+    }
+    if k == NK_METHOD_CALL {
+        let recv: i64 = g_n_i0[node]
+        let mname = g_n_s0.get(node)
+        let rn = root_place_name(recv)
+        if str.len(rn) > 0 {
+            if is_length_shrinking_method(mname) {
+                dbm_invalidate_vec_len(rn)
+            } else if is_mutating_method(mname) {
+                dbm_invalidate_vec_len_eq(rn)
+            }
+        }
+        dbm_prescan_loop_mutations(recv, limit)
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let arg = ast_child(node, i)
+            let av: i64 = g_n_i0[arg]
+            if g_n_i1[arg] == PM_MUT {
+                let arn = root_place_name(av)
+                let aidx = loc_find(arn)
+                if aidx >= 0 && aidx < limit {
+                    dbm_invalidate_var_slot(aidx)
+                    dbm_invalidate_borrowed_targets(aidx)
+                }
+            }
+            dbm_prescan_loop_mutations(av, limit)
+            i += 1
+        }
+        return
+    }
+    if k == NK_CALL {
+        var fn_node: i64 = -1
+        let cal: i64 = g_n_i0[node]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let sym = mod_resolve_local(g_cur_mod, g_n_s0.get(cal))
+            if sym >= 0 && g_n_kind[sym] == NK_FN { fn_node = sym }
+        }
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let arg = ast_child(node, i)
+            let av: i64 = g_n_i0[arg]
+            var is_mut_arg = g_n_i1[arg] == PM_MUT
+            if !is_mut_arg && fn_node >= 0 {
+                var pi: i64 = 0
+                var pcnt: i64 = 0
+                let fcl = ast_clen(fn_node)
+                while pi < fcl {
+                    let ch = ast_child(fn_node, pi)
+                    if g_n_kind[ch] == NK_PARAM {
+                        if pcnt == i {
+                            if g_n_i0[ch] == PM_MUT { is_mut_arg = true }
+                            break
+                        }
+                        pcnt += 1
+                    }
+                    pi += 1
+                }
+            }
+            if is_mut_arg {
+                let arn = root_place_name(av)
+                let aidx = loc_find(arn)
+                if aidx >= 0 && aidx < limit {
+                    dbm_invalidate_var_slot(aidx)
+                    dbm_invalidate_borrowed_targets(aidx)
+                }
+            }
+            dbm_prescan_loop_mutations(av, limit)
+            i += 1
+        }
+        return
+    }
+    if k == NK_BLOCK {
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n { dbm_prescan_loop_mutations(ast_child(node, i), limit); i += 1 }
+        dbm_prescan_loop_mutations(g_n_i0[node], limit)
+        return
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR { dbm_prescan_loop_mutations(g_n_i1[node], limit); return }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_RETURN || k == NK_THROW ||
+       k == NK_BECOME || k == NK_BREAK || k == NK_TRY || k == NK_LOOP || k == NK_WITH || k == NK_HANDLE
+    {
+        dbm_prescan_loop_mutations(g_n_i0[node], limit)
+        return
+    }
+    if k == NK_WHILE || k == NK_FOR || k == NK_CATCH || k == NK_STMT_CHECK || k == NK_STMT_ASSERT {
+        dbm_prescan_loop_mutations(g_n_i0[node], limit)
+        dbm_prescan_loop_mutations(g_n_i1[node], limit)
+        return
+    }
+    if k == NK_IF {
+        dbm_prescan_loop_mutations(g_n_i0[node], limit)
+        dbm_prescan_loop_mutations(g_n_i1[node], limit)
+        dbm_prescan_loop_mutations(g_n_i2[node], limit)
+        return
+    }
+    if k == NK_MATCH {
+        dbm_prescan_loop_mutations(g_n_i0[node], limit)
+        let n = ast_clen(node)
+        var i: i64 = 0
+        while i < n {
+            let arm = ast_child(node, i)
+            dbm_prescan_loop_mutations(g_n_i1[arm], limit)
+            dbm_prescan_loop_mutations(g_n_i2[arm], limit)
+            i += 1
+        }
+        return
+    }
 }
 
 fn check_place_mutable(e: i64, st: i64, en: i64) {
@@ -741,6 +1312,8 @@ fn check_block_with_void(blk: i64, discard_tail: bool) {
         check_expr(tail, discard_tail)
     }
     loc_truncate(mark)
+    g_cur_fn_body = -1
+    g_loop_starts.clear()
 }
 
 fn check_block(blk: i64) {
@@ -775,13 +1348,16 @@ fn check_stmt(st_id: i64) {
                 if cval > 0 { fl = fl | LF_POS }
             }
             len_of = expr_len_of_vec(init_e)
-            // Provenance tracking for `let &r = local_var`
+            // Provenance & active-borrow tracking for `let &r = place` / `var &r = mut place`
             if is_ref != 0 || (ty_node >= 0 && g_n_kind[ty_node] == NK_TY_REF) {
+                check_active_borrows(init_e, k == NK_STMT_LET, g_n_start[st_id], g_n_end[st_id])
                 let rn = root_place_name(init_e)
                 if str.len(rn) > 0 {
                     let ridx = loc_find(rn)
                     if ridx >= 0 {
-                        if (g_loc_flags[ridx] & LF_PARAM) == 0 {
+                        if (g_loc_flags[ridx] & LF_REF) != 0 && str.len(g_loc_prov.get(ridx)) > 0 {
+                            prov = g_loc_prov.get(ridx)
+                        } else if (g_loc_flags[ridx] & LF_PARAM) == 0 {
                             prov = rn // points to a local variable!
                         }
                     }
@@ -804,11 +1380,22 @@ fn check_stmt(st_id: i64) {
         }
         var final_ty = decl_ty
         if final_ty == TY_ANY { final_ty = init_ty }
+        var final_tname = chk_tname_from_type_node(ty_node)
+        if str.len(final_tname) == 0 { final_tname = chk_infer_expr_tname(init_e) }
         let pat_node: i64 = g_n_i3[st_id]
         if pat_node >= 0 && g_n_kind[pat_node] == NK_PAT_TUPLE {
             bind_pattern_locals(pat_node)
         } else if str.len(bname) > 0 {
-            loc_push_ty(bname, fl, prov, "", len_of, cval, final_ty, chk_tname_from_type_node(ty_node))
+            loc_push_ty(bname, fl, prov, "", len_of, cval, final_ty, final_tname)
+            if (fl & LF_REF) != 0 && init_e >= 0 {
+                let lidx = g_loc_flags.len() - 1
+                let bprojs = collect_ref_borrow_projs(init_e)
+                let de: i64 = g_n_end[st_id]
+                let lu = find_last_use_after(g_cur_fn_body, bname, de)
+                g_loc_borrow_proj.set(lidx, bprojs)
+                g_loc_decl_end[lidx] = de
+                g_loc_last_use[lidx] = lu
+            }
         }
         return
     }
@@ -1019,10 +1606,12 @@ fn check_expr(e: i64, discarded: bool) {
         let val: i64 = g_n_i2[e]
         check_expr(val, false)
         check_place_mutable(target, g_n_start[target], g_n_end[target])
+        check_active_borrows(target, false, g_n_start[target], g_n_end[target])
         let vt = chk_infer_expr_ty(val)
         // Update DBM facts and check type on re-assignment to local variable
         if target >= 0 && g_n_kind[target] == NK_PATH {
-            let idx = loc_find(g_n_s0.get(target))
+            let vname = g_n_s0.get(target)
+            let idx = loc_find(vname)
             if idx >= 0 {
                 let aop: i64 = g_n_i0[e]
                 let tt: i64 = g_loc_ty[idx]
@@ -1034,23 +1623,44 @@ fn check_expr(e: i64, discarded: bool) {
                     )
                 }
                 if aop == AOP_ASSIGN {
-                    var fl = loc_get_flags(idx) & ~LF_MOVED
+                    var fl = loc_get_flags(idx) & ~(LF_MOVED | LF_DBM_MASK)
                     if is_expr_nonneg(val) { fl = fl | LF_NONNEG }
-                    else { fl = fl & ~LF_NONNEG }
+                    if is_expr_nonzero(val) { fl = fl | LF_NONZERO }
+                    if g_n_kind[val] == NK_LIT_INT {
+                        let cv: i64 = g_n_i0[val]
+                        fl = fl | LF_HAS_CONST
+                        g_loc_const[idx] = cv
+                        if cv > 0 { fl = fl | LF_POS }
+                    }
                     g_loc_flags[idx] = fl
                     g_loc_lt_len.set(idx, "")
                     g_loc_len_of.set(idx, expr_len_of_vec(val))
-                } else if aop == AOP_SUB {
-                    g_loc_flags[idx] = g_loc_flags[idx] & ~LF_NONNEG
+                    dbm_invalidate_vec_len(vname)
                 } else if aop == AOP_ADD {
-                    if !is_expr_nonneg(val) {
-                        g_loc_flags[idx] = g_loc_flags[idx] & ~LF_NONNEG
-                    }
+                    var fl = loc_get_flags(idx) & ~(LF_NONZERO | LF_POS | LF_HAS_CONST)
+                    if !is_expr_nonneg(val) { fl = fl & ~LF_NONNEG }
+                    g_loc_flags[idx] = fl
                     g_loc_lt_len.set(idx, "")
+                    g_loc_len_of.set(idx, "")
+                } else {
+                    g_loc_flags[idx] = loc_get_flags(idx) & ~LF_DBM_MASK
+                    g_loc_lt_len.set(idx, "")
+                    g_loc_len_of.set(idx, "")
                 }
+                dbm_invalidate_borrowed_targets(idx)
             }
         } else {
             check_expr(target, false)
+            if target >= 0 && g_n_kind[target] == NK_FIELD_ACCESS && g_n_i0[e] == AOP_ASSIGN {
+                let ft = chk_infer_expr_ty(target)
+                if ft != TY_ANY && vt != TY_ANY && !chk_types_compat(ft, vt) {
+                    diag_error(
+                        "type_mismatch",
+                        str.concat("cannot assign `", str.concat(chk_ty_label(vt), str.concat("` to field `", str.concat(g_n_s0.get(target), str.concat("` of type `", str.concat(chk_ty_label(ft), "`")))))),
+                        st, en, ""
+                    )
+                }
+            }
         }
         return
     }
@@ -1185,6 +1795,8 @@ fn check_expr(e: i64, discarded: bool) {
             }
             if amode == PM_MUT {
                 check_place_mutable(aval, g_n_start[aval], g_n_end[aval])
+                check_active_borrows(aval, false, g_n_start[aval], g_n_end[aval])
+                dbm_invalidate_var(root_place_name(aval))
                 let proj = place_proj_key(aval)
                 if str.len(proj) > 0 {
                     var j: i64 = 0
@@ -1202,6 +1814,8 @@ fn check_expr(e: i64, discarded: bool) {
                     mut_projs.push(proj)
                 }
             } else if amode == PM_TAKE {
+                check_active_borrows(aval, false, g_n_start[aval], g_n_end[aval])
+                dbm_invalidate_var(root_place_name(aval))
                 mark_moved(aval, g_n_start[aval], g_n_end[aval])
             }
             i += 1
@@ -1274,8 +1888,27 @@ fn check_expr(e: i64, discarded: bool) {
                 }
             }
         }
-        if !is_mod_call && is_mutating_method(mname) {
+        var is_user_mut_self = false
+        if !is_mod_call {
+            let r_tn = chk_infer_expr_tname(recv)
+            if str.len(r_tn) > 0 {
+                let imk = mod_key_of(g_cur_mod, str.concat(r_tn, str.concat(".", mname)))
+                let imf = g_impl_fn.get_or(imk, -1)
+                if imf >= 0 && ast_clen(imf) > 0 {
+                    let p0 = ast_child(imf, 0)
+                    if g_n_kind[p0] == NK_PARAM && g_n_i0[p0] == PM_MUT { is_user_mut_self = true }
+                }
+            }
+        }
+        if !is_mod_call && (is_mutating_method(mname) || is_user_mut_self) {
             check_place_mutable(recv, g_n_start[recv], g_n_end[recv])
+            check_active_borrows(recv, false, g_n_start[recv], g_n_end[recv])
+            let rroot = root_place_name(recv)
+            if is_length_shrinking_method(mname) || is_user_mut_self {
+                dbm_invalidate_vec_len(rroot)
+            } else {
+                dbm_invalidate_vec_len_eq(rroot)
+            }
         }
         if mod_fn_node >= 0 {
             var expected_params: i64 = 0
@@ -1327,8 +1960,15 @@ fn check_expr(e: i64, discarded: bool) {
                     )
                 }
             }
-            if amode == PM_TAKE { mark_moved(aval, g_n_start[aval], g_n_end[aval]) }
-            else if amode == PM_MUT { check_place_mutable(aval, g_n_start[aval], g_n_end[aval]) }
+            if amode == PM_TAKE {
+                check_active_borrows(aval, false, g_n_start[aval], g_n_end[aval])
+                dbm_invalidate_var(root_place_name(aval))
+                mark_moved(aval, g_n_start[aval], g_n_end[aval])
+            } else if amode == PM_MUT {
+                check_place_mutable(aval, g_n_start[aval], g_n_end[aval])
+                check_active_borrows(aval, false, g_n_start[aval], g_n_end[aval])
+                dbm_invalidate_var(root_place_name(aval))
+            }
             i += 1
         }
         if mod_fn_node >= 0 {
@@ -1360,26 +2000,47 @@ fn check_expr(e: i64, discarded: bool) {
         if ct != TY_ANY && ct != TY_BOOL {
             diag_error("type_mismatch", str.concat("`if` condition must be `bool`, found `", str.concat(chk_ty_label(ct), "`")), g_n_start[cond], g_n_end[cond], "")
         }
-        // Snapshot DBM facts before narrowing inside `then`
+        // Snapshot DBM facts before narrowing inside `then`, then join `then` & `else`
         let nloc = g_loc_flags.len()
-        var sv_fl = Vec.with_capacity(nloc)
-        var sv_lt = StrVec.with_capacity(nloc)
+        var pre_fl = Vec.with_capacity(nloc)
+        var pre_lt = StrVec.with_capacity(nloc)
+        var pre_lo = StrVec.with_capacity(nloc)
         var i: i64 = 0
         while i < nloc {
-            sv_fl.push(g_loc_flags[i])
-            sv_lt.push(g_loc_lt_len.get(i))
+            pre_fl.push(g_loc_flags[i])
+            pre_lt.push(g_loc_lt_len.get(i))
+            pre_lo.push(g_loc_len_of.get(i))
             i += 1
         }
         apply_dbm_guard(cond)
         check_block(then_b)
-        // Restore DBM facts before `else`
+        var then_fl = Vec.with_capacity(nloc)
+        var then_lt = StrVec.with_capacity(nloc)
+        var then_lo = StrVec.with_capacity(nloc)
         i = 0
         while i < nloc {
-            g_loc_flags[i] = sv_fl[i]
-            g_loc_lt_len.set(i, sv_lt.get(i))
+            then_fl.push(g_loc_flags[i])
+            then_lt.push(g_loc_lt_len.get(i))
+            then_lo.push(g_loc_len_of.get(i))
+            g_loc_flags[i] = pre_fl[i]
+            g_loc_lt_len.set(i, pre_lt.get(i))
+            g_loc_len_of.set(i, pre_lo.get(i))
             i += 1
         }
         if else_e >= 0 { check_expr(else_e, false) }
+        // Dataflow join (intersection of DBM facts; union of moved flag; never resurrect invalidated facts!)
+        i = 0
+        while i < nloc {
+            let efl: i64 = g_loc_flags[i]
+            let tfl: i64 = then_fl[i]
+            let pfl: i64 = pre_fl[i]
+            let joined_dbm = (tfl & efl) & LF_DBM_MASK
+            let base_fl = (pfl & ~LF_DBM_MASK) | ((tfl | efl) & LF_MOVED)
+            g_loc_flags[i] = base_fl | joined_dbm
+            if !str.eq(then_lt.get(i), g_loc_lt_len.get(i)) { g_loc_lt_len.set(i, "") }
+            if !str.eq(then_lo.get(i), g_loc_len_of.get(i)) { g_loc_len_of.set(i, "") }
+            i += 1
+        }
         return
     }
 
@@ -1392,26 +2053,45 @@ fn check_expr(e: i64, discarded: bool) {
             diag_error("type_mismatch", str.concat("`while` condition must be `bool`, found `", str.concat(chk_ty_label(ct), "`")), g_n_start[cond], g_n_end[cond], "")
         }
         let nloc = g_loc_flags.len()
+        // Invalidate facts on variables mutated anywhere in the loop body before checking `body`
+        dbm_prescan_loop_mutations(body, nloc)
         var sv_fl = Vec.with_capacity(nloc)
         var sv_lt = StrVec.with_capacity(nloc)
+        var sv_lo = StrVec.with_capacity(nloc)
         var i: i64 = 0
         while i < nloc {
             sv_fl.push(g_loc_flags[i])
             sv_lt.push(g_loc_lt_len.get(i))
+            sv_lo.push(g_loc_len_of.get(i))
             i += 1
         }
+        g_loop_starts.push(g_n_start[e])
         apply_dbm_guard(cond)
         check_block(body)
+        let _ = g_loop_starts.pop()
+        // Join pre-loop (post-prescan) with post-body so guard facts don't leak and body invalidations stick
         i = 0
         while i < nloc {
-            g_loc_flags[i] = sv_fl[i]
-            g_loc_lt_len.set(i, sv_lt.get(i))
+            let bfl: i64 = g_loc_flags[i]
+            let sfl: i64 = sv_fl[i]
+            let joined_dbm = (bfl & sfl) & LF_DBM_MASK
+            let base_fl = (sfl & ~LF_DBM_MASK) | (bfl & LF_MOVED)
+            g_loc_flags[i] = base_fl | joined_dbm
+            if !str.eq(sv_lt.get(i), g_loc_lt_len.get(i)) { g_loc_lt_len.set(i, "") }
+            if !str.eq(sv_lo.get(i), g_loc_len_of.get(i)) { g_loc_len_of.set(i, "") }
             i += 1
         }
         return
     }
 
-    if k == NK_LOOP { check_block(g_n_i0[e]); return }
+    if k == NK_LOOP {
+        let body: i64 = g_n_i0[e]
+        dbm_prescan_loop_mutations(body, g_loc_flags.len())
+        g_loop_starts.push(g_n_start[e])
+        check_block(body)
+        let _ = g_loop_starts.pop()
+        return
+    }
 
     if k == NK_FOR {
         let iter_e: i64 = g_n_i0[e]
@@ -1431,7 +2111,11 @@ fn check_expr(e: i64, discarded: bool) {
             }
         }
         loc_push(vname, fl, "", lt_vec, "", 0)
+        // Pre-scan mutations in body (e.g. `v.clear()` after `v[i]` in loop) before checking body
+        dbm_prescan_loop_mutations(body, mark + 1)
+        g_loop_starts.push(g_n_start[e])
         check_block(body)
+        let _ = g_loop_starts.pop()
         loc_truncate(mark)
         return
     }
@@ -1507,13 +2191,105 @@ fn check_expr(e: i64, discarded: bool) {
         return
     }
 
-    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE {
+    if k == NK_STRUCT_LIT {
+        let sname = g_n_s0.get(e)
+        let snode = chk_resolve_struct_node(sname)
         let n = ast_clen(e)
+        var seen_fields = StrVec.with_capacity(n)
         var i: i64 = 0
         while i < n {
             let ch = ast_child(e, i)
-            if g_n_kind[ch] == NK_ARG { check_expr(g_n_i0[ch], false) }
-            else { check_expr(ch, false) }
+            if g_n_kind[ch] == NK_ARG {
+                let fname = g_n_s0.get(ch)
+                let fval: i64 = g_n_i0[ch]
+                check_expr(fval, false)
+                if snode >= 0 && ast_clen(snode) > 0 && str.len(fname) > 0 {
+                    // Duplicate field check
+                    var dup = false
+                    var si: i64 = 0
+                    while si < seen_fields.len() {
+                        if str.eq(seen_fields.get(si), fname) { dup = true; break }
+                        si += 1
+                    }
+                    if dup {
+                        diag_error(
+                            "duplicate_field",
+                            str.concat("duplicate field `", str.concat(fname, str.concat("` in struct literal `", str.concat(sname, "`")))),
+                            g_n_start[ch], g_n_end[ch], ""
+                        )
+                    } else {
+                        seen_fields.push(fname)
+                    }
+                    let fnode = chk_find_struct_field(snode, fname)
+                    if fnode < 0 {
+                        diag_error(
+                            "unknown_field",
+                            str.concat("struct `", str.concat(sname, str.concat("` has no field `", str.concat(fname, "`")))),
+                            g_n_start[ch], g_n_end[ch], ""
+                        )
+                    } else {
+                        let fty_node: i64 = g_n_i0[fnode]
+                        let exp_ty = chk_ty_from_type_node(fty_node)
+                        let act_ty = chk_infer_expr_ty(fval)
+                        if exp_ty != TY_ANY && act_ty != TY_ANY && !chk_types_compat(exp_ty, act_ty) {
+                            diag_error(
+                                "type_mismatch",
+                                str.concat("field `", str.concat(fname, str.concat("` of struct `", str.concat(sname, str.concat("`: expected `", str.concat(chk_ty_label(exp_ty), str.concat("`, found `", str.concat(chk_ty_label(act_ty), "`")))))))),
+                                g_n_start[fval], g_n_end[fval], ""
+                            )
+                        } else if exp_ty == TY_NAMED && act_ty == TY_NAMED {
+                            let exp_tn = chk_tname_from_type_node(fty_node)
+                            let act_tn = chk_infer_expr_tname(fval)
+                            if str.len(exp_tn) > 0 && str.len(act_tn) > 0 && !str.eq(exp_tn, act_tn) {
+                                if chk_resolve_struct_node(exp_tn) >= 0 && chk_resolve_struct_node(act_tn) >= 0 {
+                                    diag_error(
+                                        "type_mismatch",
+                                        str.concat("field `", str.concat(fname, str.concat("` of struct `", str.concat(sname, str.concat("`: expected `", str.concat(exp_tn, str.concat("`, found `", str.concat(act_tn, "`")))))))),
+                                        g_n_start[fval], g_n_end[fval], ""
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                check_expr(ch, false)
+            }
+            i += 1
+        }
+        // Check for missing fields when struct has declared fields
+        if snode >= 0 && ast_clen(snode) > 0 {
+            let nf = ast_clen(snode)
+            var fi: i64 = 0
+            while fi < nf {
+                let f = ast_child(snode, fi)
+                if g_n_kind[f] == NK_FIELD {
+                    let req = g_n_s0.get(f)
+                    var found = false
+                    var si: i64 = 0
+                    while si < seen_fields.len() {
+                        if str.eq(seen_fields.get(si), req) { found = true; break }
+                        si += 1
+                    }
+                    if !found {
+                        diag_error(
+                            "missing_field",
+                            str.concat("missing field `", str.concat(req, str.concat("` in initializer of struct `", str.concat(sname, "`")))),
+                            st, en, ""
+                        )
+                    }
+                }
+                fi += 1
+            }
+        }
+        return
+    }
+
+    if k == NK_ARRAY_LIT || k == NK_TUPLE {
+        let n = ast_clen(e)
+        var i: i64 = 0
+        while i < n {
+            check_expr(ast_child(e, i), false)
             i += 1
         }
         return
@@ -1610,11 +2386,13 @@ fn check_return_escape(rv: i64, st: i64, en: i64) {
 // ---------------------------------------------------------------------------
 // Function & Module Driver
 // ---------------------------------------------------------------------------
-fn check_fn_node(f: i64) {
+fn check_fn_node(f: i64, owner_struct: str) {
     let body: i64 = g_n_i2[f]
     if body < 0 { return }
     g_chk_fn_count += 1
     g_cur_mod = g_n_mod[f]
+    g_cur_fn_body = body
+    g_loop_starts.clear()
 
     let fname = g_n_s0.get(f)
     g_cur_fn_is_main_or_test = 0
@@ -1645,7 +2423,13 @@ fn check_fn_node(f: i64) {
                 g_proved_refines += 1
                 apply_dbm_guard(g_n_i1[pty])
             }
-            loc_push_ty(pname, fl, "", "", "", 0, chk_ty_from_type_node(pty), chk_tname_from_type_node(pty))
+            var pt = chk_ty_from_type_node(pty)
+            var ptn = chk_tname_from_type_node(pty)
+            if g_n_i2[ch] != 0 && str.len(owner_struct) > 0 {
+                pt = TY_NAMED
+                ptn = owner_struct
+            }
+            loc_push_ty(pname, fl, "", "", "", 0, pt, ptn)
         } else if ck == NK_CLAUSE_EFF {
             g_cur_fn_effs.push(g_n_s0.get(ch))
         } else if ck == NK_CLAUSE_REQ {
@@ -1677,6 +2461,8 @@ fn check_fn_node(f: i64) {
         }
     }
     loc_truncate(mark)
+    g_cur_fn_body = -1
+    g_loop_starts.clear()
 }
 
 pub fn check_module(mod_node: i64) -> i64 {
@@ -1731,12 +2517,13 @@ pub fn check_module(mod_node: i64) -> i64 {
         let k: i64 = g_n_kind[it]
         let mid: i64 = g_n_mod[it]
         if k == NK_FN {
-            check_fn_node(it)
+            check_fn_node(it, "")
         } else if k == NK_IMPL {
+            let target = g_n_s0.get(it)
             let mn = ast_clen(it)
             var j: i64 = 0
             while j < mn {
-                check_fn_node(ast_child(it, j))
+                check_fn_node(ast_child(it, j), target)
                 j += 1
             }
         } else if k == NK_STRUCT && g_mod_from_gmeta[mid] == 0 {
@@ -1752,12 +2539,16 @@ pub fn check_module(mod_node: i64) -> i64 {
         } else if k == NK_TEST {
             g_chk_fn_count += 1
             g_cur_mod = g_n_mod[it]
+            g_cur_fn_body = g_n_i0[it]
+            g_loop_starts.clear()
             g_cur_fn_is_main_or_test = 1
             g_cur_fn_ret_is_ref = 0
             g_cur_fn_ret_ty = TY_ANY
             g_cur_fn_effs.clear()
             g_active_with_effs.clear()
             check_block(g_n_i0[it])
+            g_cur_fn_body = -1
+            g_loop_starts.clear()
         }
         i += 1
     }

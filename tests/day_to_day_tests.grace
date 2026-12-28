@@ -1405,5 +1405,86 @@ test "effect-verified --supercompile emits tiny zero-libc ELF for pure structs/S
     assert(sys.last_stdout().trim() == "4")
 }
 
+fn assert_traps_with(grace_bin: str, dir: str, tag: str, src: str, expected_trap: str) with fs.Read + fs.Write {
+    let sp = fs.path_join(dir, tag + ".grace")
+    let bp = fs.path_join(dir, tag + ".bin")
+    assert(fs.write_text(sp, src))
+    var b = StrVec.new()
+    b.push(grace_bin); b.push("build"); b.push(sp); b.push("--release"); b.push("-o"); b.push(bp)
+    assert(sys.exec_capture(b) == 0)
+    var r = StrVec.new()
+    r.push(bp)
+    assert(sys.exec_capture(r) != 0)
+    assert(sys.last_stderr().contains(expected_trap))
+}
+
+test "soundness: DBM bounds and div0 proofs are invalidated on mutation, branches, loops, and aliases" {
+    let base = fs.path_join(sys.temp_dir(), "grace_dbm_sound_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    assert(fs.mkdir_all(base))
+    let grace_bin = fs.abs_path(sys.env("GRACE_TEST_BIN") ?? "./build/grace")
+
+    // Issue #1.2: v.clear() invalidates `i < v.len()`
+    assert_traps_with(grace_bin, base, "clear_bounds",
+        "fn main() -> i64 {\n" +
+        "    var v = Vec.new()\n" +
+        "    v.push(11); v.push(22); v.push(33)\n" +
+        "    let i: i64 = 2\n" +
+        "    if i >= 0 && i < v.len() { v.clear(); println(v[i]) }\n" +
+        "    0\n" +
+        "}\n",
+        "index_oob"
+    )
+
+    // Loop back-edge: v.clear() after v[i] inside `for i in 0..v.len()`
+    assert_traps_with(grace_bin, base, "for_clear",
+        "fn main() -> i64 {\n" +
+        "    var v = Vec.new()\n" +
+        "    v.push(11); v.push(22); v.push(33)\n" +
+        "    for i in 0..v.len() { let x = v[i]; v.clear(); println(x) }\n" +
+        "    0\n" +
+        "}\n",
+        "index_oob"
+    )
+
+    // Branch join: v.clear() inside nested `if` must not be resurrected after the `if`
+    assert_traps_with(grace_bin, base, "if_clear",
+        "fn main() -> i64 {\n" +
+        "    var v = Vec.new()\n" +
+        "    v.push(11); v.push(22); v.push(33)\n" +
+        "    let i: i64 = 2\n" +
+        "    let flag = true\n" +
+        "    if i >= 0 && i < v.len() { if flag { v.clear() }; println(v[i]) }\n" +
+        "    0\n" +
+        "}\n",
+        "index_oob"
+    )
+
+    // Issue #1.3: reassigning `d = 0` after `if d != 0` invalidates LF_NONZERO
+    assert_traps_with(grace_bin, base, "div_reassign",
+        "fn main() -> i64 {\n" +
+        "    var d: i64 = 5\n" +
+        "    if d != 0 { d = 0; println(10 / d) }\n" +
+        "    0\n" +
+        "}\n",
+        "div_by_zero"
+    )
+
+    // Compound assignment & branch join & mutable alias mutation all invalidate LF_NONZERO
+    assert_traps_with(grace_bin, base, "div_sub",
+        "fn main() -> i64 { var d: i64 = 5; if d != 0 { d -= 5; println(10 / d) }; 0 }\n",
+        "div_by_zero"
+    )
+    assert_traps_with(grace_bin, base, "div_alias",
+        "fn main() -> i64 { var d: i64 = 5; if d != 0 { var &r = mut d; r = 0; println(10 / d) }; 0 }\n",
+        "div_by_zero"
+    )
+    assert_traps_with(grace_bin, base, "div_branch",
+        "fn main() -> i64 { var d: i64 = 5; let flag = true; if d != 0 { if flag { d = 0 }; println(10 / d) }; 0 }\n",
+        "div_by_zero"
+    )
+}
+
+
 
 

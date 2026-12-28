@@ -388,7 +388,7 @@ fn main() -> i64 {
     m.insert(1, 99)
     assert m.get_or(1, 0) == 99
 
-    var cmd = ArgParser.new("demo", "0.2.8", "Tour demo")
+    var cmd = ArgParser.new("demo", "0.2.9", "Tour demo")
     var args = StrVec.new()
     args.push("run")
     assert cmd.parse_args(args) && count_pos(cmd) == 1
