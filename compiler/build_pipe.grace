@@ -179,6 +179,17 @@ fn bp_use_cpu_native() -> bool {
     g_bp_cpu_native != 0 || sys.has_env("GRACE_CPU_NATIVE")
 }
 
+fn bp_host_cpu_flag() -> str {
+    let arch = sys.arch()
+    if bp_use_cpu_native() {
+        if str.eq(arch, "aarch64") { return "-mcpu=native" }
+        return "-march=native"
+    }
+    if str.eq(arch, "x86_64") { return "-march=x86-64-v3" }
+    if str.eq(arch, "aarch64") && str.eq(sys.os(), "macos") { return "-mcpu=apple-m1" }
+    ""
+}
+
 /// Sets active target triple, C compiler override (`--cc` / `GRACE_CC`), and sysroot
 /// (`--sysroot` / `GRACE_SYSROOT`) for both `.gmeta` lookup and native/cross compilation.
 pub fn bp_set_cross_opts(norm_target: str, cc_override: str, sysroot: str) {
@@ -553,8 +564,8 @@ fn bp_push_ir_obj_cmd(mut cmd_sb: StringBuilder, opt_level: i64, use_fast_dev: b
     cmd_sb.push_str("clang\n-O")
     cmd_sb.push_i64(opt_level)
     if opt_level >= 3 {
-        if bp_use_cpu_native() { cmd_sb.push_str("\n-march=native") }
-        else if str.eq(sys.arch(), "x86_64") { cmd_sb.push_str("\n-march=x86-64-v3") }
+        let cf = bp_host_cpu_flag()
+        if str.len(cf) > 0 { cmd_sb.push_byte(10); cmd_sb.push_str(cf) }
     }
     if !bp_target_is_msvc(triple) {
         cmd_sb.push_str("\n-ffunction-sections\n-fdata-sections")
@@ -614,8 +625,8 @@ fn bp_ensure_runtime(rt_dir: str, cache_dir: str, shared: bool, pid: i64, seq: i
     bp_push_drv_prefix(argv, triple)
     argv.push("-O3")
     if !is_cross {
-        if bp_use_cpu_native() { argv.push("-march=native") }
-        else if str.eq(sys.arch(), "x86_64") { argv.push("-march=x86-64-v3") }
+        let cf = bp_host_cpu_flag()
+        if str.len(cf) > 0 { argv.push(cf) }
     }
     if !target_is_win { argv.push("-fPIC") }
     if shared {
@@ -825,8 +836,8 @@ pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool)
         argv.push("clang")
         argv.push(str.concat("-O", str.from_i64(opt_level)))
         if opt_level >= 3 {
-            if bp_use_cpu_native() { argv.push("-march=native") }
-            else if str.eq(arch, "x86_64") { argv.push("-march=x86-64-v3") }
+            let cf = bp_host_cpu_flag()
+            if str.len(cf) > 0 { argv.push(cf) }
         }
         if str.len(fast_ld) > 0 { argv.push(fast_ld) }
         if bp_target_is_macos(triple) { argv.push("-Wl,-dead_strip") }

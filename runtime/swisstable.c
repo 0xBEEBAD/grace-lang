@@ -72,25 +72,249 @@ int64_t grace_hash_wyhash_str(const char *s, int64_t seed) {
     return (int64_t)grace_wyhash_raw((const uint8_t *)s, strlen(s), (uint64_t)seed);
 }
 
-static uint32_t grace_crc32c_raw(const uint8_t *p, size_t len) {
+/* ---------- 4-Way Parallel Hardware CRC-32C (x86_64 SSE4.2 + ARM64 +crc) + LUT Fallback ---------- */
+
+#define GRACE_CRC32C_POLY 0x82F63B78u
+#define GRACE_CRC32C_BLK  1024u
+
+static _Atomic int g_crc32c_init_state = 0; /* 0=uninit, 1=initing, 2=ready */
+static uint32_t g_crc32c_tab[256];
+static uint32_t g_crc32c_m1k[4][256];
+static uint32_t g_crc32c_m2k[4][256];
+static uint32_t g_crc32c_m3k[4][256];
+
+static uint32_t crc32c_gf2_mul_bits(const uint32_t mat[32], uint32_t vec) {
+    uint32_t sum = 0;
+    const uint32_t *m = mat;
+    while (vec) {
+        if (vec & 1u) sum ^= *m;
+        vec >>= 1;
+        m++;
+    }
+    return sum;
+}
+
+static void crc32c_gf2_sq(uint32_t dst[32], const uint32_t src[32]) {
+    for (int n = 0; n < 32; n++) dst[n] = crc32c_gf2_mul_bits(src, src[n]);
+}
+
+static void crc32c_build_byte_lut(uint32_t lut[4][256], const uint32_t mat[32]) {
+    for (int b = 0; b < 4; b++) {
+        uint32_t sh = (uint32_t)(b * 8);
+        for (uint32_t v = 0; v < 256; v++) {
+            lut[b][v] = crc32c_gf2_mul_bits(mat, v << sh);
+        }
+    }
+}
+
+__attribute__((noinline, cold))
+static void grace_crc32c_init_tables(void) {
+    int expected = 0;
+    if (atomic_compare_exchange_strong_explicit(&g_crc32c_init_state, &expected, 1,
+            memory_order_acq_rel, memory_order_acquire)) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int b = 0; b < 8; b++) {
+                c = (c >> 1) ^ (GRACE_CRC32C_POLY & (0u - (c & 1u)));
+            }
+            g_crc32c_tab[i] = c;
+        }
+        uint32_t odd[32], even[32], m1k[32], m2k[32], m3k[32];
+        odd[0] = GRACE_CRC32C_POLY;
+        for (int i = 1; i < 32; i++) odd[i] = 1u << (i - 1);
+        crc32c_gf2_sq(even, odd); /* 2 bits */
+        crc32c_gf2_sq(odd, even); /* 4 bits */
+        crc32c_gf2_sq(even, odd); /* 8 bits = 1 byte */
+        /* Square 10 times: 1 -> 2 -> 4 -> 8 -> 16 -> 32 -> 64 -> 128 -> 256 -> 512 -> 1024 bytes */
+        for (int k = 0; k < 5; k++) {
+            crc32c_gf2_sq(odd, even);
+            crc32c_gf2_sq(even, odd);
+        }
+        memcpy(m1k, even, sizeof(m1k));
+        crc32c_gf2_sq(m2k, m1k);
+        for (int i = 0; i < 32; i++) m3k[i] = crc32c_gf2_mul_bits(m2k, m1k[i]);
+        crc32c_build_byte_lut(g_crc32c_m1k, m1k);
+        crc32c_build_byte_lut(g_crc32c_m2k, m2k);
+        crc32c_build_byte_lut(g_crc32c_m3k, m3k);
+        atomic_store_explicit(&g_crc32c_init_state, 2, memory_order_release);
+    } else {
+        while (atomic_load_explicit(&g_crc32c_init_state, memory_order_acquire) != 2) {}
+    }
+}
+
+static inline void grace_crc32c_ensure_tables(void) {
+    if (__builtin_expect(atomic_load_explicit(&g_crc32c_init_state, memory_order_acquire) != 2, 0)) {
+        grace_crc32c_init_tables();
+    }
+}
+
+static inline uint32_t crc32c_shift_lut(const uint32_t lut[4][256], uint32_t v) {
+    return lut[0][v & 0xFFu] ^ lut[1][(v >> 8) & 0xFFu] ^
+           lut[2][(v >> 16) & 0xFFu] ^ lut[3][v >> 24];
+}
+
+#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__GNUC__) || defined(__clang__)
+static inline int grace_has_sse42(void) {
+#if defined(__SSE4_2__)
+    return 1;
+#else
+    static _Atomic int cached = -1;
+    int v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (v >= 0) return v;
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    int ok = (__get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & (1u << 20))) ? 1 : 0;
+    atomic_store_explicit(&cached, ok, memory_order_relaxed);
+    return ok;
+#endif
+}
+
+__attribute__((target("sse4.2,crc32")))
+static uint32_t grace_crc32c_sse42(const uint8_t *p, size_t len) {
     uint64_t crc = 0xFFFFFFFFULL;
     size_t i = 0;
-#if defined(__SSE4_2__)
+    if (len >= GRACE_CRC32C_BLK * 4u) {
+        grace_crc32c_ensure_tables();
+        while (i + GRACE_CRC32C_BLK * 4u <= len) {
+            const uint8_t *p0 = p + i;
+            const uint8_t *p1 = p0 + GRACE_CRC32C_BLK;
+            const uint8_t *p2 = p1 + GRACE_CRC32C_BLK;
+            const uint8_t *p3 = p2 + GRACE_CRC32C_BLK;
+            uint64_t c0 = crc, c1 = 0, c2 = 0, c3 = 0;
+            for (size_t j = 0; j < GRACE_CRC32C_BLK; j += 32) {
+                c0 = _mm_crc32_u64(c0, grace_read8_le(p0 + j));
+                c1 = _mm_crc32_u64(c1, grace_read8_le(p1 + j));
+                c2 = _mm_crc32_u64(c2, grace_read8_le(p2 + j));
+                c3 = _mm_crc32_u64(c3, grace_read8_le(p3 + j));
+
+                c0 = _mm_crc32_u64(c0, grace_read8_le(p0 + j + 8));
+                c1 = _mm_crc32_u64(c1, grace_read8_le(p1 + j + 8));
+                c2 = _mm_crc32_u64(c2, grace_read8_le(p2 + j + 8));
+                c3 = _mm_crc32_u64(c3, grace_read8_le(p3 + j + 8));
+
+                c0 = _mm_crc32_u64(c0, grace_read8_le(p0 + j + 16));
+                c1 = _mm_crc32_u64(c1, grace_read8_le(p1 + j + 16));
+                c2 = _mm_crc32_u64(c2, grace_read8_le(p2 + j + 16));
+                c3 = _mm_crc32_u64(c3, grace_read8_le(p3 + j + 16));
+
+                c0 = _mm_crc32_u64(c0, grace_read8_le(p0 + j + 24));
+                c1 = _mm_crc32_u64(c1, grace_read8_le(p1 + j + 24));
+                c2 = _mm_crc32_u64(c2, grace_read8_le(p2 + j + 24));
+                c3 = _mm_crc32_u64(c3, grace_read8_le(p3 + j + 24));
+            }
+            crc = (uint64_t)(crc32c_shift_lut(g_crc32c_m3k, (uint32_t)c0) ^
+                             crc32c_shift_lut(g_crc32c_m2k, (uint32_t)c1) ^
+                             crc32c_shift_lut(g_crc32c_m1k, (uint32_t)c2) ^
+                             (uint32_t)c3);
+            i += GRACE_CRC32C_BLK * 4u;
+        }
+    }
     for (; i + 8 <= len; i += 8) {
         crc = _mm_crc32_u64(crc, grace_read8_le(p + i));
     }
     for (; i < len; i++) {
         crc = _mm_crc32_u8((uint32_t)crc, p[i]);
     }
+    return (uint32_t)(crc ^ 0xFFFFFFFFULL);
+}
+#endif
+#elif defined(__aarch64__) || defined(_M_ARM64)
+static inline int grace_has_arm_crc32(void) {
+#if defined(__ARM_FEATURE_CRC32)
+    return 1;
+#elif defined(__APPLE__)
+    static _Atomic int cached = -1;
+    int v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (v >= 0) return v;
+    int val = 0;
+    size_t sz = sizeof(val);
+    int ok = (sysctlbyname("hw.optional.armv8_crc32", &val, &sz, NULL, 0) == 0 && val != 0) ? 1 : 0;
+    atomic_store_explicit(&cached, ok, memory_order_relaxed);
+    return ok;
+#elif defined(__linux__)
+    static _Atomic int cached = -1;
+    int v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (v >= 0) return v;
+    unsigned long hwcap = getauxval(16 /* AT_HWCAP */);
+    int ok = (hwcap & (1UL << 7 /* HWCAP_CRC32 */)) ? 1 : 0;
+    atomic_store_explicit(&cached, ok, memory_order_relaxed);
+    return ok;
+#elif defined(_WIN32)
+    static _Atomic int cached = -1;
+    int v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (v >= 0) return v;
+    int ok = IsProcessorFeaturePresent(31 /* PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE */) ? 1 : 0;
+    atomic_store_explicit(&cached, ok, memory_order_relaxed);
+    return ok;
 #else
-    for (; i < len; i++) {
-        crc ^= p[i];
-        for (int b = 0; b < 8; b++) {
-            crc = (crc >> 1) ^ (0x82F63B78ULL & (0ULL - (crc & 1ULL)));
+    return 0;
+#endif
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((target("crc")))
+static uint32_t grace_crc32c_arm64(const uint8_t *p, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    size_t i = 0;
+    if (len >= GRACE_CRC32C_BLK * 4u) {
+        grace_crc32c_ensure_tables();
+        while (i + GRACE_CRC32C_BLK * 4u <= len) {
+            const uint8_t *p0 = p + i;
+            const uint8_t *p1 = p0 + GRACE_CRC32C_BLK;
+            const uint8_t *p2 = p1 + GRACE_CRC32C_BLK;
+            const uint8_t *p3 = p2 + GRACE_CRC32C_BLK;
+            uint32_t c0 = crc, c1 = 0, c2 = 0, c3 = 0;
+            for (size_t j = 0; j < GRACE_CRC32C_BLK; j += 32) {
+                c0 = __crc32cd(c0, grace_read8_le(p0 + j));
+                c1 = __crc32cd(c1, grace_read8_le(p1 + j));
+                c2 = __crc32cd(c2, grace_read8_le(p2 + j));
+                c3 = __crc32cd(c3, grace_read8_le(p3 + j));
+
+                c0 = __crc32cd(c0, grace_read8_le(p0 + j + 8));
+                c1 = __crc32cd(c1, grace_read8_le(p1 + j + 8));
+                c2 = __crc32cd(c2, grace_read8_le(p2 + j + 8));
+                c3 = __crc32cd(c3, grace_read8_le(p3 + j + 8));
+
+                c0 = __crc32cd(c0, grace_read8_le(p0 + j + 16));
+                c1 = __crc32cd(c1, grace_read8_le(p1 + j + 16));
+                c2 = __crc32cd(c2, grace_read8_le(p2 + j + 16));
+                c3 = __crc32cd(c3, grace_read8_le(p3 + j + 16));
+
+                c0 = __crc32cd(c0, grace_read8_le(p0 + j + 24));
+                c1 = __crc32cd(c1, grace_read8_le(p1 + j + 24));
+                c2 = __crc32cd(c2, grace_read8_le(p2 + j + 24));
+                c3 = __crc32cd(c3, grace_read8_le(p3 + j + 24));
+            }
+            crc = crc32c_shift_lut(g_crc32c_m3k, c0) ^
+                  crc32c_shift_lut(g_crc32c_m2k, c1) ^
+                  crc32c_shift_lut(g_crc32c_m1k, c2) ^
+                  c3;
+            i += GRACE_CRC32C_BLK * 4u;
         }
     }
+    for (; i + 8 <= len; i += 8) {
+        crc = __crc32cd(crc, grace_read8_le(p + i));
+    }
+    for (; i < len; i++) {
+        crc = __crc32cb(crc, p[i]);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
 #endif
-    return (uint32_t)(crc ^ 0xFFFFFFFFULL);
+#endif
+
+static uint32_t grace_crc32c_raw(const uint8_t *p, size_t len) {
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+    if (__builtin_expect(grace_has_sse42(), 1)) return grace_crc32c_sse42(p, len);
+#elif (defined(__aarch64__) || defined(_M_ARM64)) && (defined(__GNUC__) || defined(__clang__))
+    if (__builtin_expect(grace_has_arm_crc32(), 1)) return grace_crc32c_arm64(p, len);
+#endif
+    grace_crc32c_ensure_tables();
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        crc = (crc >> 8) ^ g_crc32c_tab[(crc ^ p[i]) & 0xFFu];
+    }
+    return crc ^ 0xFFFFFFFFu;
 }
 
 int64_t grace_hash_crc32c_bytes(GraceBytes *b) {
@@ -175,38 +399,73 @@ int64_t grace_hash_fnv1a_bytes(GraceBytes *b) {
     return (int64_t)h;
 }
 
-/* ---------- 16-Way SSE2 SwissTable + Lemire fastrange + AoS 1-Cache-Line Entries ---------- */
+/* ---------- 16-Way Portable SIMD SwissTable (x86_64 SSE2 + ARM64 NEON) + Lemire fastrange ---------- */
 
 #define SWISS_EMPTY   0x80u
 #define SWISS_DELETED 0xFEu
 #define SWISS_GROUP   16u
 
-static inline uint32_t swiss_match_byte(const uint8_t *ctrl_group, uint8_t tag) {
 #if defined(__SSE2__)
-    __m128i grp = _mm_loadu_si128((const __m128i *)ctrl_group);
-    __m128i needle = _mm_set1_epi8((char)tag);
-    return (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(grp, needle));
-#else
-    uint32_t mask = 0;
-    for (uint32_t i = 0; i < 16; i++) {
-        if (ctrl_group[i] == tag) mask |= (1u << i);
-    }
-    return mask;
-#endif
-}
+typedef __m128i swiss_group_t;
+typedef uint32_t swiss_mask_t;
 
-static inline uint32_t swiss_match_empty_or_deleted(const uint8_t *ctrl_group) {
-#if defined(__SSE2__)
-    __m128i grp = _mm_loadu_si128((const __m128i *)ctrl_group);
+static inline swiss_group_t swiss_group_load(const uint8_t *ctrl_group) {
+    return _mm_loadu_si128((const __m128i *)ctrl_group);
+}
+static inline swiss_mask_t swiss_group_match_byte(swiss_group_t grp, uint8_t tag) {
+    return (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(grp, _mm_set1_epi8((char)tag)));
+}
+static inline swiss_mask_t swiss_group_match_empty_or_deleted(swiss_group_t grp) {
     return (uint32_t)_mm_movemask_epi8(grp);
+}
+static inline size_t swiss_mask_ctz(swiss_mask_t m) {
+    return (size_t)__builtin_ctz(m);
+}
+#elif defined(__aarch64__) || defined(__ARM_NEON)
+typedef uint8x16_t swiss_group_t;
+typedef uint64_t swiss_mask_t;
+
+static inline swiss_group_t swiss_group_load(const uint8_t *ctrl_group) {
+    return vld1q_u8(ctrl_group);
+}
+static inline swiss_mask_t swiss_group_match_byte(swiss_group_t grp, uint8_t tag) {
+    uint8x16_t cmp = vceqq_u8(grp, vdupq_n_u8(tag));
+    uint8x8_t nib = vshrn_n_u16(vreinterpretq_u16_u8(cmp), 4);
+    return vget_lane_u64(vreinterpret_u64_u8(nib), 0) & 0x1111111111111111ULL;
+}
+static inline swiss_mask_t swiss_group_match_empty_or_deleted(swiss_group_t grp) {
+    uint8x16_t cmp = vreinterpretq_u8_s8(vcltzq_s8(vreinterpretq_s8_u8(grp)));
+    uint8x8_t nib = vshrn_n_u16(vreinterpretq_u16_u8(cmp), 4);
+    return vget_lane_u64(vreinterpret_u64_u8(nib), 0) & 0x1111111111111111ULL;
+}
+static inline size_t swiss_mask_ctz(swiss_mask_t m) {
+    return (size_t)(__builtin_ctzll(m) >> 2);
+}
 #else
+typedef const uint8_t *swiss_group_t;
+typedef uint32_t swiss_mask_t;
+
+static inline swiss_group_t swiss_group_load(const uint8_t *ctrl_group) {
+    return ctrl_group;
+}
+static inline swiss_mask_t swiss_group_match_byte(swiss_group_t grp, uint8_t tag) {
     uint32_t mask = 0;
     for (uint32_t i = 0; i < 16; i++) {
-        if (ctrl_group[i] & 0x80u) mask |= (1u << i);
+        if (grp[i] == tag) mask |= (1u << i);
     }
     return mask;
-#endif
 }
+static inline swiss_mask_t swiss_group_match_empty_or_deleted(swiss_group_t grp) {
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < 16; i++) {
+        if (grp[i] & 0x80u) mask |= (1u << i);
+    }
+    return mask;
+}
+static inline size_t swiss_mask_ctz(swiss_mask_t m) {
+    return (size_t)__builtin_ctz(m);
+}
+#endif
 
 static inline void swiss_set_ctrl(uint8_t *ctrl, size_t cap, size_t idx, uint8_t val) {
     ctrl[idx] = val;
@@ -296,9 +555,10 @@ static void grace_map_rehash(GraceMap *m, size_t new_cap) {
             uint8_t h2 = (uint8_t)(h & 0x7Fu);
             size_t pos = swiss_fastrange(h, cap);
             while (1) {
-                uint32_t emp = swiss_match_byte(m->ctrl + pos, SWISS_EMPTY);
+                swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+                swiss_mask_t emp = swiss_group_match_byte(grp, SWISS_EMPTY);
                 if (emp) {
-                    size_t idx = pos + (size_t)__builtin_ctz(emp);
+                    size_t idx = pos + swiss_mask_ctz(emp);
                     if (idx >= cap) idx -= cap;
                     swiss_set_ctrl(m->ctrl, cap, idx, h2);
                     m->entries[idx] = e;
@@ -323,11 +583,13 @@ void grace_map_insert(GraceMap *m, int64_t key, int64_t val) {
     uint64_t h = swiss_hash_int(key, m->secure, m->k0, m->k1);
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
+    int no_tombstones = (m->len + m->growth_left == cap - (cap >> 3));
     size_t first_avail = (size_t)-1;
     while (1) {
-        uint32_t match = swiss_match_byte(m->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (__builtin_expect(m->entries[idx].key == key, 1)) {
                 m->entries[idx].val = val;
@@ -335,29 +597,36 @@ void grace_map_insert(GraceMap *m, int64_t key, int64_t val) {
             }
             match &= match - 1;
         }
-        if (first_avail == (size_t)-1) {
-            uint32_t avail = swiss_match_empty_or_deleted(m->ctrl + pos);
-            if (avail) {
-                size_t idx = pos + (size_t)__builtin_ctz(avail);
-                if (idx >= cap) idx -= cap;
-                first_avail = idx;
-            }
-        }
-        uint32_t emp = swiss_match_byte(m->ctrl + pos, SWISS_EMPTY);
+        swiss_mask_t emp = swiss_group_match_byte(grp, SWISS_EMPTY);
         if (__builtin_expect(emp != 0, 1)) {
             size_t dst;
-            if (first_avail != (size_t)-1) {
-                dst = first_avail;
-            } else {
-                dst = pos + (size_t)__builtin_ctz(emp);
+            if (__builtin_expect(no_tombstones, 1)) {
+                dst = pos + swiss_mask_ctz(emp);
                 if (dst >= cap) dst -= cap;
+                m->growth_left--;
+            } else {
+                if (first_avail != (size_t)-1) {
+                    dst = first_avail;
+                } else {
+                    swiss_mask_t avail = swiss_group_match_empty_or_deleted(grp);
+                    dst = pos + swiss_mask_ctz(avail);
+                    if (dst >= cap) dst -= cap;
+                }
+                if (m->ctrl[dst] == SWISS_EMPTY) m->growth_left--;
             }
-            if (m->ctrl[dst] == SWISS_EMPTY) m->growth_left--;
             swiss_set_ctrl(m->ctrl, cap, dst, h2);
             m->entries[dst].key = key;
             m->entries[dst].val = val;
             m->len++;
             return;
+        }
+        if (!no_tombstones && first_avail == (size_t)-1) {
+            swiss_mask_t avail = swiss_group_match_empty_or_deleted(grp);
+            if (avail) {
+                size_t idx = pos + swiss_mask_ctz(avail);
+                if (idx >= cap) idx -= cap;
+                first_avail = idx;
+            }
         }
         pos += SWISS_GROUP;
         if (pos >= cap) pos -= cap;
@@ -371,14 +640,15 @@ int64_t grace_map_get_or(GraceMap *m, int64_t key, int64_t default_val) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
     while (1) {
-        uint32_t match = swiss_match_byte(m->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (__builtin_expect(m->entries[idx].key == key, 1)) return m->entries[idx].val;
             match &= match - 1;
         }
-        if (__builtin_expect(swiss_match_byte(m->ctrl + pos, SWISS_EMPTY) != 0, 1)) {
+        if (__builtin_expect(swiss_group_match_byte(grp, SWISS_EMPTY) != 0, 1)) {
             return default_val;
         }
         pos += SWISS_GROUP;
@@ -393,14 +663,15 @@ int64_t grace_map_contains(GraceMap *m, int64_t key) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
     while (1) {
-        uint32_t match = swiss_match_byte(m->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (__builtin_expect(m->entries[idx].key == key, 1)) return 1;
             match &= match - 1;
         }
-        if (__builtin_expect(swiss_match_byte(m->ctrl + pos, SWISS_EMPTY) != 0, 1)) return 0;
+        if (__builtin_expect(swiss_group_match_byte(grp, SWISS_EMPTY) != 0, 1)) return 0;
         pos += SWISS_GROUP;
         if (pos >= cap) pos -= cap;
     }
@@ -413,9 +684,10 @@ int64_t grace_map_remove(GraceMap *m, int64_t key) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
     while (1) {
-        uint32_t match = swiss_match_byte(m->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (__builtin_expect(m->entries[idx].key == key, 1)) {
                 swiss_set_ctrl(m->ctrl, cap, idx, SWISS_DELETED);
@@ -424,7 +696,7 @@ int64_t grace_map_remove(GraceMap *m, int64_t key) {
             }
             match &= match - 1;
         }
-        if (__builtin_expect(swiss_match_byte(m->ctrl + pos, SWISS_EMPTY) != 0, 1)) return 0;
+        if (__builtin_expect(swiss_group_match_byte(grp, SWISS_EMPTY) != 0, 1)) return 0;
         pos += SWISS_GROUP;
         if (pos >= cap) pos -= cap;
     }
@@ -501,9 +773,10 @@ static void grace_set_rehash(GraceSet *s, size_t new_cap) {
             uint8_t h2 = (uint8_t)(h & 0x7Fu);
             size_t pos = swiss_fastrange(h, cap);
             while (1) {
-                uint32_t emp = swiss_match_byte(s->ctrl + pos, SWISS_EMPTY);
+                swiss_group_t grp = swiss_group_load(s->ctrl + pos);
+                swiss_mask_t emp = swiss_group_match_byte(grp, SWISS_EMPTY);
                 if (emp) {
-                    size_t idx = pos + (size_t)__builtin_ctz(emp);
+                    size_t idx = pos + swiss_mask_ctz(emp);
                     if (idx >= cap) idx -= cap;
                     swiss_set_ctrl(s->ctrl, cap, idx, h2);
                     s->keys[idx] = k;
@@ -529,26 +802,27 @@ int64_t grace_set_insert(GraceSet *s, int64_t key) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap), first_avail = (size_t)-1;
     while (1) {
-        uint32_t match = swiss_match_byte(s->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(s->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (s->keys[idx] == key) return 0;
             match &= match - 1;
         }
         if (first_avail == (size_t)-1) {
-            uint32_t avail = swiss_match_empty_or_deleted(s->ctrl + pos);
+            swiss_mask_t avail = swiss_group_match_empty_or_deleted(grp);
             if (avail) {
-                size_t idx = pos + (size_t)__builtin_ctz(avail);
+                size_t idx = pos + swiss_mask_ctz(avail);
                 if (idx >= cap) idx -= cap;
                 first_avail = idx;
             }
         }
-        uint32_t emp = swiss_match_byte(s->ctrl + pos, SWISS_EMPTY);
+        swiss_mask_t emp = swiss_group_match_byte(grp, SWISS_EMPTY);
         if (emp) {
             size_t dst;
             if (first_avail != (size_t)-1) dst = first_avail;
-            else { dst = pos + (size_t)__builtin_ctz(emp); if (dst >= cap) dst -= cap; }
+            else { dst = pos + swiss_mask_ctz(emp); if (dst >= cap) dst -= cap; }
             if (s->ctrl[dst] == SWISS_EMPTY) s->growth_left--;
             swiss_set_ctrl(s->ctrl, cap, dst, h2);
             s->keys[dst] = key;
@@ -567,14 +841,15 @@ int64_t grace_set_contains(GraceSet *s, int64_t key) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
     while (1) {
-        uint32_t match = swiss_match_byte(s->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(s->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (s->keys[idx] == key) return 1;
             match &= match - 1;
         }
-        if (swiss_match_byte(s->ctrl + pos, SWISS_EMPTY)) return 0;
+        if (swiss_group_match_byte(grp, SWISS_EMPTY)) return 0;
         pos += SWISS_GROUP;
         if (pos >= cap) pos -= cap;
     }
@@ -587,9 +862,10 @@ int64_t grace_set_remove(GraceSet *s, int64_t key) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
     while (1) {
-        uint32_t match = swiss_match_byte(s->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(s->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (s->keys[idx] == key) {
                 swiss_set_ctrl(s->ctrl, cap, idx, SWISS_DELETED);
@@ -598,7 +874,7 @@ int64_t grace_set_remove(GraceSet *s, int64_t key) {
             }
             match &= match - 1;
         }
-        if (swiss_match_byte(s->ctrl + pos, SWISS_EMPTY)) return 0;
+        if (swiss_group_match_byte(grp, SWISS_EMPTY)) return 0;
         pos += SWISS_GROUP;
         if (pos >= cap) pos -= cap;
     }
@@ -663,9 +939,10 @@ static void grace_strmap_rehash(GraceStrMap *m, size_t new_cap) {
             uint8_t h2 = (uint8_t)(h & 0x7Fu);
             size_t pos = swiss_fastrange(h, cap);
             while (1) {
-                uint32_t emp = swiss_match_byte(m->ctrl + pos, SWISS_EMPTY);
+                swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+                swiss_mask_t emp = swiss_group_match_byte(grp, SWISS_EMPTY);
                 if (emp) {
-                    size_t idx = pos + (size_t)__builtin_ctz(emp);
+                    size_t idx = pos + swiss_mask_ctz(emp);
                     if (idx >= cap) idx -= cap;
                     swiss_set_ctrl(m->ctrl, cap, idx, h2);
                     m->entries[idx] = e;
@@ -692,9 +969,10 @@ void grace_strmap_insert(GraceStrMap *m, const char *key, int64_t val) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap), first_avail = (size_t)-1;
     while (1) {
-        uint32_t match = swiss_match_byte(m->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (m->entries[idx].klen == (uint32_t)klen && memcmp(m->entries[idx].key, key, klen) == 0) {
                 m->entries[idx].val = val;
@@ -703,18 +981,18 @@ void grace_strmap_insert(GraceStrMap *m, const char *key, int64_t val) {
             match &= match - 1;
         }
         if (first_avail == (size_t)-1) {
-            uint32_t avail = swiss_match_empty_or_deleted(m->ctrl + pos);
+            swiss_mask_t avail = swiss_group_match_empty_or_deleted(grp);
             if (avail) {
-                size_t idx = pos + (size_t)__builtin_ctz(avail);
+                size_t idx = pos + swiss_mask_ctz(avail);
                 if (idx >= cap) idx -= cap;
                 first_avail = idx;
             }
         }
-        uint32_t emp = swiss_match_byte(m->ctrl + pos, SWISS_EMPTY);
+        swiss_mask_t emp = swiss_group_match_byte(grp, SWISS_EMPTY);
         if (emp) {
             size_t dst;
             if (first_avail != (size_t)-1) dst = first_avail;
-            else { dst = pos + (size_t)__builtin_ctz(emp); if (dst >= cap) dst -= cap; }
+            else { dst = pos + swiss_mask_ctz(emp); if (dst >= cap) dst -= cap; }
             if (m->ctrl[dst] == SWISS_EMPTY) m->growth_left--;
             swiss_set_ctrl(m->ctrl, cap, dst, h2);
             char *dup = (char *)malloc(klen + 1);
@@ -738,14 +1016,15 @@ int64_t grace_strmap_get_or(GraceStrMap *m, const char *key, int64_t def) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
     while (1) {
-        uint32_t match = swiss_match_byte(m->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (m->entries[idx].klen == (uint32_t)klen && memcmp(m->entries[idx].key, key, klen) == 0) return m->entries[idx].val;
             match &= match - 1;
         }
-        if (swiss_match_byte(m->ctrl + pos, SWISS_EMPTY)) return def;
+        if (swiss_group_match_byte(grp, SWISS_EMPTY)) return def;
         pos += SWISS_GROUP;
         if (pos >= cap) pos -= cap;
     }
@@ -759,14 +1038,15 @@ int64_t grace_strmap_contains(GraceStrMap *m, const char *key) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
     while (1) {
-        uint32_t match = swiss_match_byte(m->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (m->entries[idx].klen == (uint32_t)klen && memcmp(m->entries[idx].key, key, klen) == 0) return 1;
             match &= match - 1;
         }
-        if (swiss_match_byte(m->ctrl + pos, SWISS_EMPTY)) return 0;
+        if (swiss_group_match_byte(grp, SWISS_EMPTY)) return 0;
         pos += SWISS_GROUP;
         if (pos >= cap) pos -= cap;
     }
@@ -780,9 +1060,10 @@ int64_t grace_strmap_remove(GraceStrMap *m, const char *key) {
     uint8_t h2 = (uint8_t)(h & 0x7Fu);
     size_t pos = swiss_fastrange(h, cap);
     while (1) {
-        uint32_t match = swiss_match_byte(m->ctrl + pos, h2);
+        swiss_group_t grp = swiss_group_load(m->ctrl + pos);
+        swiss_mask_t match = swiss_group_match_byte(grp, h2);
         while (match) {
-            size_t idx = pos + (size_t)__builtin_ctz(match);
+            size_t idx = pos + swiss_mask_ctz(match);
             if (idx >= cap) idx -= cap;
             if (m->entries[idx].klen == (uint32_t)klen && memcmp(m->entries[idx].key, key, klen) == 0) {
                 free(m->entries[idx].key); m->entries[idx].key = NULL;
@@ -792,7 +1073,7 @@ int64_t grace_strmap_remove(GraceStrMap *m, const char *key) {
             }
             match &= match - 1;
         }
-        if (swiss_match_byte(m->ctrl + pos, SWISS_EMPTY)) return 0;
+        if (swiss_group_match_byte(grp, SWISS_EMPTY)) return 0;
         pos += SWISS_GROUP;
         if (pos >= cap) pos -= cap;
     }

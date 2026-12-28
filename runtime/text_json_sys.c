@@ -322,6 +322,17 @@ static inline const char *j_scan_str_chunk(const char *p, const char *end) {
         if (m != 0) return p + __builtin_ctz((unsigned int)m);
         p += 16;
     }
+#elif defined(__aarch64__) || defined(__ARM_NEON)
+    const uint8x16_t vquote = vdupq_n_u8('"');
+    const uint8x16_t vslash = vdupq_n_u8('\\');
+    const uint8x16_t vctrl  = vdupq_n_u8(0x20u);
+    while (p + 16 <= end) {
+        uint8x16_t ch = vld1q_u8((const uint8_t *)p);
+        uint8x16_t hit = vorrq_u8(vorrq_u8(vceqq_u8(ch, vquote), vceqq_u8(ch, vslash)), vcltq_u8(ch, vctrl));
+        uint64_t m = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hit), 4)), 0);
+        if (m != 0) return p + (__builtin_ctzll(m) >> 2);
+        p += 16;
+    }
 #else
     while (p < end) {
         uint8_t c = (uint8_t)*p;

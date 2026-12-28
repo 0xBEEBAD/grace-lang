@@ -45,6 +45,20 @@
 #if defined(__GNUC__) || defined(__clang__)
 #include <cpuid.h>
 #endif
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#if defined(__has_include)
+#if __has_include(<arm_acle.h>)
+#include <arm_acle.h>
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+#include <arm_acle.h>
+#endif
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <sys/auxv.h>
+#endif
 #endif
 
 /* Advise Transparent Huge Pages on interior 2 MiB-aligned spans of large buffers (>= 2 MiB).
@@ -514,6 +528,19 @@ static int64_t grace_count_byte_raw(const uint8_t *p, int64_t len, uint8_t needl
         __m128i cmp = _mm_cmpeq_epi8(chunk, vneedle);
         count += __builtin_popcount((unsigned int)_mm_movemask_epi8(cmp));
     }
+#elif defined(__aarch64__) || defined(__ARM_NEON)
+    uint8x16_t vneedle = vdupq_n_u8(needle);
+    while (i + 16 <= len) {
+        int64_t chunk_end = i + 255 * 16;
+        if (chunk_end > len) chunk_end = len;
+        uint8x16_t acc = vdupq_n_u8(0);
+        for (; i + 16 <= chunk_end; i += 16) {
+            uint8x16_t chunk = vld1q_u8(p + i);
+            uint8x16_t eq = vceqq_u8(chunk, vneedle);
+            acc = vsubq_u8(acc, eq);
+        }
+        count += (int64_t)vaddlvq_u8(acc);
+    }
 #endif
     for (; i < len; i++) {
         if (p[i] == needle) count++;
@@ -753,8 +780,10 @@ GraceHeap *grace_heap_with_capacity(int64_t cap) {
     GraceHeap *h = (GraceHeap *)calloc(1, sizeof(GraceHeap));
     if (!h) grace_trap("oom", "failed to allocate BinaryHeap");
     if (cap > 0) {
-        h->data = (int64_t *)malloc((size_t)cap * sizeof(int64_t));
+        size_t bytes = (size_t)cap * sizeof(int64_t);
+        h->data = (int64_t *)malloc(bytes);
         if (!h->data) grace_trap("oom", "failed to allocate BinaryHeap buffer");
+        grace_hint_hugepage(h->data, bytes);
         h->cap = cap;
     }
     return h;
@@ -770,41 +799,69 @@ void grace_heap_push(GraceHeap *h, int64_t x) {
         h->data = nd;
         h->cap = ncap;
     }
+    int64_t *d = h->data;
     int64_t i = h->len++;
     while (i > 0) {
         int64_t p = (i - 1) >> 2;
-        if (h->data[p] >= x) break;
-        h->data[i] = h->data[p];
+        int64_t pv = d[p];
+        if (pv >= x) break;
+        d[i] = pv;
         i = p;
     }
-    h->data[i] = x;
+    d[i] = x;
 }
 
 int64_t grace_heap_pop(GraceHeap *h) {
-    if (!h || h->len <= 0) return 0;
-    int64_t top = h->data[0];
+    if (__builtin_expect(!h || h->len <= 0, 0)) return 0;
+    int64_t *d = h->data;
+    int64_t top = d[0];
     int64_t n = --h->len;
-    if (n == 0) return top;
-    int64_t x = h->data[n];
+    if (__builtin_expect(n == 0, 0)) return top;
+    int64_t x = d[n];
     int64_t i = 0;
-    while (1) {
+    int64_t limit = (n - 1) >> 2;
+    /* 4-ary Prefetched Bottom-Up Floyd Sift: branchless 4-way tournament + 2-level grandchild prefetch */
+    while (i < limit) {
         int64_t c0 = (i << 2) + 1;
-        if (c0 >= n) break;
+        int64_t gc = (c0 << 2) + 1;
+        if (gc < n) {
+            __builtin_prefetch(&d[gc], 0, 3);
+            __builtin_prefetch(&d[gc + 8], 0, 3);
+        }
+        int64_t v0 = d[c0];
+        int64_t v1 = d[c0 + 1];
+        int64_t v2 = d[c0 + 2];
+        int64_t v3 = d[c0 + 3];
+        int64_t b01 = (v1 > v0) ? (c0 + 1) : c0;
+        int64_t m01 = (v1 > v0) ? v1 : v0;
+        int64_t b23 = (v3 > v2) ? (c0 + 3) : (c0 + 2);
+        int64_t m23 = (v3 > v2) ? v3 : v2;
+        int64_t best = (m23 > m01) ? b23 : b01;
+        int64_t mv = (m23 > m01) ? m23 : m01;
+        d[i] = mv;
+        i = best;
+    }
+    int64_t c0 = (i << 2) + 1;
+    if (c0 < n) {
         int64_t best = c0;
-        int64_t best_v = h->data[c0];
-        int64_t end = c0 + 4;
-        if (end > n) end = n;
-        for (int64_t c = c0 + 1; c < end; c++) {
-            if (h->data[c] > best_v) {
-                best_v = h->data[c];
+        int64_t best_v = d[c0];
+        for (int64_t c = c0 + 1; c < n; c++) {
+            if (d[c] > best_v) {
+                best_v = d[c];
                 best = c;
             }
         }
-        if (x >= best_v) break;
-        h->data[i] = best_v;
+        d[i] = best_v;
         i = best;
     }
-    h->data[i] = x;
+    while (i > 0) {
+        int64_t p = (i - 1) >> 2;
+        int64_t pv = d[p];
+        if (pv >= x) break;
+        d[i] = pv;
+        i = p;
+    }
+    d[i] = x;
     return top;
 }
 

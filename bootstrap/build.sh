@@ -41,6 +41,10 @@ RT_FILES="runtime/core.c runtime/swisstable.c runtime/sort_crypto_enc.c runtime/
 RT_ARCH_FLAGS=""
 if [ "$ARCH" = "x86_64" ] && [ "$CROSS_MACOS_X64" = "0" ]; then
     RT_ARCH_FLAGS="-march=x86-64-v3"
+elif [ "$ARCH" = "arm64" ] || [ "$ARCH" = "aarch64" ]; then
+    if [ "$OS" = "Darwin" ]; then
+        RT_ARCH_FLAGS="-mcpu=apple-m1"
+    fi
 fi
 
 LD_GC_FLAGS="-Wl,--gc-sections"

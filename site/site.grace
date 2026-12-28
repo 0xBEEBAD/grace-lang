@@ -52,7 +52,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
                 if show_home {
                     a.brand(href: idx_href) {
                         span { "← GRACE" }
-                        span.brand-ver { "0.2.9" }
+                        span.brand-ver { "0.2.10" }
                     }
                 } else {
                     a.brand(href: idx_href) {
@@ -60,7 +60,7 @@ fn top_bar(show_home: bool, base: str, active: str) -> str {
                             "GRACE"
                             span.dot { "." }
                         }
-                        span.brand-ver { "0.2.9" }
+                        span.brand-ver { "0.2.10" }
                     }
                 }
                 nav.nav-links {
@@ -86,7 +86,7 @@ fn footer(base: str) -> str {
     html {
         .wrap {
             footer.colophon {
-                span { "Grace 0.2.9 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
+                span { "Grace 0.2.10 · Inspired by Grace Ashcroft · 100% self-hosted in pure Grace" }
                 .colophon-links {
                     a(href: docs_href) { "Docs" }
                     a(href: tour_href) { "Tour" }
@@ -512,7 +512,7 @@ fn build_home_body() -> str {
                             button.tab(type: "button", data-tour: "tail") { "musttail" }
                             button.tab(type: "button", data-tour: "web") { "html & ui dsl" }
                         }
-                        span.stage-hint { "grace 0.2.9 · syntax highlighted at build time" }
+                        span.stage-hint { "grace 0.2.10 · syntax highlighted at build time" }
                     }
 
                     .tour-pane.active(data-pane: "arenas") {
@@ -1168,7 +1168,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
         fs.path_join(out_dir, "index.html"),
         render_page(
             "Grace — A systems language that proves its own code",
-            "Grace 0.2.9: 100% self-hosted, zero-GC systems and web language with effect-verified 142 B+ direct x86-64 ELF supercompilation, true references, package manager (`package.grace` + `grace.lock`), DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
+            "Grace 0.2.10: 100% self-hosted, zero-GC systems and web language with effect-verified 142 B+ direct x86-64 ELF supercompilation, true references, package manager (`package.grace` + `grace.lock`), DBM static verification, scoped arenas, typed algebraic effects, 24 stdlib modules, cross-compilation (Linux/macOS/Windows), built-in `grace doc`, and direct LLVM & Wasm32 compilation.",
             css,
             build_home_body(),
             ui_script_html(),
@@ -1232,7 +1232,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     sitemap.push_str("</urlset>\n")
     assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
 
-    let llms = "# Grace v0.2.9 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- searchable stdlib API reference: https://grace.egoist.dev/std/\n"
+    let llms = "# Grace v0.2.10 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- searchable stdlib API reference: https://grace.egoist.dev/std/\n"
     assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
 
     println(str.concat("built grace site -> ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(d_slugs.len()), str.concat(" user doc pages + ", str.concat(str.from_i64(std_mods.len()), " stdlib API doc pages)")))))))

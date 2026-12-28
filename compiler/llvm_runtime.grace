@@ -1220,6 +1220,7 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "read_u64_be") { return emit_rt_call("@grace_bytes_read_u64_be", 1, "pi", all) }
         if str.eq(method, "find_byte") { return emit_rt_call("@grace_bytes_find_byte", 1, "pii", all) }
         if str.eq(method, "count_byte") { return emit_rt_call("@grace_bytes_count_byte", 1, "pi", all) }
+        if str.eq(method, "eq") { return emit_rt_call("@grace_bytes_eq", 1, "pp", all) }
         if str.eq(method, "fill") { return emit_rt_call("@grace_bytes_fill", 0, "pi", all) }
         if str.eq(method, "to_str") { return emit_rt_call("@grace_bytes_to_str", 2, "p", all) }
     } else if rk == LK_HASHMAP {

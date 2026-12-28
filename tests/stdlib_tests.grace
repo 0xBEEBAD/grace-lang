@@ -259,3 +259,119 @@ test "std.fs and std.sys" {
     assert str.len(sys.cwd()) > 0
     assert sys.pid() > 0
 }
+
+test "SIMD multi-block CRC32C, SHA-256, Base64, Floyd Heap, SwissTable & Radix Sort" {
+    // 4-way parallel CRC-32C across 4096B chunk boundaries + exact reference digests
+    var b4k = Bytes.zeroed(4096)
+    assert hash.crc32c_bytes(b4k) == 2566472073
+    var b9k = Bytes.with_capacity(9123)
+    var i: i64 = 0
+    while i < 9123 {
+        b9k.push((i * 37 + 13) & 255)
+        i += 1
+    }
+    assert hash.crc32c_bytes(b9k) == 2648176710
+    assert str.eq(crypto.sha256_bytes(b9k), "0b169d2daa5c9a45c37955f4ce818522948748e4e2dad8a6874beb48aa2aa24e")
+    assert b9k.count_byte(13) == 36
+
+    // Base64 AVX2/NEON round-trip across lengths 0..135 + 9123B + URL-safe + invalid rejection
+    var blen: i64 = 0
+    while blen <= 135 {
+        var b = Bytes.with_capacity(blen)
+        var k: i64 = 0
+        while k < blen { b.push((k * 19 + blen * 7) & 255); k += 1 }
+        let e = enc.base64_encode_bytes(b)
+        let d = enc.base64_decode(e)
+        assert d.eq(b)
+        let eu = enc.base64url_encode_bytes(b)
+        let du = enc.base64_decode(eu)
+        assert du.eq(b)
+        blen += 1
+    }
+    let d9k = enc.base64_decode(enc.base64_encode_bytes(b9k))
+    assert d9k.eq(b9k)
+    var bad = StringBuilder.with_capacity(64)
+    i = 0
+    while i < 64 {
+        if i == 37 { bad.push_byte(33) } else { bad.push_byte(65) }
+        i += 1
+    }
+    assert enc.base64_decode(bad.finish()).len() == 0
+
+    // 4-ary Prefetched Bottom-Up Floyd BinaryHeap across sizes 1..64 and 4096 random items
+    var sz: i64 = 1
+    while sz <= 64 {
+        var h = BinaryHeap.with_capacity(sz)
+        var j: i64 = 0
+        while j < sz { h.push(((j * 31 + 7) % 97) - 48); j += 1 }
+        var prev: i64 = 1000000
+        j = 0
+        while j < sz {
+            let v = h.pop()
+            assert v <= prev
+            prev = v
+            j += 1
+        }
+        assert h.len() == 0
+        sz += 1
+    }
+    var hbig = BinaryHeap.with_capacity(4096)
+    var rng = Rng.seeded(42)
+    i = 0
+    while i < 4096 { hbig.push(rng.next_i64()); i += 1 }
+    var hp = hbig.pop()
+    i = 1
+    while i < 4096 {
+        let cur = hbig.pop()
+        assert cur <= hp
+        hp = cur
+        i += 1
+    }
+
+    // SwissTable tombstone reuse + rehash
+    var mp = HashMap.new()
+    i = 0
+    while i < 2000 { mp.insert(i * 13 - 1000, i * 3); i += 1 }
+    i = 0
+    while i < 2000 {
+        if (i & 1) == 0 { assert mp.remove(i * 13 - 1000) == 1 }
+        i += 1
+    }
+    assert mp.len() == 1000
+    i = 0
+    while i < 2000 {
+        if (i & 1) == 0 { mp.insert(i * 13 - 1000, i * 7) }
+        i += 1
+    }
+    assert mp.len() == 2000
+    i = 0
+    while i < 2000 {
+        let want = if (i & 1) == 0 { i * 7 } else { i * 3 }
+        assert mp.get_or(i * 13 - 1000, -1) == want
+        i += 1
+    }
+
+    // L1-hot 128-way 31-bit + full signed 64-bit IPS4o/LSD radix sort (including INT64_MIN/MAX)
+    var s1 = Vec.with_capacity(70000)
+    var s2 = Vec.with_capacity(70000)
+    var sr = Rng.seeded(12345)
+    i = 0
+    while i < 70000 {
+        let x = sr.next_i64()
+        s1.push(x & 0x3FFFFFFF)
+        s2.push(x)
+        i += 1
+    }
+    s2[0] = -9223372036854775807 - 1
+    s2[1] = 9223372036854775807
+    sort.asc(mut s1)
+    sort.asc(mut s2)
+    i = 1
+    while i < 70000 {
+        assert s1[i - 1] <= s1[i]
+        assert s2[i - 1] <= s2[i]
+        i += 1
+    }
+    assert s2[0] == -9223372036854775807 - 1
+    assert s2[69999] == 9223372036854775807
+}
