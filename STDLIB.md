@@ -1,6 +1,6 @@
 # Grace Standard Library (`std`)
 
-Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**24 embedded modules**) compiled directly into the self-hosted `grace` binary — zero external package manager or C dependencies required.
+Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**26 embedded modules**) compiled directly into the self-hosted `grace` binary — zero external package manager or C dependencies required.
 
 Modules are real isolated namespaces with strict `pub` visibility:
 

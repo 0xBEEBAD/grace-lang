@@ -1,19 +1,19 @@
 # Language Tour
 
-A complete tour of Grace in one page — from bindings and control flow to true references, zero-GC arenas, DBM static proofs, algebraic effects, and modules. Every runnable example below is verified directly by the Grace compiler.
+A complete tour of Grace in one page — from bindings, literals, and control flow to **`comptime`**, **true references & split borrows**, **zero-GC arenas**, **DBM static proofs**, **algebraic effects**, **tail calls**, **data formats**, and **modules**. Every runnable example below is verified directly by the Grace `v0.2.11` compiler.
 
-## 1. Bindings, Types & Strings
+## 1. Bindings, Constants, Types & Literals
 
-Bindings are immutable by default (`let`). Use `var` when a variable will be reassigned or mutated in place. Mutating a `let` binding fails at compile time with `error[cannot_mutate_immutable]`.
+Bindings are immutable by default (`let`). Use `var` when a variable will be reassigned or mutated in place (`error[cannot_mutate_immutable]`). Top-level compile-time constants use `const`, and module-level mutable globals use `static mut`.
 
 | Primitive | Description |
 |---|---|
-| `i64`, `i32`, `i16`, `i8` | Signed integers (integer literals default to `i64`; underscores like `1_000_000` allowed) |
+| `i64`, `i32`, `i16`, `i8` | Signed integers (defaults to `i64`; supports `1_000_000`, `0xFF`, `0o755`, `0b1010`) |
 | `u64`, `u32`, `u16`, `u8` | Unsigned integers |
 | `f64`, `f32` | IEEE-754 floating-point numbers (`3.14`, `1.5e-3`) |
 | `bool` | `true` / `false` |
-| `str` | UTF-8 strings with `+`, `==`, `!=`, `<`, `>`, `$var` / `${expr}` interpolation, and rich methods |
-| `char` | Unicode scalar value (`'a'`) |
+| `str` | UTF-8 strings with `+`, `==`, `!=`, `<`, `>`, `$var` / `${expr}` interpolation, raw `r#"..."#`, block `"""..."""`, and rich methods |
+| `char` | Unicode scalar value (`'a'`); plus byte strings `b"..."` and C strings `c"..."` |
 
 Explicit numeric casts use `as`, literal `$` is escaped as `$$`, and `??` falls back when the left-hand string is empty (or an integer is `0`):
 
@@ -21,34 +21,45 @@ Explicit numeric casts use `as`, literal `$` is escaped as `$$`, and `??` falls 
 use std.str
 use std.sys
 
+const BASE_YEAR: i64 = 2026
+static mut g_hits: i64 = 0
+
 fn main() -> i64 {
     let answer: i64 = 42
     var count: i64 = 0
     count += 1
+    g_hits += 1
+
+    assert 0xFF == 255 && 0o755 == 493 && 0b1010 == 10
 
     let ratio: f64 = (answer as f64) / 4.0
     assert ratio > 10.4 && ratio < 10.6
 
     let lang = "Grace"
-    let banner = "Welcome to $lang ${2026 + count} (cost: $$0)"
+    let banner = "Welcome to $lang ${BASE_YEAR + count} (cost: $$0)"
     assert banner == "Welcome to Grace 2027 (cost: $0)"
+
+    let raw = r#"no \escapes or $interp"#
+    assert raw.contains("$$interp")
+    let magic = b"GRAC"
+    assert magic.len() == 4 && magic[0] == 71
 
     let port = sys.env("APP_PORT") ?? "8080"
     let tags = "fast,safe,native".split(",")
     assert tags.len() == 3 && tags.get(0) == "fast"
-    assert port.len() > 0
+    assert port.len() > 0 && g_hits == 1
     0
 }
 ```
 
-## 2. Functions, Closures, Tuples & Tail Calls
+## 2. Functions, Closures, Tuples & `become` Tail Calls
 
 Functions declare explicit parameter and return types. Single-expression functions can use `= expr`, and the final expression of any block is its return value.
 
 - `must fn` makes ignoring the return value a compile error (`error[unused_must]`).
-- `become fn(...)` guarantees an O(1)-stack tail call compiled to LLVM `musttail call fastcc` (even in `--dev` builds).
+- `become fn(...)` guarantees an O(1)-stack tail call compiled to LLVM `musttail call fastcc` (even in `--dev` builds) — see [Tail Calls, Traits & FFI](./systems.html).
 - Tuples `(T1, T2, ...)` destructure with `let (a, b) = ...` or index with `.0`, `.1`.
-- Closures (`|x| expr`) are first-class values (`fn(Args...) -> Ret`) and capture outer variables automatically.
+- Closures (`|x| expr` or `{ x => expr }`) are first-class values (`fn(Args...) -> Ret`) and capture outer variables automatically.
 
 ```grace
 fn double(x: i64) -> i64 = x * 2
@@ -121,14 +132,18 @@ fn main() -> i64 {
 }
 ```
 
-## 4. Structs, Enums, Methods & Errors
+## 4. Structs, Traits, Enums & Typed Errors
 
-Structs and enums encapsulate data with inherent `impl` blocks. Fields and methods are private by default and exported with `pub`. Two-variant recursive enums with one unit variant (like `Tree.Leaf` / `Tree.Node`) automatically use niche optimization (zero tag word).
+Structs and enums encapsulate data with inherent `impl` blocks and `trait` implementations (`impl Trait for Type`). Fields and methods are private by default and exported with `pub`. Two-variant recursive enums with one unit variant automatically use niche optimization (zero tag word).
 
 Errors use typed `throws E` (zero-allocation `%GraceResult` return values), `?` propagation, `catch e => fallback`, `check cond else throw/return`, and LIFO `defer` / `errdefer` blocks:
 
 ```grace
 use std.str
+
+trait Labeled {
+    fn label(self) -> str
+}
 
 struct User {
     pub name: str,
@@ -142,6 +157,9 @@ impl User {
     pub fn add_points(mut self, delta: i64) {
         self.score += delta
     }
+}
+
+impl Labeled for User {
     pub fn label(self) -> str {
         self.name + ":" + str.from_i64(self.score)
     }
@@ -186,33 +204,59 @@ fn main() -> i64 {
 }
 ```
 
-## 5. References, Borrows & Provenance
+## 5. Comptime, `include_str` & Tagged Literals (`re"..."`, `sql"..."`)
 
-Grace gives you **true zero-copy references** and **exclusive mutable borrows** without Rust's `<'a, 'b>` lifetime annotations.
+Grace pushes pure evaluation, constant folding, asset embedding, and string-DSL safety checks to **compile time** — see the full deep dive in [Comptime & Metaprogramming](./comptime.html):
 
-### Local References (`let &r` and `var &r = mut`)
+- **`comptime fn` & `comptime { ... }`** mark pure compile-time computations; **`const`** folds arithmetic/bit expressions directly into immediate LLVM operands.
+- **`include_str("path")`** embeds files into `.rodata` at compile time and tracks SHA-256 digests in `.gmeta`.
+- **`re"..."`** statically rejects malformed regex syntax (`error[invalid_regex]`).
+- **`sql"..."`** statically rejects interpolated variables inside single quotes (`error[sql_injection]`).
+- **`--supercompile`** evaluates provably pure closed programs at compile time into **142 B+ zero-libc x86-64 ELFs**.
 
-- `let &r = place` creates an immutable reference aliasing `place` (a local variable, struct field, `Vec` element, or `static`). Writing `r = ...` fails at compile time with `error[cannot_mutate_ref]`.
-- `var &r = mut place` creates an exclusive mutable reference aliasing `place`. Assigning through `r` updates the original storage in place (and requires `place` itself to be mutable).
+```grace
+use std.regex.{Regex}
 
-### Parameter Modes (`read`, `mut`, `take`, `ref T`)
+comptime fn square(x: i64) -> i64 { x * x }
+const HEADER_BYTES: i64 = 64 + 56
+
+fn main() -> i64 {
+    let area = comptime square(6)
+    let slots = comptime { 8 * 8 }
+    assert area == 36 && slots == 64 && HEADER_BYTES == 120
+
+    // Statically validated at compile time (`error[invalid_regex]` on bad syntax)
+    let slug_pat = re"^[a-z0-9]+(-[a-z0-9]+)*$"
+    assert Regex.compile(slug_pat).is_match("grace-02")
+
+    // Statically rejects `'$var'` interpolation (`error[sql_injection]`)
+    let q = sql"SELECT id FROM users WHERE role = $1"
+    assert q.contains("SELECT")
+    0
+}
+```
+
+## 6. References, Split Borrows & Provenance
+
+Grace gives you **true zero-copy references**, **modular split borrows**, and **NLL active-borrow UAF protection** without Rust's `<'a, 'b>` lifetime annotations — see [Ownership, Borrows & Arenas](./ownership.html):
 
 | Syntax | Semantics |
 |---|---|
-| `x: T` | Read borrow (default) — caller keeps ownership, callee cannot mutate |
-| `mut x: T` | Exclusive mutable borrow — caller writes `mut place`; mutates scalars, struct fields, and `Vec` elements in place |
-| `take x: T` | Consumes ownership — caller writes `take x`; using `x` afterward fails with `error[use_after_move]` |
-| `x: ref T` / `-> ref T of(a, b)` | Explicit reference parameter / returned reference with modular provenance set |
-
-### Provenance & Split-Field Borrows
-
-- Disjoint struct fields can be mutably borrowed simultaneously (`swap(mut p.x, mut p.y)`), while aliasing the same place (`swap(mut a, mut a)`) is rejected with `error[conflicting_mut_borrow]`.
-- Functions returning a reference declare which input parameter(s) it may borrow via `of(...)` (e.g. `-> ref i64 of(a, b)`). Returning a reference to a local variable is rejected with `error[dangling_ref_escape]`.
+| `let &r = place` / `var &r = mut place` | Local immutable or exclusive mutable reference aliasing `place` in place |
+| `x: T` / `mut x: T` / `take x: T` | Read borrow (default), exclusive mutable borrow, or ownership move (`error[use_after_move]`) |
+| `-> ref T of(a, b)` / `-> ref mut T of(a, b)` | Modular provenance set (returning a local fails with `error[dangling_ref_escape]`) |
+| `self.{mut rx_bytes, mut frames}` | Modular split-borrow projection locking only named fields |
 
 ```grace
-struct Pair {
+struct Session {
     pub x: i64,
     pub y: i64,
+}
+
+impl Session {
+    pub fn bump_x(self.{mut x}, delta: i64) {
+        self.x += delta
+    }
 }
 
 fn swap(mut a: i64, mut b: i64) {
@@ -242,15 +286,13 @@ fn main() -> i64 {
     rw += 5
     assert x == 15
 
-    // 2. Mutable references directly into struct fields and Vec elements
-    var p = Pair { x: 1, y: 2 }
-    var &fx = mut p.x
-    fx = 99
-    assert p.x == 99
+    // 2. Mutable references into struct fields, Vec elements & split-borrow methods
+    var s = Session { x: 1, y: 2 }
+    s.bump_x(98)
+    assert s.x == 99
 
     var v = Vec.new()
-    v.push(10)
-    v.push(20)
+    v.push(10); v.push(20)
     var &elem = mut v[1]
     elem += 7
     assert v[1] == 27
@@ -259,10 +301,8 @@ fn main() -> i64 {
     var a: i64 = 3
     var b: i64 = 9
     swap(mut a, mut b)
-    assert a == 9 && b == 3
-
-    swap(mut p.x, mut p.y)
-    assert p.x == 2 && p.y == 99
+    swap(mut s.x, mut s.y)
+    assert a == 9 && b == 3 && s.x == 2 && s.y == 99
 
     // 4. Returning references tracked by provenance `of(a, b)`
     let &chosen = pick(a, b, true)
@@ -278,22 +318,11 @@ fn main() -> i64 {
 }
 ```
 
-Attempting to escape a reference to a local variable is rejected statically:
+## 7. Scoped Arenas, `requires` Contracts & DBM Static Proofs
 
-```grace
-// Compile error: `error[dangling_ref_escape]`
-fn bad() -> ref i64 {
-    let local = 10
-    let &r = local
-    return r
-}
-```
+Grace has **zero GC** and **zero hidden reference counting**. Containers are freed deterministically via non-lexical last-use (NLL) drops, and `with Arena.new() { ... }` provides **3-instruction bump allocation** with O(1) bulk reclaim.
 
-## 6. Scoped Arenas & DBM Static Proofs
-
-Grace has **zero GC** and **zero hidden reference counting**. Containers (`Vec`, `Bytes`, `HashMap`, `Dict`, `HttpServer`, etc.) are freed deterministically via RAII drops (and non-escaping local `Vec`/`Bytes` are stack-unboxed into 24-byte stack headers).
-
-For recursive or graph data structures, wrap the scope in `with Arena.new() { ... }` for **3-instruction bump allocation** and O(1) bulk reclaim. Meanwhile, Grace's built-in **Octagon/DBM prover** statically discharges slice/Vec bounds and division-by-zero checks before LLVM emits code:
+Meanwhile, Grace's built-in **Octagon/DBM prover** statically discharges `v[i]` slice/Vec bounds, `a / n` division-by-zero checks, and `requires` preconditions before LLVM emits code — see [Static Verification & DBM](./verification.html):
 
 ```grace
 enum Tree {
@@ -313,6 +342,12 @@ fn count_tree(t: Tree) -> i64 {
     }
 }
 
+fn safe_at(v: Vec[i64], idx: i64) -> i64
+    requires idx >= 0 && idx < v.len()
+{
+    v[idx] // Proved by `requires` -> bounds check elided!
+}
+
 fn sum_and_avg(v: Vec[i64]) -> i64 {
     let n = v.len()
     check n > 0 else return 0
@@ -330,43 +365,47 @@ fn main() -> i64 {
     }
     var xs = Vec.with_capacity(4)
     xs.push(10); xs.push(20); xs.push(30); xs.push(40)
+    assert safe_at(xs, 2) == 30
     assert sum_and_avg(xs) == 25
     0
 }
 ```
 
-## 7. Algebraic Effects & Deterministic Concurrency
+## 8. Algebraic Effects & Deterministic Concurrency
 
-Functions are **pure by default**. Any function touching disk (`fs.Read`, `fs.Write`), network (`net.Listen`, `net.Http`), or wall time (`Clock`) declares those capabilities in its `with` row — calling I/O from a pure function fails with `error[unhandled_effect]`.
-
-Effects also power **deterministic virtual-time concurrency**: `with task.deterministic(seed) { task.race(..., ...) }` replays concurrent races deterministically in microseconds:
+Functions are **pure by default**. Any function touching disk (`fs.Read`, `fs.Write`), network (`net.Listen`, `net.Http`), or time (`Clock`) declares those capabilities in its `with` row — calling I/O from a pure function fails with `error[unhandled_effect]`. You can also declare custom `effect`s (`abort`, `sync`, `ctl`) and replay concurrent races natively in microseconds via `with task.deterministic(seed)` — see [Effects & Concurrency](./effects.html):
 
 ```grace
 use std.fs
+
+pub effect Log {
+    sync fn info(msg: str)
+}
 
 fn read_manifest(path: str) -> str with fs.Read {
     fs.read_text(path)
 }
 
-fn fastest_replica() -> i64 {
-    with task.deterministic(42) {
-        task.race(
-            || { task.sleep(25.ms); 1 },
-            || { task.sleep(4.ms);  2 },
-        )
-    }
+fn fastest_replica() -> i64 with task.Async + Clock {
+    task.race(
+        || { task.sleep(25.ms); 1 },
+        || { task.sleep(4.ms);  2 },
+    )
 }
 
 fn main() -> i64 {
-    assert fastest_replica() == 2
+    with task.deterministic(seed: 42) {
+        assert fastest_replica() == 2
+        assert Clock.now() == 4.ms
+    }
     let _ = read_manifest("package.grace")
     0
 }
 ```
 
-## 8. Modules, Imports & Prelude
+## 9. Modules, Imports & 26-Module SIMD Stdlib
 
-Every `.grace` file is an isolated namespace whose items are private unless marked `pub`. Only the minimal [std.prelude](../std/prelude.html) (`Vec`, `Bytes`, `StrVec`, `StringBuilder`, `Arena`, `println`/`print`/`eprintln`/`eprint`, `Clock`, `task`, `sim`) is ambient; every other stdlib type (`Cli`, `Regex`, `HashMap`, `Dict`, `HttpServer`, `Request`, `Response`, `JsonDoc`, `JsonBuilder`, `Html`, `UiNode`, `Rng`, `AtomicI64`, `BitSet`, `Deque`, `BinaryHeap`, ...) **must be imported** from its `std.*` module.
+Every `.grace` file is an isolated namespace whose items are private unless marked `pub`. Only the minimal [std.prelude](../std/prelude.html) (`Vec`, `Bytes`, `StrVec`, `StringBuilder`, `Arena`, `println`/`print`/`eprintln`/`eprint`, `Clock`, `task`, `sim`) is ambient; every other stdlib type (`Cli`, `Regex`, `HashMap`, `Dict`, `HttpServer`, `Request`, `Response`, `JsonDoc`, `JsonBuilder`, `TomlDoc`, `YamlDoc`, `Html`, `UiNode`, `Rng`, `AtomicI64`, `BitSet`, `Deque`, `BinaryHeap`, ...) **must be imported** from its `std.*` module.
 
 All 5 import forms work uniformly across `std.*`, local project files, and third-party packages:
 
@@ -375,6 +414,8 @@ use std.cli                       // module alias: `cli.Cli.new(...)`, `cli.cyan
 use std.cli.{Cli as ArgParser}    // aliased selective import (works in exprs & types!)
 use std.collections as col        // custom module alias: `col.Dict.new()`
 use std.collections.{HashMap}     // selective import: `HashMap.new()`
+use std.toml.{TomlDoc}            // 1.55 GB/s zero-copy SIMD TOML v1.0.0
+use std.yaml.{YamlDoc}            // 1.21 GB/s zero-copy SIMD YAML 1.2
 use std.math.{gcd}
 
 fn count_pos(p: ArgParser) -> i64 { p.pos_count() }
@@ -388,7 +429,13 @@ fn main() -> i64 {
     m.insert(1, 99)
     assert m.get_or(1, 0) == 99
 
-    var cmd = ArgParser.new("demo", "0.2.9", "Tour demo")
+    let cfg = TomlDoc.parse("port = 8080\n")
+    assert cfg.is_valid() && cfg.get_i64("port") == 8080
+
+    let y = YamlDoc.parse("env: prod\n")
+    assert y.is_valid() && y.get_str("env") == "prod"
+
+    var cmd = ArgParser.new("demo", "0.2.11", "Tour demo")
     var args = StrVec.new()
     args.push("run")
     assert cmd.parse_args(args) && count_pos(cmd) == 1
@@ -397,4 +444,4 @@ fn main() -> i64 {
 }
 ```
 
-Next up: learn how to structure multi-file apps and use third-party packages in [Packages & Third-Party Dependencies](./guide-packages.html).
+Next up: explore Grace's compile-time model in [Comptime & Metaprogramming](./comptime.html), or jump straight into [Packages & Third-Party Dependencies](./guide-packages.html).

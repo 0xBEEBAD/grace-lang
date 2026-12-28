@@ -81,6 +81,7 @@ fn footer(base: str) -> str {
     let tour_href = str.concat(base, "docs/tour.html")
     let std_href  = str.concat(base, "stdlib.html")
     let spc_href  = str.concat(base, "spec.html")
+    let grm_href  = str.concat(base, "grammar.html")
     let png_href  = str.concat(base, "bench-stdlib.png")
     let llm_href  = str.concat(base, "llms.txt")
     html {
@@ -95,6 +96,7 @@ fn footer(base: str) -> str {
                     a(href: str.concat(base, "kampfer.html")) { "vs Kampfer" }
                     a(href: str.concat(base, "ichor.html")) { "vs Ichor" }
                     a(href: spc_href) { "Spec" }
+                    a(href: grm_href) { "Grammar" }
                     a(href: "https://github.com/egoist/grace", target: "_blank", rel: "noopener") { "GitHub" }
                     a(href: png_href) { "Poster" }
                     a(href: llm_href) { "llms.txt" }
@@ -470,7 +472,7 @@ fn build_home_body() -> str {
                         span { "153 B avg ELF vs Kampfer 167 B · 6/6 mutation soundness vs 0/6 · 0 hardcoded cheats" }
                         div {
                             a(href: "./kampfer.html", style: "margin-right:24px") { "full vs kampfer audit →" }
-                            a(href: "./docs/guide-build.html#effect-verified-supercompiler---supercompile") { "supercompiler docs →" }
+                            a(href: "./docs/guide-build.html#effect-verified-supercompiler-supercompile") { "supercompiler docs →" }
                         }
                     }
                 }
@@ -510,6 +512,8 @@ fn build_home_body() -> str {
                     .controls-bar {
                         .tabs {
                             button.tab.active(type: "button", data-tour: "arenas") { "arenas & borrows" }
+                            button.tab(type: "button", data-tour: "comptime") { "comptime & tagged" }
+                            button.tab(type: "button", data-tour: "contracts") { "requires & toml/yaml" }
                             button.tab(type: "button", data-tour: "race") { "deterministic race" }
                             button.tab(type: "button", data-tour: "tail") { "musttail" }
                             button.tab(type: "button", data-tour: "web") { "html & ui dsl" }
@@ -518,7 +522,15 @@ fn build_home_body() -> str {
                     }
 
                     .tour-pane.active(data-pane: "arenas") {
-                        @code("impl Reader {\n    // modular split borrow: only locks `pos`, keeping `src` readable\n    pub fn advance(mut self.{pos}, n: i64) {\n        self.pos += n\n    }\n}\n\npub fn run(depth: i64) -> i64 {\n    with Arena.new() {\n        check(make_tree(depth)) // 3-instr bump, O(1) reclaim\n    }\n}")
+                        @code("impl Reader {\n    // modular split borrow: only locks `pos`, keeping `src` readable\n    pub fn advance(self.{mut pos}, n: i64) {\n        self.pos += n\n    }\n}\n\npub fn run(depth: i64) -> i64 {\n    with Arena.new() {\n        check(make_tree(depth)) // 3-instr bump, O(1) reclaim\n    }\n}")
+                    }
+
+                    .tour-pane(data-pane: "comptime") {
+                        @code("comptime fn factorial(n: i64) -> i64 {\n    if n <= 1 { return 1 }\n    n * factorial(n - 1)\n}\n\n// Embedded into .rodata at compile time (SHA-256 tracked in .gmeta)\npub const SCHEMA: str = include_str(\"package.grace\")\n\npub fn main() -> i64 {\n    let f5 = comptime factorial(5)\n    // Compile-time checked regex (`invalid_regex`) & SQL (`sql_injection`)\n    let slug = re\"^[a-z0-9]+(-[a-z0-9]+)*$$\"\n    let stmt = sql\"SELECT id FROM users WHERE role = $$1\"\n    assert f5 == 120 && slug.len() > 0 && stmt.len() > 0\n    0\n}")
+                    }
+
+                    .tour-pane(data-pane: "contracts") {
+                        @code("use std.toml.{TomlDoc}\nuse std.yaml.{YamlDoc}\n\n// DBM proves `0 <= idx < v.len()` statically -> zero bounds check in LLVM IR\nfn safe_at(v: Vec[i64], idx: i64) -> i64\n    requires idx >= 0 && idx < v.len()\n{\n    v[idx]\n}\n\npub fn main() -> i64 {\n    let cfg = TomlDoc.parse(\"[db]\\nport = 5432\\n\")      // 1.55 GB/s zero-copy SIMD\n    let yml = YamlDoc.parse(\"service:\\n  name: api\\n\")  // 1.21 GB/s zero-copy SIMD\n    assert cfg.get_path_i64(\"db.port\") == 5432 && yml.get_path(\"service.name\") == \"api\"\n    0\n}")
                     }
 
                     .tour-pane(data-pane: "race") {
@@ -531,6 +543,18 @@ fn build_home_body() -> str {
 
                     .tour-pane(data-pane: "web") {
                         @code("use std.web.{UiNode}\n\n// Compile-time coalesced HTML + Wasm32 islands (auto-XSS escaped)\nfn page(user: str) -> str {\n    html {\n        section#hero.band {\n            h1 { \"hello, \" {user} }\n            island(name: \"bench\", wasm: \"./islands/bench.wasm\", trigger: \"load\") {\n                canvas.cv-bare(width: 1120, height: 536)\n            }\n        }\n    }\n}\n\n// Same DSL builds retained, diffable native UI trees\nfn counter(n: i64) -> UiNode {\n    ui {\n        VStack#app.panel(gap: 12) {\n            Text.title { \"count: $$n\" }\n            Button.primary(on_click: \"inc\") { \"+\" }\n        }\n    }\n}")
+                    }
+
+                    .band-foot {
+                        span { "deep-dive core feature docs:" }
+                        div {
+                            a(href: "./docs/comptime.html", style: "margin-right:18px") { "comptime →" }
+                            a(href: "./docs/ownership.html", style: "margin-right:18px") { "borrows & arenas →" }
+                            a(href: "./docs/verification.html", style: "margin-right:18px") { "dbm & requires →" }
+                            a(href: "./docs/effects.html", style: "margin-right:18px") { "effects →" }
+                            a(href: "./docs/systems.html", style: "margin-right:18px") { "become / ffi / wasm →" }
+                            a(href: "./docs/guide-data.html") { "toml / yaml / simd →" }
+                        }
                     }
                 }
             }
@@ -546,17 +570,22 @@ fn build_home_body() -> str {
                 .cta-list {
                     a.cta-row(href: "./docs/index.html") {
                         span.cta-label { "Documentation & Tour" }
-                        span.cta-desc { "Installation, Language Tour, Packages, CLI / HTTP / UI / Build guides" }
+                        span.cta-desc { "Overview, Language Tour, Core Features (Comptime, Borrows, DBM, Effects, Tail Calls) & Guides" }
+                        span.cta-arrow { "→" }
+                    }
+                    a.cta-row(href: "./docs/comptime.html") {
+                        span.cta-label { "Comptime & Core Features" }
+                        span.cta-desc { "comptime, include_str, re\"...\"/sql\"...\", split borrows, requires/DBM, algebraic effects, become & FFI" }
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "./std/index.html") {
                         span.cta-label { "Standard Library API" }
-                        span.cta-desc { "26 modules · Searchable API docs generated by `grace doc`" }
+                        span.cta-desc { "26 modules (incl. 1.55 GB/s std.toml & 1.21 GB/s std.yaml) · Searchable API docs by `grace doc`" }
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "./stdlib.html") {
                         span.cta-label { "Stdlib Benchmarks" }
-                        span.cta-desc { "8/8 speed & peak RSS wins · SIMD crypto, HTTP/1.1, JSON, Regex, CLI" }
+                        span.cta-desc { "8/8 speed & peak RSS wins · SIMD crypto, TOML/YAML/JSON, HTTP/1.1, Regex, CLI" }
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "./ichor.html") {
@@ -570,8 +599,13 @@ fn build_home_body() -> str {
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "./spec.html") {
-                        span.cta-label { "Architecture & Spec" }
-                        span.cta-desc { "Provenance, algebraic effects, DBM prover, Blood vs Rust vs Grace" }
+                        span.cta-label { "Architecture & Design" }
+                        span.cta-desc { "Provenance, algebraic effects, DBM prover, comptime, Blood vs Rust vs Grace" }
+                        span.cta-arrow { "→" }
+                    }
+                    a.cta-row(href: "./grammar.html") {
+                        span.cta-label { "Formal Spec & Grammar" }
+                        span.cta-desc { "Complete EBNF grammar, lexical rules, type/effect semantics & worked examples (GRACE.md)" }
                         span.cta-arrow { "→" }
                     }
                     a.cta-row(href: "https://github.com/egoist/grace", target: "_blank", rel: "noopener") {
@@ -598,6 +632,14 @@ fn rewrite_doc_links(rendered: str, std_mods: StrVec) -> str {
         i += 1
     }
     out = out.replace("href=\"examples/\"", "href=\"https://github.com/egoist/grace/tree/master/examples\"")
+    out = out.replace("href=\"#41-newline-statement-termination\"", "href=\"#4-1-newline-statement-termination\"")
+    out = out.replace("href=\"#4-grammar-disambiguation--parsing-rules\"", "href=\"#4-grammar-disambiguation-parsing-rules\"")
+    out = out.replace("href=\"#5-type-system--memory-representation\"", "href=\"#5-type-system-memory-representation\"")
+    out = out.replace("href=\"#6-ownership-modular-provenance--split-borrows\"", "href=\"#6-ownership-modular-provenance-split-borrows\"")
+    out = out.replace("href=\"#8-unified-algebraic-effects-errors--native-concurrency\"", "href=\"#8-unified-algebraic-effects-errors-native-concurrency\"")
+    out = out.replace("href=\"#11-modules-visibility-packages-capabilities--sandboxed-ffi\"", "href=\"#11-modules-visibility-packages-capabilities-sandboxed-ffi\"")
+    out = out.replace("href=\"#12-standard-library-laws--numerics\"", "href=\"#12-standard-library-laws-numerics\"")
+    out = out.replace("href=\"#13-compiler-architecture-incremental-engine--cli\"", "href=\"#13-compiler-architecture-incremental-engine-cli\"")
     out
 }
 
@@ -630,6 +672,18 @@ fn docs_sidebar_groups(
             }
         }
         .docs-nav-group {
+            .docs-nav-title { "Core Features" }
+            ul.docs-nav-list {
+                for i in 0..n {
+                    if groups.get(i) == "feature" {
+                        let sl = slugs.get(i)
+                        let cls = if sl == active_slug { "active" } else { "" }
+                        li { a(href: str.concat("./", str.concat(sl, ".html")), class: cls) { { labels.get(i) } } }
+                    }
+                }
+            }
+        }
+        .docs-nav-group {
             .docs-nav-title { "Guides" }
             ul.docs-nav-list {
                 for i in 0..n {
@@ -646,7 +700,8 @@ fn docs_sidebar_groups(
             ul.docs-nav-list {
                 li { a(href: "../std/index.html") { "Stdlib API Reference ↗" } }
                 li { a(href: "../stdlib.html") { "Stdlib Benchmarks ↗" } }
-                li { a(href: "../spec.html") { "Architecture & Spec ↗" } }
+                li { a(href: "../spec.html") { "Architecture & Design ↗" } }
+                li { a(href: "../grammar.html") { "Formal Spec & Grammar ↗" } }
             }
         }
     }
@@ -754,16 +809,29 @@ fn build_user_doc_page(
     render_page(str.concat(label, " · Grace Docs"), desc, css, body, docs_copy_script(), "../")
 }
 
-fn build_doc_page(title: str, desc: str, md_path: str, css: str, std_mods: StrVec, show_api_cta: bool, active: str) -> str with fs.Read {
+fn build_doc_page(title: str, desc: str, md_path: str, css: str, std_mods: StrVec, cta_mode: str, active: str) -> str with fs.Read {
     let md = fs.read_text(md_path)
     let rendered = rewrite_doc_links(web.markdown_to_html(md), std_mods)
     let body = html {
         @top_bar(true, "./", active)
         main.wrap {
             article.doc-body {
-                if show_api_cta {
+                if cta_mode == "api" {
                     .std-meta {
                         a.std-back(href: "./std/index.html") { "Browse Searchable API Reference (generated by `grace doc`) →" }
+                        a.std-back(href: "./docs/guide-data.html") { "JSON, TOML, YAML & SIMD Guide →" }
+                    }
+                }
+                if cta_mode == "spec" {
+                    .std-meta {
+                        a.std-back(href: "./grammar.html") { "Formal Specification & Full EBNF Grammar (GRACE.md) →" }
+                        a.std-back(href: "./docs/comptime.html") { "User Docs: Comptime & Core Features →" }
+                    }
+                }
+                if cta_mode == "grammar" {
+                    .std-meta {
+                        a.std-back(href: "./spec.html") { "Architecture & Design Rationale (DESIGN.md) →" }
+                        a.std-back(href: "./docs/index.html") { "User Documentation & Core Features →" }
                     }
                 }
                 @raw(rendered)
@@ -1453,7 +1521,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
 
     // Collect all std/*.grace modules in sorted order
     let std_files = fs.list_dir("std")
-    var std_mods = StrVec.with_capacity(24)
+    var std_mods = StrVec.with_capacity(32)
     var fi: i64 = 0
     while fi < std_files.len() {
         let fname = std_files.get(fi)
@@ -1463,7 +1531,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
         fi += 1
     }
 
-    // Generate full rendered API documentation for all 24 `std/*.grace` modules using `grace doc`!
+    // Generate full rendered API documentation for all 26 `std/*.grace` modules using `grace doc`!
     var grace_bin: str = ""
     if sys.has_env("GRACE_BIN") { grace_bin = sys.env("GRACE_BIN") }
     if str.len(grace_bin) == 0 && fs.is_file("./build/grace") { grace_bin = "./build/grace" }
@@ -1502,8 +1570,9 @@ pub fn main() -> i64 with fs.Read + fs.Write {
             "./"
         )
     )
-    assert fs.write_text(fs.path_join(out_dir, "stdlib.html"), build_doc_page("Stdlib · Grace", "Grace 26-module standard library and benchmarks.", "STDLIB.md", css, std_mods, true, "stdlib"))
-    assert fs.write_text(fs.path_join(out_dir, "spec.html"), build_doc_page("Spec · Grace", "Grace language design, provenance, effects, and architecture.", "DESIGN.md", css, std_mods, false, "spec"))
+    assert fs.write_text(fs.path_join(out_dir, "stdlib.html"), build_doc_page("Stdlib · Grace", "Grace 26-module standard library and benchmarks.", "STDLIB.md", css, std_mods, "api", "stdlib"))
+    assert fs.write_text(fs.path_join(out_dir, "spec.html"), build_doc_page("Spec · Grace", "Grace language design, provenance, effects, comptime, and architecture.", "DESIGN.md", css, std_mods, "spec", "spec"))
+    assert fs.write_text(fs.path_join(out_dir, "grammar.html"), build_doc_page("Grammar & Formal Spec · Grace", "Complete formal EBNF grammar, lexical structure, ownership, effects, DBM verification, and comptime specification (GRACE.md).", "GRACE.md", css, std_mods, "grammar", "spec"))
     assert fs.write_text(fs.path_join(out_dir, "kampfer.html"), build_kampfer_page(css))
     assert fs.write_text(fs.path_join(out_dir, "ichor.html"), build_ichor_page(css))
     assert fs.write_text(fs.path_join(out_dir, "404.html"), build_404_page(css))
@@ -1511,21 +1580,27 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", fs.path_join(out_dir, "bench-stdlib.png"))
     let _ = fs.copy_file("bench/grace_vs_ichor.png", fs.path_join(out_dir, "bench-ichor.png"))
 
-    // Build all 8 user documentation pages (Getting Started, single-page Language Tour, 6 Guides)
-    var d_slugs   = StrVec.with_capacity(10)
-    var d_labels  = StrVec.with_capacity(10)
-    var d_groups  = StrVec.with_capacity(10)
-    var d_kickers = StrVec.with_capacity(10)
-    var d_descs   = StrVec.with_capacity(10)
+    // Build all 14 user documentation pages (2 Getting Started, 5 Core Features, 7 Guides)
+    var d_slugs   = StrVec.with_capacity(16)
+    var d_labels  = StrVec.with_capacity(16)
+    var d_groups  = StrVec.with_capacity(16)
+    var d_kickers = StrVec.with_capacity(16)
+    var d_descs   = StrVec.with_capacity(16)
 
-    d_slugs.push("index");          d_labels.push("Overview & Install");           d_groups.push("start"); d_kickers.push("GETTING STARTED");       d_descs.push("Install Grace via mise, prebuilt binaries, or zero-Rust bootstrap and run your first native program.")
-    d_slugs.push("tour");           d_labels.push("Language Tour");                d_groups.push("start"); d_kickers.push("LANGUAGE TOUR");         d_descs.push("Complete single-page tour of Grace: types, control flow, structs, enums, errors, true references & borrows, arenas, DBM proofs, effects, and modules.")
-    d_slugs.push("guide-packages"); d_labels.push("Packages & Dependencies");      d_groups.push("guide"); d_kickers.push("GUIDE · PACKAGES");      d_descs.push("Manage packages with package.grace, grace.lock, local path dependencies, third-party Git/GitHub packages, and grace add/install.")
-    d_slugs.push("guide-cli");      d_labels.push("Building CLI Tools");           d_groups.push("guide"); d_kickers.push("GUIDE · CLI TOOLS");     d_descs.push("Build fast native CLIs with std.cli, std.regex, std.fs walk/glob, ANSI colors, and unit tests.")
-    d_slugs.push("guide-http");     d_labels.push("HTTP/1.1, JSON & Clients");     d_groups.push("guide"); d_kickers.push("GUIDE · HTTP & JSON");   d_descs.push("Build multi-route REST APIs and SSR web apps with std.http, std.json, capturing closures, and loopback tests.")
-    d_slugs.push("guide-web-ui");   d_labels.push("HTML / UI DSL & Islands");      d_groups.push("guide"); d_kickers.push("GUIDE · WEB & UI DSL");  d_descs.push("Compile-time html {} SSR markup, retained native ui {} UiNode trees, and zero-Node Wasm32 islands.")
-    d_slugs.push("guide-testing");  d_labels.push("Testing, Tooling & Docs");      d_groups.push("guide"); d_kickers.push("GUIDE · TOOLING & DOCS"); d_descs.push("Run native grace test suites, generate searchable API docs with grace doc, and use fmt, lint, audit, and lsp.")
-    d_slugs.push("guide-build");    d_labels.push("Builds, Cache & Cross-Compile"); d_groups.push("guide"); d_kickers.push("GUIDE · BUILD & CROSS"); d_descs.push("Separate compilation with .gmeta + .o early-cutoff caching and cross-compiling to Linux, macOS, Windows, and Wasm32.")
+    d_slugs.push("index");          d_labels.push("Overview & Install");            d_groups.push("start");   d_kickers.push("GETTING STARTED");          d_descs.push("Install Grace via mise, prebuilt binaries, or zero-Rust bootstrap and explore every major feature at a glance.")
+    d_slugs.push("tour");           d_labels.push("Language Tour");                 d_groups.push("start");   d_kickers.push("LANGUAGE TOUR");            d_descs.push("Complete single-page tour of Grace: types, literals, comptime, true references & split borrows, arenas, DBM proofs, effects, tail calls, data formats, and modules.")
+    d_slugs.push("comptime");       d_labels.push("Comptime & Metaprogramming");    d_groups.push("feature"); d_kickers.push("CORE · COMPTIME");          d_descs.push("Compile-time functions & blocks, const folding, include_str file embedding, compile-time checked re\"...\" and sql\"...\" tagged literals, static html folding, --supercompile, and staged reflection.")
+    d_slugs.push("ownership");      d_labels.push("Ownership, Borrows & Arenas");   d_groups.push("feature"); d_kickers.push("CORE · MEMORY & BORROWS");  d_descs.push("Lifetime-free references (&r), modular provenance (of(...)), split-borrow projections (self.{mut ...}), NLL UAF protection, copy/Drop/must tiers, and O(1) scoped bump arenas.")
+    d_slugs.push("verification");   d_labels.push("Static Verification & DBM");     d_groups.push("feature"); d_kickers.push("CORE · STATIC PROOFS");     d_descs.push("Zero-SMT Octagon/DBM static relational verifier: requires/ensures contracts, check fact injection, LLVM bounds & div-by-zero elision, sound flow-sensitive invalidation, and --checked-arith.")
+    d_slugs.push("effects");        d_labels.push("Effects & Concurrency");         d_groups.push("feature"); d_kickers.push("CORE · EFFECTS & ASYNC");   d_descs.push("Pure-by-default capability firewall (with fs.Read, Clock, net.Listen), custom abort/sync/ctl effects, typed throws/defer/errdefer, native task.deterministic(seed), and grace audit.")
+    d_slugs.push("systems");        d_labels.push("Tail Calls, Traits & FFI");      d_groups.push("feature"); d_kickers.push("CORE · SYSTEMS & WASM");    d_descs.push("Guaranteed O(1)-stack become tail calls (LLVM musttail), traits & impls, raw/block/byte/C literals, extern \"C\" & sandboxed FFI, and zero-toolchain --target wasm32.")
+    d_slugs.push("guide-packages"); d_labels.push("Packages & Dependencies");       d_groups.push("guide");   d_kickers.push("GUIDE · PACKAGES");         d_descs.push("Manage packages with package.grace, grace.lock, local path dependencies, third-party Git/GitHub packages, and grace add/install.")
+    d_slugs.push("guide-data");     d_labels.push("JSON, TOML, YAML & SIMD");       d_groups.push("guide");   d_kickers.push("GUIDE · DATA & SIMD");      d_descs.push("Zero-copy SIMD std.toml (1.55 GB/s), std.yaml (1.21 GB/s), flat-tape std.json, and hardware-accelerated x86_64 + ARM64 crypto, hash, sort, and SwissTable.")
+    d_slugs.push("guide-cli");      d_labels.push("Building CLI Tools");            d_groups.push("guide");   d_kickers.push("GUIDE · CLI TOOLS");        d_descs.push("Build fast native CLIs with std.cli, std.regex, std.fs walk/glob, ANSI colors, and unit tests.")
+    d_slugs.push("guide-http");     d_labels.push("HTTP/1.1, JSON & Clients");      d_groups.push("guide");   d_kickers.push("GUIDE · HTTP & JSON");      d_descs.push("Build multi-route REST APIs and SSR web apps with std.http, std.json, capturing closures, and loopback tests.")
+    d_slugs.push("guide-web-ui");   d_labels.push("HTML / UI DSL & Islands");       d_groups.push("guide");   d_kickers.push("GUIDE · WEB & UI DSL");     d_descs.push("Compile-time html {} SSR markup, retained native ui {} UiNode trees, and zero-Node Wasm32 islands.")
+    d_slugs.push("guide-testing");  d_labels.push("Testing, Tooling & Docs");       d_groups.push("guide");   d_kickers.push("GUIDE · TOOLING & DOCS");   d_descs.push("Run native grace test suites, generate searchable API docs with grace doc, and use fmt, lint, audit, and lsp.")
+    d_slugs.push("guide-build");    d_labels.push("Builds, Cache & Cross-Compile"); d_groups.push("guide");   d_kickers.push("GUIDE · BUILD & CROSS");    d_descs.push("Effect-verified 142 B+ --supercompile, separate compilation with .gmeta + .o early-cutoff caching, and cross-compiling to Linux, macOS, Windows, and Wasm32.")
 
     var di: i64 = 0
     while di < d_slugs.len() {
@@ -1550,6 +1625,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     sitemap.push_str("<url><loc>https://grace.egoist.dev/ichor.html</loc></url>")
     sitemap.push_str("<url><loc>https://grace.egoist.dev/std/index.html</loc></url>")
     sitemap.push_str("<url><loc>https://grace.egoist.dev/spec.html</loc></url>")
+    sitemap.push_str("<url><loc>https://grace.egoist.dev/grammar.html</loc></url>")
 
     var mi: i64 = 0
     while mi < std_mods.len() {
@@ -1562,7 +1638,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     sitemap.push_str("</urlset>\n")
     assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
 
-    let llms = "# Grace v0.2.11 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- vs Ichor honest ARM64/x86_64 audit & 8/8 (2.05x) sweep: https://grace.egoist.dev/ichor.html\n- searchable stdlib API reference (26 modules incl. std.toml & std.yaml): https://grace.egoist.dev/std/\n"
+    let llms = "# Grace v0.2.11 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM & Wasm32. 100% self-hosted in pure Grace.\n\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- docs & language tour: https://grace.egoist.dev/docs/\n  - getting started & major features overview: https://grace.egoist.dev/docs/index.html\n  - language tour (single page): https://grace.egoist.dev/docs/tour.html\n  - core: comptime, include_str & tagged literals (re\"...\", sql\"...\"): https://grace.egoist.dev/docs/comptime.html\n  - core: ownership, references, split borrows, arenas & must: https://grace.egoist.dev/docs/ownership.html\n  - core: static verification, Octagon/DBM prover & requires contracts: https://grace.egoist.dev/docs/verification.html\n  - core: algebraic effects (abort/sync/ctl), errors & deterministic concurrency: https://grace.egoist.dev/docs/effects.html\n  - core: guaranteed tail calls (become), traits, C FFI & standalone Wasm32: https://grace.egoist.dev/docs/systems.html\n  - guide (packages & third-party deps): https://grace.egoist.dev/docs/guide-packages.html\n  - guide (JSON, TOML, YAML & SIMD stdlib): https://grace.egoist.dev/docs/guide-data.html\n  - guide (CLI tools): https://grace.egoist.dev/docs/guide-cli.html\n  - guide (HTTP/1.1 & JSON): https://grace.egoist.dev/docs/guide-http.html\n  - guide (HTML/UI DSL & Wasm32 islands): https://grace.egoist.dev/docs/guide-web-ui.html\n  - guide (testing, tooling & grace doc): https://grace.egoist.dev/docs/guide-testing.html\n  - guide (builds, caching, --supercompile & cross-compilation): https://grace.egoist.dev/docs/guide-build.html\n- architecture & design (DESIGN.md): https://grace.egoist.dev/spec.html\n- formal specification & EBNF grammar (GRACE.md): https://grace.egoist.dev/grammar.html\n- vs Kampfer honest benchmark & 153 B supercompiler audit: https://grace.egoist.dev/kampfer.html\n- vs Ichor honest ARM64/x86_64 audit & 8/8 (2.05x) sweep: https://grace.egoist.dev/ichor.html\n- searchable stdlib API reference (26 modules incl. std.toml & std.yaml): https://grace.egoist.dev/std/\n"
     assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
 
     println(str.concat("built grace site -> ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(d_slugs.len()), str.concat(" user doc pages + ", str.concat(str.from_i64(std_mods.len()), " stdlib API doc pages)")))))))

@@ -11,13 +11,13 @@ grace build app.grace --dev -o app
 # Standalone optimized release binary (~30 ms): LLVM -O3 + algebraic passes
 grace build app.grace --release -o app
 
-# Tune host -O3 codegen for your local CPU microarchitecture (`-march=native`)
+# Tune host -O3 codegen for your local CPU microarchitecture (`-march=native` on x86_64, `-mcpu=native` on ARM64)
 grace build app.grace --release --cpu=native -o app
 
 # Effect-verified pure-program supercompiler (142 B + payload zero-libc x86-64 ELF)
 grace build app.grace --supercompile -o app
 
-# Enable runtime signed integer overflow traps
+# Enable runtime signed integer overflow traps (see Static Verification & DBM)
 grace build app.grace --release --checked-arith -o app
 ```
 
