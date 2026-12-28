@@ -707,7 +707,132 @@ impl Formatter {
                 }
                 self.fmt_expr(expr);
             }
+            ExprKind::View { kind, nodes } => {
+                self.out.push_str(match kind {
+                    ViewKind::Html => "html {\n",
+                    ViewKind::Ui => "ui {\n",
+                });
+                self.indent += 1;
+                self.fmt_view_nodes(nodes);
+                self.indent -= 1;
+                self.pad();
+                self.out.push('}');
+            }
             _ => self.out.push_str("()"),
+        }
+    }
+
+    fn fmt_view_nodes(&mut self, nodes: &[ViewNode]) {
+        for n in nodes {
+            self.pad();
+            self.fmt_view_node(n);
+            self.out.push('\n');
+        }
+    }
+
+    fn fmt_view_node(&mut self, n: &ViewNode) {
+        match n {
+            ViewNode::Element(el) => {
+                if el.is_island {
+                    self.out.push_str("island");
+                } else if el.tag != "div" || (el.id.is_none() && el.classes.is_empty()) {
+                    self.out.push_str(&el.tag);
+                }
+                if let Some(id) = &el.id {
+                    self.out.push('#');
+                    self.out.push_str(id);
+                }
+                for c in &el.classes {
+                    self.out.push('.');
+                    self.out.push_str(c);
+                }
+                if !el.attrs.is_empty() {
+                    self.out.push('(');
+                    for (i, a) in el.attrs.iter().enumerate() {
+                        if i > 0 {
+                            self.out.push_str(", ");
+                        }
+                        self.out.push_str(&a.name);
+                        if let ViewAttrValue::Expr(e) = &a.value {
+                            self.out.push_str(": ");
+                            self.fmt_expr(e);
+                        }
+                    }
+                    self.out.push(')');
+                }
+                if !el.children.is_empty() {
+                    if el.children.len() == 1
+                        && matches!(el.children[0], ViewNode::Text(_) | ViewNode::Expr(_))
+                    {
+                        self.out.push_str(" { ");
+                        self.fmt_view_node(&el.children[0]);
+                        self.out.push_str(" }");
+                    } else {
+                        self.out.push_str(" {\n");
+                        self.indent += 1;
+                        self.fmt_view_nodes(&el.children);
+                        self.indent -= 1;
+                        self.pad();
+                        self.out.push('}');
+                    }
+                }
+            }
+            ViewNode::Text(e) => self.fmt_expr(e),
+            ViewNode::Expr(e) => {
+                self.out.push('{');
+                self.fmt_expr(e);
+                self.out.push('}');
+            }
+            ViewNode::Raw(e) => {
+                self.out.push_str("@raw(");
+                self.fmt_expr(e);
+                self.out.push(')');
+            }
+            ViewNode::CodeGrace(e) => {
+                self.out.push_str("@code(");
+                self.fmt_expr(e);
+                self.out.push(')');
+            }
+            ViewNode::Component(e) => {
+                self.out.push('@');
+                self.fmt_expr(e);
+            }
+            ViewNode::If {
+                cond,
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                self.out.push_str("if ");
+                self.fmt_expr(cond);
+                self.out.push_str(" {\n");
+                self.indent += 1;
+                self.fmt_view_nodes(then_nodes);
+                self.indent -= 1;
+                self.pad();
+                self.out.push('}');
+                if !else_nodes.is_empty() {
+                    self.out.push_str(" else {\n");
+                    self.indent += 1;
+                    self.fmt_view_nodes(else_nodes);
+                    self.indent -= 1;
+                    self.pad();
+                    self.out.push('}');
+                }
+            }
+            ViewNode::For { pat, iter, body, .. } => {
+                self.out.push_str("for ");
+                self.fmt_pat(pat);
+                self.out.push_str(" in ");
+                self.fmt_expr(iter);
+                self.out.push_str(" {\n");
+                self.indent += 1;
+                self.fmt_view_nodes(body);
+                self.indent -= 1;
+                self.pad();
+                self.out.push('}');
+            }
+            ViewNode::Stmt(s) => self.fmt_stmt(s),
         }
     }
 }

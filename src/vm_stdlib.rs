@@ -20,9 +20,257 @@ pub enum StdObj {
     Heap(BinaryHeap<i64>),
     StrBuilder(String),
     Html(String),
+    UiNode(VmUiNode),
     JsonDoc(VmJsonDoc),
     Rng([u64; 4]),
     Atomic(AtomicI64),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VmUiNode {
+    pub tag: String,
+    pub id: String,
+    pub cls: String,
+    pub text: String,
+    pub props: Vec<(String, String)>,
+    pub children: Vec<VmUiNode>,
+}
+
+impl VmUiNode {
+    pub fn elem(tag: impl Into<String>, id: impl Into<String>, cls: impl Into<String>) -> Self {
+        Self {
+            tag: tag.into(),
+            id: id.into(),
+            cls: cls.into(),
+            text: String::new(),
+            props: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    pub fn fragment() -> Self {
+        Self::elem("fragment", "", "")
+    }
+
+    pub fn text_node(text: impl Into<String>) -> Self {
+        let mut n = Self::elem("#text", "", "");
+        n.text = text.into();
+        n
+    }
+
+    pub fn set_prop(&mut self, key: &str, val: String) {
+        if key == "id" {
+            self.id = val;
+            return;
+        }
+        if key == "class" {
+            if !self.cls.is_empty() && !val.is_empty() {
+                self.cls.push(' ');
+                self.cls.push_str(&val);
+            } else if !val.is_empty() {
+                self.cls = val;
+            }
+            return;
+        }
+        for (k, v) in &mut self.props {
+            if k == key {
+                *v = val;
+                return;
+            }
+        }
+        self.props.push((key.to_string(), val));
+    }
+
+    pub fn append_child(&mut self, child: VmUiNode) {
+        if child.tag == "fragment" && child.id.is_empty() && child.cls.is_empty() {
+            for c in child.children {
+                self.append_child(c);
+            }
+        } else {
+            self.children.push(child);
+        }
+    }
+
+    pub fn collect_text(&self, out: &mut String) {
+        if !self.text.is_empty() {
+            out.push_str(&self.text);
+        }
+        for c in &self.children {
+            c.collect_text(out);
+        }
+    }
+
+    pub fn prop(&self, key: &str) -> String {
+        if key == "id" {
+            return self.id.clone();
+        }
+        if key == "class" {
+            return self.cls.clone();
+        }
+        self.props
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn has_prop(&self, key: &str) -> bool {
+        if key == "id" {
+            return !self.id.is_empty();
+        }
+        if key == "class" {
+            return !self.cls.is_empty();
+        }
+        self.props.iter().any(|(k, _)| k == key)
+    }
+
+    pub fn find_id(&self, id: &str) -> Option<&VmUiNode> {
+        if self.id == id {
+            return Some(self);
+        }
+        for c in &self.children {
+            if let Some(f) = c.find_id(id) {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        self.write_json(&mut out);
+        out
+    }
+
+    fn write_json_str(out: &mut String, s: &str) {
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+
+    fn write_json(&self, out: &mut String) {
+        if self.tag == "#text" {
+            out.push_str("{\"text\":");
+            Self::write_json_str(out, &self.text);
+            out.push('}');
+            return;
+        }
+        out.push_str("{\"tag\":");
+        Self::write_json_str(out, &self.tag);
+        if !self.id.is_empty() {
+            out.push_str(",\"id\":");
+            Self::write_json_str(out, &self.id);
+        }
+        if !self.cls.is_empty() {
+            out.push_str(",\"class\":");
+            Self::write_json_str(out, &self.cls);
+        }
+        if !self.props.is_empty() {
+            out.push_str(",\"props\":{");
+            for (i, (k, v)) in self.props.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                Self::write_json_str(out, k);
+                out.push(':');
+                Self::write_json_str(out, v);
+            }
+            out.push('}');
+        }
+        if !self.children.is_empty() {
+            out.push_str(",\"children\":[");
+            for (i, c) in self.children.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                c.write_json(out);
+            }
+            out.push(']');
+        }
+        out.push('}');
+    }
+
+    pub fn to_html(&self) -> String {
+        let mut out = String::new();
+        self.write_html(&mut out);
+        out
+    }
+
+    fn write_html(&self, out: &mut String) {
+        if self.tag == "#text" {
+            out.push_str(&crate::html_dsl::escape_html_str(&self.text));
+            return;
+        }
+        let is_frag = self.tag == "fragment";
+        if !is_frag {
+            out.push('<');
+            out.push_str(&self.tag);
+            if !self.id.is_empty() {
+                out.push_str(" id=\"");
+                out.push_str(&crate::html_dsl::escape_html_str(&self.id));
+                out.push('"');
+            }
+            if !self.cls.is_empty() {
+                out.push_str(" class=\"");
+                out.push_str(&crate::html_dsl::escape_html_str(&self.cls));
+                out.push('"');
+            }
+            for (k, v) in &self.props {
+                out.push(' ');
+                out.push_str(k);
+                out.push_str("=\"");
+                out.push_str(&crate::html_dsl::escape_html_str(v));
+                out.push('"');
+            }
+            out.push('>');
+        }
+        for c in &self.children {
+            c.write_html(out);
+        }
+        if !is_frag {
+            out.push_str("</");
+            out.push_str(&self.tag);
+            out.push('>');
+        }
+    }
+
+    pub fn diff_count(&self, other: &VmUiNode) -> i64 {
+        let mut diffs = 0i64;
+        if self.tag != other.tag {
+            diffs += 1;
+        }
+        if self.id != other.id {
+            diffs += 1;
+        }
+        if self.cls != other.cls {
+            diffs += 1;
+        }
+        if self.text != other.text {
+            diffs += 1;
+        }
+        diffs += (self.props.len() as i64 - other.props.len() as i64).abs();
+        let mp = self.props.len().min(other.props.len());
+        for i in 0..mp {
+            if self.props[i] != other.props[i] {
+                diffs += 1;
+            }
+        }
+        let mc = self.children.len().min(other.children.len());
+        for i in 0..mc {
+            diffs += self.children[i].diff_count(&other.children[i]);
+        }
+        diffs += (self.children.len() as i64 - other.children.len() as i64).abs();
+        diffs
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -943,6 +1191,46 @@ pub fn eval_method(recv: &Value, method: &str, vals: &[Value]) -> Result<Option<
             Value::Unit
         }
         (StdObj::Html(h), "finish") => Value::Str(h.clone()),
+        // UiNode (declarative native UI widget tree)
+        (StdObj::UiNode(u), "tag") => Value::Str(u.tag.clone()),
+        (StdObj::UiNode(u), "id") => Value::Str(u.id.clone()),
+        (StdObj::UiNode(u), "class") => Value::Str(u.cls.clone()),
+        (StdObj::UiNode(u), "text") => {
+            let mut s = String::new();
+            u.collect_text(&mut s);
+            Value::Str(s)
+        }
+        (StdObj::UiNode(u), "prop") => Value::Str(u.prop(&as_str(vals.first()))),
+        (StdObj::UiNode(u), "has_prop") => Value::Bool(u.has_prop(&as_str(vals.first()))),
+        (StdObj::UiNode(u), "child_count") => Value::Int(u.children.len() as i128),
+        (StdObj::UiNode(u), "child") => {
+            let idx = as_i64(vals.first());
+            let node = if idx >= 0 && (idx as usize) < u.children.len() {
+                u.children[idx as usize].clone()
+            } else {
+                VmUiNode::fragment()
+            };
+            wrap_obj(StdObj::UiNode(node))
+        }
+        (StdObj::UiNode(u), "find_id") => {
+            let found = u
+                .find_id(&as_str(vals.first()))
+                .cloned()
+                .unwrap_or_else(VmUiNode::fragment);
+            wrap_obj(StdObj::UiNode(found))
+        }
+        (StdObj::UiNode(u), "to_json") => Value::Str(u.to_json()),
+        (StdObj::UiNode(u), "to_html") => Value::Str(u.to_html()),
+        (StdObj::UiNode(u), "diff_count") => {
+            if let Some(Value::StdObj(other_arc)) = vals.first() {
+                if let Ok(other_guard) = other_arc.lock() {
+                    if let StdObj::UiNode(other) = &*other_guard {
+                        return Ok(Some(Value::Int(u.diff_count(other) as i128)));
+                    }
+                }
+            }
+            Value::Int(1)
+        }
         // JsonDoc
         (StdObj::JsonDoc(doc), "is_valid") => Value::Bool(doc.valid),
         (StdObj::JsonDoc(doc), "root_kind") => {
@@ -1820,18 +2108,18 @@ fn vm_minify_css(css: &str) -> String {
     out
 }
 
-fn vm_highlight_grace(code: &str) -> String {
+pub(crate) fn vm_highlight_grace(code: &str) -> String {
     const KWS: &[&str] = &[
         "fn", "pub", "priv", "let", "var", "mut", "take", "move", "struct", "enum", "trait",
         "impl", "effect", "with", "throws", "throw", "return", "if", "else", "match", "while",
         "for", "in", "loop", "break", "continue", "become", "assert", "check", "requires",
         "ensures", "true", "false", "use", "const", "type", "comptime", "test", "sync", "abort",
-        "ctl", "where", "as", "self", "Self",
+        "ctl", "where", "as", "self", "Self", "html", "ui", "island",
     ];
     const TYS: &[&str] = &[
         "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str", "char",
         "never", "Vec", "Bytes", "Arena", "HashMap", "SecureMap", "HashSet", "StrMap", "BitSet",
-        "Deque", "BinaryHeap", "StringBuilder", "Html", "JsonDoc", "Rng", "AtomicI64", "Duration",
+        "Deque", "BinaryHeap", "StringBuilder", "Html", "UiNode", "JsonDoc", "Rng", "AtomicI64", "Duration",
         "Option", "Result", "HttpServer",
     ];
     let b = code.as_bytes();

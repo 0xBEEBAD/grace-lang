@@ -209,6 +209,7 @@ impl<'a> Lexer<'a> {
             b':' => TokenKind::Colon,
             b';' => TokenKind::Semi,
             b'~' => TokenKind::Tilde,
+            b'#' => TokenKind::Hash,
             b'@' => {
                 if self.peek() == Some(b'!') {
                     self.pos += 1;

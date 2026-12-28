@@ -6,6 +6,7 @@ pub mod comptime;
 pub mod diag;
 pub mod fmt;
 pub mod hash;
+pub mod html_dsl;
 pub mod lexer;
 pub mod lint;
 pub mod llvm_codegen;

@@ -101,8 +101,26 @@ int64_t grace_html_len(GraceHtml *h) { return grace_sb_len(h); }
 void grace_html_clear(GraceHtml *h) { grace_sb_clear(h); }
 char *grace_html_finish(GraceHtml *h) { return grace_sb_finish(h); }
 
+char *grace_html_into_str(GraceHtml *h) {
+    if (!h) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
+    if (!h->data) { free(h); char *z = (char *)malloc(1); z[0] = '\0'; return z; }
+    if (h->len + 1 > h->cap) {
+        grace_sb_push_byte(h, '\0');
+        h->len--;
+    } else {
+        h->data[h->len] = '\0';
+    }
+    char *out = (char *)h->data;
+    free(h);
+    return out;
+}
+
 void grace_html_raw(GraceHtml *h, const char *s) {
     if (h && s) grace_sb_push_str(h, s);
+}
+
+void grace_html_raw_len(GraceHtml *h, const char *s, int64_t len) {
+    if (h && s && len > 0) grace_sb_push_mem(h, s, (size_t)len);
 }
 
 void grace_html_text(GraceHtml *h, const char *s) {
@@ -111,6 +129,361 @@ void grace_html_text(GraceHtml *h, const char *s) {
 
 void grace_html_i64(GraceHtml *h, int64_t v) {
     if (h) grace_sb_push_i64(h, v);
+}
+
+void grace_html_bool(GraceHtml *h, int64_t v) {
+    if (!h) return;
+    if (v) grace_sb_push_mem(h, "true", 4);
+    else grace_sb_push_mem(h, "false", 5);
+}
+
+/* ---------- Declarative Native UI Retained Tree (`UiNode`, `ui { ... }`) ---------- */
+
+typedef struct GraceUiProp {
+    char *key;
+    char *val;
+} GraceUiProp;
+
+typedef struct GraceUiNode {
+    int64_t rc;
+    char *tag;
+    char *id;
+    char *cls;
+    char *text;
+    GraceUiProp *props;
+    int64_t prop_len;
+    int64_t prop_cap;
+    struct GraceUiNode **children;
+    int64_t child_len;
+    int64_t child_cap;
+} GraceUiNode;
+
+static char *grace_ui_strdup(const char *s) {
+    if (!s) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
+    size_t n = strlen(s);
+    char *out = (char *)malloc(n + 1);
+    memcpy(out, s, n + 1);
+    return out;
+}
+
+GraceUiNode *grace_ui_elem(const char *tag, const char *id, const char *cls) {
+    GraceUiNode *n = (GraceUiNode *)calloc(1, sizeof(GraceUiNode));
+    n->rc = 1;
+    n->tag = grace_ui_strdup(tag ? tag : "div");
+    n->id = grace_ui_strdup(id ? id : "");
+    n->cls = grace_ui_strdup(cls ? cls : "");
+    n->text = grace_ui_strdup("");
+    return n;
+}
+
+GraceUiNode *grace_ui_fragment(void) {
+    return grace_ui_elem("fragment", "", "");
+}
+
+GraceUiNode *grace_ui_text_node(const char *text) {
+    GraceUiNode *n = grace_ui_elem("#text", "", "");
+    free(n->text);
+    n->text = grace_ui_strdup(text ? text : "");
+    return n;
+}
+
+GraceUiNode *grace_ui_retain(GraceUiNode *n) {
+    if (n) n->rc++;
+    return n;
+}
+
+void grace_ui_free(GraceUiNode *n) {
+    if (!n) return;
+    if (--n->rc > 0) return;
+    free(n->tag);
+    free(n->id);
+    free(n->cls);
+    free(n->text);
+    for (int64_t i = 0; i < n->prop_len; i++) {
+        free(n->props[i].key);
+        free(n->props[i].val);
+    }
+    free(n->props);
+    for (int64_t i = 0; i < n->child_len; i++) {
+        grace_ui_free(n->children[i]);
+    }
+    free(n->children);
+    free(n);
+}
+
+void grace_ui_set_prop_str(GraceUiNode *n, const char *key, const char *val) {
+    if (!n || !key) return;
+    const char *v = val ? val : "";
+    if (strcmp(key, "id") == 0) {
+        free(n->id);
+        n->id = grace_ui_strdup(v);
+        return;
+    }
+    if (strcmp(key, "class") == 0) {
+        if (n->cls && n->cls[0] && v[0]) {
+            size_t a = strlen(n->cls), b = strlen(v);
+            char *m = (char *)malloc(a + 1 + b + 1);
+            memcpy(m, n->cls, a);
+            m[a] = ' ';
+            memcpy(m + a + 1, v, b + 1);
+            free(n->cls);
+            n->cls = m;
+        } else if (v[0]) {
+            free(n->cls);
+            n->cls = grace_ui_strdup(v);
+        }
+        return;
+    }
+    for (int64_t i = 0; i < n->prop_len; i++) {
+        if (strcmp(n->props[i].key, key) == 0) {
+            free(n->props[i].val);
+            n->props[i].val = grace_ui_strdup(v);
+            return;
+        }
+    }
+    if (n->prop_len >= n->prop_cap) {
+        n->prop_cap = n->prop_cap ? n->prop_cap * 2 : 4;
+        n->props = (GraceUiProp *)realloc(n->props, (size_t)n->prop_cap * sizeof(GraceUiProp));
+    }
+    n->props[n->prop_len].key = grace_ui_strdup(key);
+    n->props[n->prop_len].val = grace_ui_strdup(v);
+    n->prop_len++;
+}
+
+void grace_ui_set_prop_i64(GraceUiNode *n, const char *key, int64_t val) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%lld", (long long)val);
+    grace_ui_set_prop_str(n, key, buf);
+}
+
+void grace_ui_set_prop_bool(GraceUiNode *n, const char *key, int64_t val) {
+    if (val) grace_ui_set_prop_str(n, key, "true");
+}
+
+void grace_ui_append_child(GraceUiNode *parent, GraceUiNode *child) {
+    if (!parent || !child) return;
+    if (strcmp(child->tag, "fragment") == 0 && child->id[0] == '\0' && child->cls[0] == '\0') {
+        for (int64_t i = 0; i < child->child_len; i++) {
+            grace_ui_append_child(parent, child->children[i]);
+        }
+        return;
+    }
+    if (parent->child_len >= parent->child_cap) {
+        parent->child_cap = parent->child_cap ? parent->child_cap * 2 : 4;
+        parent->children = (GraceUiNode **)realloc(
+            parent->children, (size_t)parent->child_cap * sizeof(GraceUiNode *)
+        );
+    }
+    parent->children[parent->child_len++] = grace_ui_retain(child);
+}
+
+void grace_ui_append_text(GraceUiNode *parent, const char *s) {
+    if (!parent || !s || !s[0]) return;
+    GraceUiNode *tn = grace_ui_text_node(s);
+    grace_ui_append_child(parent, tn);
+    grace_ui_free(tn);
+}
+
+void grace_ui_append_i64(GraceUiNode *parent, int64_t v) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    grace_ui_append_text(parent, buf);
+}
+
+void grace_ui_append_bool(GraceUiNode *parent, int64_t v) {
+    grace_ui_append_text(parent, v ? "true" : "false");
+}
+
+char *grace_ui_tag(GraceUiNode *n) { return grace_ui_strdup(n ? n->tag : ""); }
+char *grace_ui_id(GraceUiNode *n) { return grace_ui_strdup(n ? n->id : ""); }
+char *grace_ui_class(GraceUiNode *n) { return grace_ui_strdup(n ? n->cls : ""); }
+
+static void grace_ui_collect_text(GraceUiNode *n, GraceStrBuilder *sb) {
+    if (!n) return;
+    if (n->text && n->text[0]) grace_sb_push_str(sb, n->text);
+    for (int64_t i = 0; i < n->child_len; i++) {
+        grace_ui_collect_text(n->children[i], sb);
+    }
+}
+
+char *grace_ui_text(GraceUiNode *n) {
+    GraceStrBuilder *sb = grace_sb_with_capacity(64);
+    grace_ui_collect_text(n, sb);
+    return grace_html_into_str(sb);
+}
+
+char *grace_ui_prop(GraceUiNode *n, const char *key) {
+    if (!n || !key) return grace_ui_strdup("");
+    if (strcmp(key, "id") == 0) return grace_ui_strdup(n->id);
+    if (strcmp(key, "class") == 0) return grace_ui_strdup(n->cls);
+    for (int64_t i = 0; i < n->prop_len; i++) {
+        if (strcmp(n->props[i].key, key) == 0) return grace_ui_strdup(n->props[i].val);
+    }
+    return grace_ui_strdup("");
+}
+
+int64_t grace_ui_has_prop(GraceUiNode *n, const char *key) {
+    if (!n || !key) return 0;
+    if (strcmp(key, "id") == 0) return n->id[0] != '\0';
+    if (strcmp(key, "class") == 0) return n->cls[0] != '\0';
+    for (int64_t i = 0; i < n->prop_len; i++) {
+        if (strcmp(n->props[i].key, key) == 0) return 1;
+    }
+    return 0;
+}
+
+int64_t grace_ui_child_count(GraceUiNode *n) { return n ? n->child_len : 0; }
+
+GraceUiNode *grace_ui_child(GraceUiNode *n, int64_t idx) {
+    if (!n || idx < 0 || idx >= n->child_len) return grace_ui_fragment();
+    return grace_ui_retain(n->children[idx]);
+}
+
+static GraceUiNode *grace_ui_find_id_rec(GraceUiNode *n, const char *id) {
+    if (!n || !id) return NULL;
+    if (n->id && strcmp(n->id, id) == 0) return n;
+    for (int64_t i = 0; i < n->child_len; i++) {
+        GraceUiNode *found = grace_ui_find_id_rec(n->children[i], id);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+GraceUiNode *grace_ui_find_id(GraceUiNode *n, const char *id) {
+    GraceUiNode *found = grace_ui_find_id_rec(n, id);
+    return found ? grace_ui_retain(found) : grace_ui_fragment();
+}
+
+static void grace_ui_push_json_str(GraceStrBuilder *sb, const char *s) {
+    grace_sb_push_byte(sb, '"');
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            if (*p == '"') grace_sb_push_mem(sb, "\\\"", 2);
+            else if (*p == '\\') grace_sb_push_mem(sb, "\\\\", 2);
+            else if (*p == '\n') grace_sb_push_mem(sb, "\\n", 2);
+            else if (*p == '\r') grace_sb_push_mem(sb, "\\r", 2);
+            else if (*p == '\t') grace_sb_push_mem(sb, "\\t", 2);
+            else grace_sb_push_byte(sb, (char)*p);
+        }
+    }
+    grace_sb_push_byte(sb, '"');
+}
+
+static void grace_ui_write_json(GraceUiNode *n, GraceStrBuilder *sb) {
+    if (!n) { grace_sb_push_mem(sb, "null", 4); return; }
+    if (strcmp(n->tag, "#text") == 0) {
+        grace_sb_push_mem(sb, "{\"text\":", 8);
+        grace_ui_push_json_str(sb, n->text);
+        grace_sb_push_byte(sb, '}');
+        return;
+    }
+    grace_sb_push_mem(sb, "{\"tag\":", 7);
+    grace_ui_push_json_str(sb, n->tag);
+    if (n->id[0]) {
+        grace_sb_push_mem(sb, ",\"id\":", 6);
+        grace_ui_push_json_str(sb, n->id);
+    }
+    if (n->cls[0]) {
+        grace_sb_push_mem(sb, ",\"class\":", 9);
+        grace_ui_push_json_str(sb, n->cls);
+    }
+    if (n->prop_len > 0) {
+        grace_sb_push_mem(sb, ",\"props\":{", 10);
+        for (int64_t i = 0; i < n->prop_len; i++) {
+            if (i > 0) grace_sb_push_byte(sb, ',');
+            grace_ui_push_json_str(sb, n->props[i].key);
+            grace_sb_push_byte(sb, ':');
+            grace_ui_push_json_str(sb, n->props[i].val);
+        }
+        grace_sb_push_byte(sb, '}');
+    }
+    if (n->child_len > 0) {
+        grace_sb_push_mem(sb, ",\"children\":[", 13);
+        for (int64_t i = 0; i < n->child_len; i++) {
+            if (i > 0) grace_sb_push_byte(sb, ',');
+            grace_ui_write_json(n->children[i], sb);
+        }
+        grace_sb_push_byte(sb, ']');
+    }
+    grace_sb_push_byte(sb, '}');
+}
+
+char *grace_ui_to_json(GraceUiNode *n) {
+    GraceStrBuilder *sb = grace_sb_with_capacity(256);
+    grace_ui_write_json(n, sb);
+    return grace_html_into_str(sb);
+}
+
+static void grace_ui_write_html(GraceUiNode *n, GraceStrBuilder *sb) {
+    if (!n) return;
+    if (strcmp(n->tag, "#text") == 0) {
+        grace_sb_push_escaped_html(sb, n->text, strlen(n->text));
+        return;
+    }
+    int is_frag = (strcmp(n->tag, "fragment") == 0);
+    if (!is_frag) {
+        grace_sb_push_byte(sb, '<');
+        grace_sb_push_str(sb, n->tag);
+        if (n->id[0]) {
+            grace_sb_push_mem(sb, " id=\"", 5);
+            grace_sb_push_escaped_html(sb, n->id, strlen(n->id));
+            grace_sb_push_byte(sb, '"');
+        }
+        if (n->cls[0]) {
+            grace_sb_push_mem(sb, " class=\"", 8);
+            grace_sb_push_escaped_html(sb, n->cls, strlen(n->cls));
+            grace_sb_push_byte(sb, '"');
+        }
+        for (int64_t i = 0; i < n->prop_len; i++) {
+            grace_sb_push_byte(sb, ' ');
+            grace_sb_push_str(sb, n->props[i].key);
+            grace_sb_push_mem(sb, "=\"", 2);
+            grace_sb_push_escaped_html(sb, n->props[i].val, strlen(n->props[i].val));
+            grace_sb_push_byte(sb, '"');
+        }
+        grace_sb_push_byte(sb, '>');
+    }
+    for (int64_t i = 0; i < n->child_len; i++) {
+        grace_ui_write_html(n->children[i], sb);
+    }
+    if (!is_frag) {
+        grace_sb_push_mem(sb, "</", 2);
+        grace_sb_push_str(sb, n->tag);
+        grace_sb_push_byte(sb, '>');
+    }
+}
+
+char *grace_ui_to_html(GraceUiNode *n) {
+    GraceStrBuilder *sb = grace_sb_with_capacity(256);
+    grace_ui_write_html(n, sb);
+    return grace_html_into_str(sb);
+}
+
+int64_t grace_ui_diff_count(GraceUiNode *a, GraceUiNode *b) {
+    if (a == b) return 0;
+    if (!a || !b) return 1;
+    int64_t diffs = 0;
+    if (strcmp(a->tag, b->tag) != 0) diffs++;
+    if (strcmp(a->id, b->id) != 0) diffs++;
+    if (strcmp(a->cls, b->cls) != 0) diffs++;
+    if (strcmp(a->text, b->text) != 0) diffs++;
+    if (a->prop_len != b->prop_len) {
+        diffs += (a->prop_len > b->prop_len) ? (a->prop_len - b->prop_len) : (b->prop_len - a->prop_len);
+    }
+    int64_t mp = (a->prop_len < b->prop_len) ? a->prop_len : b->prop_len;
+    for (int64_t i = 0; i < mp; i++) {
+        if (strcmp(a->props[i].key, b->props[i].key) != 0 || strcmp(a->props[i].val, b->props[i].val) != 0) {
+            diffs++;
+        }
+    }
+    int64_t mc = (a->child_len < b->child_len) ? a->child_len : b->child_len;
+    for (int64_t i = 0; i < mc; i++) {
+        diffs += grace_ui_diff_count(a->children[i], b->children[i]);
+    }
+    if (a->child_len != b->child_len) {
+        diffs += (a->child_len > b->child_len) ? (a->child_len - b->child_len) : (b->child_len - a->child_len);
+    }
+    return diffs;
 }
 
 void grace_html_open(GraceHtml *h, const char *tag, const char *cls) {
@@ -196,7 +569,7 @@ static int grace_is_keyword(const char *s, size_t n) {
         "fn","pub","priv","let","var","mut","take","move","struct","enum","trait","impl",
         "effect","with","throws","throw","return","if","else","match","while","for","in",
         "loop","break","continue","become","assert","check","requires","ensures","true",
-        "false","use","const","type","comptime","test","sync","abort","ctl","where","as","self","Self"
+        "false","use","const","type","comptime","test","sync","abort","ctl","where","as","self","Self","html","ui","island"
     };
     for (size_t i = 0; i < sizeof(KWS) / sizeof(KWS[0]); i++) {
         if (strlen(KWS[i]) == n && memcmp(s, KWS[i], n) == 0) return 1;
@@ -208,7 +581,7 @@ static int grace_is_builtin_type(const char *s, size_t n) {
     static const char *const TYS[] = {
         "i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","bool","str","char","never",
         "Vec","Bytes","Arena","HashMap","SecureMap","HashSet","StrMap","BitSet","Deque",
-        "BinaryHeap","StringBuilder","Html","JsonDoc","Rng","AtomicI64","Duration","Option","Result","HttpServer"
+        "BinaryHeap","StringBuilder","Html","UiNode","JsonDoc","Rng","AtomicI64","Duration","Option","Result","HttpServer"
     };
     for (size_t i = 0; i < sizeof(TYS) / sizeof(TYS[0]); i++) {
         if (strlen(TYS[i]) == n && memcmp(s, TYS[i], n) == 0) return 1;

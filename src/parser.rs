@@ -3264,6 +3264,18 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Throw(Box::new(val)),
                 }
             }
+            TokenKind::Ident(ref s)
+                if (s == "html" || s == "ui")
+                    && !self.no_struct_or_trailing_brace
+                    && self.peek_n(1).kind == TokenKind::LBrace =>
+            {
+                let kind = if s == "html" {
+                    ViewKind::Html
+                } else {
+                    ViewKind::Ui
+                };
+                self.parse_view_expr(kind)
+            }
             TokenKind::Ident(ref s) if s == "resume" && self.peek_n(1).kind == TokenKind::LParen => {
                 self.bump();
                 self.bump(); // `(`
@@ -3928,6 +3940,321 @@ impl<'a> Parser<'a> {
         Expr {
             span: start.merge(body.span),
             kind: ExprKind::With { bindings, body },
+        }
+    }
+
+    fn parse_view_expr(&mut self, kind: ViewKind) -> Expr {
+        let start = self.cur().span;
+        self.bump(); // `html` or `ui`
+        self.expect(&TokenKind::LBrace, "`{`");
+        let nodes = self.parse_view_nodes();
+        let end = self.expect(&TokenKind::RBrace, "`}`");
+        Expr {
+            kind: ExprKind::View { kind, nodes },
+            span: start.merge(end),
+        }
+    }
+
+    fn parse_view_component_expr(&mut self) -> Expr {
+        let start = self.cur().span;
+        let id = self.parse_ident();
+        let mut expr = Expr {
+            span: id.span,
+            kind: ExprKind::Path {
+                path: Path::single(id),
+                args: Vec::new(),
+            },
+        };
+        loop {
+            if self.at(&TokenKind::Dot) && !self.cur().newline_before {
+                self.bump();
+                let field = self.parse_ident();
+                if self.at(&TokenKind::LParen) && !self.cur().newline_before {
+                    let args = self.parse_call_args();
+                    expr = Expr {
+                        span: start.merge(self.prev_span()),
+                        kind: ExprKind::MethodCall {
+                            receiver: Box::new(expr),
+                            method: field,
+                            type_args: Vec::new(),
+                            args,
+                        },
+                    };
+                } else {
+                    expr = Expr {
+                        span: start.merge(field.span),
+                        kind: ExprKind::Field {
+                            base: Box::new(expr),
+                            field,
+                        },
+                    };
+                }
+            } else if self.at(&TokenKind::LParen) && !self.cur().newline_before {
+                let args = self.parse_call_args();
+                expr = Expr {
+                    span: start.merge(self.prev_span()),
+                    kind: ExprKind::Call {
+                        callee: Box::new(expr),
+                        type_args: Vec::new(),
+                        args,
+                    },
+                };
+            } else {
+                break;
+            }
+        }
+        expr
+    }
+
+    fn parse_view_nodes(&mut self) -> Vec<ViewNode> {
+        let mut nodes = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let loop_pos = self.pos;
+            if self.eat(&TokenKind::Semi) {
+                continue;
+            }
+            match self.peek_kind().clone() {
+                TokenKind::KwIf => nodes.push(self.parse_view_if()),
+                TokenKind::KwFor => nodes.push(self.parse_view_for()),
+                TokenKind::KwLet | TokenKind::KwVar => {
+                    let stmt = self.parse_stmt();
+                    nodes.push(ViewNode::Stmt(Box::new(stmt)));
+                }
+                TokenKind::At => {
+                    self.bump(); // `@`
+                    if let TokenKind::Ident(ref dir) = self.peek_kind().clone() {
+                        if (dir == "raw" || dir == "code")
+                            && self.peek_n(1).kind == TokenKind::LParen
+                        {
+                            let is_code = dir == "code";
+                            self.bump();
+                            self.bump();
+                            let saved = self.no_struct_or_trailing_brace;
+                            self.no_struct_or_trailing_brace = false;
+                            let expr = self.parse_expr();
+                            self.no_struct_or_trailing_brace = saved;
+                            let _ = self.eat(&TokenKind::Comma);
+                            self.expect(&TokenKind::RParen, "`)`");
+                            if is_code {
+                                nodes.push(ViewNode::CodeGrace(expr));
+                            } else {
+                                nodes.push(ViewNode::Raw(expr));
+                            }
+                            continue;
+                        }
+                    }
+                    let expr = self.parse_view_component_expr();
+                    nodes.push(ViewNode::Component(expr));
+                }
+                TokenKind::LBrace => {
+                    self.bump(); // `{`
+                    let saved = self.no_struct_or_trailing_brace;
+                    self.no_struct_or_trailing_brace = false;
+                    let expr = self.parse_expr();
+                    self.no_struct_or_trailing_brace = saved;
+                    self.expect(&TokenKind::RBrace, "`}`");
+                    nodes.push(ViewNode::Expr(expr));
+                }
+                TokenKind::StrLit(_) | TokenKind::InterpStr(_) | TokenKind::CStrLit(_) => {
+                    let expr = self.parse_primary();
+                    nodes.push(ViewNode::Text(expr));
+                }
+                TokenKind::Hash | TokenKind::Dot | TokenKind::Ident(_) => {
+                    nodes.push(ViewNode::Element(self.parse_view_element()));
+                }
+                _ => {
+                    let sp = self.cur().span;
+                    self.diags.error(
+                        "unexpected_view_token",
+                        format!("unexpected token `{:?}` inside view block", self.peek_kind()),
+                        sp,
+                    );
+                    self.bump();
+                }
+            }
+            if self.pos == loop_pos {
+                self.bump();
+            }
+        }
+        nodes
+    }
+
+    fn parse_view_if(&mut self) -> ViewNode {
+        let start = self.expect(&TokenKind::KwIf, "`if`");
+        let saved = self.no_struct_or_trailing_brace;
+        self.no_struct_or_trailing_brace = true;
+        let cond = self.parse_expr();
+        self.no_struct_or_trailing_brace = saved;
+        self.expect(&TokenKind::LBrace, "`{`");
+        let then_nodes = self.parse_view_nodes();
+        let mut end = self.expect(&TokenKind::RBrace, "`}`");
+        let else_nodes = if self.eat(&TokenKind::KwElse) {
+            if self.at(&TokenKind::KwIf) {
+                let nested = self.parse_view_if();
+                end = self.prev_span();
+                vec![nested]
+            } else {
+                self.expect(&TokenKind::LBrace, "`{`");
+                let ns = self.parse_view_nodes();
+                end = self.expect(&TokenKind::RBrace, "`}`");
+                ns
+            }
+        } else {
+            Vec::new()
+        };
+        ViewNode::If {
+            cond: Box::new(cond),
+            then_nodes,
+            else_nodes,
+            span: start.merge(end),
+        }
+    }
+
+    fn parse_view_for(&mut self) -> ViewNode {
+        let start = self.expect(&TokenKind::KwFor, "`for`");
+        let mut pat = self.parse_pattern();
+        if self.eat(&TokenKind::Comma) {
+            let second = self.parse_pattern();
+            let span = pat.span.merge(second.span);
+            pat = Pattern {
+                kind: PatternKind::Tuple(vec![pat, second]),
+                span,
+            };
+        }
+        self.expect(&TokenKind::KwIn, "`in`");
+        let saved = self.no_struct_or_trailing_brace;
+        self.no_struct_or_trailing_brace = true;
+        let iter = self.parse_expr();
+        self.no_struct_or_trailing_brace = saved;
+        self.expect(&TokenKind::LBrace, "`{`");
+        let body = self.parse_view_nodes();
+        let end = self.expect(&TokenKind::RBrace, "`}`");
+        ViewNode::For {
+            pat,
+            iter: Box::new(iter),
+            body,
+            span: start.merge(end),
+        }
+    }
+
+    fn parse_view_word(&mut self) -> (String, Span) {
+        let start = self.cur().span;
+        let mut out = String::new();
+        let mut last_end;
+        if let Some(w) = self.peek_kind().as_html_word() {
+            out.push_str(w);
+            last_end = self.cur().span.end;
+            self.bump();
+        } else if let TokenKind::IntLit { raw, .. } = self.peek_kind().clone() {
+            out.push_str(&raw);
+            last_end = self.cur().span.end;
+            self.bump();
+        } else {
+            let sp = self.cur().span;
+            self.diags.error(
+                "expected_view_ident",
+                "expected element, class, id, or attribute name",
+                sp,
+            );
+            return (String::new(), sp);
+        }
+        while self.at(&TokenKind::Minus) && self.cur().span.start == last_end {
+            out.push('-');
+            last_end = self.cur().span.end;
+            self.bump();
+            if self.cur().span.start == last_end {
+                if let Some(w) = self.peek_kind().as_html_word() {
+                    out.push_str(w);
+                    last_end = self.cur().span.end;
+                    self.bump();
+                } else if let TokenKind::IntLit { raw, .. } = self.peek_kind().clone() {
+                    out.push_str(&raw);
+                    last_end = self.cur().span.end;
+                    self.bump();
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        (out, Span::new(start.file, start.start, last_end))
+    }
+
+    fn parse_view_element(&mut self) -> ViewElement {
+        let start = self.cur().span;
+        let (tag, is_island, mut last_end) =
+            if self.at(&TokenKind::Hash) || self.at(&TokenKind::Dot) {
+                ("div".to_string(), false, start.start)
+            } else {
+                let (name, sp) = self.parse_view_word();
+                let is_isl = name == "island";
+                (name, is_isl, sp.end)
+            };
+
+        let mut id: Option<String> = None;
+        let mut classes: Vec<String> = Vec::new();
+        while self.cur().span.start == last_end
+            && matches!(self.peek_kind(), TokenKind::Hash | TokenKind::Dot)
+        {
+            let is_hash = self.at(&TokenKind::Hash);
+            self.bump();
+            let (name, sp) = self.parse_view_word();
+            last_end = sp.end;
+            if is_hash {
+                id = Some(name);
+            } else if !name.is_empty() {
+                classes.push(name);
+            }
+        }
+
+        let mut attrs = Vec::new();
+        if self.at(&TokenKind::LParen) && !self.cur().newline_before {
+            self.bump(); // `(`
+            let saved = self.no_struct_or_trailing_brace;
+            self.no_struct_or_trailing_brace = false;
+            while !self.at(&TokenKind::RParen) && !self.at_eof() {
+                let (aname, aspan) = self.parse_view_word();
+                if aname.is_empty() {
+                    self.bump();
+                    continue;
+                }
+                let value = if self.eat(&TokenKind::Colon) {
+                    ViewAttrValue::Expr(self.parse_expr())
+                } else {
+                    ViewAttrValue::Flag
+                };
+                let full_span = aspan.merge(self.prev_span());
+                attrs.push(ViewAttr {
+                    name: aname,
+                    value,
+                    span: full_span,
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.no_struct_or_trailing_brace = saved;
+            self.expect(&TokenKind::RParen, "`)`");
+        }
+
+        let children = if self.at(&TokenKind::LBrace) && !self.cur().newline_before {
+            self.bump(); // `{`
+            let ch = self.parse_view_nodes();
+            self.expect(&TokenKind::RBrace, "`}`");
+            ch
+        } else {
+            Vec::new()
+        };
+
+        ViewElement {
+            tag,
+            id,
+            classes,
+            attrs,
+            children,
+            is_island,
+            span: start.merge(self.prev_span()),
         }
     }
 

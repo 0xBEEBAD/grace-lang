@@ -1318,6 +1318,19 @@ impl<'a> Checker<'a> {
                     _ => Ty::Str,
                 }
             }
+            ExprKind::View { kind, nodes } => {
+                self.push_scope();
+                self.check_view_nodes(*kind, nodes);
+                self.pop_scope_check_must(expr.span);
+                match kind {
+                    ViewKind::Html => Ty::Str,
+                    ViewKind::Ui => Ty::Named {
+                        name: "UiNode".into(),
+                        args: vec![],
+                        prov: ProvenanceSet::empty(),
+                    },
+                }
+            }
             ExprKind::Unit => Ty::Unit,
             ExprKind::SelfVal => {
                 if let Some(v) = self.lookup_var("self") {
@@ -1929,8 +1942,9 @@ impl<'a> Checker<'a> {
                         self.mark_moved_if_place(receiver, expr.span);
                     }
                     // Built-in mutating methods
-                    if matches!(
-                        method.name.as_str(),
+                    if owner != "UiNode"
+                        && matches!(
+                            method.name.as_str(),
                         "push"
                             | "pop"
                             | "clear"
@@ -2055,6 +2069,19 @@ impl<'a> Checker<'a> {
                         | "range"
                 ) {
                     return Ty::I64;
+                }
+                if owner == "UiNode" {
+                    return match method.name.as_str() {
+                        "tag" | "id" | "class" | "text" | "prop" | "to_json" | "to_html" => Ty::Str,
+                        "has_prop" => Ty::Bool,
+                        "child_count" | "diff_count" => Ty::I64,
+                        "child" | "find_id" => Ty::Named {
+                            name: "UiNode".into(),
+                            args: vec![],
+                            prov: ProvenanceSet::empty(),
+                        },
+                        _ => Ty::Unknown,
+                    };
                 }
                 if matches!(
                     method.name.as_str(),
@@ -2560,6 +2587,79 @@ impl<'a> Checker<'a> {
             }
         }
     }
+
+    fn check_view_nodes(&mut self, kind: ViewKind, nodes: &[ViewNode]) {
+        for n in nodes {
+            match n {
+                ViewNode::Element(el) => {
+                    if kind == ViewKind::Html
+                        && !el.is_island
+                        && crate::html_dsl::is_void_tag(&el.tag)
+                        && !el.children.is_empty()
+                    {
+                        self.diags.error(
+                            "void_html_children",
+                            format!("void HTML element `<{}>` cannot have children", el.tag),
+                            el.span,
+                        );
+                    }
+                    for a in &el.attrs {
+                        if let ViewAttrValue::Expr(e) = &a.value {
+                            let _ = self.check_expr(e, false);
+                        }
+                    }
+                    self.push_scope();
+                    self.check_view_nodes(kind, &el.children);
+                    self.pop_scope_check_must(el.span);
+                }
+                ViewNode::Text(e)
+                | ViewNode::Expr(e)
+                | ViewNode::Raw(e)
+                | ViewNode::CodeGrace(e)
+                | ViewNode::Component(e) => {
+                    let _ = self.check_expr(e, false);
+                }
+                ViewNode::If {
+                    cond,
+                    then_nodes,
+                    else_nodes,
+                    span,
+                } => {
+                    let _ = self.check_expr(cond, false);
+                    self.push_scope();
+                    self.check_view_nodes(kind, then_nodes);
+                    self.pop_scope_check_must(*span);
+                    if !else_nodes.is_empty() {
+                        self.push_scope();
+                        self.check_view_nodes(kind, else_nodes);
+                        self.pop_scope_check_must(*span);
+                    }
+                }
+                ViewNode::For {
+                    pat,
+                    iter,
+                    body,
+                    span,
+                } => {
+                    let iter_ty = self.check_expr(iter, false);
+                    let elem_ty = match iter_ty.strip_ref() {
+                        Ty::Slice { elem, .. } | Ty::Array { elem, .. } => (**elem).clone(),
+                        Ty::Named { name, args, .. } if name == "Vec" => {
+                            args.first().cloned().unwrap_or(Ty::Unknown)
+                        }
+                        _ => Ty::I64,
+                    };
+                    self.push_scope();
+                    self.bind_pattern(pat, elem_ty, false, false);
+                    self.check_view_nodes(kind, body);
+                    self.pop_scope_check_must(*span);
+                }
+                ViewNode::Stmt(stmt) => {
+                    let _ = self.check_stmt(stmt);
+                }
+            }
+        }
+    }
 }
 
 // ---------- Helper Functions ----------
@@ -2855,6 +2955,7 @@ fn collect_expr_uses(expr: &Expr, out: &mut HashSet<String>) {
                 }
             }
         }
+        ExprKind::View { nodes, .. } => collect_view_uses(nodes, out),
         ExprKind::Return(Some(e)) | ExprKind::Break(Some(e)) | ExprKind::Resume(Some(e)) => {
             collect_expr_uses(e, out);
         }
@@ -2892,6 +2993,41 @@ fn collect_expr_uses(expr: &Expr, out: &mut HashSet<String>) {
             }
         }
         _ => {}
+    }
+}
+
+fn collect_view_uses(nodes: &[ViewNode], out: &mut HashSet<String>) {
+    for n in nodes {
+        match n {
+            ViewNode::Element(el) => {
+                for a in &el.attrs {
+                    if let ViewAttrValue::Expr(e) = &a.value {
+                        collect_expr_uses(e, out);
+                    }
+                }
+                collect_view_uses(&el.children, out);
+            }
+            ViewNode::Text(e)
+            | ViewNode::Expr(e)
+            | ViewNode::Raw(e)
+            | ViewNode::CodeGrace(e)
+            | ViewNode::Component(e) => collect_expr_uses(e, out),
+            ViewNode::If {
+                cond,
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                collect_expr_uses(cond, out);
+                collect_view_uses(then_nodes, out);
+                collect_view_uses(else_nodes, out);
+            }
+            ViewNode::For { iter, body, .. } => {
+                collect_expr_uses(iter, out);
+                collect_view_uses(body, out);
+            }
+            ViewNode::Stmt(s) => collect_stmt_uses(s, out),
+        }
     }
 }
 

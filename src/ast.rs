@@ -757,6 +757,63 @@ pub enum InterpPart {
     Expr(Expr),
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ViewKind {
+    /// Compile-time coalesced, auto-XSS-escaped HTML5/SVG/Wasm-Island view -> `str`
+    Html,
+    /// Declarative native UI widget tree -> `UiNode`
+    Ui,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViewAttrValue {
+    /// Bare boolean attribute/flag, e.g. `disabled`, `hidden`, `defer`
+    Flag,
+    /// Attribute/prop with a static or dynamic expression value
+    Expr(Expr),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewAttr {
+    pub name: String,
+    pub value: ViewAttrValue,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewElement {
+    pub tag: String,
+    pub id: Option<String>,
+    pub classes: Vec<String>,
+    pub attrs: Vec<ViewAttr>,
+    pub children: Vec<ViewNode>,
+    pub is_island: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViewNode {
+    Element(ViewElement),
+    Text(Expr),
+    Expr(Expr),
+    Raw(Expr),
+    CodeGrace(Expr),
+    Component(Expr),
+    If {
+        cond: Box<Expr>,
+        then_nodes: Vec<ViewNode>,
+        else_nodes: Vec<ViewNode>,
+        span: Span,
+    },
+    For {
+        pat: Pattern,
+        iter: Box<Expr>,
+        body: Vec<ViewNode>,
+        span: Span,
+    },
+    Stmt(Box<Stmt>),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
     pub kind: ExprKind,
@@ -770,6 +827,10 @@ pub enum ExprKind {
     TaggedStr {
         tag: String,
         parts: Vec<InterpPart>,
+    },
+    View {
+        kind: ViewKind,
+        nodes: Vec<ViewNode>,
     },
     Path {
         path: Path,

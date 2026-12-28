@@ -671,3 +671,182 @@ pub fn main() -> i64 with fs.Read + fs.Write {{
     assert!(!vm_out.is_empty());
     assert_vm_and_native_parity("rand_sync_fs", &src, &vm_out);
 }
+
+#[test]
+fn unified_view_dsl_html_and_native_ui_vm_and_native() {
+    let src = r#"
+use std.web
+use std.str
+
+fn static_banner() -> str {
+    html {
+        header#top.bar.sticky {
+            span.brand { "grace" }
+            br
+        }
+    }
+}
+
+fn nav_link(href: str, label: str, active: bool) -> str {
+    html {
+        let extra = if active { "active" } else { "" }
+        a.nav-item(href: href, class: extra) { {label} }
+    }
+}
+
+fn render_page(user: str, items_n: i64, busy: bool) -> str {
+    html {
+        @static_banner()
+        section#main.band {
+            h1 { "hi " {user} }
+            p(title: user) { "escaped: $user" }
+            nav {
+                @nav_link("./spec", "spec", true)
+                @nav_link("./std", "std", false)
+            }
+            ul.list {
+                for i in 0..items_n {
+                    li(data-idx: i) { "row-" {i} }
+                }
+            }
+            button.cta(type: "button", disabled: busy, hidden) { "go" }
+            input(type: "range", min: -2, max: 10, value: 4)
+            island.hero(name: "demo", wasm: "./demo.wasm", trigger: "load", props: "1") {
+                canvas(width: 640, height: 320)
+            }
+            @code("fn f() -> i64 { 1 }")
+            @raw("<em>ok</em>")
+        }
+    }
+}
+
+fn status_badge(label: str) -> UiNode {
+    ui {
+        Badge#status.pill(tone: "ok") { {label} }
+    }
+}
+
+fn counter_ui(count: i64, locked: bool) -> UiNode {
+    ui {
+        VStack#root.panel(gap: 12, padding: 20) {
+            Text.title { "count: $count" }
+            HStack(gap: 8) {
+                Button#inc-btn.primary(on_click: "inc", disabled: locked) { "+" }
+                if count > 0 {
+                    @status_badge("active")
+                }
+            }
+            for i in 0..count {
+                Row(key: i) { "item-" {i} }
+            }
+        }
+    }
+}
+
+pub fn main() -> i64 {
+    let evil = "<script>\"x\"&'y'</script>"
+    let page = render_page(evil, 3, true)
+    assert str_contains(page, "<header id=\"top\" class=\"bar sticky\"><span class=\"brand\">grace</span><br></header>")
+    assert str_contains(page, "<h1>hi &lt;script&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/script&gt;</h1>")
+    assert str_contains(page, "title=\"&lt;script&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/script&gt;\"")
+    assert str_contains(page, "<a class=\"nav-item active\" href=\"./spec\">spec</a>")
+    assert str_contains(page, "<a class=\"nav-item\" href=\"./std\">std</a>")
+    assert str_contains(page, "<li data-idx=\"0\">row-0</li><li data-idx=\"1\">row-1</li><li data-idx=\"2\">row-2</li>")
+    assert str_contains(page, "<button class=\"cta\" type=\"button\" disabled hidden>go</button>")
+    assert str_contains(page, "<input type=\"range\" min=\"-2\" max=\"10\" value=\"4\">")
+    assert str_contains(page, "<grace-island class=\"hero\" data-island=\"demo\" data-wasm=\"./demo.wasm\" data-trigger=\"load\" data-props=\"1\"><canvas width=\"640\" height=\"320\"></canvas></grace-island>")
+    assert str_contains(page, "<pre class=\"gr-code\"><code>")
+    assert str_contains(page, "<em>ok</em>")
+
+    // Verify false boolean attribute is omitted cleanly
+    let page_idle = render_page("ada", 1, false)
+    assert !str_contains(page_idle, " disabled")
+
+    // Verify unified `ui { ... }` native widget tree & structural diffing
+    let u1 = counter_ui(2, false)
+    let u2 = counter_ui(2, false)
+    let u3 = counter_ui(3, true)
+    assert str_eq(u1.tag(), "VStack")
+    assert str_eq(u1.id(), "root")
+    assert str_eq(u1.class(), "panel")
+    assert str_eq(u1.prop("gap"), "12")
+    assert u1.has_prop("padding")
+    assert u1.child_count() == 4
+    let btn = u1.find_id("inc-btn")
+    assert str_eq(btn.tag(), "Button")
+    assert str_eq(btn.prop("on_click"), "inc")
+    assert !btn.has_prop("disabled")
+    assert str_eq(btn.text(), "+")
+    let badge = u1.find_id("status")
+    assert str_eq(badge.tag(), "Badge")
+    assert str_eq(badge.text(), "active")
+    assert u1.diff_count(u2) == 0
+    assert u1.diff_count(u3) > 0
+    assert str_contains(u1.to_json(), "\"tag\":\"VStack\"")
+    assert str_contains(u1.to_html(), "<VStack id=\"root\" class=\"panel\" gap=\"12\" padding=\"20\">")
+
+    let btn3 = u3.find_id("inc-btn")
+    assert btn3.has_prop("disabled")
+    println(u1.to_json())
+    0
+}
+"#;
+    let unit = check_source("unified_view_dsl", src, None);
+    assert!(
+        !unit.diags.has_errors(),
+        "compile errors:\n{}",
+        unit.diags.render_all(&unit.sources, false)
+    );
+    // Verify pure-static `static_banner()` folds to a zero-alloc .rodata constant in LLVM IR!
+    let mut cg = LlvmCodegen::new(&unit.proofs);
+    let ir = cg.emit_module(&unit.ast);
+    let banner_fn = ir
+        .split("static_banner(")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("static_banner in LLVM IR");
+    assert!(
+        !banner_fn.contains("grace_html_with_capacity"),
+        "pure-static html block should fold to .rodata constant with zero allocation:\n{banner_fn}"
+    );
+
+    let mut vm = Vm::new(&unit.ast);
+    vm.run_main().expect("VM unified_view_dsl failed");
+    let vm_out = vm.stdout.lock().unwrap().trim().to_string();
+    assert_vm_and_native_parity("unified_view_dsl", src, &vm_out);
+}
+
+#[test]
+fn view_dsl_rejects_void_html_children_and_formats_cleanly() {
+    let bad = r#"
+fn oops() -> str {
+    html {
+        br { "illegal child" }
+    }
+}
+"#;
+    let unit = check_source("void_err", bad, None);
+    assert!(
+        unit.diags.has_errors(),
+        "expected void_html_children compile error"
+    );
+    assert!(unit.diags.diags.iter().any(|d| d.code == "void_html_children"));
+
+    let good = r#"fn card(title: str) -> UiNode {
+    ui {
+        VStack#card.surface(gap: 8) {
+            Text.h2 { {title} }
+            Button(on_click: "open") { "Open" }
+        }
+    }
+}
+"#;
+    let u1 = check_source("fmt1", good, None);
+    assert!(!u1.diags.has_errors());
+    let formatted1 = grace::fmt::format_source(&u1.ast);
+    let u2 = check_source("fmt2", &formatted1, None);
+    assert!(!u2.diags.has_errors(), "formatted source failed check:\n{formatted1}");
+    let formatted2 = grace::fmt::format_source(&u2.ast);
+    assert_eq!(formatted1, formatted2, "formatter must be idempotent on view DSL");
+    assert!(formatted1.contains("VStack#card.surface(gap: 8)"));
+}

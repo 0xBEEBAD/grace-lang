@@ -112,6 +112,7 @@ pub enum TokenKind {
     QuestQuest, // ??
     At,       // @
     AtBang,   // @!
+    Hash,     // #
     Plus,
     Minus,
     Star,
@@ -200,6 +201,64 @@ impl TokenKind {
             "where" => TokenKind::KwWhere,
             "while" => TokenKind::KwWhile,
             "with" => TokenKind::KwWith,
+            _ => return None,
+        })
+    }
+
+    /// Returns the source word for any identifier or keyword token (for HTML tag/attr names).
+    pub fn as_html_word(&self) -> Option<&str> {
+        Some(match self {
+            TokenKind::Ident(s) => s.as_str(),
+            TokenKind::KwAs => "as",
+            TokenKind::KwBecome => "become",
+            TokenKind::KwBreak => "break",
+            TokenKind::KwCatch => "catch",
+            TokenKind::KwCheck => "check",
+            TokenKind::KwComptime => "comptime",
+            TokenKind::KwConst => "const",
+            TokenKind::KwContinue => "continue",
+            TokenKind::KwCopy => "copy",
+            TokenKind::KwDefer => "defer",
+            TokenKind::KwDyn => "dyn",
+            TokenKind::KwEffect => "effect",
+            TokenKind::KwElse => "else",
+            TokenKind::KwEnum => "enum",
+            TokenKind::KwErrdefer => "errdefer",
+            TokenKind::KwExtern => "extern",
+            TokenKind::KwFalse => "false",
+            TokenKind::KwFn => "fn",
+            TokenKind::KwFor => "for",
+            TokenKind::KwHandle => "handle",
+            TokenKind::KwHandler => "handler",
+            TokenKind::KwIf => "if",
+            TokenKind::KwImpl => "impl",
+            TokenKind::KwIn => "in",
+            TokenKind::KwIs => "is",
+            TokenKind::KwLet => "let",
+            TokenKind::KwLoop => "loop",
+            TokenKind::KwMatch => "match",
+            TokenKind::KwMut => "mut",
+            TokenKind::KwMust => "must",
+            TokenKind::KwNever => "never",
+            TokenKind::KwPub => "pub",
+            TokenKind::KwReturn => "return",
+            TokenKind::KwSelfLower => "self",
+            TokenKind::KwSelfUpper => "Self",
+            TokenKind::KwStruct => "struct",
+            TokenKind::KwTake => "take",
+            TokenKind::KwTest => "test",
+            TokenKind::KwThrow => "throw",
+            TokenKind::KwThrows => "throws",
+            TokenKind::KwTrait => "trait",
+            TokenKind::KwTrue => "true",
+            TokenKind::KwTry => "try",
+            TokenKind::KwType => "type",
+            TokenKind::KwUnion => "union",
+            TokenKind::KwUse => "use",
+            TokenKind::KwVar => "var",
+            TokenKind::KwWhere => "where",
+            TokenKind::KwWhile => "while",
+            TokenKind::KwWith => "with",
             _ => return None,
         })
     }

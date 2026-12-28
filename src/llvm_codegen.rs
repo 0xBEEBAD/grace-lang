@@ -44,6 +44,7 @@ impl Default for LlvmBuildOptions {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum LocalKind {
     Scalar,
+    Bool,
     Str,
     OwnedStr,
     Vec,
@@ -59,6 +60,7 @@ enum LocalKind {
     BinaryHeap,
     StringBuilder,
     Html,
+    UiNode,
     HttpServer,
     JsonDoc,
     Rng,
@@ -88,11 +90,12 @@ impl LocalKind {
             LocalKind::BinaryHeap => Some("@grace_heap_free"),
             LocalKind::StringBuilder => Some("@grace_sb_free"),
             LocalKind::Html => Some("@grace_html_free"),
+            LocalKind::UiNode => Some("@grace_ui_free"),
             LocalKind::HttpServer => Some("@grace_http_free"),
             LocalKind::JsonDoc => Some("@grace_json_free"),
             LocalKind::Rng => Some("@grace_rng_free"),
             LocalKind::AtomicI64 => Some("@grace_atomic_free"),
-            LocalKind::Scalar | LocalKind::Str => None,
+            LocalKind::Scalar | LocalKind::Bool | LocalKind::Str => None,
         }
     }
 }
@@ -521,9 +524,36 @@ impl<'a> LlvmCodegen<'a> {
         let _ = writeln!(h, "declare i64 @grace_html_len(ptr)");
         let _ = writeln!(h, "declare void @grace_html_clear(ptr)");
         let _ = writeln!(h, "declare ptr @grace_html_finish(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_html_into_str(ptr)");
         let _ = writeln!(h, "declare void @grace_html_raw(ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_html_raw_len(ptr, ptr, i64)");
         let _ = writeln!(h, "declare void @grace_html_text(ptr, ptr)");
         let _ = writeln!(h, "declare void @grace_html_i64(ptr, i64)");
+        let _ = writeln!(h, "declare void @grace_html_bool(ptr, i64)");
+        let _ = writeln!(h, "declare noalias ptr @grace_ui_elem(ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare noalias ptr @grace_ui_fragment()");
+        let _ = writeln!(h, "declare noalias ptr @grace_ui_text_node(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_ui_retain(ptr)");
+        let _ = writeln!(h, "declare void @grace_ui_free(ptr)");
+        let _ = writeln!(h, "declare void @grace_ui_set_prop_str(ptr, ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_ui_set_prop_i64(ptr, ptr, i64)");
+        let _ = writeln!(h, "declare void @grace_ui_set_prop_bool(ptr, ptr, i64)");
+        let _ = writeln!(h, "declare void @grace_ui_append_child(ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_ui_append_text(ptr, ptr)");
+        let _ = writeln!(h, "declare void @grace_ui_append_i64(ptr, i64)");
+        let _ = writeln!(h, "declare void @grace_ui_append_bool(ptr, i64)");
+        let _ = writeln!(h, "declare ptr @grace_ui_tag(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_ui_id(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_ui_class(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_ui_text(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_ui_prop(ptr, ptr)");
+        let _ = writeln!(h, "declare i64 @grace_ui_has_prop(ptr, ptr)");
+        let _ = writeln!(h, "declare i64 @grace_ui_child_count(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_ui_child(ptr, i64)");
+        let _ = writeln!(h, "declare ptr @grace_ui_find_id(ptr, ptr)");
+        let _ = writeln!(h, "declare ptr @grace_ui_to_json(ptr)");
+        let _ = writeln!(h, "declare ptr @grace_ui_to_html(ptr)");
+        let _ = writeln!(h, "declare i64 @grace_ui_diff_count(ptr, ptr)");
         let _ = writeln!(h, "declare void @grace_html_open(ptr, ptr, ptr)");
         let _ = writeln!(h, "declare void @grace_html_open_id(ptr, ptr, ptr, ptr)");
         let _ = writeln!(h, "declare void @grace_html_open_attrs(ptr, ptr, ptr)");
@@ -686,6 +716,7 @@ impl<'a> LlvmCodegen<'a> {
                 LocalKind::Vec
             }
             TypeKind::Path { path, .. } => match path.last_name() {
+                "bool" => LocalKind::Bool,
                 "str" => LocalKind::Str,
                 "Bytes" => LocalKind::Bytes,
                 "Vec" => LocalKind::Vec,
@@ -698,6 +729,7 @@ impl<'a> LlvmCodegen<'a> {
                 "BinaryHeap" => LocalKind::BinaryHeap,
                 "StringBuilder" => LocalKind::StringBuilder,
                 "Html" => LocalKind::Html,
+                "UiNode" => LocalKind::UiNode,
                 "HttpServer" => LocalKind::HttpServer,
                 "JsonDoc" => LocalKind::JsonDoc,
                 "Rng" => LocalKind::Rng,
@@ -710,7 +742,20 @@ impl<'a> LlvmCodegen<'a> {
 
     fn infer_expr_kind(&self, expr: &Expr) -> (LocalKind, bool) {
         match &expr.kind {
+            ExprKind::Literal(Literal::Bool(_)) => (LocalKind::Bool, false),
             ExprKind::Literal(Literal::Str(_) | Literal::CStr(_)) => (LocalKind::Str, false),
+            ExprKind::InterpStr(_) => (LocalKind::OwnedStr, true),
+            ExprKind::View { kind, nodes } => match kind {
+                ViewKind::Html => {
+                    let ops = crate::html_dsl::lower_html_nodes(nodes);
+                    if crate::html_dsl::as_pure_static(&ops).is_some() {
+                        (LocalKind::Str, false)
+                    } else {
+                        (LocalKind::OwnedStr, true)
+                    }
+                }
+                ViewKind::Ui => (LocalKind::UiNode, true),
+            },
             ExprKind::Array(_) => (LocalKind::Vec, true),
             ExprKind::Literal(Literal::ByteStr(_)) => (LocalKind::Vec, true),
             ExprKind::Call { callee, .. } => {
@@ -778,11 +823,58 @@ impl<'a> LlvmCodegen<'a> {
                 if matches!(
                     method.name.as_str(),
                     "finish" | "get_str" | "at_str" | "to_str" | "trim"
+                        | "tag" | "id" | "class" | "text" | "prop" | "to_json" | "to_html"
                 ) {
                     return (LocalKind::OwnedStr, true);
                 }
+                if matches!(method.name.as_str(), "child" | "find_id")
+                    && self.infer_expr_kind(receiver).0 == LocalKind::UiNode
+                {
+                    return (LocalKind::UiNode, true);
+                }
+                if matches!(
+                    method.name.as_str(),
+                    "is_empty"
+                        | "contains"
+                        | "starts_with"
+                        | "ends_with"
+                        | "has_prop"
+                        | "is_valid"
+                        | "get_bool"
+                        | "test"
+                ) {
+                    return (LocalKind::Bool, false);
+                }
                 (LocalKind::Scalar, false)
             }
+            ExprKind::If { then_block, .. } => {
+                if let Some(t) = &then_block.tail {
+                    let (k, _) = self.infer_expr_kind(t);
+                    return (if k == LocalKind::OwnedStr { LocalKind::Str } else { k }, false);
+                }
+                (LocalKind::Scalar, false)
+            }
+            ExprKind::Block(b) => {
+                if let Some(t) = &b.tail {
+                    return self.infer_expr_kind(t);
+                }
+                (LocalKind::Scalar, false)
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Not, ..
+            } => (LocalKind::Bool, false),
+            ExprKind::Binary {
+                op:
+                    BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::And
+                    | BinaryOp::Or,
+                ..
+            } => (LocalKind::Bool, false),
             ExprKind::Path { path, .. } => {
                 let k = self
                     .var_kinds
@@ -1673,6 +1765,19 @@ impl<'a> LlvmCodegen<'a> {
             (LocalKind::Html, "len") => m_i64!("@grace_html_len"),
             (LocalKind::Html, "clear") => m_void!("@grace_html_clear"),
             (LocalKind::Html, "finish") => m_ptr!("@grace_html_finish"),
+            // UiNode (declarative native UI widget tree)
+            (LocalKind::UiNode, "tag") => m_ptr!("@grace_ui_tag"),
+            (LocalKind::UiNode, "id") => m_ptr!("@grace_ui_id"),
+            (LocalKind::UiNode, "class") => m_ptr!("@grace_ui_class"),
+            (LocalKind::UiNode, "text") => m_ptr!("@grace_ui_text"),
+            (LocalKind::UiNode, "prop") => m_ptr!("@grace_ui_prop", "ptr" => a0),
+            (LocalKind::UiNode, "has_prop") => m_i64!("@grace_ui_has_prop", "ptr" => a0),
+            (LocalKind::UiNode, "child_count") => m_i64!("@grace_ui_child_count"),
+            (LocalKind::UiNode, "child") => m_ptr!("@grace_ui_child", "i64" => a0),
+            (LocalKind::UiNode, "find_id") => m_ptr!("@grace_ui_find_id", "ptr" => a0),
+            (LocalKind::UiNode, "to_json") => m_ptr!("@grace_ui_to_json"),
+            (LocalKind::UiNode, "to_html") => m_ptr!("@grace_ui_to_html"),
+            (LocalKind::UiNode, "diff_count") => m_i64!("@grace_ui_diff_count", "ptr" => a0),
             // HttpServer
             (LocalKind::HttpServer, "get_html") => m_void!("@grace_http_get_html", "ptr" => a0, "ptr" => a1),
             (LocalKind::HttpServer, "get_json") => m_void!("@grace_http_get_json", "ptr" => a0, "ptr" => a1),
@@ -1764,6 +1869,11 @@ impl<'a> LlvmCodegen<'a> {
                     Some(r)
                 }
                 Literal::Float(f, _) => Some((*f as i64).to_string()),
+            },
+            ExprKind::InterpStr(parts) => self.emit_interp_str(parts),
+            ExprKind::View { kind, nodes } => match kind {
+                ViewKind::Html => self.emit_html_view(nodes),
+                ViewKind::Ui => self.emit_ui_view(nodes),
             },
             ExprKind::Unit => Some("0".to_string()),
             ExprKind::SelfVal => {
@@ -3016,6 +3126,600 @@ impl<'a> LlvmCodegen<'a> {
             }
         }
         0
+    }
+
+    fn emit_interp_str(&mut self, parts: &[InterpPart]) -> Option<String> {
+        let mut cap = 32usize;
+        for p in parts {
+            match p {
+                InterpPart::Literal(s) => cap += s.len(),
+                InterpPart::Expr(_) => cap += 32,
+            }
+        }
+        let sb = self.next_tmp();
+        let _ = writeln!(self.ir, "  {sb} = call ptr @grace_sb_with_capacity(i64 {cap})");
+        for p in parts {
+            match p {
+                InterpPart::Literal(s) => {
+                    if !s.is_empty() {
+                        let sym = self.intern_cstr(s);
+                        let _ = writeln!(
+                            self.ir,
+                            "  call void @grace_html_raw_len(ptr {sb}, ptr {sym}, i64 {})",
+                            s.len()
+                        );
+                    }
+                }
+                InterpPart::Expr(e) => {
+                    let (k, owned) = self.infer_expr_kind(e);
+                    let v = self.emit_expr(e)?;
+                    if k.is_str() {
+                        let ptr = self.to_ptr(&v);
+                        let _ = writeln!(self.ir, "  call void @grace_sb_push_str(ptr {sb}, ptr {ptr})");
+                        if owned && k == LocalKind::OwnedStr {
+                            let _ = writeln!(self.ir, "  call void @grace_str_free(ptr {ptr})");
+                        }
+                    } else if k == LocalKind::Bool {
+                        let _ = writeln!(self.ir, "  call void @grace_html_bool(ptr {sb}, i64 {v})");
+                    } else {
+                        let _ = writeln!(self.ir, "  call void @grace_sb_push_i64(ptr {sb}, i64 {v})");
+                    }
+                }
+            }
+        }
+        let sp = self.next_tmp();
+        let r = self.next_tmp();
+        let _ = writeln!(self.ir, "  {sp} = call ptr @grace_html_into_str(ptr {sb})");
+        let _ = writeln!(self.ir, "  {r} = ptrtoint ptr {sp} to i64");
+        Some(r)
+    }
+
+    fn emit_html_view(&mut self, nodes: &[ViewNode]) -> Option<String> {
+        let ops = crate::html_dsl::lower_html_nodes(nodes);
+        if let Some(st) = crate::html_dsl::as_pure_static(&ops) {
+            let sym = self.intern_cstr(st);
+            let r = self.next_tmp();
+            let _ = writeln!(self.ir, "  {r} = ptrtoint ptr {sym} to i64");
+            return Some(r);
+        }
+        let cap = crate::html_dsl::estimate_capacity(&ops);
+        let buf = self.next_tmp();
+        let _ = writeln!(
+            self.ir,
+            "  {buf} = call ptr @grace_html_with_capacity(i64 {cap})"
+        );
+        let saved_locals = self.locals.clone();
+        let saved_kinds = self.var_kinds.clone();
+        self.scope_drops.push(Vec::new());
+        self.emit_html_ops(&buf, &ops);
+        let frame = self.scope_drops.pop().unwrap_or_default();
+        for (_, kind, slot) in frame.into_iter().rev() {
+            self.emit_drop_one(kind, &slot);
+        }
+        self.locals = saved_locals;
+        self.var_kinds = saved_kinds;
+        let sp = self.next_tmp();
+        let r = self.next_tmp();
+        let _ = writeln!(self.ir, "  {sp} = call ptr @grace_html_into_str(ptr {buf})");
+        let _ = writeln!(self.ir, "  {r} = ptrtoint ptr {sp} to i64");
+        Some(r)
+    }
+
+    fn emit_html_static(&mut self, buf: &str, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        let sym = self.intern_cstr(s);
+        let _ = writeln!(
+            self.ir,
+            "  call void @grace_html_raw_len(ptr {buf}, ptr {sym}, i64 {})",
+            s.len()
+        );
+    }
+
+    fn emit_html_ops(&mut self, buf: &str, ops: &[crate::html_dsl::HtmlOp<'_>]) {
+        use crate::html_dsl::{escape_html_str, HtmlOp};
+        for op in ops {
+            match op {
+                HtmlOp::Static(s) => self.emit_html_static(buf, s),
+                HtmlOp::DynamicText(e) => {
+                    let (k, owned) = self.infer_expr_kind(e);
+                    if let Some(v) = self.emit_expr(e) {
+                        if k.is_str() {
+                            let p = self.to_ptr(&v);
+                            let _ = writeln!(self.ir, "  call void @grace_html_text(ptr {buf}, ptr {p})");
+                            if owned && k == LocalKind::OwnedStr {
+                                let _ = writeln!(self.ir, "  call void @grace_str_free(ptr {p})");
+                            }
+                        } else if k == LocalKind::Bool {
+                            let _ = writeln!(self.ir, "  call void @grace_html_bool(ptr {buf}, i64 {v})");
+                        } else {
+                            let _ = writeln!(self.ir, "  call void @grace_html_i64(ptr {buf}, i64 {v})");
+                        }
+                    }
+                }
+                HtmlOp::DynamicAttr {
+                    name,
+                    value,
+                    static_prefix,
+                } => {
+                    let (k, owned) = self.infer_expr_kind(value);
+                    if let Some(v) = self.emit_expr(value) {
+                        if k == LocalKind::Bool {
+                            let b = self.to_i1(&v);
+                            let t_lbl = self.next_lbl("hattr.t");
+                            let f_lbl = self.next_lbl("hattr.f");
+                            let end_lbl = self.next_lbl("hattr.end");
+                            let _ = writeln!(
+                                self.ir,
+                                "  br i1 {b}, label %{t_lbl}, label %{f_lbl}"
+                            );
+                            let _ = writeln!(self.ir, "{t_lbl}:");
+                            self.emit_html_static(buf, &format!(" {name}"));
+                            let _ = writeln!(self.ir, "  br label %{end_lbl}");
+                            let _ = writeln!(self.ir, "{f_lbl}:");
+                            if let Some(pref) = static_prefix {
+                                self.emit_html_static(
+                                    buf,
+                                    &format!(" {name}=\"{}\"", escape_html_str(pref)),
+                                );
+                            }
+                            let _ = writeln!(self.ir, "  br label %{end_lbl}");
+                            let _ = writeln!(self.ir, "{end_lbl}:");
+                        } else if k.is_str() {
+                            let p = self.to_ptr(&v);
+                            if let Some(pref) = static_prefix {
+                                self.emit_html_static(
+                                    buf,
+                                    &format!(" {name}=\"{}", escape_html_str(pref)),
+                                );
+                                // Only insert space separator if dynamic string is non-empty
+                                let first_ch = self.next_tmp();
+                                let non_empty = self.next_tmp();
+                                let sp_lbl = self.next_lbl("hcls.sp");
+                                let sk_lbl = self.next_lbl("hcls.sk");
+                                let _ = writeln!(self.ir, "  {first_ch} = load i8, ptr {p}");
+                                let _ = writeln!(self.ir, "  {non_empty} = icmp ne i8 {first_ch}, 0");
+                                let _ = writeln!(
+                                    self.ir,
+                                    "  br i1 {non_empty}, label %{sp_lbl}, label %{sk_lbl}"
+                                );
+                                let _ = writeln!(self.ir, "{sp_lbl}:");
+                                self.emit_html_static(buf, " ");
+                                let _ = writeln!(self.ir, "  call void @grace_html_text(ptr {buf}, ptr {p})");
+                                let _ = writeln!(self.ir, "  br label %{sk_lbl}");
+                                let _ = writeln!(self.ir, "{sk_lbl}:");
+                                self.emit_html_static(buf, "\"");
+                            } else {
+                                self.emit_html_static(buf, &format!(" {name}=\""));
+                                let _ = writeln!(self.ir, "  call void @grace_html_text(ptr {buf}, ptr {p})");
+                                self.emit_html_static(buf, "\"");
+                            }
+                            if owned && k == LocalKind::OwnedStr {
+                                let _ = writeln!(self.ir, "  call void @grace_str_free(ptr {p})");
+                            }
+                        } else {
+                            if let Some(pref) = static_prefix {
+                                self.emit_html_static(
+                                    buf,
+                                    &format!(" {name}=\"{} ", escape_html_str(pref)),
+                                );
+                            } else {
+                                self.emit_html_static(buf, &format!(" {name}=\""));
+                            }
+                            let _ = writeln!(self.ir, "  call void @grace_html_i64(ptr {buf}, i64 {v})");
+                            self.emit_html_static(buf, "\"");
+                        }
+                    }
+                }
+                HtmlOp::Raw(e) => {
+                    let (k, owned) = self.infer_expr_kind(e);
+                    if let Some(v) = self.emit_expr(e) {
+                        let p = self.to_ptr(&v);
+                        let _ = writeln!(self.ir, "  call void @grace_html_raw(ptr {buf}, ptr {p})");
+                        if owned && k == LocalKind::OwnedStr {
+                            let _ = writeln!(self.ir, "  call void @grace_str_free(ptr {p})");
+                        }
+                    }
+                }
+                HtmlOp::CodeGrace(e) => {
+                    let (k, owned) = self.infer_expr_kind(e);
+                    if let Some(v) = self.emit_expr(e) {
+                        let p = self.to_ptr(&v);
+                        let _ = writeln!(self.ir, "  call void @grace_html_code_grace(ptr {buf}, ptr {p})");
+                        if owned && k == LocalKind::OwnedStr {
+                            let _ = writeln!(self.ir, "  call void @grace_str_free(ptr {p})");
+                        }
+                    }
+                }
+                HtmlOp::If {
+                    cond,
+                    then_ops,
+                    else_ops,
+                } => {
+                    if let Some(c) = self.emit_expr(cond) {
+                        let b = self.to_i1(&c);
+                        let t_lbl = self.next_lbl("hif.then");
+                        let e_lbl = self.next_lbl("hif.else");
+                        let end_lbl = self.next_lbl("hif.end");
+                        let _ = writeln!(self.ir, "  br i1 {b}, label %{t_lbl}, label %{e_lbl}");
+
+                        let _ = writeln!(self.ir, "{t_lbl}:");
+                        let sl = self.locals.clone();
+                        let sk = self.var_kinds.clone();
+                        self.scope_drops.push(Vec::new());
+                        self.emit_html_ops(buf, then_ops);
+                        for (_, kind, slot) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+                            self.emit_drop_one(kind, &slot);
+                        }
+                        self.locals = sl;
+                        self.var_kinds = sk;
+                        let _ = writeln!(self.ir, "  br label %{end_lbl}");
+
+                        let _ = writeln!(self.ir, "{e_lbl}:");
+                        let sl2 = self.locals.clone();
+                        let sk2 = self.var_kinds.clone();
+                        self.scope_drops.push(Vec::new());
+                        self.emit_html_ops(buf, else_ops);
+                        for (_, kind, slot) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+                            self.emit_drop_one(kind, &slot);
+                        }
+                        self.locals = sl2;
+                        self.var_kinds = sk2;
+                        let _ = writeln!(self.ir, "  br label %{end_lbl}");
+                        let _ = writeln!(self.ir, "{end_lbl}:");
+                    }
+                }
+                HtmlOp::For {
+                    pat,
+                    iter,
+                    body_ops,
+                } => {
+                    if let ExprKind::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = &iter.kind
+                    {
+                        let lo = match start {
+                            Some(s) => self.emit_expr(s).unwrap_or_else(|| "0".to_string()),
+                            None => "0".to_string(),
+                        };
+                        let hi = match end {
+                            Some(e) => self.emit_expr(e).unwrap_or_else(|| "0".to_string()),
+                            None => "0".to_string(),
+                        };
+                        let saved_locals = self.locals.clone();
+                        let saved_kinds = self.var_kinds.clone();
+                        let slot = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {slot} = alloca i64");
+                        let _ = writeln!(self.ir, "  store i64 {lo}, ptr {slot}");
+                        if let PatternKind::Ident { name, .. } = &pat.kind {
+                            self.locals.insert(name.name.clone(), slot.clone());
+                            self.var_kinds.insert(name.name.clone(), LocalKind::Scalar);
+                        }
+                        let hdr = self.next_lbl("hfor.cond");
+                        let bdy = self.next_lbl("hfor.body");
+                        let step = self.next_lbl("hfor.step");
+                        let done = self.next_lbl("hfor.end");
+                        let _ = writeln!(self.ir, "  br label %{hdr}");
+                        let _ = writeln!(self.ir, "{hdr}:");
+                        let iv = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {iv} = load i64, ptr {slot}");
+                        let cmp = self.next_tmp();
+                        let pred = if *inclusive { "sle" } else { "slt" };
+                        let _ = writeln!(self.ir, "  {cmp} = icmp {pred} i64 {iv}, {hi}");
+                        let _ = writeln!(self.ir, "  br i1 {cmp}, label %{bdy}, label %{done}");
+                        let _ = writeln!(self.ir, "{bdy}:");
+                        self.scope_drops.push(Vec::new());
+                        self.emit_html_ops(buf, body_ops);
+                        for (_, kind, s) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+                            self.emit_drop_one(kind, &s);
+                        }
+                        let _ = writeln!(self.ir, "  br label %{step}");
+                        let _ = writeln!(self.ir, "{step}:");
+                        let cur = self.next_tmp();
+                        let nxt = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {cur} = load i64, ptr {slot}");
+                        let _ = writeln!(self.ir, "  {nxt} = add nsw i64 {cur}, 1");
+                        let _ = writeln!(self.ir, "  store i64 {nxt}, ptr {slot}");
+                        let _ = writeln!(self.ir, "  br label %{hdr}");
+                        let _ = writeln!(self.ir, "{done}:");
+                        self.locals = saved_locals;
+                        self.var_kinds = saved_kinds;
+                    } else if let Some(vec_val) = self.emit_expr(iter) {
+                        let vp = self.to_ptr(&vec_val);
+                        let len = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {len} = call i64 @grace_vec_len(ptr {vp})");
+                        let idx_slot = self.next_tmp();
+                        let item_slot = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {idx_slot} = alloca i64");
+                        let _ = writeln!(self.ir, "  store i64 0, ptr {idx_slot}");
+                        let _ = writeln!(self.ir, "  {item_slot} = alloca i64");
+                        let saved_locals = self.locals.clone();
+                        let saved_kinds = self.var_kinds.clone();
+                        if let PatternKind::Ident { name, .. } = &pat.kind {
+                            self.locals.insert(name.name.clone(), item_slot.clone());
+                            self.var_kinds.insert(name.name.clone(), LocalKind::Scalar);
+                        }
+                        let hdr = self.next_lbl("hvfor.cond");
+                        let bdy = self.next_lbl("hvfor.body");
+                        let done = self.next_lbl("hvfor.end");
+                        let _ = writeln!(self.ir, "  br label %{hdr}");
+                        let _ = writeln!(self.ir, "{hdr}:");
+                        let iv = self.next_tmp();
+                        let cmp = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {iv} = load i64, ptr {idx_slot}");
+                        let _ = writeln!(self.ir, "  {cmp} = icmp slt i64 {iv}, {len}");
+                        let _ = writeln!(self.ir, "  br i1 {cmp}, label %{bdy}, label %{done}");
+                        let _ = writeln!(self.ir, "{bdy}:");
+                        let elem = self.next_tmp();
+                        let _ = writeln!(
+                            self.ir,
+                            "  {elem} = call i64 @grace_vec_get_unchecked(ptr {vp}, i64 {iv})"
+                        );
+                        let _ = writeln!(self.ir, "  store i64 {elem}, ptr {item_slot}");
+                        self.scope_drops.push(Vec::new());
+                        self.emit_html_ops(buf, body_ops);
+                        for (_, kind, s) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+                            self.emit_drop_one(kind, &s);
+                        }
+                        let nxt = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {nxt} = add nsw i64 {iv}, 1");
+                        let _ = writeln!(self.ir, "  store i64 {nxt}, ptr {idx_slot}");
+                        let _ = writeln!(self.ir, "  br label %{hdr}");
+                        let _ = writeln!(self.ir, "{done}:");
+                        self.locals = saved_locals;
+                        self.var_kinds = saved_kinds;
+                    }
+                }
+                HtmlOp::Stmt(stmt) => {
+                    let _ = self.emit_stmt(stmt);
+                }
+            }
+        }
+    }
+
+    fn emit_ui_view(&mut self, nodes: &[ViewNode]) -> Option<String> {
+        let root = self.next_tmp();
+        let _ = writeln!(self.ir, "  {root} = call ptr @grace_ui_fragment()");
+        let saved_locals = self.locals.clone();
+        let saved_kinds = self.var_kinds.clone();
+        self.scope_drops.push(Vec::new());
+        self.emit_ui_nodes(&root, nodes);
+        for (_, kind, slot) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+            self.emit_drop_one(kind, &slot);
+        }
+        self.locals = saved_locals;
+        self.var_kinds = saved_kinds;
+
+        // Unwrap single-child fragment so `ui { VStack { ... } }` returns the VStack directly
+        let cnt = self.next_tmp();
+        let is_one = self.next_tmp();
+        let res_slot = self.next_tmp();
+        let unwrap_lbl = self.next_lbl("ui.unwrap");
+        let keep_lbl = self.next_lbl("ui.keep");
+        let done_lbl = self.next_lbl("ui.done");
+        let _ = writeln!(self.ir, "  {res_slot} = alloca ptr");
+        let _ = writeln!(self.ir, "  {cnt} = call i64 @grace_ui_child_count(ptr {root})");
+        let _ = writeln!(self.ir, "  {is_one} = icmp eq i64 {cnt}, 1");
+        let _ = writeln!(self.ir, "  br i1 {is_one}, label %{unwrap_lbl}, label %{keep_lbl}");
+        let _ = writeln!(self.ir, "{unwrap_lbl}:");
+        let first = self.next_tmp();
+        let _ = writeln!(self.ir, "  {first} = call ptr @grace_ui_child(ptr {root}, i64 0)");
+        let _ = writeln!(self.ir, "  call void @grace_ui_free(ptr {root})");
+        let _ = writeln!(self.ir, "  store ptr {first}, ptr {res_slot}");
+        let _ = writeln!(self.ir, "  br label %{done_lbl}");
+        let _ = writeln!(self.ir, "{keep_lbl}:");
+        let _ = writeln!(self.ir, "  store ptr {root}, ptr {res_slot}");
+        let _ = writeln!(self.ir, "  br label %{done_lbl}");
+        let _ = writeln!(self.ir, "{done_lbl}:");
+        let out_ptr = self.next_tmp();
+        let out_i64 = self.next_tmp();
+        let _ = writeln!(self.ir, "  {out_ptr} = load ptr, ptr {res_slot}");
+        let _ = writeln!(self.ir, "  {out_i64} = ptrtoint ptr {out_ptr} to i64");
+        Some(out_i64)
+    }
+
+    fn emit_ui_nodes(&mut self, parent: &str, nodes: &[ViewNode]) {
+        for n in nodes {
+            match n {
+                ViewNode::Element(el) => {
+                    let tag_sym = self.intern_cstr(&el.tag);
+                    let id_sym = self.intern_cstr(el.id.as_deref().unwrap_or(""));
+                    let cls_sym = self.intern_cstr(&el.classes.join(" "));
+                    let child = self.next_tmp();
+                    let _ = writeln!(
+                        self.ir,
+                        "  {child} = call ptr @grace_ui_elem(ptr {tag_sym}, ptr {id_sym}, ptr {cls_sym})"
+                    );
+                    for a in &el.attrs {
+                        let ksym = self.intern_cstr(&a.name);
+                        match &a.value {
+                            ViewAttrValue::Flag => {
+                                let tsym = self.intern_cstr("true");
+                                let _ = writeln!(
+                                    self.ir,
+                                    "  call void @grace_ui_set_prop_str(ptr {child}, ptr {ksym}, ptr {tsym})"
+                                );
+                            }
+                            ViewAttrValue::Expr(e) => {
+                                let (k, owned) = self.infer_expr_kind(e);
+                                if let Some(v) = self.emit_expr(e) {
+                                    if k.is_str() {
+                                        let p = self.to_ptr(&v);
+                                        let _ = writeln!(
+                                            self.ir,
+                                            "  call void @grace_ui_set_prop_str(ptr {child}, ptr {ksym}, ptr {p})"
+                                        );
+                                        if owned && k == LocalKind::OwnedStr {
+                                            let _ = writeln!(self.ir, "  call void @grace_str_free(ptr {p})");
+                                        }
+                                    } else if k == LocalKind::Bool {
+                                        let _ = writeln!(
+                                            self.ir,
+                                            "  call void @grace_ui_set_prop_bool(ptr {child}, ptr {ksym}, i64 {v})"
+                                        );
+                                    } else {
+                                        let _ = writeln!(
+                                            self.ir,
+                                            "  call void @grace_ui_set_prop_i64(ptr {child}, ptr {ksym}, i64 {v})"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let sl = self.locals.clone();
+                    let sk = self.var_kinds.clone();
+                    self.scope_drops.push(Vec::new());
+                    self.emit_ui_nodes(&child, &el.children);
+                    for (_, kind, slot) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+                        self.emit_drop_one(kind, &slot);
+                    }
+                    self.locals = sl;
+                    self.var_kinds = sk;
+                    let _ = writeln!(
+                        self.ir,
+                        "  call void @grace_ui_append_child(ptr {parent}, ptr {child})"
+                    );
+                    let _ = writeln!(self.ir, "  call void @grace_ui_free(ptr {child})");
+                }
+                ViewNode::Text(e) | ViewNode::Expr(e) | ViewNode::Raw(e) | ViewNode::CodeGrace(e) => {
+                    let (k, owned) = self.infer_expr_kind(e);
+                    if let Some(v) = self.emit_expr(e) {
+                        if k.is_str() {
+                            let p = self.to_ptr(&v);
+                            let _ = writeln!(self.ir, "  call void @grace_ui_append_text(ptr {parent}, ptr {p})");
+                            if owned && k == LocalKind::OwnedStr {
+                                let _ = writeln!(self.ir, "  call void @grace_str_free(ptr {p})");
+                            }
+                        } else if k == LocalKind::Bool {
+                            let _ = writeln!(self.ir, "  call void @grace_ui_append_bool(ptr {parent}, i64 {v})");
+                        } else {
+                            let _ = writeln!(self.ir, "  call void @grace_ui_append_i64(ptr {parent}, i64 {v})");
+                        }
+                    }
+                }
+                ViewNode::Component(e) => {
+                    let (k, owned) = self.infer_expr_kind(e);
+                    if let Some(v) = self.emit_expr(e) {
+                        let p = self.to_ptr(&v);
+                        if k == LocalKind::UiNode {
+                            let _ = writeln!(
+                                self.ir,
+                                "  call void @grace_ui_append_child(ptr {parent}, ptr {p})"
+                            );
+                            if owned {
+                                let _ = writeln!(self.ir, "  call void @grace_ui_free(ptr {p})");
+                            }
+                        } else if k.is_str() {
+                            let _ = writeln!(self.ir, "  call void @grace_ui_append_text(ptr {parent}, ptr {p})");
+                            if owned && k == LocalKind::OwnedStr {
+                                let _ = writeln!(self.ir, "  call void @grace_str_free(ptr {p})");
+                            }
+                        }
+                    }
+                }
+                ViewNode::If {
+                    cond,
+                    then_nodes,
+                    else_nodes,
+                    ..
+                } => {
+                    if let Some(c) = self.emit_expr(cond) {
+                        let b = self.to_i1(&c);
+                        let t_lbl = self.next_lbl("uif.then");
+                        let e_lbl = self.next_lbl("uif.else");
+                        let end_lbl = self.next_lbl("uif.end");
+                        let _ = writeln!(self.ir, "  br i1 {b}, label %{t_lbl}, label %{e_lbl}");
+
+                        let _ = writeln!(self.ir, "{t_lbl}:");
+                        let sl = self.locals.clone();
+                        let sk = self.var_kinds.clone();
+                        self.scope_drops.push(Vec::new());
+                        self.emit_ui_nodes(parent, then_nodes);
+                        for (_, kind, slot) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+                            self.emit_drop_one(kind, &slot);
+                        }
+                        self.locals = sl;
+                        self.var_kinds = sk;
+                        let _ = writeln!(self.ir, "  br label %{end_lbl}");
+
+                        let _ = writeln!(self.ir, "{e_lbl}:");
+                        let sl2 = self.locals.clone();
+                        let sk2 = self.var_kinds.clone();
+                        self.scope_drops.push(Vec::new());
+                        self.emit_ui_nodes(parent, else_nodes);
+                        for (_, kind, slot) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+                            self.emit_drop_one(kind, &slot);
+                        }
+                        self.locals = sl2;
+                        self.var_kinds = sk2;
+                        let _ = writeln!(self.ir, "  br label %{end_lbl}");
+                        let _ = writeln!(self.ir, "{end_lbl}:");
+                    }
+                }
+                ViewNode::For { pat, iter, body, .. } => {
+                    if let ExprKind::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = &iter.kind
+                    {
+                        let lo = match start {
+                            Some(s) => self.emit_expr(s).unwrap_or_else(|| "0".to_string()),
+                            None => "0".to_string(),
+                        };
+                        let hi = match end {
+                            Some(e) => self.emit_expr(e).unwrap_or_else(|| "0".to_string()),
+                            None => "0".to_string(),
+                        };
+                        let saved_locals = self.locals.clone();
+                        let saved_kinds = self.var_kinds.clone();
+                        let slot = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {slot} = alloca i64");
+                        let _ = writeln!(self.ir, "  store i64 {lo}, ptr {slot}");
+                        if let PatternKind::Ident { name, .. } = &pat.kind {
+                            self.locals.insert(name.name.clone(), slot.clone());
+                            self.var_kinds.insert(name.name.clone(), LocalKind::Scalar);
+                        }
+                        let hdr = self.next_lbl("ufor.cond");
+                        let bdy = self.next_lbl("ufor.body");
+                        let step = self.next_lbl("ufor.step");
+                        let done = self.next_lbl("ufor.end");
+                        let _ = writeln!(self.ir, "  br label %{hdr}");
+                        let _ = writeln!(self.ir, "{hdr}:");
+                        let iv = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {iv} = load i64, ptr {slot}");
+                        let cmp = self.next_tmp();
+                        let pred = if *inclusive { "sle" } else { "slt" };
+                        let _ = writeln!(self.ir, "  {cmp} = icmp {pred} i64 {iv}, {hi}");
+                        let _ = writeln!(self.ir, "  br i1 {cmp}, label %{bdy}, label %{done}");
+                        let _ = writeln!(self.ir, "{bdy}:");
+                        self.scope_drops.push(Vec::new());
+                        self.emit_ui_nodes(parent, body);
+                        for (_, kind, s) in self.scope_drops.pop().unwrap_or_default().into_iter().rev() {
+                            self.emit_drop_one(kind, &s);
+                        }
+                        let _ = writeln!(self.ir, "  br label %{step}");
+                        let _ = writeln!(self.ir, "{step}:");
+                        let cur = self.next_tmp();
+                        let nxt = self.next_tmp();
+                        let _ = writeln!(self.ir, "  {cur} = load i64, ptr {slot}");
+                        let _ = writeln!(self.ir, "  {nxt} = add nsw i64 {cur}, 1");
+                        let _ = writeln!(self.ir, "  store i64 {nxt}, ptr {slot}");
+                        let _ = writeln!(self.ir, "  br label %{hdr}");
+                        let _ = writeln!(self.ir, "{done}:");
+                        self.locals = saved_locals;
+                        self.var_kinds = saved_kinds;
+                    }
+                }
+                ViewNode::Stmt(stmt) => {
+                    let _ = self.emit_stmt(stmt);
+                }
+            }
+        }
     }
 }
 

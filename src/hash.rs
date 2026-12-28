@@ -875,7 +875,88 @@ fn hash_expr_spanfree(e: &Expr, h: &mut Hasher) {
             hash_expr_spanfree(base, h);
             hash_expr_spanfree(index, h);
         }
+        ExprKind::View { kind, nodes } => {
+            h.write_tag(13);
+            h.write_tag(*kind as u8);
+            hash_view_nodes(nodes, h);
+        }
         _ => h.write_tag(99),
+    }
+}
+
+fn hash_view_nodes(nodes: &[ViewNode], h: &mut Hasher) {
+    h.write_u64(nodes.len() as u64);
+    for n in nodes {
+        match n {
+            ViewNode::Element(el) => {
+                h.write_tag(1);
+                h.write_str(&el.tag);
+                h.write_tag(if el.is_island { 1 } else { 0 });
+                h.write_str(el.id.as_deref().unwrap_or(""));
+                h.write_u64(el.classes.len() as u64);
+                for c in &el.classes {
+                    h.write_str(c);
+                }
+                h.write_u64(el.attrs.len() as u64);
+                for a in &el.attrs {
+                    h.write_str(&a.name);
+                    match &a.value {
+                        ViewAttrValue::Flag => h.write_tag(0),
+                        ViewAttrValue::Expr(e) => {
+                            h.write_tag(1);
+                            hash_expr_spanfree(e, h);
+                        }
+                    }
+                }
+                hash_view_nodes(&el.children, h);
+            }
+            ViewNode::Text(e) => {
+                h.write_tag(2);
+                hash_expr_spanfree(e, h);
+            }
+            ViewNode::Expr(e) => {
+                h.write_tag(3);
+                hash_expr_spanfree(e, h);
+            }
+            ViewNode::Raw(e) => {
+                h.write_tag(4);
+                hash_expr_spanfree(e, h);
+            }
+            ViewNode::CodeGrace(e) => {
+                h.write_tag(5);
+                hash_expr_spanfree(e, h);
+            }
+            ViewNode::Component(e) => {
+                h.write_tag(6);
+                hash_expr_spanfree(e, h);
+            }
+            ViewNode::If {
+                cond,
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                h.write_tag(7);
+                hash_expr_spanfree(cond, h);
+                hash_view_nodes(then_nodes, h);
+                hash_view_nodes(else_nodes, h);
+            }
+            ViewNode::For { iter, body, .. } => {
+                h.write_tag(8);
+                hash_expr_spanfree(iter, h);
+                hash_view_nodes(body, h);
+            }
+            ViewNode::Stmt(s) => {
+                h.write_tag(9);
+                match &s.kind {
+                    StmtKind::Let { init, .. } | StmtKind::Var { init, .. } => {
+                        hash_expr_spanfree(init, h);
+                    }
+                    StmtKind::Expr(e) => hash_expr_spanfree(e, h),
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
@@ -1065,6 +1146,48 @@ fn collect_expr_deps(expr: &Expr, out: &mut BTreeSet<String>) {
                 }
             }
         }
+        ExprKind::View { nodes, .. } => collect_view_deps(nodes, out),
         _ => {}
+    }
+}
+
+fn collect_view_deps(nodes: &[ViewNode], out: &mut BTreeSet<String>) {
+    for n in nodes {
+        match n {
+            ViewNode::Element(el) => {
+                for a in &el.attrs {
+                    if let ViewAttrValue::Expr(e) = &a.value {
+                        collect_expr_deps(e, out);
+                    }
+                }
+                collect_view_deps(&el.children, out);
+            }
+            ViewNode::Text(e)
+            | ViewNode::Expr(e)
+            | ViewNode::Raw(e)
+            | ViewNode::CodeGrace(e)
+            | ViewNode::Component(e) => collect_expr_deps(e, out),
+            ViewNode::If {
+                cond,
+                then_nodes,
+                else_nodes,
+                ..
+            } => {
+                collect_expr_deps(cond, out);
+                collect_view_deps(then_nodes, out);
+                collect_view_deps(else_nodes, out);
+            }
+            ViewNode::For { iter, body, .. } => {
+                collect_expr_deps(iter, out);
+                collect_view_deps(body, out);
+            }
+            ViewNode::Stmt(s) => match &s.kind {
+                StmtKind::Let { init, .. } | StmtKind::Var { init, .. } => {
+                    collect_expr_deps(init, out);
+                }
+                StmtKind::Expr(e) => collect_expr_deps(e, out),
+                _ => {}
+            },
+        }
     }
 }

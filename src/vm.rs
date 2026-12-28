@@ -995,6 +995,35 @@ impl Vm {
                     Ok(Value::Str(out))
                 }
             },
+            ExprKind::View { kind, nodes } => match kind {
+                ViewKind::Html => {
+                    let ops = crate::html_dsl::lower_html_nodes(nodes);
+                    if let Some(st) = crate::html_dsl::as_pure_static(&ops) {
+                        return Ok(Value::Str(st.to_string()));
+                    }
+                    let mut out = String::with_capacity(crate::html_dsl::estimate_capacity(&ops));
+                    env.push();
+                    let res = self.eval_html_ops(&ops, env, &mut out);
+                    env.pop();
+                    res?;
+                    Ok(Value::Str(out))
+                }
+                ViewKind::Ui => {
+                    env.push();
+                    let mut root = crate::vm_stdlib::VmUiNode::fragment();
+                    let res = self.eval_ui_nodes(nodes, env, &mut root);
+                    env.pop();
+                    res?;
+                    let node = if root.children.len() == 1 {
+                        root.children.pop().unwrap()
+                    } else {
+                        root
+                    };
+                    Ok(Value::StdObj(Arc::new(Mutex::new(
+                        crate::vm_stdlib::StdObj::UiNode(node),
+                    ))))
+                }
+            },
             ExprKind::Unit => Ok(Value::Unit),
             ExprKind::SelfVal => env
                 .get("self")
@@ -2886,6 +2915,248 @@ impl Vm {
             }
             _ => Err(Control::Trap("invalid assignment target".into())),
         }
+    }
+
+    fn eval_html_ops(
+        &mut self,
+        ops: &[crate::html_dsl::HtmlOp<'_>],
+        env: &mut Env,
+        out: &mut String,
+    ) -> Result<(), Control> {
+        use crate::html_dsl::{escape_html_str, HtmlOp};
+        for op in ops {
+            match op {
+                HtmlOp::Static(s) => out.push_str(s),
+                HtmlOp::DynamicText(e) => {
+                    let v = self.eval_expr(e, env)?;
+                    out.push_str(&escape_html_str(&v.display_str()));
+                }
+                HtmlOp::DynamicAttr {
+                    name,
+                    value,
+                    static_prefix,
+                } => {
+                    let v = self.eval_expr(value, env)?;
+                    match v {
+                        Value::Bool(true) => {
+                            out.push(' ');
+                            out.push_str(name);
+                        }
+                        Value::Bool(false) => {
+                            if let Some(pref) = static_prefix {
+                                out.push(' ');
+                                out.push_str(name);
+                                out.push_str("=\"");
+                                out.push_str(&escape_html_str(pref));
+                                out.push('"');
+                            }
+                        }
+                        other => {
+                            let s = other.display_str();
+                            out.push(' ');
+                            out.push_str(name);
+                            out.push_str("=\"");
+                            if let Some(pref) = static_prefix {
+                                out.push_str(&escape_html_str(pref));
+                                if !s.is_empty() {
+                                    out.push(' ');
+                                }
+                            }
+                            out.push_str(&escape_html_str(&s));
+                            out.push('"');
+                        }
+                    }
+                }
+                HtmlOp::Raw(e) => {
+                    let v = self.eval_expr(e, env)?;
+                    out.push_str(&v.display_str());
+                }
+                HtmlOp::CodeGrace(e) => {
+                    let v = self.eval_expr(e, env)?;
+                    out.push_str("<pre class=\"gr-code\"><code>");
+                    out.push_str(&crate::vm_stdlib::vm_highlight_grace(&v.display_str()));
+                    out.push_str("</code></pre>");
+                }
+                HtmlOp::If {
+                    cond,
+                    then_ops,
+                    else_ops,
+                } => {
+                    let c = self.eval_expr(cond, env)?;
+                    let branch = if matches!(c, Value::Bool(true)) {
+                        then_ops
+                    } else {
+                        else_ops
+                    };
+                    if !branch.is_empty() {
+                        env.push();
+                        let res = self.eval_html_ops(branch, env, out);
+                        env.pop();
+                        res?;
+                    }
+                }
+                HtmlOp::For {
+                    pat,
+                    iter,
+                    body_ops,
+                } => {
+                    let iv = self.eval_expr(iter, env)?;
+                    let items = self.value_to_iter(iv)?;
+                    for (idx, item) in items.into_iter().enumerate() {
+                        env.push();
+                        let val_to_bind = match (&pat.kind, &item) {
+                            (PatternKind::Tuple(ps), Value::Tuple(_)) if ps.len() == 2 => item,
+                            (PatternKind::Tuple(ps), _) if ps.len() == 2 => {
+                                Value::Tuple(vec![Value::Int(idx as i128), item])
+                            }
+                            _ => item,
+                        };
+                        if bind_pattern(pat, val_to_bind, env) {
+                            let res = self.eval_html_ops(body_ops, env, out);
+                            env.pop();
+                            res?;
+                        } else {
+                            env.pop();
+                        }
+                    }
+                }
+                HtmlOp::Stmt(stmt) => {
+                    self.eval_view_stmt(stmt, env)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn eval_ui_nodes(
+        &mut self,
+        nodes: &[ViewNode],
+        env: &mut Env,
+        parent: &mut crate::vm_stdlib::VmUiNode,
+    ) -> Result<(), Control> {
+        use crate::vm_stdlib::{StdObj, VmUiNode};
+        for n in nodes {
+            match n {
+                ViewNode::Element(el) => {
+                    let id = el.id.as_deref().unwrap_or("");
+                    let cls = el.classes.join(" ");
+                    let mut child = VmUiNode::elem(&el.tag, id, cls);
+                    for a in &el.attrs {
+                        match &a.value {
+                            ViewAttrValue::Flag => child.set_prop(&a.name, "true".to_string()),
+                            ViewAttrValue::Expr(e) => {
+                                let v = self.eval_expr(e, env)?;
+                                match v {
+                                    Value::Bool(true) => {
+                                        child.set_prop(&a.name, "true".to_string())
+                                    }
+                                    Value::Bool(false) => {}
+                                    other => child.set_prop(&a.name, other.display_str()),
+                                }
+                            }
+                        }
+                    }
+                    env.push();
+                    let res = self.eval_ui_nodes(&el.children, env, &mut child);
+                    env.pop();
+                    res?;
+                    parent.append_child(child);
+                }
+                ViewNode::Text(e) | ViewNode::Expr(e) => {
+                    let v = self.eval_expr(e, env)?;
+                    let s = v.display_str();
+                    if !s.is_empty() {
+                        parent.append_child(VmUiNode::text_node(s));
+                    }
+                }
+                ViewNode::Raw(e) | ViewNode::CodeGrace(e) => {
+                    let v = self.eval_expr(e, env)?;
+                    let s = v.display_str();
+                    if !s.is_empty() {
+                        parent.append_child(VmUiNode::text_node(s));
+                    }
+                }
+                ViewNode::Component(e) => {
+                    let v = self.eval_expr(e, env)?;
+                    if let Value::StdObj(arc) = v {
+                        let node_opt = {
+                            let guard = arc.lock().unwrap();
+                            if let StdObj::UiNode(u) = &*guard {
+                                Some(u.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(u) = node_opt {
+                            parent.append_child(u);
+                        }
+                    } else {
+                        let s = v.display_str();
+                        if !s.is_empty() {
+                            parent.append_child(VmUiNode::text_node(s));
+                        }
+                    }
+                }
+                ViewNode::If {
+                    cond,
+                    then_nodes,
+                    else_nodes,
+                    ..
+                } => {
+                    let c = self.eval_expr(cond, env)?;
+                    let branch = if matches!(c, Value::Bool(true)) {
+                        then_nodes
+                    } else {
+                        else_nodes
+                    };
+                    if !branch.is_empty() {
+                        env.push();
+                        let res = self.eval_ui_nodes(branch, env, parent);
+                        env.pop();
+                        res?;
+                    }
+                }
+                ViewNode::For { pat, iter, body, .. } => {
+                    let iv = self.eval_expr(iter, env)?;
+                    let items = self.value_to_iter(iv)?;
+                    for (idx, item) in items.into_iter().enumerate() {
+                        env.push();
+                        let val_to_bind = match (&pat.kind, &item) {
+                            (PatternKind::Tuple(ps), Value::Tuple(_)) if ps.len() == 2 => item,
+                            (PatternKind::Tuple(ps), _) if ps.len() == 2 => {
+                                Value::Tuple(vec![Value::Int(idx as i128), item])
+                            }
+                            _ => item,
+                        };
+                        if bind_pattern(pat, val_to_bind, env) {
+                            let res = self.eval_ui_nodes(body, env, parent);
+                            env.pop();
+                            res?;
+                        } else {
+                            env.pop();
+                        }
+                    }
+                }
+                ViewNode::Stmt(stmt) => {
+                    self.eval_view_stmt(stmt, env)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn eval_view_stmt(&mut self, stmt: &Stmt, env: &mut Env) -> Result<(), Control> {
+        match &stmt.kind {
+            StmtKind::Let { pat, init, .. } | StmtKind::Var { pat, init, .. } => {
+                let v = self.eval_expr(init, env)?;
+                let _ = bind_pattern(pat, v, env);
+            }
+            StmtKind::Expr(e) => {
+                let _ = self.eval_expr(e, env)?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn value_to_iter(&self, v: Value) -> Result<Vec<Value>, Control> {
