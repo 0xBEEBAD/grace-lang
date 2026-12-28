@@ -36,12 +36,16 @@ fn print_help() {
     println("  check <file>             Parse, type/borrow/effect check & DBM verify")
     println("  test <file>              Compile & run all `test \"...\"` blocks natively")
     println("  run <file> [flags]       Compile & run a Grace program natively")
-    println("  build <file> [flags]     Compile to native binary, LLVM IR, or Wasm32")
+    println("  build <file> [flags]     Compile to native binary, cross-target, LLVM IR, or Wasm32")
     println("    --dev / -O0              Fast dev build (~15 ms via llc -O0 + shared runtime)")
     println("    --release / -O3          Standalone optimized binary (~30 ms)")
-    println("    --target wasm32          Direct zero-clang WebAssembly 1.0 binary")
+    println("    --target <target>        Cross-target: linux-x64, linux-arm64, linux-x64-musl,")
+    println("                             linux-arm64-musl, macos-arm64, macos-x64, windows-x64,")
+    println("                             windows-arm64, wasm32, or any LLVM target triple")
+    println("    --cc <compiler>          Override cross C compiler/linker (e.g. `zig cc`, `mingw32-gcc`)")
+    println("    --sysroot <dir>          Explicit sysroot directory for cross-linking")
     println("    --emit-ir                Write LLVM IR (.ll) instead of linking")
-    println("    --portable-ir            Omit host target triple for cross-platform bootstrap")
+    println("    --portable-ir            Omit target triple for cross-platform bootstrap")
     println("    --checked-arith          Enable signed integer overflow traps")
     println("    -o <path>                Output path")
     println("  web build <dir> [-o out] Build Grace static website & Wasm32 browser islands")
@@ -120,6 +124,7 @@ fn cmd_test(path: str) -> i64 with fs.Read + fs.Write {
         io.eprintln(str.concat("error: cannot read `", str.concat(path, "`")))
         return 1
     }
+    bp_set_cross_opts("native", "", "")
     let src = fs.read_text(path)
     let use_sep = !sys.has_env("GRACE_MONOLITHIC")
     var mod_node: i64 = 0
@@ -188,6 +193,7 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write {
         return 1
     }
 
+    bp_set_cross_opts("native", "", "")
     let src = fs.read_text(path)
     let use_sep = !sys.has_env("GRACE_MONOLITHIC")
     var mod_node: i64 = 0
@@ -224,7 +230,9 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     let t0 = time.now_ns()
     var path: str = ""
     var out_path: str = ""
-    var target: str = "native"
+    var raw_target: str = "native"
+    var cc_override: str = ""
+    var sysroot: str = ""
     var opt_level: i64 = 0
     var emit_ir = false
     var portable_ir = false
@@ -243,7 +251,11 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         else if str.eq(a, "-o") || str.eq(a, "--output") {
             if i + 1 < argc { i += 1; out_path = sys.arg(i) }
         } else if str.eq(a, "--target") {
-            if i + 1 < argc { i += 1; target = sys.arg(i) }
+            if i + 1 < argc { i += 1; raw_target = sys.arg(i) }
+        } else if str.eq(a, "--cc") {
+            if i + 1 < argc { i += 1; cc_override = sys.arg(i) }
+        } else if str.eq(a, "--sysroot") {
+            if i + 1 < argc { i += 1; sysroot = sys.arg(i) }
         } else if str.len(path) == 0 && !str.starts_with(a, "-") {
             path = a
         }
@@ -262,8 +274,21 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         return 1
     }
 
+    let norm_target = bp_normalize_target(raw_target)
+    if str.len(norm_target) == 0 {
+        io.eprintln(str.concat("error: unknown target `", str.concat(raw_target, "`\n  supported: linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, macos-arm64, macos-x64, windows-x64, windows-arm64, wasm32, or any LLVM triple")))
+        return 1
+    }
+
+    let is_wasm = str.eq(norm_target, "wasm32")
+    if is_wasm {
+        bp_set_cross_opts("native", "", "")
+    } else {
+        bp_set_cross_opts(norm_target, cc_override, sysroot)
+    }
+
     let src = fs.read_text(path)
-    let want_sep = !emit_ir && !portable_ir && str.eq(target, "native") && !sys.has_env("GRACE_MONOLITHIC")
+    let want_sep = !emit_ir && !portable_ir && !is_wasm && !sys.has_env("GRACE_MONOLITHIC")
     var mod_node: i64 = 0
     if want_sep { mod_node = parse_program_cached(path, src, bp_mode_key(opt_level, checked_arith)) }
     else { mod_node = parse_program(path, src) }
@@ -273,7 +298,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     if errs > 0 { return 1 }
 
     // Direct zero-clang Wasm32 target
-    if str.eq(target, "wasm32") || str.eq(target, "wasm") {
+    if is_wasm {
         let wasm = wasm_emit_module(mod_node)
         let werr = wasm_last_error()
         if str.len(werr) > 0 {
@@ -328,6 +353,9 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
 
     if str.len(out_path) == 0 {
         out_path = fs.path_stem(path)
+        if bp_target_is_windows(norm_target) && !str.ends_with(out_path, ".exe") {
+            out_path = str.concat(out_path, ".exe")
+        }
     }
     var ok = false
     if want_sep && g_mod_count >= 2 {
@@ -341,9 +369,14 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         return 1
     }
     let dt = time.now_ns() - t0
-    var sb = StringBuilder.with_capacity(128)
+    var sb = StringBuilder.with_capacity(160)
     sb.push_str("built ")
     sb.push_str(out_path)
+    if bp_is_cross_active() {
+        sb.push_str(" [")
+        sb.push_str(bp_effective_triple())
+        sb.push_byte(93)
+    }
     sb.push_str(" (-O")
     sb.push_i64(opt_level)
     sb.push_str(") in ")
@@ -442,6 +475,7 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
         io.eprintln(str.concat("error: missing `", str.concat(site_entry, "`")))
         return 1
     }
+    bp_set_cross_opts("native", "", "")
     let ssrc = fs.read_text(site_entry)
     let use_sep = !sys.has_env("GRACE_MONOLITHIC")
     var smod: i64 = 0
@@ -464,9 +498,8 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
         return 1
     }
 
-    var argv = StrVec.with_capacity(3)
-    argv.push("env")
-    argv.push(str.concat("GRACE_WEB_OUT=", out_dir))
+    let _ = sys.set_env("GRACE_WEB_OUT", out_dir)
+    var argv = StrVec.with_capacity(1)
     argv.push(bin)
     let rc = sys.exec_argv(argv)
     if rc != 0 { return rc }

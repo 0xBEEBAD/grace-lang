@@ -601,9 +601,10 @@ static void grace_sha256_digest(const uint8_t *data, size_t len, uint8_t out[32]
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
     };
-    int use_shani = 0;
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    use_shani = grace_has_shani();
+    int use_shani = grace_has_shani();
+#elif defined(__x86_64__)
+    int use_shani = 0;
 #endif
     size_t full_blocks = len >> 6;
     if (full_blocks > 0) {

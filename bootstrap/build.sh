@@ -15,12 +15,14 @@ cd "$ROOT"
 
 VERIFY=0
 CROSS_MACOS_X64=0
+CROSS_WIN_X64=0
 for arg in "$@"; do
     case "$arg" in
         --verify) VERIFY=1 ;;
         --cross-macos-x86_64) CROSS_MACOS_X64=1 ;;
+        --cross-windows-x86_64) CROSS_WIN_X64=1 ;;
         -h|--help)
-            echo "usage: sh bootstrap/build.sh [--verify] [--cross-macos-x86_64]"
+            echo "usage: sh bootstrap/build.sh [--verify] [--cross-macos-x86_64] [--cross-windows-x86_64]"
             exit 0
             ;;
         *)
@@ -42,9 +44,17 @@ if [ "$ARCH" = "x86_64" ] && [ "$CROSS_MACOS_X64" = "0" ]; then
 fi
 
 LD_GC_FLAGS="-Wl,--gc-sections"
+LINK_SYS_FLAGS="-pthread"
+PIC_FLAG="-fPIC"
 if [ "$OS" = "Darwin" ]; then
     LD_GC_FLAGS="-Wl,-dead_strip"
 fi
+case "$OS" in
+    MINGW*|MSYS*|CYGWIN*)
+        LINK_SYS_FLAGS="-lws2_32"
+        PIC_FLAG=""
+        ;;
+esac
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -55,10 +65,10 @@ sha256_file() {
 }
 
 echo "==> [1/3] Compiling Grace C/SIMD runtime (clang -O3)..."
-cat $RT_FILES | clang -O3 $RT_ARCH_FLAGS -fPIC -ffunction-sections -fdata-sections -c -x c - -o build/grace_rt.o
+cat $RT_FILES | clang -O3 $RT_ARCH_FLAGS $PIC_FLAG -ffunction-sections -fdata-sections -c -x c - -o build/grace_rt.o
 
 echo "==> [2/3] Bootstrapping Stage-0 compiler from portable LLVM IR (zero Rust)..."
-gzip -dc bootstrap/grace_stage0.ll.gz | clang -O2 -Wno-override-module $LD_GC_FLAGS -pthread -x ir - -x none build/grace_rt.o -o build/grace-stage0
+gzip -dc bootstrap/grace_stage0.ll.gz | clang -O2 -Wno-override-module $LD_GC_FLAGS $LINK_SYS_FLAGS -x ir - -x none build/grace_rt.o -o build/grace-stage0
 ./build/grace-stage0 --version
 
 echo "==> [3/3] Self-compiling Stage-1 build/grace from compiler/main.grace..."
@@ -66,11 +76,15 @@ GRACE_NO_CACHE=1 ./build/grace-stage0 build compiler/main.grace --release -o bui
 ./build/grace --version
 
 if [ "$CROSS_MACOS_X64" = "1" ]; then
-    echo "==> Cross-compiling x86_64-apple-darwin binary from fresh portable IR..."
-    ./build/grace build compiler/main.grace --portable-ir --emit-ir -o build/grace_portable.ll
-    cat $RT_FILES | clang -O3 -arch x86_64 -fPIC -c -x c - -o build/grace_rt_x86_64.o
-    clang -O3 -arch x86_64 -Wno-override-module -Wl,-dead_strip -pthread -x ir build/grace_portable.ll -x none build/grace_rt_x86_64.o -o build/grace-x86_64-apple-darwin
+    echo "==> Cross-compiling x86_64-apple-darwin binary..."
+    GRACE_NO_CACHE=1 ./build/grace build compiler/main.grace --target macos-x64 --release -o build/grace-x86_64-apple-darwin
     file build/grace-x86_64-apple-darwin
+fi
+
+if [ "$CROSS_WIN_X64" = "1" ]; then
+    echo "==> Cross-compiling x86_64-pc-windows-gnu binary (grace.exe)..."
+    GRACE_NO_CACHE=1 ./build/grace build compiler/main.grace --target windows-x64 --release -o build/grace-x86_64-pc-windows-gnu.exe
+    file build/grace-x86_64-pc-windows-gnu.exe
 fi
 
 if [ "$VERIFY" = "1" ]; then

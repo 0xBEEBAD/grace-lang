@@ -1021,6 +1021,18 @@ void grace_io_flush(void) { fflush(stdout); }
 
 char *grace_fs_read_text(const char *path) {
     if (!path) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
+#ifdef _WIN32
+    FILE *f = fopen(path, "rb");
+    if (!f) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
+    struct _stat64 st;
+    size_t sz = (_stat64(path, &st) == 0 && st.st_size > 0) ? (size_t)st.st_size : 0;
+    char *buf = (char *)malloc(sz + 1);
+    if (!buf) { fclose(f); grace_trap("oom", "failed to allocate file buffer"); }
+    size_t got = sz > 0 ? fread(buf, 1, sz, f) : 0;
+    buf[got] = '\0';
+    fclose(f);
+    return buf;
+#else
     int fd = open(path, O_RDONLY);
     if (fd < 0) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
     struct stat st;
@@ -1037,10 +1049,23 @@ char *grace_fs_read_text(const char *path) {
     buf[off] = '\0';
     close(fd);
     return buf;
+#endif
 }
 
 GraceBytes *grace_fs_read_bytes(const char *path) {
     if (!path) return grace_bytes_new();
+#ifdef _WIN32
+    FILE *f = fopen(path, "rb");
+    if (!f) return grace_bytes_new();
+    struct _stat64 st;
+    size_t sz = (_stat64(path, &st) == 0 && st.st_size > 0) ? (size_t)st.st_size : 0;
+    if (sz == 0) { fclose(f); return grace_bytes_new(); }
+    GraceBytes *b = grace_bytes_with_capacity((int64_t)sz);
+    size_t got = fread(b->data, 1, sz, f);
+    b->len = (int64_t)got;
+    fclose(f);
+    return b;
+#else
     int fd = open(path, O_RDONLY);
     if (fd < 0) return grace_bytes_new();
     struct stat st;
@@ -1056,6 +1081,7 @@ GraceBytes *grace_fs_read_bytes(const char *path) {
     b->len = (int64_t)off;
     close(fd);
     return b;
+#endif
 }
 
 int64_t grace_fs_write_text(const char *path, const char *content) {
@@ -1081,43 +1107,93 @@ int64_t grace_fs_write_bytes(const char *path, GraceBytes *content) {
 
 int64_t grace_fs_exists(const char *path) {
     if (!path) return 0;
+#ifdef _WIN32
+    return _access(path, 0) == 0 ? 1 : 0;
+#else
     return access(path, F_OK) == 0 ? 1 : 0;
+#endif
 }
 
 int64_t grace_fs_file_size(const char *path) {
     if (!path) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(path, &st) != 0) return -1;
+    return (int64_t)st.st_size;
+#else
     struct stat st;
     if (stat(path, &st) != 0) return -1;
     return (int64_t)st.st_size;
+#endif
 }
 
 int64_t grace_fs_remove(const char *path) {
     if (!path) return 0;
+#ifdef _WIN32
+    return _unlink(path) == 0 ? 1 : 0;
+#else
     return unlink(path) == 0 ? 1 : 0;
+#endif
 }
 
 int64_t grace_time_now_ns(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER freq = {0};
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER cnt;
+    QueryPerformanceCounter(&cnt);
+    if (freq.QuadPart <= 0) return 0;
+    int64_t sec = cnt.QuadPart / freq.QuadPart;
+    int64_t rem = cnt.QuadPart % freq.QuadPart;
+    return sec * 1000000000LL + (rem * 1000000000LL) / freq.QuadPart;
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
 }
 
 int64_t grace_time_unix_sec(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    if (t < 116444736000000000ULL) return 0;
+    return (int64_t)((t - 116444736000000000ULL) / 10000000ULL);
+#else
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return (int64_t)ts.tv_sec;
+#endif
 }
 
 int64_t grace_time_unix_ms(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    if (t < 116444736000000000ULL) return 0;
+    return (int64_t)((t - 116444736000000000ULL) / 10000ULL);
+#else
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+#endif
+}
+
+static void grace_gmtime_utc(int64_t unix_sec, struct tm *out) {
+    time_t t = (time_t)unix_sec;
+    memset(out, 0, sizeof(*out));
+#ifdef _WIN32
+    gmtime_s(out, &t);
+#else
+    gmtime_r(&t, out);
+#endif
 }
 
 char *grace_time_format_iso8601(int64_t unix_sec) {
-    time_t t = (time_t)unix_sec;
     struct tm tm_utc;
-    gmtime_r(&t, &tm_utc);
+    grace_gmtime_utc(unix_sec, &tm_utc);
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
                      tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday,
@@ -1132,9 +1208,8 @@ char *grace_time_format_iso8601(int64_t unix_sec) {
 char *grace_time_format_http_date(int64_t unix_sec) {
     static const char *DAYS[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static const char *MONS[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    time_t t = (time_t)unix_sec;
     struct tm tm_utc;
-    gmtime_r(&t, &tm_utc);
+    grace_gmtime_utc(unix_sec, &tm_utc);
     char buf[64];
     int d = (tm_utc.tm_wday >= 0 && tm_utc.tm_wday < 7) ? tm_utc.tm_wday : 0;
     int m = (tm_utc.tm_mon >= 0 && tm_utc.tm_mon < 12) ? tm_utc.tm_mon : 0;
@@ -1150,10 +1225,14 @@ char *grace_time_format_http_date(int64_t unix_sec) {
 
 void grace_time_sleep_ms(int64_t ms) {
     if (ms <= 0) return;
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
     struct timespec req, rem;
     req.tv_sec = (time_t)(ms / 1000);
     req.tv_nsec = (long)((ms % 1000) * 1000000LL);
     while (nanosleep(&req, &rem) == -1 && errno == EINTR) {
         req = rem;
     }
+#endif
 }

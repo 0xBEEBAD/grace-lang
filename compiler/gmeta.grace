@@ -30,6 +30,14 @@ pub fn gmeta_cache_root_ro() -> str {
         let home = sys.env("HOME")
         if str.len(home) > 0 { return fs.path_join(fs.path_join(home, ".cache"), "grace") }
     }
+    if sys.has_env("LOCALAPPDATA") {
+        let lap = sys.env("LOCALAPPDATA")
+        if str.len(lap) > 0 { return fs.path_join(lap, "grace") }
+    }
+    if sys.has_env("USERPROFILE") {
+        let up = sys.env("USERPROFILE")
+        if str.len(up) > 0 { return fs.path_join(fs.path_join(up, ".cache"), "grace") }
+    }
     fs.path_join(sys.temp_dir(), "grace-cache")
 }
 

@@ -74,6 +74,15 @@ jobs:
             target: x86_64-apple-darwin
             cross_flag: "--cross-macos-x86_64"
             bin_path: build/grace-x86_64-apple-darwin
+            archive_ext: tar.gz
+            bin_name: grace
+            verify: false
+          - os: ubuntu-24.04
+            target: x86_64-pc-windows-gnu
+            cross_flag: "--cross-windows-x86_64"
+            bin_path: build/grace-x86_64-pc-windows-gnu.exe
+            archive_ext: zip
+            bin_name: grace.exe
             verify: false
 
     steps:
@@ -90,6 +99,12 @@ jobs:
           fi
           clang --version
 
+      - name: Install Zig for Windows cross-compilation
+        if: matrix.cross_flag == '--cross-windows-x86_64'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+
       - name: Bootstrap & verify self-hosted Grace compiler (zero Rust!)
         shell: bash
         run: |
@@ -103,12 +118,14 @@ jobs:
           fi
           sh bootstrap/build.sh "${ARGS[@]}"
 
-      - name: Inspect & package release tarball
+      - name: Inspect & package release archive
         shell: bash
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           TARGET: ${{ matrix.target }}
           BIN_PATH: ${{ matrix.bin_path }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext || 'tar.gz' }}
+          BIN_NAME: ${{ matrix.bin_name || 'grace' }}
         run: |
           set -euo pipefail
           file "$BIN_PATH"
@@ -116,9 +133,13 @@ jobs:
             "$BIN_PATH" --version
           fi
           mkdir -p dist stage
-          cp "$BIN_PATH" stage/grace
-          chmod +x stage/grace
-          tar -czf "dist/grace-${TAG}-${TARGET}.tar.gz" -C stage grace
+          cp "$BIN_PATH" "stage/${BIN_NAME}"
+          chmod +x "stage/${BIN_NAME}"
+          if [[ "$ARCHIVE_EXT" == "zip" ]]; then
+            (cd stage && zip -q "../dist/grace-${TAG}-${TARGET}.zip" "${BIN_NAME}")
+          else
+            tar -czf "dist/grace-${TAG}-${TARGET}.tar.gz" -C stage "${BIN_NAME}"
+          fi
           ls -lh dist/
 
       - name: Upload build artifact

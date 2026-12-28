@@ -22,7 +22,7 @@ Grace is a compiled, zero-GC, capability-tracked systems and web programming lan
 6. **Unified Compile-Time View DSL (`html { ... }` & `ui { ... }`):** Pure-static `html { ... }` folds to zero-alloc `.rodata`; dynamic HTML auto-XSS escapes and desugars `island` tags into `<grace-island>` Wasm32 hydration mounts; `ui { ... }` builds retained diffable native widget trees.
 7. **Real Namespaced Modules & Strict Static Checking:** True per-module namespaces with symbol mangling (`use std.fs` → `fs.read_lines`, `use mod as alias`, `use mod.{a, b as c}`, `use mod.*`), `pub` privacy enforcement, and static `undefined_name`, `undefined_function`, `private_item`, `unknown_module_item`, `arity_mismatch`, and `type_mismatch` diagnostics.
 8. **Day-to-Day Batteries Included:** Native `str` operators (`==`, `!=`, `<`, `+`, `+=`) & rich `.split/.lines/.contains/.replace/.trim/.slice` methods, first-class `f64` math, capturing closures (`|req| ...` capturing outer locals across both higher-order fns & `HttpServer` routes), tuples & destructuring (`let (a, b) = pair()`, `t.0`/`t.1`), string array literals (`["a", "b"]`), smart `[]` indexing (`Vec`/`Bytes`/`StrVec`/`Dict`/`HashMap`/`StrMap`/`str`), `for item in collection` (in regular code & View DSL), real LIFO `defer`/`errdefer`, coalesce (`??`), string/OR/range `match`, POSIX HTTP/1.1 dynamic server + client (`std.http`), RFC 8259 `JsonBuilder`, `Dict`, POSIX `Regex`, and declarative `Cli` + ANSI styling (`std.cli`).
-9. **Go/Odin-Fast Parallel & Incremental Native Builds (`.gmeta` + `.o` Caching):** Per-module separate compilation with canonical path-based mangling (`gm_<mod>__<sym>`), cached `.gmeta` export interfaces with transitive **early-cutoff ABI hashing** (private body edits skip downstream recompilation), `include_str` hash tracking, multi-core POSIX parallel `llc`/`clang -c` workers (`sys.exec_parallel`), precompiled `-O3` runtime cache, content-addressed binary cache (~4–5 ms warm on the entire 14k-line compiler; ~44 ms incremental `--dev`; ~4 ms cached `grace check`), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
+9. **Go/Odin-Fast Parallel, Incremental & Cross-Target Native Builds (`.gmeta` + `.o` Caching):** Per-module separate compilation with canonical path-based mangling (`gm_<mod>__<sym>`), cached `.gmeta` export interfaces with transitive **early-cutoff ABI hashing**, `include_str` hash tracking, multi-core parallel `llc`/`clang -c` workers (`sys.exec_parallel`), precompiled `-O3` runtime cache, first-class cross-compilation (`--target windows-x64|windows-arm64|linux-arm64|linux-x64-musl|linux-arm64-musl|macos-arm64|macos-x64|wasm32|<triple>` with target-isolated `.o`/runtime caches and auto `zig cc`/macOS/cross-gcc detection), full Windows runtime support (Win32 Fibers, Winsock2 HTTP, `CreateProcessA` parallel exec, built-in ERE regex), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
 10. **100% Self-Hosted, Zero-Rust Bootstrap:** Reproducibly bootstraps from portable target-independent LLVM IR (`bootstrap/grace_stage0.ll.gz`) + `clang` to a bit-for-bit identical Stage-1 == Stage-2 fixed point.
 
 ---
@@ -48,11 +48,16 @@ grace check src/main.grace
 grace run src/main.grace
 grace build src/main.grace --release -o hello
 
-# Run the full Grace-native test suite (34 tests across 4 suites + 5 example tests)
+# Run the full Grace-native test suite (35 tests across 4 suites + 5 example tests)
 GRACE_TEST_BIN="$PWD/build/grace" grace test tests/compiler_tests.grace
 grace test tests/stdlib_tests.grace
 grace test tests/view_dsl_tests.grace
 GRACE_TEST_BIN="$PWD/build/grace" grace test tests/day_to_day_tests.grace
+
+# Cross-compile natively to Windows, Linux ARM64/musl, or macOS (auto-uses `zig cc`, macOS `clang -arch`, or `--cc`/`--sysroot`)
+grace build src/main.grace --target windows-x64 --release -o hello.exe
+grace build src/main.grace --target linux-arm64-musl --release -o hello-arm64
+grace build src/main.grace --target macos-arm64 --release -o hello-macos
 
 # Run a real REST JSON + SSR web server (or its built-in live TCP self-test)
 grace run examples/web_api_server.grace -- --self-test

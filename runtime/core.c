@@ -1,7 +1,9 @@
+#ifndef _WIN32
 #define _GNU_SOURCE
 #define _XOPEN_SOURCE 700
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
+#endif
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -10,9 +12,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#else
+#include <sys/mman.h>
 #include <pthread.h>
 #if defined(__linux__) && defined(__GLIBC__)
 #include <ucontext.h>
@@ -20,6 +39,7 @@
 #include <setjmp.h>
 #endif
 #include <unistd.h>
+#endif
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #if defined(__GNUC__) || defined(__clang__)
@@ -1063,6 +1083,86 @@ int64_t grace_sim_race2(GraceFiberFn fn0, GraceFiberFn fn1) {
         }
     }
     for (int i = 0; i < 2; i++) free(fibers[i].stack);
+    return winner_val;
+}
+
+#elif defined(_WIN32)
+
+/* Native Win32 user-space cooperative fiber scheduler (zero thread overhead!) */
+typedef struct {
+    LPVOID fiber;
+    LPVOID sched_fiber;
+    GraceFiberFn fn;
+    int64_t wake_ns;
+    int64_t result;
+    int done;
+    int sleeping;
+} GraceFiber;
+
+static GraceFiber *g_cur_fiber = NULL;
+
+static VOID WINAPI grace_win_fiber_trampoline(LPVOID arg) {
+    GraceFiber *f = (GraceFiber *)arg;
+    f->result = f->fn();
+    f->done = 1;
+    SwitchToFiber(f->sched_fiber);
+}
+
+void grace_task_sleep_ns(int64_t dur_ns) {
+    if (g_cur_fiber) {
+        g_cur_fiber->wake_ns = g_sim_now_ns + dur_ns;
+        g_cur_fiber->sleeping = 1;
+        SwitchToFiber(g_cur_fiber->sched_fiber);
+    } else if (g_sim_active) {
+        g_sim_now_ns += dur_ns;
+    }
+}
+
+int64_t grace_sim_race2(GraceFiberFn fn0, GraceFiberFn fn1) {
+    int converted = 0;
+    LPVOID sched = NULL;
+    if (IsThreadAFiber()) {
+        sched = GetCurrentFiber();
+    } else {
+        sched = ConvertThreadToFiber(NULL);
+        converted = 1;
+    }
+    GraceFiber fibers[2];
+    memset(fibers, 0, sizeof(fibers));
+    for (int i = 0; i < 2; i++) {
+        fibers[i].sched_fiber = sched;
+        fibers[i].fn = (i == 0) ? fn0 : fn1;
+        fibers[i].wake_ns = g_sim_now_ns;
+        fibers[i].fiber = CreateFiber(65536, grace_win_fiber_trampoline, &fibers[i]);
+    }
+    int64_t winner_val = 0;
+    int finished = 0;
+    while (!finished) {
+        int stepped = 0;
+        for (int i = 0; i < 2; i++) {
+            if (!fibers[i].done && !fibers[i].sleeping && fibers[i].fiber) {
+                g_cur_fiber = &fibers[i];
+                SwitchToFiber(fibers[i].fiber);
+                g_cur_fiber = NULL;
+                stepped = 1;
+                if (fibers[i].done) {
+                    winner_val = fibers[i].result;
+                    finished = 1;
+                    break;
+                }
+            }
+        }
+        if (finished) break;
+        if (!stepped) {
+            int best = (fibers[0].wake_ns <= fibers[1].wake_ns) ? 0 : 1;
+            g_sim_now_ns = fibers[best].wake_ns;
+            fibers[best].sleeping = 0;
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        if (fibers[i].fiber) DeleteFiber(fibers[i].fiber);
+    }
+    if (converted) ConvertFiberToThread();
     return winner_val;
 }
 

@@ -1,13 +1,12 @@
-// compiler/build_pipe.grace — Ultra-Fast Cached Native LLVM Compilation Pipeline.
+// compiler/build_pipe.grace — Ultra-Fast Cached Native & Cross-Target LLVM Pipeline.
 //
-// Delivers 30x–825x faster native builds with ZERO redundant runtime compilation:
-// - Precompiled `-O3` runtime cache (`$XDG_CACHE_HOME/grace/rt/grace_rt_<hash>.o`
-//   for `--release`, `libgrace_rt_<hash>.so`/`.dylib` for `--dev`)
-// - Zero-probe clang signature cache via `(path, size, mtime)`
-// - Fast `--dev` path (~15 ms): `llc -O0 -relocation-model=pic` -> `cc` + shared runtime
-// - Standalone `--release` path (~30 ms): `clang -O3 -x ir - -x none` + cached `grace_rt.o`
-// - Content-addressed binary cache (`bin/<sha256>`) with atomic `hard_link` placement (~1 ms warm)
-// - Auto-detects `mold` / `lld` on Linux; 100% runtime-portable across Linux/macOS & x86_64/arm64
+// Delivers Go/Odin-fast incremental & cross-target builds with ZERO redundant compilation:
+// - Per-module `.gmeta` + `.o` caching keyed by target triple + build mode (zero cross-target collision)
+// - Precompiled `-O3` runtime cache per target (`rt/grace_rt_<target>_<hash>.o` or `.so`/`.dylib`)
+// - Parallel multi-core `llc`/`clang -c` compilation via `sys.exec_parallel`
+// - First-class cross-compilation (`--target linux-x64|linux-arm64|linux-*-musl|macos-arm64|macos-x64|windows-x64|windows-arm64|<triple>`)
+//   auto-discovering `zig cc`, macOS `clang -arch`, cross-`gcc` (mingw/linux-gnu/musl), or `--cc`/`--sysroot`
+// - Content-addressed binary cache (`bin/<sha256>[.exe]`) with atomic `hard_link`/rename placement
 
 use std.str
 use std.fs
@@ -22,26 +21,222 @@ static mut g_bp_seq: i64 = 0
 static mut g_bp_err: str = ""
 static mut g_bp_cached_clang_sig: str = ""
 static mut g_bp_has_llc: i64 = -1
+static mut g_bp_has_zig: i64 = -1
 static mut g_bp_fast_ld: str = ""
 static mut g_bp_fast_ld_checked: i64 = 0
 static mut g_bp_mod_cached: i64 = 0
 static mut g_bp_mod_total: i64 = 0
 
+// Active cross-compilation options (set via `bp_set_cross_opts` before parse/build)
+static mut g_bp_target: str = "native"
+static mut g_bp_cc: str = ""
+static mut g_bp_sysroot: str = ""
+
+const DRV_NATIVE: i64        = 0
+const DRV_ZIG: i64           = 1
+const DRV_MACOS_CLANG: i64   = 2
+const DRV_CROSS_GCC: i64     = 3
+const DRV_CLANG_SYSROOT: i64 = 4
+
+static mut g_drv_kind: i64 = 0
+static mut g_drv_bin: str = ""
+static mut g_drv_sig: str = ""
+
 pub fn bp_last_error() -> str { g_bp_err }
 pub fn bp_last_mod_cached() -> i64 { g_bp_mod_cached }
 pub fn bp_last_mod_total() -> i64 { g_bp_mod_total }
 
-/// Returns canonical build-mode cache key (`<opt>_<checked>_<fast_dev>`) shared
-/// between `.gmeta` lookup and per-module `.o` compilation.
-pub fn bp_mode_key(opt_level: i64, checked_arith: bool) -> str {
+// ---------------------------------------------------------------------------
+// Target Triple Normalization & Queries
+// ---------------------------------------------------------------------------
+pub fn bp_host_triple() -> str {
+    let arch = sys.arch()
     let os = sys.os()
-    let use_fast_dev = opt_level == 0 && !str.eq(os, "windows") && bp_has_llc()
-    var sb = StringBuilder.with_capacity(16)
+    if str.eq(os, "linux") {
+        if str.eq(arch, "aarch64") { return "aarch64-unknown-linux-gnu" }
+        return "x86_64-unknown-linux-gnu"
+    }
+    if str.eq(os, "macos") {
+        if str.eq(arch, "aarch64") { return "aarch64-apple-darwin" }
+        return "x86_64-apple-darwin"
+    }
+    if str.eq(os, "windows") {
+        if str.eq(arch, "aarch64") { return "aarch64-pc-windows-gnu" }
+        return "x86_64-pc-windows-gnu"
+    }
+    str.concat(arch, str.concat("-unknown-", os))
+}
+
+/// Normalizes short target aliases (`windows-x64`, `linux-arm64-musl`, `macos-arm64`, ...)
+/// or full LLVM triples into a canonical triple. Returns `""` on unrecognized short names.
+pub fn bp_normalize_target(raw: str) -> str {
+    let t = str.to_lower(str.trim(raw))
+    if str.len(t) == 0 || str.eq(t, "native") || str.eq(t, "host") { return "native" }
+    if str.eq(t, "wasm32") || str.eq(t, "wasm") { return "wasm32" }
+
+    if str.eq(t, "linux-x64") || str.eq(t, "linux-x86_64") || str.eq(t, "linux-amd64") ||
+        str.eq(t, "x86_64-linux") || str.eq(t, "x86_64-linux-gnu") ||
+        str.eq(t, "x86_64-unknown-linux-gnu") || str.eq(t, "x86_64-pc-linux-gnu")
+    {
+        return "x86_64-unknown-linux-gnu"
+    }
+    if str.eq(t, "linux-x64-musl") || str.eq(t, "linux-x86_64-musl") || str.eq(t, "linux-amd64-musl") ||
+        str.eq(t, "x86_64-linux-musl") || str.eq(t, "x86_64-unknown-linux-musl")
+    {
+        return "x86_64-unknown-linux-musl"
+    }
+    if str.eq(t, "linux-arm64") || str.eq(t, "linux-aarch64") ||
+        str.eq(t, "aarch64-linux") || str.eq(t, "aarch64-linux-gnu") ||
+        str.eq(t, "aarch64-unknown-linux-gnu")
+    {
+        return "aarch64-unknown-linux-gnu"
+    }
+    if str.eq(t, "linux-arm64-musl") || str.eq(t, "linux-aarch64-musl") ||
+        str.eq(t, "aarch64-linux-musl") || str.eq(t, "aarch64-unknown-linux-musl")
+    {
+        return "aarch64-unknown-linux-musl"
+    }
+    if str.eq(t, "macos-arm64") || str.eq(t, "macos-aarch64") || str.eq(t, "darwin-arm64") ||
+        str.eq(t, "arm64-apple-darwin") || str.eq(t, "aarch64-apple-darwin") || str.eq(t, "aarch64-macos")
+    {
+        return "aarch64-apple-darwin"
+    }
+    if str.eq(t, "macos-x64") || str.eq(t, "macos-x86_64") || str.eq(t, "macos-amd64") ||
+        str.eq(t, "darwin-x64") || str.eq(t, "x86_64-apple-darwin") || str.eq(t, "x86_64-macos")
+    {
+        return "x86_64-apple-darwin"
+    }
+    if str.eq(t, "windows-x64") || str.eq(t, "windows-x86_64") || str.eq(t, "windows-amd64") ||
+        str.eq(t, "win-x64") || str.eq(t, "win64") || str.eq(t, "windows") ||
+        str.eq(t, "x86_64-windows-gnu") || str.eq(t, "x86_64-pc-windows-gnu") || str.eq(t, "x86_64-w64-mingw32")
+    {
+        return "x86_64-pc-windows-gnu"
+    }
+    if str.eq(t, "windows-x64-msvc") || str.eq(t, "x86_64-windows-msvc") || str.eq(t, "x86_64-pc-windows-msvc") {
+        return "x86_64-pc-windows-msvc"
+    }
+    if str.eq(t, "windows-arm64") || str.eq(t, "windows-aarch64") || str.eq(t, "win-arm64") ||
+        str.eq(t, "aarch64-windows-gnu") || str.eq(t, "aarch64-pc-windows-gnu") || str.eq(t, "aarch64-w64-mingw32")
+    {
+        return "aarch64-pc-windows-gnu"
+    }
+    if str.eq(t, "windows-arm64-msvc") || str.eq(t, "aarch64-windows-msvc") || str.eq(t, "aarch64-pc-windows-msvc") {
+        return "aarch64-pc-windows-msvc"
+    }
+
+    // Pass through arbitrary custom LLVM triples (`arch-vendor-os[-abi]`)
+    if str.find(t, "-") > 0 { return t }
+    ""
+}
+
+pub fn bp_target_is_windows(triple: str) -> bool {
+    if str.eq(triple, "native") || str.len(triple) == 0 {
+        return str.eq(sys.os(), "windows")
+    }
+    str.contains(triple, "windows") || str.contains(triple, "mingw")
+}
+
+pub fn bp_target_is_macos(triple: str) -> bool {
+    if str.eq(triple, "native") || str.len(triple) == 0 {
+        return str.eq(sys.os(), "macos")
+    }
+    str.contains(triple, "darwin") || str.contains(triple, "macos")
+}
+
+pub fn bp_target_is_msvc(triple: str) -> bool {
+    str.contains(triple, "msvc")
+}
+
+pub fn bp_target_arch(triple: str) -> str {
+    if str.eq(triple, "native") || str.len(triple) == 0 { return sys.arch() }
+    if str.starts_with(triple, "aarch64") || str.starts_with(triple, "arm64") { return "aarch64" }
+    if str.starts_with(triple, "x86_64") { return "x86_64" }
+    let dash = str.find(triple, "-")
+    if dash > 0 { return str.slice(triple, 0, dash) }
+    triple
+}
+
+pub fn bp_is_cross_active() -> bool {
+    if str.len(g_bp_cc) > 0 || str.len(g_bp_sysroot) > 0 { return true }
+    if str.len(g_bp_target) == 0 || str.eq(g_bp_target, "native") { return false }
+    !str.eq(g_bp_target, bp_host_triple())
+}
+
+pub fn bp_effective_triple() -> str {
+    if str.len(g_bp_target) == 0 || str.eq(g_bp_target, "native") {
+        return bp_host_triple()
+    }
+    g_bp_target
+}
+
+/// Sets active target triple, C compiler override (`--cc` / `GRACE_CC`), and sysroot
+/// (`--sysroot` / `GRACE_SYSROOT`) for both `.gmeta` lookup and native/cross compilation.
+pub fn bp_set_cross_opts(norm_target: str, cc_override: str, sysroot: str) {
+    if str.len(norm_target) == 0 { g_bp_target = "native" }
+    else { g_bp_target = norm_target }
+
+    if str.len(cc_override) > 0 { g_bp_cc = cc_override }
+    else if sys.has_env("GRACE_CC") { g_bp_cc = sys.env("GRACE_CC") }
+    else { g_bp_cc = "" }
+
+    if str.len(sysroot) > 0 { g_bp_sysroot = sysroot }
+    else if sys.has_env("GRACE_SYSROOT") { g_bp_sysroot = sys.env("GRACE_SYSROOT") }
+    else { g_bp_sysroot = "" }
+
+    if bp_is_cross_active() {
+        cg_set_target_triple(bp_effective_triple())
+    } else {
+        cg_set_target_triple("")
+    }
+}
+
+fn bp_zig_target(triple: str) -> str {
+    if str.eq(triple, "x86_64-unknown-linux-gnu") { return "x86_64-linux-gnu" }
+    if str.eq(triple, "x86_64-unknown-linux-musl") { return "x86_64-linux-musl" }
+    if str.eq(triple, "aarch64-unknown-linux-gnu") { return "aarch64-linux-gnu" }
+    if str.eq(triple, "aarch64-unknown-linux-musl") { return "aarch64-linux-musl" }
+    if str.eq(triple, "aarch64-apple-darwin") { return "aarch64-macos" }
+    if str.eq(triple, "x86_64-apple-darwin") { return "x86_64-macos" }
+    if str.eq(triple, "x86_64-pc-windows-gnu") { return "x86_64-windows-gnu" }
+    if str.eq(triple, "aarch64-pc-windows-gnu") { return "aarch64-windows-gnu" }
+    if str.eq(triple, "x86_64-pc-windows-msvc") { return "x86_64-windows-msvc" }
+    if str.eq(triple, "aarch64-pc-windows-msvc") { return "aarch64-windows-msvc" }
+    triple
+}
+
+fn bp_target_slug(triple: str) -> str {
+    let n = str.len(triple)
+    var sb = StringBuilder.with_capacity(n)
+    var i: i64 = 0
+    while i < n {
+        let b = str.byte_at(triple, i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 { sb.push_byte(b) }
+        else { sb.push_byte(95) }
+        i += 1
+    }
+    sb.finish()
+}
+
+/// Returns canonical build-mode cache key shared between `.gmeta` lookup and per-module `.o` cache.
+/// - Native host builds: `<opt>_<checked>_<fast_dev>` (100% compatible with existing host cache).
+/// - Cross-target builds: `<opt>_<checked>_x_<target>[|<cc>][|<sysroot>]` (fully isolated per target!).
+pub fn bp_mode_key(opt_level: i64, checked_arith: bool) -> str {
+    let is_cross = bp_is_cross_active()
+    let os = sys.os()
+    let use_fast_dev = !is_cross && opt_level == 0 && !str.eq(os, "windows") && bp_has_llc()
+    var sb = StringBuilder.with_capacity(48)
     sb.push_i64(opt_level)
     sb.push_byte(95)
     if checked_arith { sb.push_byte(49) } else { sb.push_byte(48) }
     sb.push_byte(95)
-    if use_fast_dev { sb.push_byte(49) } else { sb.push_byte(48) }
+    if is_cross {
+        sb.push_str("x_")
+        sb.push_str(bp_effective_triple())
+        if str.len(g_bp_cc) > 0 { sb.push_byte(124); sb.push_str(g_bp_cc) }
+        if str.len(g_bp_sysroot) > 0 { sb.push_byte(124); sb.push_str(g_bp_sysroot) }
+    } else {
+        if use_fast_dev { sb.push_byte(49) } else { sb.push_byte(48) }
+    }
     sb.finish()
 }
 
@@ -61,6 +256,20 @@ fn bp_cache_dir() -> str with fs.Read + fs.Write {
         let home = sys.env("HOME")
         if str.len(home) > 0 {
             let d = fs.path_join(fs.path_join(home, ".cache"), "grace")
+            if fs.mkdir_all(d) { return d }
+        }
+    }
+    if sys.has_env("LOCALAPPDATA") {
+        let lap = sys.env("LOCALAPPDATA")
+        if str.len(lap) > 0 {
+            let d = fs.path_join(lap, "grace")
+            if fs.mkdir_all(d) { return d }
+        }
+    }
+    if sys.has_env("USERPROFILE") {
+        let up = sys.env("USERPROFILE")
+        if str.len(up) > 0 {
+            let d = fs.path_join(fs.path_join(up, ".cache"), "grace")
             if fs.mkdir_all(d) { return d }
         }
     }
@@ -123,6 +332,21 @@ fn bp_has_llc() -> bool {
     g_bp_has_llc == 1
 }
 
+fn bp_has_working_zig() -> bool {
+    if g_bp_has_zig < 0 {
+        if str.len(sys.find_in_path("zig")) == 0 {
+            g_bp_has_zig = 0
+        } else {
+            var argv = StrVec.with_capacity(2)
+            argv.push("zig")
+            argv.push("version")
+            if sys.exec_capture(argv) == 0 { g_bp_has_zig = 1 }
+            else { g_bp_has_zig = 0 }
+        }
+    }
+    g_bp_has_zig == 1
+}
+
 fn bp_fast_linker() -> str {
     if g_bp_fast_ld_checked == 0 {
         g_bp_fast_ld_checked = 1
@@ -143,19 +367,204 @@ fn bp_cc_linker() -> str {
     "clang"
 }
 
+// ---------------------------------------------------------------------------
+// Cross-Toolchain Auto-Discovery & Invocation Helpers
+// ---------------------------------------------------------------------------
+fn bp_resolve_driver(cache_dir: str) -> bool with fs.Read + fs.Write {
+    if !bp_is_cross_active() {
+        g_drv_kind = DRV_NATIVE
+        g_drv_bin = "clang"
+        g_drv_sig = bp_clang_version_sig(cache_dir)
+        return true
+    }
+
+    let triple = bp_effective_triple()
+    let os = sys.os()
+    let tarch = bp_target_arch(triple)
+
+    // 1. Explicit `--cc <driver>` / `GRACE_CC`
+    if str.len(g_bp_cc) > 0 {
+        if str.eq(g_bp_cc, "zig cc") || str.eq(g_bp_cc, "zig") {
+            if !bp_has_working_zig() {
+                g_bp_err = "requested `--cc zig cc` but working `zig` was not found in PATH"
+                return false
+            }
+            g_drv_kind = DRV_ZIG
+            g_drv_bin = "zig"
+            g_drv_sig = str.concat("zig-cc|", bp_zig_target(triple))
+            return true
+        }
+        g_drv_kind = DRV_CROSS_GCC
+        g_drv_bin = g_bp_cc
+        g_drv_sig = str.concat("cc:", str.concat(g_bp_cc, str.concat("|", g_bp_sysroot)))
+        return true
+    }
+
+    // 2. macOS host -> macOS universal SDK (`clang -arch arm64|x86_64`)
+    if str.eq(os, "macos") && bp_target_is_macos(triple) {
+        g_drv_kind = DRV_MACOS_CLANG
+        g_drv_bin = "clang"
+        g_drv_sig = str.concat(bp_clang_version_sig(cache_dir), str.concat("|macos-arch:", tarch))
+        return true
+    }
+
+    // 3. Explicit `--sysroot <dir>` / `GRACE_SYSROOT` with host `clang --target=...`
+    if str.len(g_bp_sysroot) > 0 {
+        g_drv_kind = DRV_CLANG_SYSROOT
+        g_drv_bin = "clang"
+        g_drv_sig = str.concat(bp_clang_version_sig(cache_dir), str.concat("|sysroot:", g_bp_sysroot))
+        return true
+    }
+
+    // 4. Auto-detect `zig cc` (zero-config cross-compilation for Linux glibc/musl, Windows, macOS!)
+    if bp_has_working_zig() {
+        g_drv_kind = DRV_ZIG
+        g_drv_bin = "zig"
+        g_drv_sig = str.concat("zig-cc|", bp_zig_target(triple))
+        return true
+    }
+
+    // 5. Auto-detect installed cross-GCC toolchains (MinGW / Linux cross-gcc)
+    if bp_target_is_windows(triple) && !bp_target_is_msvc(triple) {
+        let mingw = str.concat(tarch, "-w64-mingw32-gcc")
+        if str.len(sys.find_in_path(mingw)) > 0 {
+            g_drv_kind = DRV_CROSS_GCC
+            g_drv_bin = mingw
+            g_drv_sig = str.concat("mingw:", mingw)
+            return true
+        }
+    }
+    if str.contains(triple, "linux-gnu") {
+        let cgcc = str.concat(tarch, "-linux-gnu-gcc")
+        if str.len(sys.find_in_path(cgcc)) > 0 {
+            g_drv_kind = DRV_CROSS_GCC
+            g_drv_bin = cgcc
+            g_drv_sig = str.concat("gcc:", cgcc)
+            return true
+        }
+    }
+    if str.contains(triple, "linux-musl") {
+        let mgcc = str.concat(tarch, "-linux-musl-gcc")
+        if str.len(sys.find_in_path(mgcc)) > 0 {
+            g_drv_kind = DRV_CROSS_GCC
+            g_drv_bin = mgcc
+            g_drv_sig = str.concat("musl:", mgcc)
+            return true
+        }
+        if str.eq(tarch, sys.arch()) && str.len(sys.find_in_path("musl-gcc")) > 0 {
+            g_drv_kind = DRV_CROSS_GCC
+            g_drv_bin = "musl-gcc"
+            g_drv_sig = "musl-gcc"
+            return true
+        }
+    }
+
+    var em = StringBuilder.with_capacity(256)
+    em.push_str("cannot cross-compile to `")
+    em.push_str(triple)
+    em.push_str("`: no cross C compiler/sysroot found in PATH.\n")
+    em.push_str("  hint: install Zig (`mise use -g zig`) for zero-config cross-compilation to Linux/macOS/Windows,\n")
+    em.push_str("        or pass `--cc <cross-compiler>` / `--sysroot <target-sysroot>`.")
+    g_bp_err = em.finish()
+    false
+}
+
+fn bp_push_drv_prefix(mut argv: StrVec, triple: str) {
+    if g_drv_kind == DRV_ZIG {
+        argv.push("zig")
+        argv.push("cc")
+        argv.push("-target")
+        argv.push(bp_zig_target(triple))
+        if str.len(g_bp_sysroot) > 0 { argv.push(str.concat("--sysroot=", g_bp_sysroot)) }
+        return
+    }
+    if g_drv_kind == DRV_MACOS_CLANG {
+        argv.push("clang")
+        argv.push("-arch")
+        if str.eq(bp_target_arch(triple), "aarch64") { argv.push("arm64") }
+        else { argv.push("x86_64") }
+        return
+    }
+    if g_drv_kind == DRV_CLANG_SYSROOT {
+        argv.push("clang")
+        argv.push(str.concat("--target=", triple))
+        if str.len(g_bp_sysroot) > 0 { argv.push(str.concat("--sysroot=", g_bp_sysroot)) }
+        return
+    }
+    if g_drv_kind == DRV_CROSS_GCC {
+        let parts = str.split(g_drv_bin, " ")
+        var i: i64 = 0
+        while i < parts.len() {
+            let p = str.trim(parts.get(i))
+            if str.len(p) > 0 { argv.push(p) }
+            i += 1
+        }
+        if str.contains(g_drv_bin, "clang") {
+            argv.push(str.concat("--target=", triple))
+        }
+        if str.len(g_bp_sysroot) > 0 { argv.push(str.concat("--sysroot=", g_bp_sysroot)) }
+        return
+    }
+    argv.push("clang")
+}
+
+fn bp_push_ir_obj_cmd(mut cmd_sb: StringBuilder, opt_level: i64, use_fast_dev: bool, is_cross: bool, triple: str, tmp_ll: str, tmp_o: str) {
+    if !is_cross && use_fast_dev {
+        cmd_sb.push_str("llc\n-O0\n-relocation-model=pic\n-filetype=obj\n-o\n")
+        cmd_sb.push_str(tmp_o)
+        cmd_sb.push_byte(10)
+        cmd_sb.push_str(tmp_ll)
+        return
+    }
+    if is_cross {
+        if g_drv_kind == DRV_MACOS_CLANG {
+            cmd_sb.push_str("clang\n-arch\n")
+            if str.eq(bp_target_arch(triple), "aarch64") { cmd_sb.push_str("arm64") }
+            else { cmd_sb.push_str("x86_64") }
+        } else if str.len(sys.find_in_path("clang")) > 0 {
+            cmd_sb.push_str("clang\n--target=")
+            cmd_sb.push_str(triple)
+        } else {
+            cmd_sb.push_str("zig\ncc\n-target\n")
+            cmd_sb.push_str(bp_zig_target(triple))
+        }
+        cmd_sb.push_str("\n-O")
+        cmd_sb.push_i64(opt_level)
+        if !bp_target_is_msvc(triple) {
+            cmd_sb.push_str("\n-ffunction-sections\n-fdata-sections")
+        }
+        cmd_sb.push_str("\n-Wno-override-module\n-c\n")
+        cmd_sb.push_str(tmp_ll)
+        cmd_sb.push_str("\n-o\n")
+        cmd_sb.push_str(tmp_o)
+        return
+    }
+    cmd_sb.push_str("clang\n-O")
+    cmd_sb.push_i64(opt_level)
+    if str.eq(sys.arch(), "x86_64") && opt_level >= 3 {
+        cmd_sb.push_str("\n-march=x86-64-v3")
+    }
+    if !bp_target_is_msvc(triple) {
+        cmd_sb.push_str("\n-ffunction-sections\n-fdata-sections")
+    }
+    cmd_sb.push_str("\n-Wno-override-module\n-c\n")
+    cmd_sb.push_str(tmp_ll)
+    cmd_sb.push_str("\n-o\n")
+    cmd_sb.push_str(tmp_o)
+}
+
 fn bp_ensure_runtime(rt_dir: str, cache_dir: str, shared: bool, pid: i64, seq: i64) -> str with fs.Read + fs.Write {
     let rt_src = embedded_full_runtime_c()
-    let arch = sys.arch()
-    let os = sys.os()
-    let csig = bp_clang_version_sig(cache_dir)
+    let is_cross = bp_is_cross_active()
+    let triple = bp_effective_triple()
+    let target_is_win = bp_target_is_windows(triple)
+    let target_is_mac = bp_target_is_macos(triple)
 
-    var key_sb = StringBuilder.with_capacity(str.len(rt_src) + 128)
-    key_sb.push_str("grace-rt-v3|")
-    key_sb.push_str(arch)
+    var key_sb = StringBuilder.with_capacity(str.len(rt_src) + 192)
+    key_sb.push_str("grace-rt-v4|")
+    key_sb.push_str(triple)
     key_sb.push_byte(124)
-    key_sb.push_str(os)
-    key_sb.push_byte(124)
-    key_sb.push_str(csig)
+    key_sb.push_str(g_drv_sig)
     key_sb.push_byte(124)
     if shared { key_sb.push_str("so|") } else { key_sb.push_str("obj|") }
     key_sb.push_str(rt_src)
@@ -164,11 +573,13 @@ fn bp_ensure_runtime(rt_dir: str, cache_dir: str, shared: bool, pid: i64, seq: i
 
     var fname: str = ""
     if shared {
-        if str.eq(os, "macos") {
+        if target_is_mac {
             fname = str.concat("libgrace_rt_", str.concat(short_h, ".dylib"))
         } else {
             fname = str.concat("libgrace_rt_", str.concat(short_h, ".so"))
         }
+    } else if is_cross {
+        fname = str.concat("grace_rt_", str.concat(bp_target_slug(triple), str.concat("_", str.concat(short_h, ".o"))))
     } else {
         fname = str.concat("grace_rt_", str.concat(short_h, ".o"))
     }
@@ -186,35 +597,53 @@ fn bp_ensure_runtime(rt_dir: str, cache_dir: str, shared: bool, pid: i64, seq: i
     tmp_sb.push_i64(seq)
     let tmp_out = fs.path_join(rt_dir, tmp_sb.finish())
 
-    var argv = StrVec.with_capacity(16)
-    argv.push("clang")
+    var argv = StrVec.with_capacity(20)
+    bp_push_drv_prefix(argv, triple)
     argv.push("-O3")
-    if str.eq(arch, "x86_64") { argv.push("-march=x86-64-v3") }
-    argv.push("-fPIC")
+    if !is_cross && str.eq(sys.arch(), "x86_64") { argv.push("-march=x86-64-v3") }
+    if !target_is_win { argv.push("-fPIC") }
     if shared {
-        if str.eq(os, "macos") {
+        if target_is_mac {
             argv.push("-dynamiclib")
             argv.push("-install_name")
             argv.push(dest)
         } else {
             argv.push("-shared")
         }
-        if !str.eq(os, "windows") { argv.push("-pthread") }
+        if !target_is_win { argv.push("-pthread") }
     } else {
-        argv.push("-ffunction-sections")
-        argv.push("-fdata-sections")
+        if !bp_target_is_msvc(triple) {
+            argv.push("-ffunction-sections")
+            argv.push("-fdata-sections")
+        }
         argv.push("-c")
     }
-    argv.push("-x")
-    argv.push("c")
-    argv.push("-")
-    argv.push("-o")
-    argv.push(tmp_out)
 
-    let rc = sys.exec_capture_stdin(argv, rt_src)
+    var rc: i64 = 0
+    if is_cross {
+        // Write temp `.c` file for universal compatibility with zig cc / mingw / cross-gcc
+        let tmp_c = str.concat(tmp_out, ".c")
+        if !fs.write_text(tmp_c, rt_src) {
+            g_bp_err = str.concat("failed to write temp runtime C source ", tmp_c)
+            return ""
+        }
+        argv.push(tmp_c)
+        argv.push("-o")
+        argv.push(tmp_out)
+        rc = sys.exec_capture(argv)
+        let _ = fs.remove(tmp_c)
+    } else {
+        argv.push("-x")
+        argv.push("c")
+        argv.push("-")
+        argv.push("-o")
+        argv.push(tmp_out)
+        rc = sys.exec_capture_stdin(argv, rt_src)
+    }
+
     if rc != 0 {
         let _ = fs.remove(tmp_out)
-        g_bp_err = str.concat("clang failed compiling Grace runtime:\n", sys.last_stderr())
+        g_bp_err = str.concat("C runtime compilation failed for `", str.concat(triple, str.concat("`:\n", sys.last_stderr())))
         return ""
     }
     if !fs.rename(tmp_out, dest) {
@@ -227,8 +656,28 @@ fn bp_ensure_runtime(rt_dir: str, cache_dir: str, shared: bool, pid: i64, seq: i
     dest
 }
 
-/// Compiles `ir` to a content-addressed cached native executable, returning its path
-/// (or `""` on error, with details in `bp_last_error()`).
+fn bp_push_link_tail(mut link_argv: StrVec, is_cross: bool, triple: str, fast_ld: str, use_fast_dev: bool, rt_dir: str) {
+    let target_is_win = bp_target_is_windows(triple)
+    let target_is_mac = bp_target_is_macos(triple)
+    let target_is_msvc = bp_target_is_msvc(triple)
+
+    if !use_fast_dev {
+        if !is_cross && str.len(fast_ld) > 0 { link_argv.push(fast_ld) }
+        if target_is_mac { link_argv.push("-Wl,-dead_strip") }
+        else if !target_is_msvc { link_argv.push("-Wl,--gc-sections") }
+    }
+    if target_is_win {
+        link_argv.push("-lws2_32")
+    } else {
+        link_argv.push("-pthread")
+        if use_fast_dev && !target_is_mac {
+            link_argv.push(str.concat("-Wl,-rpath,", rt_dir))
+        }
+    }
+}
+
+/// Compiles monolithic `ir` to a content-addressed cached native/cross executable,
+/// returning its path (or `""` on error, with details in `bp_last_error()`).
 pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool) -> str with fs.Read + fs.Write {
     g_bp_err = ""
     g_bp_seq += 1
@@ -243,15 +692,24 @@ pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool)
     let _ = fs.mkdir_all(rt_dir)
     let _ = fs.mkdir_all(bin_dir)
 
+    if !bp_resolve_driver(cache_dir) { return "" }
+
+    let is_cross = bp_is_cross_active()
+    let triple = bp_effective_triple()
+    let target_is_win = bp_target_is_windows(triple)
     let no_cache = sys.has_env("GRACE_NO_CACHE")
-    let use_fast_dev = opt_level == 0 && !str.eq(os, "windows") && bp_has_llc()
+    let use_fast_dev = !is_cross && opt_level == 0 && !str.eq(os, "windows") && bp_has_llc()
     let fast_ld = bp_fast_linker()
     let rt_art = bp_ensure_runtime(rt_dir, cache_dir, use_fast_dev, pid, seq)
     if str.len(rt_art) == 0 { return "" }
 
-    // Content-addressed binary cache key
-    var key_sb = StringBuilder.with_capacity(str.len(ir) + 128)
-    key_sb.push_str("grace-bin-v2|")
+    // Content-addressed binary cache key (target-isolated!)
+    var key_sb = StringBuilder.with_capacity(str.len(ir) + 192)
+    key_sb.push_str("grace-bin-v3|")
+    key_sb.push_str(triple)
+    key_sb.push_byte(124)
+    key_sb.push_str(g_drv_sig)
+    key_sb.push_byte(124)
     key_sb.push_str(rt_art)
     key_sb.push_byte(124)
     key_sb.push_i64(opt_level)
@@ -264,21 +722,57 @@ pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool)
     key_sb.push_byte(124)
     key_sb.push_str(ir)
     let bin_hash = crypto.sha256_str(key_sb.finish())
-    let cached_bin = fs.path_join(bin_dir, str.slice(bin_hash, 0, 32))
+    var bin_name = str.slice(bin_hash, 0, 32)
+    if target_is_win { bin_name = str.concat(bin_name, ".exe") }
+    let cached_bin = fs.path_join(bin_dir, bin_name)
 
     if !no_cache && fs.is_file(cached_bin) {
         return cached_bin
     }
 
-    var tb_sb = StringBuilder.with_capacity(48)
+    var tb_sb = StringBuilder.with_capacity(64)
     tb_sb.push_str(str.slice(bin_hash, 0, 16))
     tb_sb.push_str(".tmp.")
     tb_sb.push_i64(pid)
     tb_sb.push_byte(46)
     tb_sb.push_i64(seq)
+    if target_is_win { tb_sb.push_str(".exe") }
     let tmp_bin = fs.path_join(bin_dir, tb_sb.finish())
 
-    if use_fast_dev {
+    if is_cross {
+        // Cross single-module path: compile `.ll` -> `.o` via target clang/zig, then link with cross driver + target `rt_art`
+        let tmp_ll = str.concat(tmp_bin, ".ll")
+        let tmp_o = str.concat(tmp_bin, ".o")
+        if !fs.write_text(tmp_ll, ir) {
+            g_bp_err = str.concat("failed to write temp IR ", tmp_ll)
+            return ""
+        }
+        var cmd_sb = StringBuilder.with_capacity(192)
+        bp_push_ir_obj_cmd(cmd_sb, opt_level, false, true, triple, tmp_ll, tmp_o)
+        let obj_argv = str.split(cmd_sb.finish(), "\n")
+        let orc = sys.exec_capture(obj_argv)
+        let _ = fs.remove(tmp_ll)
+        if orc != 0 {
+            let _ = fs.remove(tmp_o)
+            g_bp_err = str.concat("cross object compilation failed:\n", sys.last_stderr())
+            return ""
+        }
+
+        var link_argv = StrVec.with_capacity(18)
+        bp_push_drv_prefix(link_argv, triple)
+        link_argv.push(tmp_o)
+        link_argv.push(rt_art)
+        bp_push_link_tail(link_argv, true, triple, "", false, rt_dir)
+        link_argv.push("-o")
+        link_argv.push(tmp_bin)
+        let krc = sys.exec_capture(link_argv)
+        let _ = fs.remove(tmp_o)
+        if krc != 0 {
+            let _ = fs.remove(tmp_bin)
+            g_bp_err = str.concat("cross linker failed:\n", sys.last_stderr())
+            return ""
+        }
+    } else if use_fast_dev {
         let tmp_obj = str.concat(tmp_bin, ".o")
         var llc_argv = StrVec.with_capacity(8)
         llc_argv.push("llc")
@@ -299,10 +793,7 @@ pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool)
         if str.len(fast_ld) > 0 { link_argv.push(fast_ld) }
         link_argv.push(tmp_obj)
         link_argv.push(rt_art)
-        if !str.eq(os, "windows") { link_argv.push("-pthread") }
-        if !str.eq(os, "macos") {
-            link_argv.push(str.concat("-Wl,-rpath,", rt_dir))
-        }
+        bp_push_link_tail(link_argv, false, triple, fast_ld, true, rt_dir)
         link_argv.push("-o")
         link_argv.push(tmp_bin)
         let krc = sys.exec_capture(link_argv)
@@ -313,14 +804,15 @@ pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool)
             return ""
         }
     } else {
-        var argv = StrVec.with_capacity(18)
+        var argv = StrVec.with_capacity(20)
         argv.push("clang")
         argv.push(str.concat("-O", str.from_i64(opt_level)))
         if str.eq(arch, "x86_64") && opt_level >= 3 { argv.push("-march=x86-64-v3") }
         if str.len(fast_ld) > 0 { argv.push(fast_ld) }
-        if str.eq(os, "macos") { argv.push("-Wl,-dead_strip") }
-        else { argv.push("-Wl,--gc-sections") }
-        if !str.eq(os, "windows") { argv.push("-pthread") }
+        if bp_target_is_macos(triple) { argv.push("-Wl,-dead_strip") }
+        else if !bp_target_is_msvc(triple) { argv.push("-Wl,--gc-sections") }
+        if target_is_win { argv.push("-lws2_32") }
+        else { argv.push("-pthread") }
         argv.push("-Wno-override-module")
         argv.push("-x")
         argv.push("ir")
@@ -406,7 +898,8 @@ fn bp_run_par_cmds(cmds: StrVec) -> i64 {
 }
 
 /// Compiles a multi-module Grace program using per-module `.gmeta` + `.o` caching
-/// with transitive early-cutoff ABI hashing and parallel `llc`/`clang -c` workers.
+/// with transitive early-cutoff ABI hashing, target-isolated `.o`/runtime caches,
+/// and parallel `llc`/`clang -c` workers (works identically for host & cross builds!).
 pub fn bp_compile_separate_to_cached_bin(
     mod_node: i64, opt_level: i64, checked_arith: bool, is_test_runner: bool
 ) -> str with fs.Read + fs.Write {
@@ -417,11 +910,7 @@ pub fn bp_compile_separate_to_cached_bin(
     let seq = g_bp_seq
     let pid = sys.pid()
     let os = sys.os()
-    let arch = sys.arch()
     let no_cache = sys.has_env("GRACE_NO_CACHE")
-
-    // 1. Prescan once, compute transitive early-cutoff ABI hashes, and save `.gmeta` files
-    cg_prepare_separate(mod_node, checked_arith, !no_cache)
 
     let cache_dir = bp_cache_dir()
     let rt_dir = fs.path_join(cache_dir, "rt")
@@ -431,9 +920,18 @@ pub fn bp_compile_separate_to_cached_bin(
     let _ = fs.mkdir_all(bin_dir)
     let _ = fs.mkdir_all(obj_dir)
 
-    let use_fast_dev = opt_level == 0 && !str.eq(os, "windows") && bp_has_llc()
+    if !bp_resolve_driver(cache_dir) { return "" }
+
+    let is_cross = bp_is_cross_active()
+    let triple = bp_effective_triple()
+    let target_is_win = bp_target_is_windows(triple)
+    let use_fast_dev = !is_cross && opt_level == 0 && !str.eq(os, "windows") && bp_has_llc()
     let mode_key = bp_mode_key(opt_level, checked_arith)
     let fast_ld = bp_fast_linker()
+
+    // 1. Prescan once, compute transitive early-cutoff ABI hashes, and save `.gmeta` files
+    cg_prepare_separate(mod_node, checked_arith, !no_cache)
+
     let rt_art = bp_ensure_runtime(rt_dir, cache_dir, use_fast_dev, pid, seq)
     if str.len(rt_art) == 0 { return "" }
 
@@ -456,14 +954,18 @@ pub fn bp_compile_separate_to_cached_bin(
     let nmods = ord.len()
     g_bp_mod_total = nmods
 
-    // 3. Compute content-addressed `.o` hash for every module & combined binary cache key
+    // 3. Compute target-isolated content-addressed `.o` hash for every module & binary cache key
     var obj_paths = StrVec.with_capacity(nmods)
     var obj_hashes = StrVec.with_capacity(nmods)
     var obj_is_tmp = Vec.zeroed(nmods)
     var dirty_ord = Vec.with_capacity(nmods)
 
-    var bin_key_sb = StringBuilder.with_capacity(256 + nmods * 72)
-    bin_key_sb.push_str("grace-sepbin-v1|")
+    var bin_key_sb = StringBuilder.with_capacity(320 + nmods * 72)
+    bin_key_sb.push_str("grace-sepbin-v2|")
+    bin_key_sb.push_str(triple)
+    bin_key_sb.push_byte(124)
+    bin_key_sb.push_str(g_drv_sig)
+    bin_key_sb.push_byte(124)
     bin_key_sb.push_str(rt_art)
     bin_key_sb.push_byte(124)
     bin_key_sb.push_str(mode_key)
@@ -497,7 +999,9 @@ pub fn bp_compile_separate_to_cached_bin(
     }
 
     let bin_hash = crypto.sha256_str(bin_key_sb.finish())
-    let cached_bin = fs.path_join(bin_dir, str.slice(bin_hash, 0, 32))
+    var bin_name = str.slice(bin_hash, 0, 32)
+    if target_is_win { bin_name = str.concat(bin_name, ".exe") }
+    let cached_bin = fs.path_join(bin_dir, bin_name)
 
     // Fast warm-cache hit: every module `.o` hash matches and linked binary already exists!
     if !no_cache && fs.is_file(cached_bin) {
@@ -544,23 +1048,8 @@ pub fn bp_compile_separate_to_cached_bin(
             tmp_lls.push(tmp_ll)
             tmp_objs.push(tmp_o)
 
-            var cmd_sb = StringBuilder.with_capacity(192)
-            if use_fast_dev {
-                cmd_sb.push_str("llc\n-O0\n-relocation-model=pic\n-filetype=obj\n-o\n")
-                cmd_sb.push_str(tmp_o)
-                cmd_sb.push_byte(10)
-                cmd_sb.push_str(tmp_ll)
-            } else {
-                cmd_sb.push_str("clang\n-O")
-                cmd_sb.push_i64(opt_level)
-                if str.eq(arch, "x86_64") && opt_level >= 3 {
-                    cmd_sb.push_str("\n-march=x86-64-v3")
-                }
-                cmd_sb.push_str("\n-ffunction-sections\n-fdata-sections\n-Wno-override-module\n-c\n")
-                cmd_sb.push_str(tmp_ll)
-                cmd_sb.push_str("\n-o\n")
-                cmd_sb.push_str(tmp_o)
-            }
+            var cmd_sb = StringBuilder.with_capacity(224)
+            bp_push_ir_obj_cmd(cmd_sb, opt_level, use_fast_dev, is_cross, triple, tmp_ll, tmp_o)
             par_cmds.push(cmd_sb.finish())
             di += 1
         }
@@ -599,35 +1088,32 @@ pub fn bp_compile_separate_to_cached_bin(
         }
     }
 
-    // 5. Link all module `.o` files (in deterministic order) + cached runtime
-    var tb_sb = StringBuilder.with_capacity(48)
+    // 5. Link all module `.o` files (in deterministic order) + target cached runtime
+    var tb_sb = StringBuilder.with_capacity(64)
     tb_sb.push_str(str.slice(bin_hash, 0, 16))
     tb_sb.push_str(".tmp.")
     tb_sb.push_i64(pid)
     tb_sb.push_byte(46)
     tb_sb.push_i64(seq)
+    if target_is_win { tb_sb.push_str(".exe") }
     let tmp_bin = fs.path_join(bin_dir, tb_sb.finish())
 
-    var link_argv = StrVec.with_capacity(nmods + 12)
+    var link_argv = StrVec.with_capacity(nmods + 16)
     if use_fast_dev {
         link_argv.push(bp_cc_linker())
         if str.len(fast_ld) > 0 { link_argv.push(fast_ld) }
         oi = 0
         while oi < nmods { link_argv.push(obj_paths.get(oi)); oi += 1 }
         link_argv.push(rt_art)
-        if !str.eq(os, "windows") { link_argv.push("-pthread") }
-        if !str.eq(os, "macos") { link_argv.push(str.concat("-Wl,-rpath,", rt_dir)) }
+        bp_push_link_tail(link_argv, false, triple, fast_ld, true, rt_dir)
         link_argv.push("-o")
         link_argv.push(tmp_bin)
     } else {
-        link_argv.push("clang")
-        if str.len(fast_ld) > 0 { link_argv.push(fast_ld) }
-        if str.eq(os, "macos") { link_argv.push("-Wl,-dead_strip") }
-        else { link_argv.push("-Wl,--gc-sections") }
-        if !str.eq(os, "windows") { link_argv.push("-pthread") }
+        bp_push_drv_prefix(link_argv, triple)
         oi = 0
         while oi < nmods { link_argv.push(obj_paths.get(oi)); oi += 1 }
         link_argv.push(rt_art)
+        bp_push_link_tail(link_argv, is_cross, triple, fast_ld, false, rt_dir)
         link_argv.push("-o")
         link_argv.push(tmp_bin)
     }

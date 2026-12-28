@@ -31,6 +31,11 @@ static mut g_mod_ir: StringBuilder   = 0
 static mut g_fn_allocas: StringBuilder = 0
 
 static mut g_checked_arith: i64 = 0
+static mut g_cg_target_triple: str = ""
+
+pub fn cg_set_target_triple(triple: str) {
+    g_cg_target_triple = triple
+}
 static mut g_elided_bounds: i64 = 0
 static mut g_elided_div0: i64   = 0
 
@@ -5670,7 +5675,7 @@ pub fn cg_emit_one_module(mod_node: i64, target_mid: i64, checked_arith: bool, i
         }
     }
 
-    let hdr = emit_runtime_header(false, checked_arith)
+    let hdr = emit_runtime_header_for_target(false, checked_arith, g_cg_target_triple)
     var out = StringBuilder.with_capacity(g_mod_ir.len() + g_glob.len() + str.len(hdr) + 320)
     out.push_str("source_filename = \"")
     out.push_str(g_mod_key.get(target_mid))
@@ -5736,7 +5741,7 @@ pub fn cg_emit_module(mod_node: i64, portable: bool, checked_arith: bool) -> str
         }
     }
 
-    let hdr = emit_runtime_header(portable, checked_arith)
+    let hdr = emit_runtime_header_for_target(portable, checked_arith, g_cg_target_triple)
     var out = StringBuilder.with_capacity(g_mod_ir.len() + g_glob.len() + str.len(hdr) + 256)
     out.push_str(hdr)
     out.push_byte(10)
@@ -5838,7 +5843,7 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
     g_mod_ir.push_str(sum_sym)
     g_mod_ir.push_str(")\n  ret i32 0\n}\n")
 
-    let hdr = emit_runtime_header(false, false)
+    let hdr = emit_runtime_header_for_target(false, false, "")
     var out = StringBuilder.with_capacity(g_mod_ir.len() + g_glob.len() + str.len(hdr) + 256)
     out.push_str(hdr)
     out.push_byte(10)

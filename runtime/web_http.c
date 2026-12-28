@@ -8,14 +8,47 @@
  * - Native POSIX HTTP/1.1 multi-route + static file server (`GraceHttpServer`)
  */
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <signal.h>
+#ifndef _WIN32
+#include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+typedef int grace_sock_t;
+#define GRACE_INVALID_SOCK (-1)
+static inline int grace_sock_valid(grace_sock_t s) { return s >= 0; }
+static inline void grace_sock_close(grace_sock_t s) { close(s); }
+static inline void grace_sock_shutdown(grace_sock_t s) { shutdown(s, SHUT_RDWR); }
+static inline void grace_net_init(void) { signal(SIGPIPE, SIG_IGN); }
+static inline void grace_sock_set_timeout_sec(grace_sock_t s, int sec) {
+    struct timeval tv;
+    tv.tv_sec = sec;
+    tv.tv_usec = 0;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+#else
+typedef SOCKET grace_sock_t;
+#define GRACE_INVALID_SOCK INVALID_SOCKET
+static inline int grace_sock_valid(grace_sock_t s) { return s != INVALID_SOCKET; }
+static inline void grace_sock_close(grace_sock_t s) { closesocket(s); }
+static inline void grace_sock_shutdown(grace_sock_t s) { shutdown(s, SD_BOTH); }
+static atomic_int g_grace_wsa_inited = 0;
+static inline void grace_net_init(void) {
+    if (atomic_exchange(&g_grace_wsa_inited, 1) == 0) {
+        WSADATA wsa;
+        (void)WSAStartup(MAKEWORD(2, 2), &wsa);
+    }
+}
+static inline void grace_sock_set_timeout_sec(grace_sock_t s, int sec) {
+    DWORD ms = (DWORD)(sec * 1000);
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, (int)sizeof(ms));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, (int)sizeof(ms));
+}
+#endif
 
 /* ---------- Extended FS helpers (`mkdir_all`, `copy_file`) ---------- */
 
@@ -25,41 +58,53 @@ int64_t grace_fs_mkdir_all(const char *path) {
     char *tmp = (char *)malloc(len + 2);
     if (!tmp) return 0;
     memcpy(tmp, path, len + 1);
-    if (len > 1 && tmp[len - 1] == '/') tmp[len - 1] = '\0';
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
+    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) {
+        if (len == 3 && tmp[1] == ':') break;
+        tmp[--len] = '\0';
+    }
+    size_t start = 1;
+#ifdef _WIN32
+    if (len >= 2 && tmp[1] == ':') start = 3;
+#endif
+    for (size_t i = start; i < len; i++) {
+        if (tmp[i] == '/' || tmp[i] == '\\') {
+            char saved = tmp[i];
+            tmp[i] = '\0';
+#ifdef _WIN32
+            if (_mkdir(tmp) != 0 && errno != EEXIST) { free(tmp); return 0; }
+#else
             if (mkdir(tmp, 0755) != 0 && errno != EEXIST) { free(tmp); return 0; }
-            *p = '/';
+#endif
+            tmp[i] = saved;
         }
     }
+#ifdef _WIN32
+    int ok = (_mkdir(tmp) == 0 || errno == EEXIST) ? 1 : 0;
+#else
     int ok = (mkdir(tmp, 0755) == 0 || errno == EEXIST) ? 1 : 0;
+#endif
     free(tmp);
     return ok;
 }
 
 int64_t grace_fs_copy_file(const char *src, const char *dst) {
     if (!src || !dst) return 0;
-    int in_fd = open(src, O_RDONLY);
-    if (in_fd < 0) return 0;
-    int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (out_fd < 0) { close(in_fd); return 0; }
+    FILE *in_f = fopen(src, "rb");
+    if (!in_f) return 0;
+    FILE *out_f = fopen(dst, "wb");
+    if (!out_f) { fclose(in_f); return 0; }
     uint8_t buf[65536];
     int64_t ok = 1;
     while (1) {
-        ssize_t n = read(in_fd, buf, sizeof(buf));
-        if (n < 0) { ok = 0; break; }
-        if (n == 0) break;
-        ssize_t off = 0;
-        while (off < n) {
-            ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
-            if (w <= 0) { ok = 0; break; }
-            off += w;
+        size_t n = fread(buf, 1, sizeof(buf), in_f);
+        if (n == 0) {
+            if (ferror(in_f)) ok = 0;
+            break;
         }
-        if (!ok) break;
+        if (fwrite(buf, 1, n, out_f) != n) { ok = 0; break; }
     }
-    close(in_fd);
-    close(out_fd);
+    fclose(in_f);
+    fclose(out_f);
     return ok;
 }
 
@@ -1550,21 +1595,28 @@ void grace_http_resp_free(GraceHttpResp *r) {
 
 /* ---------- Socket Send & Dynamic Router ---------- */
 
-static void grace_http_send_all(int fd, const void *buf, size_t len) {
+static void grace_http_send_all(grace_sock_t fd, const void *buf, size_t len) {
     const uint8_t *p = (const uint8_t *)buf;
     size_t off = 0;
     while (off < len) {
+#ifdef _WIN32
+        int chunk = (len - off > 65536u) ? 65536 : (int)(len - off);
+        int n = send(fd, (const char *)(p + off), chunk, 0);
+        if (n <= 0) break;
+        off += (size_t)n;
+#else
         ssize_t n = send(fd, p + off, len - off, 0);
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
             break;
         }
         off += (size_t)n;
+#endif
     }
 }
 
 static void grace_http_send_full(
-    int fd, int64_t status, const char *ctype,
+    grace_sock_t fd, int64_t status, const char *ctype,
     const GraceHttpKV *extra_hdrs, size_t extra_n,
     const char *cors_origin, int keep_alive,
     const void *body, size_t blen, int head_only
@@ -1581,7 +1633,7 @@ static void grace_http_send_full(
     grace_sb_push_str(sb, "Content-Length: ");
     grace_sb_push_i64(sb, (int64_t)blen);
     grace_sb_push_mem(sb, "\r\n", 2);
-    grace_sb_push_str(sb, "X-Powered-By: Grace/0.2.3\r\n");
+    grace_sb_push_str(sb, "X-Powered-By: Grace/0.2.4\r\n");
     if (cors_origin && cors_origin[0]) {
         grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
         grace_sb_push_str(sb, cors_origin);
@@ -1620,18 +1672,22 @@ typedef struct {
     char *static_dir;
     char *cors_origin;
     int logger_enabled;
-    int listen_fd;
+    grace_sock_t listen_fd;
     int64_t bound_port;
     atomic_int stop_flag;
     atomic_int active_conns;
     int bg_running;
+#ifdef _WIN32
+    HANDLE bg_thread;
+#else
     pthread_t bg_thread;
+#endif
 } GraceHttpServer;
 
 GraceHttpServer *grace_http_new(void) {
     GraceHttpServer *s = (GraceHttpServer *)calloc(1, sizeof(GraceHttpServer));
     if (!s) grace_trap("oom", "failed to allocate HttpServer");
-    s->listen_fd = -1;
+    s->listen_fd = GRACE_INVALID_SOCK;
     return s;
 }
 
@@ -1766,48 +1822,38 @@ static void grace_http_parse_query(const char *qs, GraceHttpReq *req) {
     }
 }
 
-static void grace_http_serve_file_path(int client, const char *full_path, int64_t status, const char *cors_origin, int keep_alive, int head_only) {
-    int fd = open(full_path, O_RDONLY);
-    if (fd < 0) return;
+static void grace_http_serve_file_path(grace_sock_t client, const char *full_path, int64_t status, const char *cors_origin, int keep_alive, int head_only) {
+    FILE *f = fopen(full_path, "rb");
+    if (!f) return;
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); return; }
+    if (stat(full_path, &st) != 0 || !S_ISREG(st.st_mode)) { fclose(f); return; }
     size_t sz = (size_t)st.st_size;
     uint8_t *buf = (uint8_t *)malloc(sz ? sz : 1);
-    size_t off = 0;
-    while (off < sz) {
-        ssize_t n = read(fd, buf + off, sz - off);
-        if (n <= 0) break;
-        off += (size_t)n;
-    }
-    close(fd);
+    size_t off = sz > 0 ? fread(buf, 1, sz, f) : 0;
+    fclose(f);
     grace_http_send_full(client, status, grace_mime_type(full_path), NULL, 0, cors_origin, keep_alive, buf, off, head_only);
     free(buf);
 }
 
 typedef struct {
     GraceHttpServer *srv;
-    int client_fd;
+    grace_sock_t client_fd;
     char remote_ip[64];
 } GraceHttpConnTask;
 
-static void *grace_http_conn_worker(void *arg) {
-    GraceHttpConnTask *task = (GraceHttpConnTask *)arg;
+static void grace_http_conn_worker_impl(GraceHttpConnTask *task) {
     GraceHttpServer *s = task->srv;
-    int client = task->client_fd;
+    grace_sock_t client = task->client_fd;
     char remote_ip[64];
     memcpy(remote_ip, task->remote_ip, sizeof(remote_ip));
     free(task);
 
-    struct timeval tv;
-    tv.tv_sec = 5;
-    tv.tv_usec = 0;
-    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    grace_sock_set_timeout_sec(client, 5);
 
     size_t buf_cap = 8192;
     size_t buf_len = 0;
     char *buf = (char *)malloc(buf_cap + 1);
-    if (!buf) { close(client); atomic_fetch_sub(&s->active_conns, 1); return NULL; }
+    if (!buf) { grace_sock_close(client); atomic_fetch_sub(&s->active_conns, 1); return; }
 
     int max_reqs = 64;
     while (max_reqs-- > 0 && !atomic_load(&s->stop_flag)) {
@@ -1829,7 +1875,11 @@ static void *grace_http_conn_worker(void *arg) {
                 buf_cap *= 2;
                 buf = (char *)realloc(buf, buf_cap + 1);
             }
+#ifdef _WIN32
+            int n = recv(client, buf + buf_len, (int)(buf_cap - buf_len), 0);
+#else
             ssize_t n = recv(client, buf + buf_len, buf_cap - buf_len, 0);
+#endif
             if (n <= 0) goto done;
             buf_len += (size_t)n;
             buf[buf_len] = '\0';
@@ -1910,7 +1960,12 @@ static void *grace_http_conn_worker(void *arg) {
             buf = (char *)realloc(buf, buf_cap + 1);
         }
         while (buf_len < total_need) {
+#ifdef _WIN32
+            size_t rem_b = total_need - buf_len;
+            int n = recv(client, buf + buf_len, rem_b > 65536u ? 65536 : (int)rem_b, 0);
+#else
             ssize_t n = recv(client, buf + buf_len, total_need - buf_len, 0);
+#endif
             if (n <= 0) { grace_http_req_free(&req); goto done; }
             buf_len += (size_t)n;
         }
@@ -2008,17 +2063,28 @@ static void *grace_http_conn_worker(void *arg) {
 
 done:
     free(buf);
-    close(client);
+    grace_sock_close(client);
     atomic_fetch_sub(&s->active_conns, 1);
-    return NULL;
 }
 
+#ifdef _WIN32
+static DWORD WINAPI grace_http_conn_worker(LPVOID arg) {
+    grace_http_conn_worker_impl((GraceHttpConnTask *)arg);
+    return 0;
+}
+#else
+static void *grace_http_conn_worker(void *arg) {
+    grace_http_conn_worker_impl((GraceHttpConnTask *)arg);
+    return NULL;
+}
+#endif
+
 static int grace_http_bind_socket(GraceHttpServer *s, const char *host, int64_t port) {
-    signal(SIGPIPE, SIG_IGN);
-    int srv = socket(AF_INET, SOCK_STREAM, 0);
-    if (srv < 0) return -1;
+    grace_net_init();
+    grace_sock_t srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (!grace_sock_valid(srv)) return -1;
     int yes = 1;
-    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, (int)sizeof(yes));
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -2030,10 +2096,10 @@ static int grace_http_bind_socket(GraceHttpServer *s, const char *host, int64_t 
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     }
     addr.sin_port = htons((uint16_t)port);
-    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(srv); return -1; }
-    if (listen(srv, 128) != 0) { close(srv); return -1; }
+    if (bind(srv, (struct sockaddr *)&addr, (int)sizeof(addr)) != 0) { grace_sock_close(srv); return -1; }
+    if (listen(srv, 128) != 0) { grace_sock_close(srv); return -1; }
     struct sockaddr_in bound;
-    socklen_t blen = sizeof(bound);
+    socklen_t blen = (socklen_t)sizeof(bound);
     if (getsockname(srv, (struct sockaddr *)&bound, &blen) == 0) {
         s->bound_port = (int64_t)ntohs(bound.sin_port);
     } else {
@@ -2041,40 +2107,55 @@ static int grace_http_bind_socket(GraceHttpServer *s, const char *host, int64_t 
     }
     s->listen_fd = srv;
     atomic_store(&s->stop_flag, 0);
-    return srv;
+    return 0;
 }
 
 static void grace_http_accept_loop(GraceHttpServer *s) {
     while (!atomic_load(&s->stop_flag)) {
         struct sockaddr_in caddr;
-        socklen_t clen = sizeof(caddr);
-        int client = accept(s->listen_fd, (struct sockaddr *)&caddr, &clen);
-        if (client < 0) {
+        socklen_t clen = (socklen_t)sizeof(caddr);
+        grace_sock_t client = accept(s->listen_fd, (struct sockaddr *)&caddr, &clen);
+        if (!grace_sock_valid(client)) {
             if (atomic_load(&s->stop_flag)) break;
+#ifndef _WIN32
             if (errno == EINTR) continue;
+#endif
             break;
         }
         GraceHttpConnTask *task = (GraceHttpConnTask *)calloc(1, sizeof(GraceHttpConnTask));
-        if (!task) { close(client); continue; }
+        if (!task) { grace_sock_close(client); continue; }
         task->srv = s;
         task->client_fd = client;
         if (!inet_ntop(AF_INET, &caddr.sin_addr, task->remote_ip, sizeof(task->remote_ip))) {
             snprintf(task->remote_ip, sizeof(task->remote_ip), "127.0.0.1");
         }
         atomic_fetch_add(&s->active_conns, 1);
+#ifdef _WIN32
+        HANDLE th = CreateThread(NULL, 0, grace_http_conn_worker, task, 0, NULL);
+        if (th) CloseHandle(th);
+        else grace_http_conn_worker_impl(task);
+#else
         pthread_t th;
         if (pthread_create(&th, NULL, grace_http_conn_worker, task) == 0) {
             pthread_detach(th);
         } else {
-            grace_http_conn_worker(task);
+            grace_http_conn_worker_impl(task);
         }
+#endif
     }
 }
 
+#ifdef _WIN32
+static DWORD WINAPI grace_http_bg_main(LPVOID arg) {
+    grace_http_accept_loop((GraceHttpServer *)arg);
+    return 0;
+}
+#else
 static void *grace_http_bg_main(void *arg) {
     grace_http_accept_loop((GraceHttpServer *)arg);
     return NULL;
 }
+#endif
 
 int64_t grace_http_listen_host(GraceHttpServer *s, const char *host, int64_t port) {
     if (!s) return 1;
@@ -2083,7 +2164,7 @@ int64_t grace_http_listen_host(GraceHttpServer *s, const char *host, int64_t por
     printf("Grace HTTP server listening on http://%s:%lld\n", disp, (long long)s->bound_port);
     fflush(stdout);
     grace_http_accept_loop(s);
-    if (s->listen_fd >= 0) { close(s->listen_fd); s->listen_fd = -1; }
+    if (grace_sock_valid(s->listen_fd)) { grace_sock_close(s->listen_fd); s->listen_fd = GRACE_INVALID_SOCK; }
     return 0;
 }
 
@@ -2094,11 +2175,20 @@ int64_t grace_http_listen(GraceHttpServer *s, int64_t port) {
 int64_t grace_http_start_bg(GraceHttpServer *s, int64_t port) {
     if (!s) return -1;
     if (grace_http_bind_socket(s, "127.0.0.1", port) < 0) return -1;
-    if (pthread_create(&s->bg_thread, NULL, grace_http_bg_main, s) != 0) {
-        close(s->listen_fd);
-        s->listen_fd = -1;
+#ifdef _WIN32
+    s->bg_thread = CreateThread(NULL, 0, grace_http_bg_main, s, 0, NULL);
+    if (!s->bg_thread) {
+        grace_sock_close(s->listen_fd);
+        s->listen_fd = GRACE_INVALID_SOCK;
         return -1;
     }
+#else
+    if (pthread_create(&s->bg_thread, NULL, grace_http_bg_main, s) != 0) {
+        grace_sock_close(s->listen_fd);
+        s->listen_fd = GRACE_INVALID_SOCK;
+        return -1;
+    }
+#endif
     s->bg_running = 1;
     return s->bound_port;
 }
@@ -2110,13 +2200,19 @@ int64_t grace_http_bound_port(GraceHttpServer *s) {
 void grace_http_stop(GraceHttpServer *s) {
     if (!s) return;
     atomic_store(&s->stop_flag, 1);
-    if (s->listen_fd >= 0) {
-        shutdown(s->listen_fd, SHUT_RDWR);
-        close(s->listen_fd);
-        s->listen_fd = -1;
+    if (grace_sock_valid(s->listen_fd)) {
+        grace_sock_shutdown(s->listen_fd);
+        grace_sock_close(s->listen_fd);
+        s->listen_fd = GRACE_INVALID_SOCK;
     }
     if (s->bg_running) {
+#ifdef _WIN32
+        WaitForSingleObject(s->bg_thread, INFINITE);
+        CloseHandle(s->bg_thread);
+        s->bg_thread = NULL;
+#else
         pthread_join(s->bg_thread, NULL);
+#endif
         s->bg_running = 0;
     }
     /* Wait briefly for detached worker threads to finish */
@@ -2193,7 +2289,7 @@ GraceHttpClientResp *grace_http_client_request(
         res->body = grace_http_dup_n("", 0);
         return res;
     }
-    signal(SIGPIPE, SIG_IGN);
+    grace_net_init();
 
     const char *p = url + 7;
     const char *slash = strchr(p, '/');
@@ -2224,19 +2320,16 @@ GraceHttpClientResp *grace_http_client_request(
         res->body = grace_http_dup_n("", 0);
         return res;
     }
-    int fd = -1;
+    grace_sock_t fd = GRACE_INVALID_SOCK;
     for (struct addrinfo *cur = ai; cur; cur = cur->ai_next) {
         fd = socket(cur->ai_family, cur->ai_socktype, cur->ai_protocol);
-        if (fd < 0) continue;
-        struct timeval tv;
-        tv.tv_sec = 10; tv.tv_usec = 0;
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, cur->ai_addr, cur->ai_addrlen) == 0) break;
-        close(fd); fd = -1;
+        if (!grace_sock_valid(fd)) continue;
+        grace_sock_set_timeout_sec(fd, 10);
+        if (connect(fd, cur->ai_addr, (int)cur->ai_addrlen) == 0) break;
+        grace_sock_close(fd); fd = GRACE_INVALID_SOCK;
     }
     freeaddrinfo(ai);
-    if (fd < 0) {
+    if (!grace_sock_valid(fd)) {
         res->body = grace_http_dup_n("", 0);
         return res;
     }
@@ -2252,7 +2345,7 @@ GraceHttpClientResp *grace_http_client_request(
         grace_sb_push_byte(req_sb, ':');
         grace_sb_push_str(req_sb, port_str);
     }
-    grace_sb_push_str(req_sb, "\r\nUser-Agent: Grace/0.2.3\r\nConnection: close\r\n");
+    grace_sb_push_str(req_sb, "\r\nUser-Agent: Grace/0.2.4\r\nConnection: close\r\n");
     if (ctype && ctype[0]) {
         grace_sb_push_str(req_sb, "Content-Type: ");
         grace_sb_push_str(req_sb, ctype);
@@ -2278,12 +2371,18 @@ GraceHttpClientResp *grace_http_client_request(
     GraceStrBuilder *raw = grace_sb_with_capacity(4096);
     char chunk[4096];
     for (;;) {
+#ifdef _WIN32
+        int n = recv(fd, chunk, (int)sizeof(chunk), 0);
+        if (n > 0) grace_sb_push_mem(raw, chunk, (size_t)n);
+        else break;
+#else
         ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
         if (n > 0) grace_sb_push_mem(raw, chunk, (size_t)n);
         else if (n < 0 && errno == EINTR) continue;
         else break;
+#endif
     }
-    close(fd);
+    grace_sock_close(fd);
 
     char *data = grace_sb_finish(raw);
     size_t dlen = (size_t)raw->len;

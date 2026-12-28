@@ -778,9 +778,10 @@ fn latest_gmeta_abi(meta_dir: str, pfx: str) -> str with fs.Read {
 }
 
 fn run_with_cache(cache_dir: str, grace_bin: str, cmd: str, file: str, out_bin: str) -> i64 {
+    let had_old = sys.has_env("GRACE_CACHE_DIR")
+    let old_val = sys.env("GRACE_CACHE_DIR")
+    let _ = sys.set_env("GRACE_CACHE_DIR", cache_dir)
     var argv = StrVec.new()
-    argv.push("env")
-    argv.push("GRACE_CACHE_DIR=" + cache_dir)
     argv.push(grace_bin)
     argv.push(cmd)
     argv.push(file)
@@ -788,7 +789,32 @@ fn run_with_cache(cache_dir: str, grace_bin: str, cmd: str, file: str, out_bin: 
         argv.push("-o")
         argv.push(out_bin)
     }
-    sys.exec_capture(argv)
+    let rc = sys.exec_capture(argv)
+    if had_old { let _ = sys.set_env("GRACE_CACHE_DIR", old_val) }
+    else { let _ = sys.unset_env("GRACE_CACHE_DIR") }
+    rc
+}
+
+fn run_build_target_with_cache(cache_dir: str, grace_bin: str, file: str, target: str, out_path: str, emit_ir: bool) -> i64 {
+    let had_old = sys.has_env("GRACE_CACHE_DIR")
+    let old_val = sys.env("GRACE_CACHE_DIR")
+    let _ = sys.set_env("GRACE_CACHE_DIR", cache_dir)
+    var argv = StrVec.new()
+    argv.push(grace_bin)
+    argv.push("build")
+    argv.push(file)
+    argv.push("--target")
+    argv.push(target)
+    if emit_ir { argv.push("--emit-ir") }
+    else { argv.push("--release") }
+    if out_path.len() > 0 {
+        argv.push("-o")
+        argv.push(out_path)
+    }
+    let rc = sys.exec_capture(argv)
+    if had_old { let _ = sys.set_env("GRACE_CACHE_DIR", old_val) }
+    else { let _ = sys.unset_env("GRACE_CACHE_DIR") }
+    rc
 }
 
 test "per-module .gmeta + .o caching, early cutoff, ABI invalidation, and include_str invalidation" {
@@ -890,6 +916,92 @@ test "per-module .gmeta + .o caching, early cutoff, ABI invalidation, and includ
     assert(fs.write_text(priv_f, "use leaf\nfn main() -> i64 { leaf.hidden() }\n"))
     assert(run_with_cache(cdir, grace_bin, "check", priv_f, "") != 0)
     assert(sys.last_stderr().contains("private_item"))
+}
+
+test "cross-target IR triples, Windows support, and target-isolated compile cache" {
+    let base = fs.path_join(sys.temp_dir(), "grace_cross_test_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    let cdir = fs.path_join(base, "cache")
+    let mdir = fs.path_join(cdir, "meta")
+    let odir = fs.path_join(cdir, "obj")
+    assert(fs.mkdir_all(cdir))
+
+    let lib_f = fs.path_join(base, "mathx.grace")
+    let main_f = fs.path_join(base, "main.grace")
+    assert(fs.write_text(lib_f, "pub fn answer() -> i64 { 42 }\n"))
+    assert(fs.write_text(main_f, "use std.io\nuse mathx\nfn main() { println(mathx.answer()) }\n"))
+
+    let grace_bin = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+
+    // 1. Target-specific LLVM IR emission for Windows, Linux ARM64 musl, macOS ARM64
+    let win64_ll = fs.path_join(base, "win64.ll")
+    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "windows-x64", win64_ll, true) == 0)
+    assert(fs.read_text(win64_ll).contains("target triple = \"x86_64-pc-windows-gnu\""))
+
+    let winarm_ll = fs.path_join(base, "winarm.ll")
+    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "windows-arm64", winarm_ll, true) == 0)
+    assert(fs.read_text(winarm_ll).contains("target triple = \"aarch64-pc-windows-gnu\""))
+
+    let musl_ll = fs.path_join(base, "musl.ll")
+    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "linux-arm64-musl", musl_ll, true) == 0)
+    assert(fs.read_text(musl_ll).contains("target triple = \"aarch64-unknown-linux-musl\""))
+
+    let mac_ll = fs.path_join(base, "mac.ll")
+    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "macos-arm64", mac_ll, true) == 0)
+    assert(fs.read_text(mac_ll).contains("target triple = \"aarch64-apple-darwin\""))
+
+    // 2. Invalid target produces clean error
+    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "bogustarget", "", true) != 0)
+    assert(sys.last_stderr().contains("unknown target"))
+
+    // 3. Host build populates .gmeta + host .o cache
+    let host_bin = fs.path_join(base, "app_host")
+    assert(run_with_cache(cdir, grace_bin, "build", main_f, host_bin) == 0)
+    var rb = StrVec.new()
+    rb.push(host_bin)
+    assert(sys.exec_capture(rb) == 0)
+    assert(sys.last_stdout().trim() == "42")
+    assert(count_files_with_prefix(mdir, "gm_mathx_") == 1)
+    assert(count_files_with_prefix(odir, "gm_mathx_") == 1)
+
+    // 4. Full binary cross-compilation + cache isolation when working `zig` is available
+    var zig_ok = false
+    if sys.find_in_path("zig").len() > 0 {
+        var zv = StrVec.new()
+        zv.push("zig")
+        zv.push("version")
+        if sys.exec_capture(zv) == 0 { zig_ok = true }
+    }
+    if zig_ok {
+        let win_exe = fs.path_join(base, "app_win64.exe")
+        assert(run_build_target_with_cache(cdir, grace_bin, main_f, "windows-x64", win_exe, false) == 0)
+        let wbytes = fs.read_bytes(win_exe)
+        assert(wbytes.len() > 4096)
+        // PE32+ DOS header magic: "MZ" (0x4D, 0x5A)
+        assert(wbytes[0] == 77 && wbytes[1] == 90)
+
+        let arm_bin = fs.path_join(base, "app_arm64")
+        assert(run_build_target_with_cache(cdir, grace_bin, main_f, "linux-arm64-musl", arm_bin, false) == 0)
+        let abytes = fs.read_bytes(arm_bin)
+        assert(abytes.len() > 4096)
+        // ELF magic: 0x7F 'E' 'L' 'F'
+        assert(abytes[0] == 127 && abytes[1] == 69 && abytes[2] == 76 && abytes[3] == 70)
+
+        // `.gmeta` shared across all 3 targets (still 1!), `.o` cleanly isolated per target (3!)
+        assert(count_files_with_prefix(mdir, "gm_mathx_") == 1)
+        assert(count_files_with_prefix(odir, "gm_mathx_") == 3)
+
+        // Private body edit -> early cutoff keeps main.o untouched for BOTH host & Windows!
+        assert(fs.write_text(lib_f, "pub fn answer() -> i64 { 99 }\n"))
+        assert(run_build_target_with_cache(cdir, grace_bin, main_f, "windows-x64", win_exe, false) == 0)
+        assert(count_files_with_prefix(odir, "gm_mathx_") == 4)
+        assert(count_files_with_prefix(odir, "gm_main_") == 3)
+
+        // Host build still works cleanly in the exact same cache dir with updated body!
+        assert(run_with_cache(cdir, grace_bin, "build", main_f, host_bin) == 0)
+        assert(sys.exec_capture(rb) == 0)
+        assert(sys.last_stdout().trim() == "99")
+    }
 }
 
 
