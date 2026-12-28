@@ -206,9 +206,16 @@ pub static mut g_ch: Vec         = 0
 pub static mut g_cur_parse_mod: i64 = 0
 pub static mut g_ast_inited: i64 = 0
 
-// Real Namespaced Module Registry & Per-Module Symbol Tables (shared by parser, checker, codegen)
+// Real Namespaced Module Registry & Per-Module Symbol Tables (shared by parser, checker, codegen, gmeta)
 pub static mut g_mod_count: i64           = 0
 pub static mut g_mod_key: StrVec          = 0 // mod_id -> canonical module key ("main", "std.fs", "app.routes")
+pub static mut g_mod_prefix: StrVec       = 0 // mod_id -> canonical symbol prefix ("" for main, "gm_std_fs", ...)
+pub static mut g_mod_fpath: StrVec        = 0 // mod_id -> source path on disk or "std/<name>.grace"
+pub static mut g_mod_src_hash: StrVec     = 0 // mod_id -> SHA-256 of module source text
+pub static mut g_mod_abi_hash: StrVec     = 0 // mod_id -> SHA-256 of exported .gmeta interface
+pub static mut g_mod_from_gmeta: Vec      = 0 // mod_id -> 1 if loaded from cached .gmeta stub, 0 if parsed from src
+pub static mut g_mod_deps_str: StrVec     = 0 // mod_id -> comma-separated direct dependency module keys
+pub static mut g_mod_incs_str: StrVec     = 0 // mod_id -> newline-separated "path|sha256" include_str records
 pub static mut g_mod_root: Vec            = 0 // mod_id -> NK_MODULE AST node ID
 pub static mut g_mod_by_key: StrMap       = 0 // key -> mod_id
 pub static mut g_mod_sym_node: StrMap     = 0 // "<mod_id>:<name>" -> top-level AST node ID
@@ -218,6 +225,20 @@ pub static mut g_mod_imp_mod: StrMap      = 0 // "<cur_mod>:<local_name>" -> sou
 pub static mut g_mod_imp_orig_idx: StrMap = 0 // "<cur_mod>:<local_name>" -> idx into g_mod_imp_orig_str
 pub static mut g_mod_imp_orig_str: StrVec = 0
 pub static mut g_mod_var_enum: StrMap     = 0 // "<mod_id>:<VarName>" -> enum AST node ID
+
+// Pre-resolved metadata hydrated from cached `.gmeta` stub modules (avoids re-parsing bodies!)
+pub static mut g_gmeta_fn_ret_lk: StrMap     = 0 // "<mangled_fn>" -> LocalKind (incl. LK_OWNED_STR!)
+pub static mut g_gmeta_fn_tailcc: StrMap     = 0 // "<mangled_fn>" -> 1 if fastcc
+pub static mut g_gmeta_fn_throws: StrMap     = 0 // "<mangled_fn>" -> 1 if throws %GraceResult
+pub static mut g_gmeta_fn_ret_stype: StrMap  = 0 // "<mangled_fn>" -> mangled struct type name (idx into g_gmeta_str_pool)
+pub static mut g_gmeta_fn_ret_tkinds: StrMap = 0 // "<mangled_fn>" -> idx into g_gmeta_str_pool
+pub static mut g_gmeta_struct_fstype: StrMap = 0 // "<mangled_struct>.<field>" -> idx into g_gmeta_str_pool
+pub static mut g_gmeta_struct_flk: StrMap    = 0 // "<mangled_struct>.<field>" -> LocalKind
+pub static mut g_gmeta_static_lk: StrMap     = 0 // "<mangled_static>" -> LocalKind
+pub static mut g_gmeta_static_stype: StrMap  = 0 // "<mangled_static>" -> idx into g_gmeta_str_pool
+pub static mut g_gmeta_fn_ret_ty: StrMap     = 0 // "<mod_id>:<name>" -> checker TY_*
+pub static mut g_gmeta_fn_param_tys: StrMap  = 0 // "<mod_id>:<name>" -> idx into g_gmeta_str_pool ("1,4,...")
+pub static mut g_gmeta_str_pool: StrVec      = 0 // string pool for gmeta StrMap values
 
 // Last resolution result from `mod_resolve_*`
 pub static mut g_res_mod: i64    = -1
@@ -263,6 +284,13 @@ pub fn ast_init() {
         g_cur_parse_mod = 0
         g_mod_count = 0
         g_mod_key.clear()
+        g_mod_prefix.clear()
+        g_mod_fpath.clear()
+        g_mod_src_hash.clear()
+        g_mod_abi_hash.clear()
+        g_mod_from_gmeta.clear()
+        g_mod_deps_str.clear()
+        g_mod_incs_str.clear()
         g_mod_root.clear()
         g_mod_by_key.clear()
         g_mod_sym_node.clear()
@@ -272,6 +300,18 @@ pub fn ast_init() {
         g_mod_imp_orig_idx.clear()
         g_mod_imp_orig_str.clear()
         g_mod_var_enum.clear()
+        g_gmeta_fn_ret_lk.clear()
+        g_gmeta_fn_tailcc.clear()
+        g_gmeta_fn_throws.clear()
+        g_gmeta_fn_ret_stype.clear()
+        g_gmeta_fn_ret_tkinds.clear()
+        g_gmeta_struct_fstype.clear()
+        g_gmeta_struct_flk.clear()
+        g_gmeta_static_lk.clear()
+        g_gmeta_static_stype.clear()
+        g_gmeta_fn_ret_ty.clear()
+        g_gmeta_fn_param_tys.clear()
+        g_gmeta_str_pool.clear()
         g_res_mod = -1
         g_res_name = ""
         g_res_pub = 0
@@ -307,17 +347,36 @@ pub fn ast_init() {
     g_ch       = Vec.with_capacity(32768)
     g_cur_parse_mod = 0
 
-    g_mod_count        = 0
-    g_mod_key          = StrVec.with_capacity(32)
-    g_mod_root         = Vec.with_capacity(32)
-    g_mod_by_key       = StrMap.with_capacity(32)
-    g_mod_sym_node     = StrMap.with_capacity(512)
-    g_mod_sym_pub      = StrMap.with_capacity(512)
-    g_mod_alias_target = StrMap.with_capacity(128)
-    g_mod_imp_mod      = StrMap.with_capacity(512)
-    g_mod_imp_orig_idx = StrMap.with_capacity(512)
-    g_mod_imp_orig_str = StrVec.with_capacity(512)
-    g_mod_var_enum     = StrMap.with_capacity(128)
+    g_mod_count           = 0
+    g_mod_key             = StrVec.with_capacity(32)
+    g_mod_prefix          = StrVec.with_capacity(32)
+    g_mod_fpath           = StrVec.with_capacity(32)
+    g_mod_src_hash        = StrVec.with_capacity(32)
+    g_mod_abi_hash        = StrVec.with_capacity(32)
+    g_mod_from_gmeta      = Vec.with_capacity(32)
+    g_mod_deps_str        = StrVec.with_capacity(32)
+    g_mod_incs_str        = StrVec.with_capacity(32)
+    g_mod_root            = Vec.with_capacity(32)
+    g_mod_by_key          = StrMap.with_capacity(32)
+    g_mod_sym_node        = StrMap.with_capacity(512)
+    g_mod_sym_pub         = StrMap.with_capacity(512)
+    g_mod_alias_target    = StrMap.with_capacity(128)
+    g_mod_imp_mod         = StrMap.with_capacity(512)
+    g_mod_imp_orig_idx    = StrMap.with_capacity(512)
+    g_mod_imp_orig_str    = StrVec.with_capacity(512)
+    g_mod_var_enum        = StrMap.with_capacity(128)
+    g_gmeta_fn_ret_lk     = StrMap.with_capacity(512)
+    g_gmeta_fn_tailcc     = StrMap.with_capacity(32)
+    g_gmeta_fn_throws     = StrMap.with_capacity(32)
+    g_gmeta_fn_ret_stype  = StrMap.with_capacity(128)
+    g_gmeta_fn_ret_tkinds = StrMap.with_capacity(64)
+    g_gmeta_struct_fstype = StrMap.with_capacity(64)
+    g_gmeta_struct_flk    = StrMap.with_capacity(128)
+    g_gmeta_static_lk     = StrMap.with_capacity(128)
+    g_gmeta_static_stype  = StrMap.with_capacity(64)
+    g_gmeta_fn_ret_ty     = StrMap.with_capacity(512)
+    g_gmeta_fn_param_tys  = StrMap.with_capacity(512)
+    g_gmeta_str_pool      = StrVec.with_capacity(256)
     g_res_mod          = -1
     g_res_name         = ""
     g_res_pub          = 0
@@ -367,14 +426,45 @@ pub fn mod_key_of(mid: i64, name: str) -> str {
     sb.finish()
 }
 
+pub fn mod_sym_prefix(key: str) -> str {
+    if str.eq(key, "main") { return "" }
+    let n = str.len(key)
+    var sb = StringBuilder.with_capacity(n + 8)
+    sb.push_str("gm_")
+    var i: i64 = 0
+    while i < n {
+        let b = str.byte_at(key, i)
+        if b == 46 { sb.push_byte(95) }             // '.' -> '_'
+        else if b == 95 { sb.push_str("_u") }       // '_' -> '_u' (injective!)
+        else if b == 45 { sb.push_str("_d") }       // '-' -> '_d'
+        else if b == 47 { sb.push_str("_s") }       // '/' -> '_s'
+        else { sb.push_byte(b) }
+        i += 1
+    }
+    sb.finish()
+}
+
 pub fn mod_mangle(mid: i64, name: str) -> str {
     if mid <= 0 { return str.concat("", name) }
-    var sb = StringBuilder.with_capacity(str.len(name) + 12)
-    sb.push_byte(109) // 'm'
-    sb.push_i64(mid)
+    let pfx = g_mod_prefix.get(mid)
+    if str.len(pfx) == 0 { return str.concat("", name) }
+    var sb = StringBuilder.with_capacity(str.len(pfx) + str.len(name) + 2)
+    sb.push_str(pfx)
     sb.push_str("__")
     sb.push_str(name)
     sb.finish()
+}
+
+pub fn gmeta_pool_put(s: str) -> i64 {
+    let idx = g_gmeta_str_pool.len()
+    g_gmeta_str_pool.push(s)
+    idx
+}
+
+pub fn gmeta_pool_get(map: StrMap, key: str) -> str {
+    let idx = map.get_or(key, -1)
+    if idx < 0 { return "" }
+    g_gmeta_str_pool.get(idx)
 }
 
 pub fn mod_item_is_pub(id: i64) -> i64 {
@@ -409,6 +499,13 @@ pub fn mod_register_module(key: str) -> i64 {
     let id = g_mod_count
     g_mod_count += 1
     g_mod_key.push(key)
+    g_mod_prefix.push(mod_sym_prefix(key))
+    g_mod_fpath.push("")
+    g_mod_src_hash.push("")
+    g_mod_abi_hash.push("")
+    g_mod_from_gmeta.push(0)
+    g_mod_deps_str.push("")
+    g_mod_incs_str.push("")
     g_mod_root.push(-1)
     g_mod_by_key.insert(key, id)
     id

@@ -576,6 +576,8 @@ pub fn emit_runtime_header(portable: bool, checked_arith: bool) -> str {
     h.push_str("declare i64 @grace_sys_exec_capture_stdin(ptr, ptr)\n")
     h.push_str("declare ptr @grace_sys_last_stdout()\n")
     h.push_str("declare ptr @grace_sys_last_stderr()\n")
+    h.push_str("declare i64 @grace_sys_cpu_count()\n")
+    h.push_str("declare i64 @grace_sys_exec_parallel(ptr, i64)\n")
     h.push_str("declare ptr @grace_sys_read_stdin_line()\n")
     h.push_str("declare i64 @grace_sys_stdin_eof()\n")
     h.push_str("declare ptr @grace_sys_read_stdin_bytes(i64)\n")
@@ -977,6 +979,8 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "sys_exec_capture_stdin") { return emit_rt_call("@grace_sys_exec_capture_stdin", 1, "pp", av) }
         if str.eq(method, "sys_last_stdout") { return emit_rt_call("@grace_sys_last_stdout", 2, "", av) }
         if str.eq(method, "sys_last_stderr") { return emit_rt_call("@grace_sys_last_stderr", 2, "", av) }
+        if str.eq(method, "sys_cpu_count") { return emit_rt_call("@grace_sys_cpu_count", 1, "", av) }
+        if str.eq(method, "sys_exec_parallel") { return emit_rt_call("@grace_sys_exec_parallel", 1, "pi", av) }
         if str.eq(method, "sys_read_stdin_line") { return emit_rt_call("@grace_sys_read_stdin_line", 2, "", av) }
         if str.eq(method, "sys_stdin_eof") { return emit_rt_call("@grace_sys_stdin_eof", 1, "", av) }
         if str.eq(method, "sys_read_stdin_bytes") { return emit_rt_call("@grace_sys_read_stdin_bytes", 2, "i", av) }

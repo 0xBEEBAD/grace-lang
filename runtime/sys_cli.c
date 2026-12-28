@@ -583,6 +583,140 @@ int64_t grace_sys_exec_capture(GraceStrVec *argv) {
 char *grace_sys_last_stdout(void) { return grace_dup_cstr(g_last_stdout); }
 char *grace_sys_last_stderr(void) { return grace_dup_cstr(g_last_stderr); }
 
+int64_t grace_sys_cpu_count(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return (n > 0) ? (int64_t)n : 4;
+}
+
+int64_t grace_sys_exec_parallel(GraceStrVec *cmds, int64_t max_jobs) {
+    free(g_last_stdout); g_last_stdout = NULL;
+    free(g_last_stderr); g_last_stderr = NULL;
+    if (!cmds || cmds->len <= 0) return 0;
+
+    int64_t total = cmds->len;
+    if (max_jobs <= 0) max_jobs = grace_sys_cpu_count();
+    if (max_jobs > 16) max_jobs = 16;
+    if (max_jobs > total) max_jobs = total;
+
+    typedef struct {
+        pid_t pid;
+        char err_path[128];
+    } GraceParSlot;
+
+    GraceParSlot *slots = (GraceParSlot *)calloc((size_t)max_jobs, sizeof(GraceParSlot));
+    if (!slots) return -1;
+
+    GraceStrBuilder *err_sb = grace_sb_with_capacity(256);
+    int64_t first_rc = 0;
+    int64_t next_idx = 0;
+    int64_t active = 0;
+    long my_pid = (long)getpid();
+    const char *tdir = getenv("TMPDIR");
+    if (!tdir || !tdir[0]) tdir = "/tmp";
+
+    while (next_idx < total || active > 0) {
+        while (active < max_jobs && next_idx < total) {
+            int64_t free_s = -1;
+            for (int64_t s = 0; s < max_jobs; s++) {
+                if (slots[s].pid == 0) { free_s = s; break; }
+            }
+            if (free_s < 0) break;
+
+            const char *spec = cmds->data[next_idx];
+            snprintf(slots[free_s].err_path, sizeof(slots[free_s].err_path),
+                     "%s/grace_par_%ld_%lld.err", tdir, my_pid, (long long)next_idx);
+
+            /* Parse newline-separated argv from spec */
+            size_t slen = spec ? strlen(spec) : 0;
+            char *copy = (char *)malloc(slen + 1);
+            if (!copy) { first_rc = -1; next_idx++; continue; }
+            if (slen > 0) memcpy(copy, spec, slen);
+            copy[slen] = '\0';
+
+            size_t acap = 16, alen = 0;
+            char **cargv = (char **)malloc(acap * sizeof(char *));
+            char *p = copy;
+            while (*p) {
+                char *nl = strchr(p, '\n');
+                if (nl) *nl = '\0';
+                if (alen + 2 >= acap) {
+                    acap *= 2;
+                    cargv = (char **)realloc(cargv, acap * sizeof(char *));
+                }
+                cargv[alen++] = p;
+                if (!nl) break;
+                p = nl + 1;
+            }
+            cargv[alen] = NULL;
+
+            pid_t pid = fork();
+            if (pid == 0) {
+                int efd = open(slots[free_s].err_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+                if (efd >= 0) {
+                    dup2(efd, STDERR_FILENO);
+                    close(efd);
+                }
+                int devnull = open("/dev/null", O_WRONLY);
+                if (devnull >= 0) {
+                    dup2(devnull, STDOUT_FILENO);
+                    close(devnull);
+                }
+                if (alen > 0) execvp(cargv[0], cargv);
+                _exit(127);
+            }
+            free(cargv);
+            free(copy);
+            if (pid > 0) {
+                slots[free_s].pid = pid;
+                active++;
+            } else {
+                unlink(slots[free_s].err_path);
+                if (first_rc == 0) first_rc = -1;
+            }
+            next_idx++;
+        }
+
+        if (active > 0) {
+            int st = 0;
+            pid_t done = waitpid(-1, &st, 0);
+            if (done < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            for (int64_t s = 0; s < max_jobs; s++) {
+                if (slots[s].pid == done) {
+                    slots[s].pid = 0;
+                    active--;
+                    int64_t rc = 0;
+                    if (WIFEXITED(st)) rc = (int64_t)WEXITSTATUS(st);
+                    else if (WIFSIGNALED(st)) rc = (int64_t)(128 + WTERMSIG(st));
+                    if (rc != 0) {
+                        if (first_rc == 0) first_rc = rc;
+                        int efd = open(slots[s].err_path, O_RDONLY);
+                        if (efd >= 0) {
+                            char ebuf[4096];
+                            ssize_t nr;
+                            while ((nr = read(efd, ebuf, sizeof(ebuf))) > 0) {
+                                grace_sb_push_mem(err_sb, ebuf, (size_t)nr);
+                            }
+                            close(efd);
+                        }
+                    }
+                    unlink(slots[s].err_path);
+                    break;
+                }
+            }
+        }
+    }
+
+    free(slots);
+    if (err_sb->len > 0) {
+        g_last_stderr = grace_sb_finish(err_sb);
+    }
+    grace_sb_free(err_sb);
+    return first_rc;
+}
+
 char *grace_sys_read_stdin_line(void) {
     GraceStrBuilder *sb = grace_sb_with_capacity(128);
     int ch;

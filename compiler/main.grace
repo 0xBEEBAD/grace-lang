@@ -88,7 +88,7 @@ fn cmd_check(path: str) -> i64 with fs.Read {
     }
     let t0 = time.now_ns()
     let src = fs.read_text(path)
-    let mod_node = parse_program(path, src)
+    let mod_node = parse_program_cached(path, src, "check")
     let errs = check_module(mod_node)
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -121,14 +121,22 @@ fn cmd_test(path: str) -> i64 with fs.Read + fs.Write {
         return 1
     }
     let src = fs.read_text(path)
-    let mod_node = parse_program(path, src)
+    let use_sep = !sys.has_env("GRACE_MONOLITHIC")
+    var mod_node: i64 = 0
+    if use_sep { mod_node = parse_program_cached(path, src, bp_mode_key(0, false)) }
+    else { mod_node = parse_program(path, src) }
     let errs = check_module(mod_node)
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
     if errs > 0 { return 1 }
 
-    let ir = cg_emit_test_runner(mod_node)
-    let bin = bp_compile_ir_to_cached_bin(ir, 0, false)
+    var bin: str = ""
+    if use_sep && g_mod_count >= 2 {
+        bin = bp_compile_separate_to_cached_bin(mod_node, 0, false, true)
+    } else {
+        let ir = cg_emit_test_runner(mod_node)
+        bin = bp_compile_ir_to_cached_bin(ir, 0, false)
+    }
     if str.len(bin) == 0 {
         io.eprintln(bp_last_error())
         return 1
@@ -181,14 +189,22 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write {
     }
 
     let src = fs.read_text(path)
-    let mod_node = parse_program(path, src)
+    let use_sep = !sys.has_env("GRACE_MONOLITHIC")
+    var mod_node: i64 = 0
+    if use_sep { mod_node = parse_program_cached(path, src, bp_mode_key(opt_level, checked_arith)) }
+    else { mod_node = parse_program(path, src) }
     let errs = check_module(mod_node)
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
     if errs > 0 { return 1 }
 
-    let ir = cg_emit_module(mod_node, false, checked_arith)
-    let bin = bp_compile_ir_to_cached_bin(ir, opt_level, checked_arith)
+    var bin: str = ""
+    if use_sep && g_mod_count >= 2 {
+        bin = bp_compile_separate_to_cached_bin(mod_node, opt_level, checked_arith, false)
+    } else {
+        let ir = cg_emit_module(mod_node, false, checked_arith)
+        bin = bp_compile_ir_to_cached_bin(ir, opt_level, checked_arith)
+    }
     if str.len(bin) == 0 {
         io.eprintln(bp_last_error())
         return 1
@@ -247,7 +263,10 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     }
 
     let src = fs.read_text(path)
-    let mod_node = parse_program(path, src)
+    let want_sep = !emit_ir && !portable_ir && str.eq(target, "native") && !sys.has_env("GRACE_MONOLITHIC")
+    var mod_node: i64 = 0
+    if want_sep { mod_node = parse_program_cached(path, src, bp_mode_key(opt_level, checked_arith)) }
+    else { mod_node = parse_program(path, src) }
     let errs = check_module(mod_node)
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -283,9 +302,8 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         return 0
     }
 
-    let ir = cg_emit_module(mod_node, portable_ir, checked_arith)
-
     if emit_ir {
+        let ir = cg_emit_module(mod_node, portable_ir, checked_arith)
         if str.len(out_path) == 0 {
             out_path = str.concat(fs.path_stem(path), ".ll")
         }
@@ -311,7 +329,14 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     if str.len(out_path) == 0 {
         out_path = fs.path_stem(path)
     }
-    if !bp_compile_ir_to_binary(ir, out_path, opt_level, checked_arith) {
+    var ok = false
+    if want_sep && g_mod_count >= 2 {
+        ok = bp_compile_separate_to_binary(mod_node, out_path, opt_level, checked_arith)
+    } else {
+        let ir = cg_emit_module(mod_node, portable_ir, checked_arith)
+        ok = bp_compile_ir_to_binary(ir, out_path, opt_level, checked_arith)
+    }
+    if !ok {
         io.eprintln(bp_last_error())
         return 1
     }
@@ -418,14 +443,22 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
         return 1
     }
     let ssrc = fs.read_text(site_entry)
-    let smod = parse_program(site_entry, ssrc)
+    let use_sep = !sys.has_env("GRACE_MONOLITHIC")
+    var smod: i64 = 0
+    if use_sep { smod = parse_program_cached(site_entry, ssrc, bp_mode_key(0, false)) }
+    else { smod = parse_program(site_entry, ssrc) }
     let serrs = check_module(smod)
     if serrs > 0 {
         io.eprint(diag_render_all(ssrc, site_entry))
         return 1
     }
-    let ir = cg_emit_module(smod, false, false)
-    let bin = bp_compile_ir_to_cached_bin(ir, 0, false)
+    var bin: str = ""
+    if use_sep && g_mod_count >= 2 {
+        bin = bp_compile_separate_to_cached_bin(smod, 0, false, false)
+    } else {
+        let ir = cg_emit_module(smod, false, false)
+        bin = bp_compile_ir_to_cached_bin(ir, 0, false)
+    }
     if str.len(bin) == 0 {
         io.eprintln(bp_last_error())
         return 1

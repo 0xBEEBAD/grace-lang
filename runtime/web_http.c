@@ -1581,7 +1581,7 @@ static void grace_http_send_full(
     grace_sb_push_str(sb, "Content-Length: ");
     grace_sb_push_i64(sb, (int64_t)blen);
     grace_sb_push_mem(sb, "\r\n", 2);
-    grace_sb_push_str(sb, "X-Powered-By: Grace/0.2.2\r\n");
+    grace_sb_push_str(sb, "X-Powered-By: Grace/0.2.3\r\n");
     if (cors_origin && cors_origin[0]) {
         grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
         grace_sb_push_str(sb, cors_origin);
@@ -2252,7 +2252,7 @@ GraceHttpClientResp *grace_http_client_request(
         grace_sb_push_byte(req_sb, ':');
         grace_sb_push_str(req_sb, port_str);
     }
-    grace_sb_push_str(req_sb, "\r\nUser-Agent: Grace/0.2.2\r\nConnection: close\r\n");
+    grace_sb_push_str(req_sb, "\r\nUser-Agent: Grace/0.2.3\r\nConnection: close\r\n");
     if (ctype && ctype[0]) {
         grace_sb_push_str(req_sb, "Content-Type: ");
         grace_sb_push_str(req_sb, ctype);

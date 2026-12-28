@@ -735,3 +735,161 @@ test "real namespaced multi-file module isolation and pub visibility enforcement
     assert(sys.last_stderr().contains("private_item"))
 }
 
+fn count_files_with_prefix(dir: str, pfx: str) -> i64 with fs.Read {
+    if !fs.is_dir(dir) { return 0 }
+    let entries = fs.list_dir(dir)
+    var cnt: i64 = 0
+    var i: i64 = 0
+    while i < entries.len() {
+        if entries.get(i).starts_with(pfx) { cnt += 1 }
+        i += 1
+    }
+    cnt
+}
+
+fn latest_gmeta_abi(meta_dir: str, pfx: str) -> str with fs.Read {
+    let entries = fs.list_dir(meta_dir)
+    var best: str = ""
+    var best_mt: i64 = -1
+    var i: i64 = 0
+    while i < entries.len() {
+        let nm = entries.get(i)
+        if nm.starts_with(pfx) && nm.ends_with(".gmeta") {
+            let p = fs.path_join(meta_dir, nm)
+            let mt = fs.mtime_sec(p)
+            if mt >= best_mt {
+                best_mt = mt
+                let txt = fs.read_text(p)
+                let lines = txt.lines()
+                var li: i64 = 0
+                while li < lines.len() {
+                    let ln = lines.get(li)
+                    if ln.starts_with("ABI\t") {
+                        best = ln.slice(4, ln.len())
+                        break
+                    }
+                    li += 1
+                }
+            }
+        }
+        i += 1
+    }
+    best
+}
+
+fn run_with_cache(cache_dir: str, grace_bin: str, cmd: str, file: str, out_bin: str) -> i64 {
+    var argv = StrVec.new()
+    argv.push("env")
+    argv.push("GRACE_CACHE_DIR=" + cache_dir)
+    argv.push(grace_bin)
+    argv.push(cmd)
+    argv.push(file)
+    if out_bin.len() > 0 {
+        argv.push("-o")
+        argv.push(out_bin)
+    }
+    sys.exec_capture(argv)
+}
+
+test "per-module .gmeta + .o caching, early cutoff, ABI invalidation, and include_str invalidation" {
+    let base = fs.path_join(sys.temp_dir(), "grace_gmeta_test_" + str.from_i64(sys.pid()))
+    defer { let _ = fs.remove_all(base) }
+    let cdir = fs.path_join(base, "cache")
+    let mdir = fs.path_join(cdir, "meta")
+    let odir = fs.path_join(cdir, "obj")
+    assert(fs.mkdir_all(cdir))
+
+    let data_f = fs.path_join(base, "data.txt")
+    let leaf_f = fs.path_join(base, "leaf.grace")
+    let mid_f  = fs.path_join(base, "mid.grace")
+    let main_f = fs.path_join(base, "main.grace")
+    let priv_f = fs.path_join(base, "priv_chk.grace")
+    let out_b  = fs.path_join(base, "app_bin")
+
+    assert(fs.write_text(data_f, "hello"))
+    assert(fs.write_text(leaf_f,
+        "pub const BASE: i64 = 100\n" +
+        "pub struct Pair { pub a: i64, pub b: i64 }\n" +
+        "fn hidden() -> i64 { 10 }\n" +
+        "pub fn msg() -> str { include_str(\"data.txt\") }\n" +
+        "pub fn make_pair(x: i64) -> Pair { Pair { a: x + hidden(), b: BASE } }\n"
+    ))
+    assert(fs.write_text(mid_f,
+        "use std.str\n" +
+        "use leaf\n" +
+        "pub fn summary(x: i64) -> str {\n" +
+        "    let p = leaf.make_pair(x)\n" +
+        "    leaf.msg() + \"|\" + str.from_i64(p.a) + \"|\" + str.from_i64(p.b) + \"|\" + str.from_i64(leaf.BASE)\n" +
+        "}\n"
+    ))
+    assert(fs.write_text(main_f,
+        "use std.io\n" +
+        "use mid\n" +
+        "fn main() {\n" +
+        "    println(mid.summary(20))\n" +
+        "}\n"
+    ))
+
+    let grace_bin = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+
+    // 1. Cold build populates .gmeta and .o caches for leaf, mid, main, std.*
+    assert(run_with_cache(cdir, grace_bin, "build", main_f, out_b) == 0)
+    var run_b = StrVec.new()
+    run_b.push(out_b)
+    assert(sys.exec_capture(run_b) == 0)
+    assert(sys.last_stdout().trim() == "hello|30|100|100")
+
+    assert(count_files_with_prefix(mdir, "gm_leaf_") == 1)
+    assert(count_files_with_prefix(mdir, "gm_mid_") == 1)
+    assert(count_files_with_prefix(odir, "gm_leaf_") == 1)
+    assert(count_files_with_prefix(odir, "gm_mid_") == 1)
+    assert(count_files_with_prefix(odir, "gm_main_") == 1)
+    let abi_v1 = latest_gmeta_abi(mdir, "gm_leaf_")
+    assert(abi_v1.len() == 64)
+
+    // 2. Private body edit in leaf.grace -> EARLY CUTOFF: ABI unchanged, mid.o & main.o NOT recompiled!
+    assert(fs.write_text(leaf_f,
+        "pub const BASE: i64 = 100\n" +
+        "pub struct Pair { pub a: i64, pub b: i64 }\n" +
+        "fn hidden() -> i64 { 25 }\n" +
+        "pub fn msg() -> str { include_str(\"data.txt\") }\n" +
+        "pub fn make_pair(x: i64) -> Pair { Pair { a: x + hidden(), b: BASE } }\n"
+    ))
+    assert(run_with_cache(cdir, grace_bin, "build", main_f, out_b) == 0)
+    assert(sys.exec_capture(run_b) == 0)
+    assert(sys.last_stdout().trim() == "hello|45|100|100")
+
+    // Only leaf produced a new .o; mid.o and main.o stayed at count 1 (100% cache hit via early cutoff!)
+    assert(count_files_with_prefix(odir, "gm_leaf_") == 2)
+    assert(count_files_with_prefix(odir, "gm_mid_") == 1)
+    assert(count_files_with_prefix(odir, "gm_main_") == 1)
+
+    // 3. Public ABI change (pub const + pub struct field swap) -> ABI changes, mid.o recompiles cleanly!
+    assert(fs.write_text(leaf_f,
+        "pub const BASE: i64 = 200\n" +
+        "pub struct Pair { pub b: i64, pub a: i64 }\n" +
+        "fn hidden() -> i64 { 25 }\n" +
+        "pub fn msg() -> str { include_str(\"data.txt\") }\n" +
+        "pub fn make_pair(x: i64) -> Pair { Pair { b: BASE, a: x + hidden() } }\n"
+    ))
+    assert(run_with_cache(cdir, grace_bin, "build", main_f, out_b) == 0)
+    assert(sys.exec_capture(run_b) == 0)
+    assert(sys.last_stdout().trim() == "hello|45|200|200")
+
+    assert(count_files_with_prefix(odir, "gm_leaf_") == 3)
+    assert(count_files_with_prefix(odir, "gm_mid_") == 2)
+
+    // 4. Editing include_str target (`data.txt`) without touching .grace invalidates leaf automatically!
+    assert(fs.write_text(data_f, "grace-cached"))
+    assert(run_with_cache(cdir, grace_bin, "build", main_f, out_b) == 0)
+    assert(sys.exec_capture(run_b) == 0)
+    assert(sys.last_stdout().trim() == "grace-cached|45|200|200")
+    assert(count_files_with_prefix(odir, "gm_leaf_") == 4)
+
+    // 5. `grace check` hydrating cached leaf.gmeta STILL rejects accessing private `leaf.hidden()`!
+    assert(fs.write_text(priv_f, "use leaf\nfn main() -> i64 { leaf.hidden() }\n"))
+    assert(run_with_cache(cdir, grace_bin, "check", priv_f, "") != 0)
+    assert(sys.last_stderr().contains("private_item"))
+}
+
+

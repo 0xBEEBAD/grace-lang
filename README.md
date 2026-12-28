@@ -22,7 +22,7 @@ Grace is a compiled, zero-GC, capability-tracked systems and web programming lan
 6. **Unified Compile-Time View DSL (`html { ... }` & `ui { ... }`):** Pure-static `html { ... }` folds to zero-alloc `.rodata`; dynamic HTML auto-XSS escapes and desugars `island` tags into `<grace-island>` Wasm32 hydration mounts; `ui { ... }` builds retained diffable native widget trees.
 7. **Real Namespaced Modules & Strict Static Checking:** True per-module namespaces with symbol mangling (`use std.fs` → `fs.read_lines`, `use mod as alias`, `use mod.{a, b as c}`, `use mod.*`), `pub` privacy enforcement, and static `undefined_name`, `undefined_function`, `private_item`, `unknown_module_item`, `arity_mismatch`, and `type_mismatch` diagnostics.
 8. **Day-to-Day Batteries Included:** Native `str` operators (`==`, `!=`, `<`, `+`, `+=`) & rich `.split/.lines/.contains/.replace/.trim/.slice` methods, first-class `f64` math, capturing closures (`|req| ...` capturing outer locals across both higher-order fns & `HttpServer` routes), tuples & destructuring (`let (a, b) = pair()`, `t.0`/`t.1`), string array literals (`["a", "b"]`), smart `[]` indexing (`Vec`/`Bytes`/`StrVec`/`Dict`/`HashMap`/`StrMap`/`str`), `for item in collection` (in regular code & View DSL), real LIFO `defer`/`errdefer`, coalesce (`??`), string/OR/range `match`, POSIX HTTP/1.1 dynamic server + client (`std.http`), RFC 8259 `JsonBuilder`, `Dict`, POSIX `Regex`, and declarative `Cli` + ANSI styling (`std.cli`).
-9. **30×–825× Faster Native Builds:** Precompiled `-O3` runtime cache, `llc -O0` + shared runtime fast dev path (~16 ms cold), standalone `-O3` release (~35 ms cold), content-addressed IR-hash binary cache (~0.8 ms warm), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
+9. **Go/Odin-Fast Parallel & Incremental Native Builds (`.gmeta` + `.o` Caching):** Per-module separate compilation with canonical path-based mangling (`gm_<mod>__<sym>`), cached `.gmeta` export interfaces with transitive **early-cutoff ABI hashing** (private body edits skip downstream recompilation), `include_str` hash tracking, multi-core POSIX parallel `llc`/`clang -c` workers (`sys.exec_parallel`), precompiled `-O3` runtime cache, content-addressed binary cache (~4–5 ms warm on the entire 14k-line compiler; ~44 ms incremental `--dev`; ~4 ms cached `grace check`), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
 10. **100% Self-Hosted, Zero-Rust Bootstrap:** Reproducibly bootstraps from portable target-independent LLVM IR (`bootstrap/grace_stage0.ll.gz`) + `clang` to a bit-for-bit identical Stage-1 == Stage-2 fixed point.
 
 ---
@@ -48,7 +48,7 @@ grace check src/main.grace
 grace run src/main.grace
 grace build src/main.grace --release -o hello
 
-# Run the full Grace-native test suite (33 tests across 4 suites + 5 example tests)
+# Run the full Grace-native test suite (34 tests across 4 suites + 5 example tests)
 GRACE_TEST_BIN="$PWD/build/grace" grace test tests/compiler_tests.grace
 grace test tests/stdlib_tests.grace
 grace test tests/view_dsl_tests.grace
@@ -75,12 +75,13 @@ grace build examples/wasm_math.grace --target wasm32 -o math.wasm
 | File | Responsibility |
 |---|---|
 | `compiler/tokens.grace`, `compiler/lexer.grace` | UTF-8 lexer, nestable `/* */`, interpolation (`$x`, `${e}`, `$$`), `r#"..."#`, `"""`, `re"..."`/`sql"..."` |
-| `compiler/ast.grace` | Data-Oriented SoA flat `Vec`/`StrVec` AST, diagnostics, and DBM proof report pools |
-| `compiler/parser.grace` | Recursive-descent + Pratt parser, unified View DSL parser, recursive module linker, `include_str` expander |
+| `compiler/ast.grace` | Data-Oriented SoA flat `Vec`/`StrVec` AST, canonical module symbol mangling, diagnostics, and DBM proof pools |
+| `compiler/gmeta.grace` | Per-module `.gmeta` export interface serializer/hydrator with transitive early-cutoff ABI & `include_str` hashing |
+| `compiler/parser.grace` | Recursive-descent + Pratt parser, unified View DSL parser, cache-aware `.gmeta` module linker, `include_str` tracker |
 | `compiler/view_dsl.grace` | Compile-time HTML static chunk coalescer, XSS escaper, `island` desugarer, void-element validator |
 | `compiler/checker.grace` | Immutability, move/`take`, `must`, provenance escape, split-borrow, algebraic effects, `re`/`sql`, & Octagon/DBM prover |
 | `compiler/llvm_runtime.grace`, `compiler/llvm_codegen.grace` | Native LLVM IR emitter (entry-block `alloca` hoisting, stack-unboxed `Vec`/`Bytes`, NLL early drops, inline Arena bump, niche enums, `musttail`, DBM elision, `--portable-ir`) |
-| `compiler/build_pipe.grace` | Precompiled runtime cache, `llc -O0` fast dev linker, `-O3` release pipeline, content-addressed binary cache |
+| `compiler/build_pipe.grace` | Precompiled runtime cache, per-module `.o` cache with parallel `llc`/`clang -c` workers, deterministic linking, binary cache |
 | `compiler/wasm_codegen.grace` | Direct pure-Grace WebAssembly 1.0 binary emitter (`--target wasm32` & browser islands) |
 | `compiler/fmt_lint_lsp.grace`, `compiler/main.grace` | CLI driver (`new`, `check`, `test`, `run`, `build`, `web`, `fmt`, `lint`, `audit`, `repl`, `lsp`) |
 | `compiler/embedded.grace` | Compile-time `include_str` embedding of all 24 `std/*.grace` modules & 6 `runtime/*.c` kernels |

@@ -4,10 +4,13 @@
 
 use std.str
 use std.fs
+use std.sys
+use std.crypto
 use compiler.embedded.*
 use compiler.tokens.*
 use compiler.lexer.*
 use compiler.ast.*
+use compiler.gmeta.*
 
 // Parser cursor & state
 static mut g_p_pos: i64 = 0
@@ -981,11 +984,30 @@ fn is_method_turbofish() -> bool {
     is_type_arg_brackets()
 }
 
+fn record_include_str(mid: i64, fpath: str, content: str) with fs.Read {
+    let abs = fs.abs_path(fpath)
+    var use_p: str = fpath
+    if str.len(abs) > 0 { use_p = abs }
+    let h = crypto.sha256_str(content)
+    let entry = str.concat(use_p, str.concat("|", h))
+    let prev = g_mod_incs_str.get(mid)
+    if str.len(prev) == 0 { g_mod_incs_str.set(mid, entry) }
+    else { g_mod_incs_str.set(mid, str.concat(prev, str.concat("\n", entry))) }
+}
+
 fn resolve_include_str(rel: str, cur_dir: str, st: i64, en: i64) -> str with fs.Read {
-    if fs.exists(rel) { return fs.read_text(rel) }
+    if fs.exists(rel) {
+        let c = fs.read_text(rel)
+        record_include_str(g_cur_parse_mod, rel, c)
+        return c
+    }
     if str.len(cur_dir) > 0 {
         let cand = fs.path_join(cur_dir, rel)
-        if fs.exists(cand) { return fs.read_text(cand) }
+        if fs.exists(cand) {
+            let c = fs.read_text(cand)
+            record_include_str(g_cur_parse_mod, cand, c)
+            return c
+        }
     }
     diag_error("include_str_missing", str.concat("cannot read include_str file: ", rel), st, en, "")
     ""
@@ -2440,47 +2462,123 @@ fn path_strip_last_segment(path: str) -> str {
 }
 
 static mut g_link_span_cursor: i64 = 0
+static mut g_link_allow_gmeta: i64 = 0
+static mut g_link_mode_key: str = ""
+static mut g_link_has_cycle: i64 = 0
+static mut g_link_visiting: Vec = 0
+static mut g_link_v_inited: i64 = 0
+
+fn link_reset_visiting() {
+    if g_link_v_inited == 1 {
+        g_link_visiting.clear()
+        return
+    }
+    g_link_visiting = Vec.with_capacity(64)
+    g_link_v_inited = 1
+}
+
+fn link_set_visiting(mid: i64, val: i64) {
+    while g_link_visiting.len() <= mid { g_link_visiting.push(0) }
+    g_link_visiting[mid] = val
+}
+
+fn link_append_dep(mid: i64, dep_key: str) {
+    if str.len(dep_key) == 0 { return }
+    let prev = g_mod_deps_str.get(mid)
+    if str.len(prev) == 0 {
+        g_mod_deps_str.set(mid, dep_key)
+        return
+    }
+    // Deduplicate comma-separated direct deps
+    let parts = str.split(prev, ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        if str.eq(parts.get(i), dep_key) { return }
+        i += 1
+    }
+    g_mod_deps_str.set(mid, str.concat(prev, str.concat(",", dep_key)))
+}
 
 // Loads module `mod_path` if it exists (embedded `std.<name>` or local `.grace` file).
+// When `g_link_allow_gmeta != 0`, attempts zero-parse `.gmeta` hydration first!
 // Returns its `mod_id` (>= 0), or `-1` if `mod_path` is not a module.
 fn ensure_module_loaded(mod_path: str, entry_dir: str) -> i64 with fs.Read {
     if str.len(mod_path) == 0 { return -1 }
+    var is_std = false
+    var canon: str = mod_path
+    var fpath: str = ""
+    var src: str = ""
     if str.starts_with(mod_path, "std.") {
         let rest = str.slice(mod_path, 4, str.len(mod_path))
         if str.find(rest, ".") >= 0 { return -1 } // `std.fs.foo` is a symbol, not a module!
         if !embedded_has_std(rest) { return -1 }
-        let canon = str.concat("std.", rest)
-        if g_mod_by_key.contains(canon) { return g_mod_by_key.get_or(canon, -1) }
-        let mid = mod_register_module(canon)
-        let src = embedded_std_source(rest)
-        let base = g_link_span_cursor
-        g_link_span_cursor += str.len(src) + 16
-        ast_register_source(base, base + str.len(src), str.concat("std/", str.concat(rest, ".grace")), src)
-        let saved_mod = g_cur_parse_mod
-        g_cur_parse_mod = mid
-        let sub = parse_file_into_ast(src, "", base)
-        g_cur_parse_mod = saved_mod
-        g_mod_root[mid] = sub
-        load_module_deps(mid, entry_dir)
-        return mid
+        is_std = true
+        canon = str.concat("std.", rest)
+        if g_mod_by_key.contains(canon) {
+            let ex = g_mod_by_key.get_or(canon, -1)
+            if ex >= 0 && ex < g_link_visiting.len() && g_link_visiting[ex] == 1 { g_link_has_cycle = 1 }
+            return ex
+        }
+        fpath = str.concat("std/", str.concat(rest, ".grace"))
+        src = embedded_std_source(rest)
+    } else {
+        fpath = resolve_local_module_path(mod_path, entry_dir)
+        if str.len(fpath) == 0 { return -1 }
+        if g_mod_by_key.contains(canon) {
+            let ex = g_mod_by_key.get_or(canon, -1)
+            if ex >= 0 && ex < g_link_visiting.len() && g_link_visiting[ex] == 1 { g_link_has_cycle = 1 }
+            return ex
+        }
+        src = fs.read_text(fpath)
     }
-    let fpath = resolve_local_module_path(mod_path, entry_dir)
-    if str.len(fpath) == 0 { return -1 }
-    if g_mod_by_key.contains(mod_path) { return g_mod_by_key.get_or(mod_path, -1) }
-    let mid = mod_register_module(mod_path)
-    let src = fs.read_text(fpath)
+
+    let mid = mod_register_module(canon)
+    let src_hash = crypto.sha256_str(src)
+    g_mod_fpath.set(mid, fpath)
+    g_mod_src_hash.set(mid, src_hash)
+    link_set_visiting(mid, 1)
+
+    // Fast path: hydrate from cached `.gmeta` export interface if valid & all dep ABIs match!
+    if g_link_allow_gmeta != 0 && mid > 0 {
+        let mpath = gmeta_meta_path_ro(canon, src_hash)
+        if fs.is_file(mpath) {
+            let gtxt = fs.read_text(mpath)
+            var dep_keys = StrVec.with_capacity(8)
+            if gmeta_validate_header(gtxt, canon, src_hash, dep_keys) {
+                var all_deps_ok = true
+                var di: i64 = 0
+                while di < dep_keys.len() {
+                    let dmid = ensure_module_loaded(dep_keys.get(di), entry_dir)
+                    if dmid < 0 { all_deps_ok = false; break }
+                    di += 1
+                }
+                if all_deps_ok && g_link_has_cycle == 0 && gmeta_dep_abis_match(gtxt) &&
+                    gmeta_has_cached_obj(gtxt, canon, src_hash, g_link_mode_key)
+                {
+                    let stub_mod = gmeta_hydrate_module(mid, gtxt)
+                    g_mod_root[mid] = stub_mod
+                    link_set_visiting(mid, 2)
+                    return mid
+                }
+            }
+        }
+    }
+
+    // Cache miss (or full parse requested): lex, parse, expand include_str, and load deps
     let base = g_link_span_cursor
     g_link_span_cursor += str.len(src) + 16
     ast_register_source(base, base + str.len(src), fpath, src)
     let saved_mod = g_cur_parse_mod
     g_cur_parse_mod = mid
     let sub_st = g_n_kind.len()
-    let fdir = fs.path_parent(fpath)
+    var fdir: str = ""
+    if !is_std { fdir = fs.path_parent(fpath) }
     let sub = parse_file_into_ast(src, fdir, base)
-    expand_include_strs_range(sub_st, g_n_kind.len(), fdir)
+    if !is_std { expand_include_strs_range(sub_st, g_n_kind.len(), fdir) }
     g_cur_parse_mod = saved_mod
     g_mod_root[mid] = sub
     load_module_deps(mid, entry_dir)
+    link_set_visiting(mid, 2)
     mid
 }
 
@@ -2500,6 +2598,7 @@ fn load_module_deps(mid: i64, entry_dir: str) with fs.Read {
                     // Resolved as a module import (`use std.fs` or `use app.routes as r`)
                     g_n_i0[it] = USE_MODULE
                     g_n_i1[it] = tmod
+                    link_append_dep(mid, g_mod_key.get(tmod))
                 } else {
                     // Try stripping final segment as a symbol import (`use std.fs.read_text`)
                     let parent_mod = path_strip_last_segment(upath)
@@ -2515,6 +2614,7 @@ fn load_module_deps(mid: i64, entry_dir: str) with fs.Read {
                         } else {
                             g_n_s1.set(it, sym)
                         }
+                        link_append_dep(mid, g_mod_key.get(pmod))
                     } else {
                         g_n_i1[it] = -1
                         diag_error(
@@ -2528,7 +2628,9 @@ fn load_module_deps(mid: i64, entry_dir: str) with fs.Read {
             } else {
                 let tmod = ensure_module_loaded(upath, entry_dir)
                 g_n_i1[it] = tmod
-                if tmod < 0 {
+                if tmod >= 0 {
+                    link_append_dep(mid, g_mod_key.get(tmod))
+                } else {
                     diag_error(
                         "module_not_found",
                         str.concat("cannot find module `", str.concat(upath, "`")),
@@ -2649,16 +2751,21 @@ fn bind_module_imports(mid: i64) {
     }
 }
 
-/// Parses `entry_src` (at `entry_path`), recursively links all `use std.*` and local
-/// multi-file project imports with real per-module namespaces and `pub` visibility,
-/// expands `include_str(...)`, and returns the unified root `NK_MODULE` node ID.
-pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
+/// Internal program parser/linker supporting optional zero-parse `.gmeta` hydration.
+pub fn parse_program_opts(entry_path: str, entry_src: str, allow_gmeta: bool, mode_key: str) -> i64 with fs.Read {
     ast_init()
+    link_reset_visiting()
+    if allow_gmeta { g_link_allow_gmeta = 1 } else { g_link_allow_gmeta = 0 }
+    g_link_mode_key = mode_key
+    g_link_has_cycle = 0
     let entry_dir = fs.path_parent(entry_path)
     g_link_span_cursor = str.len(entry_src) + 16
 
     // Module 0 is always the entry file
     let root_mid = mod_register_module("main")
+    g_mod_fpath.set(root_mid, entry_path)
+    g_mod_src_hash.set(root_mid, crypto.sha256_str(entry_src))
+    link_set_visiting(root_mid, 1)
     ast_register_source(0, str.len(entry_src), entry_path, entry_src)
     g_cur_parse_mod = root_mid
     let root_st = g_n_kind.len()
@@ -2666,8 +2773,9 @@ pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
     expand_include_strs_range(root_st, g_n_kind.len(), entry_dir)
     g_mod_root[root_mid] = root
 
-    // Pass 1: Recursively parse every reachable module file (handles cycles cleanly)
+    // Pass 1: Recursively load every reachable module (hydrating from `.gmeta` when cached!)
     load_module_deps(root_mid, entry_dir)
+    link_set_visiting(root_mid, 2)
 
     // Pass 2: Register every module's own top-level definitions & pub flags
     var m: i64 = 0
@@ -2677,9 +2785,12 @@ pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
     }
 
     // Pass 3: Bind every module's `use` aliases, selective imports, and glob imports
+    // (skipping `.gmeta`-hydrated modules whose bodies aren't checked)
     m = 0
     while m < g_mod_count {
-        bind_module_imports(m)
+        if g_mod_from_gmeta[m] == 0 {
+            bind_module_imports(m)
+        }
         m += 1
     }
 
@@ -2711,4 +2822,15 @@ pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
     let unified = ast_new(NK_MODULE, 0, str.len(entry_src), 0, 0, 0, 0, entry_path, "")
     ast_set_children(unified, all_items)
     unified
+}
+
+/// Parses `entry_src` (full AST for monolithic `--emit-ir`, `--target wasm32`, `fmt`, `lint`, `audit`).
+pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
+    parse_program_opts(entry_path, entry_src, false, "mono")
+}
+
+/// Parses `entry_src` with `.gmeta` export-interface hydration for unchanged modules.
+pub fn parse_program_cached(entry_path: str, entry_src: str, mode_key: str) -> i64 with fs.Read {
+    let allow = !sys.has_env("GRACE_NO_CACHE")
+    parse_program_opts(entry_path, entry_src, allow, mode_key)
 }

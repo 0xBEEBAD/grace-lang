@@ -80,6 +80,16 @@ pub fn last_stderr() -> str {
     __rt.sys_last_stderr()
 }
 
+/// Returns the number of online CPU cores available on this host.
+pub fn cpu_count() -> i64 {
+    __rt.sys_cpu_count()
+}
+
+/// Executes newline-delimited argv commands in parallel (up to `max_jobs` workers, 0 = auto).
+pub fn exec_parallel(cmds: StrVec, max_jobs: i64) -> i64 {
+    __rt.sys_exec_parallel(cmds, max_jobs)
+}
+
 pub fn read_stdin_line() -> str {
     __rt.sys_read_stdin_line()
 }

@@ -14,7 +14,12 @@
 // - Native test runner emitter (`cg_emit_test_runner`) for `grace test`
 
 use std.str
+use std.fs
+use std.sys
+use std.crypto
+use compiler.embedded.*
 use compiler.ast.*
+use compiler.gmeta.*
 use compiler.view_dsl.*
 use compiler.llvm_runtime.*
 
@@ -35,10 +40,10 @@ static mut g_const_i64: StrMap      = 0
 static mut g_const_str_idx: StrMap  = 0
 static mut g_const_str_val: StrVec  = 0
 static mut g_static_kind: StrMap    = 0 // mangled -> LocalKind (symbol is `@gstatic_<mangled>`)
-static mut g_static_stype: StrMap   = 0 // mangled -> mangled struct type name
+static mut g_static_stype: Dict     = 0 // mangled -> mangled struct type name
 static mut g_fn_ret_kind: StrMap    = 0 // mangled -> LocalKind
-static mut g_fn_ret_stype: StrMap   = 0 // mangled -> mangled struct type name
-static mut g_fn_ret_tkinds: StrMap  = 0 // mangled -> comma-separated tuple elem kinds
+static mut g_fn_ret_stype: Dict     = 0 // mangled -> mangled struct type name
+static mut g_fn_ret_tkinds: Dict    = 0 // mangled -> comma-separated tuple elem kinds
 static mut g_fn_param_count: StrMap = 0 // mangled -> param count
 static mut g_fn_thunk_emitted: StrMap = 0 // mangled -> 1 if closure thunk emitted
 static mut g_throwing_fns: StrMap   = 0 // mangled -> 1
@@ -48,7 +53,7 @@ static mut g_defined_fns: StrMap    = 0 // mangled -> 1
 // Struct field metadata: "<mangled_struct>.<field>" -> field_index / LocalKind / mangled struct type
 static mut g_struct_fidx: StrMap    = 0
 static mut g_struct_fkind: StrMap   = 0
-static mut g_struct_fstype: StrMap  = 0
+static mut g_struct_fstype: Dict    = 0
 static mut g_struct_flen: StrMap    = 0
 // Also map field_name -> field_index for untyped fallback lookups
 static mut g_any_fidx: StrMap       = 0
@@ -158,10 +163,10 @@ fn cg_init() {
     g_const_str_idx    = StrMap.with_capacity(64)
     g_const_str_val    = StrVec.with_capacity(64)
     g_static_kind      = StrMap.with_capacity(128)
-    g_static_stype     = StrMap.with_capacity(64)
+    g_static_stype     = Dict.with_capacity(64)
     g_fn_ret_kind      = StrMap.with_capacity(512)
-    g_fn_ret_stype     = StrMap.with_capacity(128)
-    g_fn_ret_tkinds    = StrMap.with_capacity(64)
+    g_fn_ret_stype     = Dict.with_capacity(128)
+    g_fn_ret_tkinds    = Dict.with_capacity(64)
     g_fn_param_count   = StrMap.with_capacity(512)
     g_fn_thunk_emitted = StrMap.with_capacity(64)
     g_throwing_fns     = StrMap.with_capacity(32)
@@ -169,7 +174,7 @@ fn cg_init() {
     g_defined_fns      = StrMap.with_capacity(512)
     g_struct_fidx      = StrMap.with_capacity(128)
     g_struct_fkind     = StrMap.with_capacity(128)
-    g_struct_fstype    = StrMap.with_capacity(64)
+    g_struct_fstype    = Dict.with_capacity(64)
     g_struct_flen      = StrMap.with_capacity(64)
     g_any_fidx         = StrMap.with_capacity(128)
     g_enum_niche       = StrMap.with_capacity(32)
@@ -4831,7 +4836,7 @@ fn emit_fiber_helper(expr: i64) -> str {
         ir_s("  ret i64 "); ir_ln(rv)
     }
 
-    g_help.push_str("define i64 @")
+    g_help.push_str("define internal i64 @")
     g_help.push_str(fname)
     g_help.push_str("() {\nentry:\n")
     g_help.push_str(g_fn_allocas.finish())
@@ -4946,6 +4951,10 @@ fn emit_fn_item(f: i64, owner: str) {
 
 fn resolve_impl_target(it: i64) -> str {
     let mid: i64 = g_n_mod[it]
+    if g_mod_from_gmeta[mid] != 0 {
+        let tm = g_n_s1.get(it)
+        if str.len(tm) > 0 { return tm }
+    }
     let target = g_n_s0.get(it)
     let nid = mod_resolve_local(mid, target)
     if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
@@ -4965,7 +4974,34 @@ fn count_fn_params(f: i64) -> i64 {
     cnt
 }
 
-fn prescan_module(mod_node: i64) {
+fn emit_static_global_def(it: i64, sname: str, external_pub: bool) {
+    let val: i64 = g_n_i1[it]
+    let is_pub: i64 = g_n_i3[it]
+    var csym: str = ""
+    if val >= 0 && (g_n_kind[val] == NK_LIT_STR || g_n_kind[val] == NK_LIT_CSTR) {
+        let sv = g_n_s0.get(val)
+        if str.len(sv) > 0 { csym = intern_cstr(sv) }
+    }
+    g_glob.push_str("@gstatic_")
+    g_glob.push_str(sname)
+    if external_pub && is_pub != 0 {
+        g_glob.push_str(" = global i64 ")
+    } else {
+        g_glob.push_str(" = internal global i64 ")
+    }
+    if str.len(csym) > 0 {
+        g_glob.push_str("ptrtoint (ptr ")
+        g_glob.push_str(csym)
+        g_glob.push_str(" to i64)\n")
+    } else if val >= 0 && (g_n_kind[val] == NK_LIT_STR || g_n_kind[val] == NK_LIT_CSTR) {
+        g_glob.push_str("0\n")
+    } else {
+        g_glob.push_i64(eval_const_i64(val))
+        g_glob.push_byte(10)
+    }
+}
+
+fn prescan_module(mod_node: i64, emit_static_defs: bool) {
     let n = ast_clen(mod_node)
     // Pass 1: Register all structs, enums, consts, statics, and function/impl signatures
     var i: i64 = 0
@@ -4973,6 +5009,7 @@ fn prescan_module(mod_node: i64) {
         let it = ast_child(mod_node, i)
         let k: i64 = g_n_kind[it]
         let mid: i64 = g_n_mod[it]
+        let is_stub = g_mod_from_gmeta[mid] != 0
         g_cur_cg_mod = mid
         if k == NK_STRUCT {
             let sname = mod_mangle(mid, g_n_s0.get(it))
@@ -4984,7 +5021,11 @@ fn prescan_module(mod_node: i64) {
                 let fname = g_n_s0.get(f)
                 let key = str.concat(sname, str.concat(".", fname))
                 g_struct_fidx.insert(key, fi)
-                g_struct_fkind.insert(key, infer_type_node_kind(g_n_i0[f]))
+                if is_stub {
+                    g_struct_fkind.insert(key, g_gmeta_struct_flk.get_or(key, LK_SCALAR))
+                } else {
+                    g_struct_fkind.insert(key, infer_type_node_kind(g_n_i0[f]))
+                }
                 if !g_any_fidx.contains(fname) { g_any_fidx.insert(fname, fi) }
                 fi += 1
             }
@@ -5000,25 +5041,11 @@ fn prescan_module(mod_node: i64) {
             }
         } else if k == NK_STATIC {
             let sname = mod_mangle(mid, g_n_s0.get(it))
-            let sk = infer_type_node_kind(g_n_i0[it])
-            let val: i64 = g_n_i1[it]
+            var sk = infer_type_node_kind(g_n_i0[it])
+            if is_stub { sk = g_gmeta_static_lk.get_or(sname, sk) }
             g_static_kind.insert(sname, sk)
-            g_glob.push_str("@gstatic_")
-            g_glob.push_str(sname)
-            g_glob.push_str(" = internal global i64 ")
-            if val >= 0 && (g_n_kind[val] == NK_LIT_STR || g_n_kind[val] == NK_LIT_CSTR) {
-                let sv = g_n_s0.get(val)
-                if str.len(sv) > 0 {
-                    let csym = intern_cstr(sv)
-                    g_glob.push_str("ptrtoint (ptr ")
-                    g_glob.push_str(csym)
-                    g_glob.push_str(" to i64)\n")
-                } else {
-                    g_glob.push_str("0\n")
-                }
-            } else {
-                g_glob.push_i64(eval_const_i64(val))
-                g_glob.push_byte(10)
+            if emit_static_defs {
+                emit_static_global_def(it, sname, false)
             }
         } else if k == NK_ENUM {
             let ename = mod_mangle(mid, g_n_s0.get(it))
@@ -5045,14 +5072,22 @@ fn prescan_module(mod_node: i64) {
             else { g_enum_niche.insert(ename, 0) }
         } else if k == NK_FN {
             let fname = mod_mangle(mid, g_n_s0.get(it))
-            if g_n_i2[it] >= 0 { g_defined_fns.insert(fname, 1) }
-            if g_n_i3[it] >= 0 { g_throwing_fns.insert(fname, 1) }
-            if node_uses_become(g_n_i2[it]) { g_tail_fns.insert(fname, 1) }
+            if is_stub || g_n_i2[it] >= 0 { g_defined_fns.insert(fname, 1) }
+            if g_n_i3[it] >= 0 || (is_stub && g_gmeta_fn_throws.contains(fname)) { g_throwing_fns.insert(fname, 1) }
+            if is_stub {
+                if g_gmeta_fn_tailcc.contains(fname) { g_tail_fns.insert(fname, 1) }
+            } else if node_uses_become(g_n_i2[it]) {
+                g_tail_fns.insert(fname, 1)
+            }
             g_fn_param_count.insert(fname, count_fn_params(it))
-            let rty: i64 = g_n_i1[it]
-            var rk = infer_type_node_kind(rty)
-            if rk == LK_STR && fn_returns_owned_str(it) { rk = LK_OWNED_STR }
-            g_fn_ret_kind.insert(fname, rk)
+            if is_stub {
+                g_fn_ret_kind.insert(fname, g_gmeta_fn_ret_lk.get_or(fname, LK_SCALAR))
+            } else {
+                let rty: i64 = g_n_i1[it]
+                var rk = infer_type_node_kind(rty)
+                if rk == LK_STR && fn_returns_owned_str(it) { rk = LK_OWNED_STR }
+                g_fn_ret_kind.insert(fname, rk)
+            }
         } else if k == NK_IMPL {
             let target = resolve_impl_target(it)
             let nm = ast_clen(it)
@@ -5061,11 +5096,20 @@ fn prescan_module(mod_node: i64) {
                 let m = ast_child(it, mi)
                 let msym = str.concat(target, str.concat("_", g_n_s0.get(m)))
                 g_defined_fns.insert(msym, 1)
-                if g_n_i3[m] >= 0 { g_throwing_fns.insert(msym, 1) }
+                if g_n_i3[m] >= 0 || (is_stub && g_gmeta_fn_throws.contains(msym)) { g_throwing_fns.insert(msym, 1) }
+                if is_stub {
+                    if g_gmeta_fn_tailcc.contains(msym) { g_tail_fns.insert(msym, 1) }
+                } else if node_uses_become(g_n_i2[m]) {
+                    g_tail_fns.insert(msym, 1)
+                }
                 g_fn_param_count.insert(msym, count_fn_params(m))
-                var rk = infer_type_node_kind(g_n_i1[m])
-                if rk == LK_STR && fn_returns_owned_str(m) { rk = LK_OWNED_STR }
-                g_fn_ret_kind.insert(msym, rk)
+                if is_stub {
+                    g_fn_ret_kind.insert(msym, g_gmeta_fn_ret_lk.get_or(msym, LK_SCALAR))
+                } else {
+                    var rk = infer_type_node_kind(g_n_i1[m])
+                    if rk == LK_STR && fn_returns_owned_str(m) { rk = LK_OWNED_STR }
+                    g_fn_ret_kind.insert(msym, rk)
+                }
                 mi += 1
             }
         }
@@ -5078,31 +5122,42 @@ fn prescan_module(mod_node: i64) {
         let it = ast_child(mod_node, i)
         let k: i64 = g_n_kind[it]
         let mid: i64 = g_n_mod[it]
+        let is_stub = g_mod_from_gmeta[mid] != 0
         g_cur_cg_mod = mid
         if k == NK_STRUCT {
             let sname = mod_mangle(mid, g_n_s0.get(it))
             var fi: i64 = 0
             while fi < ast_clen(it) {
                 let f = ast_child(it, fi)
-                let fst = cg_resolve_type_struct_in(g_n_i0[f], mid)
-                if str.len(fst) > 0 {
-                    g_struct_fstype.insert(str.concat(sname, str.concat(".", g_n_s0.get(f))), fst)
-                }
+                let fkey = str.concat(sname, str.concat(".", g_n_s0.get(f)))
+                var fst: str = ""
+                if is_stub { fst = gmeta_pool_get(g_gmeta_struct_fstype, fkey) }
+                else { fst = cg_resolve_type_struct_in(g_n_i0[f], mid) }
+                if str.len(fst) > 0 { g_struct_fstype.set(fkey, fst) }
                 fi += 1
             }
         } else if k == NK_STATIC {
             let sname = mod_mangle(mid, g_n_s0.get(it))
-            let sst = cg_resolve_type_struct_in(g_n_i0[it], mid)
-            if str.len(sst) > 0 { g_static_stype.insert(sname, sst) }
+            var sst: str = ""
+            if is_stub { sst = gmeta_pool_get(g_gmeta_static_stype, sname) }
+            else { sst = cg_resolve_type_struct_in(g_n_i0[it], mid) }
+            if str.len(sst) > 0 { g_static_stype.set(sname, sst) }
         } else if k == NK_FN {
             let fname = mod_mangle(mid, g_n_s0.get(it))
-            let rty: i64 = g_n_i1[it]
-            let rst = cg_resolve_type_struct_in(rty, mid)
-            if str.len(rst) > 0 { g_fn_ret_stype.insert(fname, rst) }
-            let rtk = encode_tuple_type_kinds(rty)
-            if str.len(rtk) > 0 { g_fn_ret_tkinds.insert(fname, rtk) }
-            if g_fn_ret_kind.get_or(fname, LK_SCALAR) == LK_STR && fn_returns_owned_str(it) {
-                g_fn_ret_kind.insert(fname, LK_OWNED_STR)
+            if is_stub {
+                let rst = gmeta_pool_get(g_gmeta_fn_ret_stype, fname)
+                if str.len(rst) > 0 { g_fn_ret_stype.set(fname, rst) }
+                let rtk = gmeta_pool_get(g_gmeta_fn_ret_tkinds, fname)
+                if str.len(rtk) > 0 { g_fn_ret_tkinds.set(fname, rtk) }
+            } else {
+                let rty: i64 = g_n_i1[it]
+                let rst = cg_resolve_type_struct_in(rty, mid)
+                if str.len(rst) > 0 { g_fn_ret_stype.set(fname, rst) }
+                let rtk = encode_tuple_type_kinds(rty)
+                if str.len(rtk) > 0 { g_fn_ret_tkinds.set(fname, rtk) }
+                if g_fn_ret_kind.get_or(fname, LK_SCALAR) == LK_STR && fn_returns_owned_str(it) {
+                    g_fn_ret_kind.insert(fname, LK_OWNED_STR)
+                }
             }
         } else if k == NK_IMPL {
             let target = resolve_impl_target(it)
@@ -5110,13 +5165,20 @@ fn prescan_module(mod_node: i64) {
             while mi < ast_clen(it) {
                 let m = ast_child(it, mi)
                 let msym = str.concat(target, str.concat("_", g_n_s0.get(m)))
-                let rty: i64 = g_n_i1[m]
-                let rst = cg_resolve_type_struct_in(rty, mid)
-                if str.len(rst) > 0 { g_fn_ret_stype.insert(msym, rst) }
-                let rtk = encode_tuple_type_kinds(rty)
-                if str.len(rtk) > 0 { g_fn_ret_tkinds.insert(msym, rtk) }
-                if g_fn_ret_kind.get_or(msym, LK_SCALAR) == LK_STR && fn_returns_owned_str(m) {
-                    g_fn_ret_kind.insert(msym, LK_OWNED_STR)
+                if is_stub {
+                    let rst = gmeta_pool_get(g_gmeta_fn_ret_stype, msym)
+                    if str.len(rst) > 0 { g_fn_ret_stype.set(msym, rst) }
+                    let rtk = gmeta_pool_get(g_gmeta_fn_ret_tkinds, msym)
+                    if str.len(rtk) > 0 { g_fn_ret_tkinds.set(msym, rtk) }
+                } else {
+                    let rty: i64 = g_n_i1[m]
+                    let rst = cg_resolve_type_struct_in(rty, mid)
+                    if str.len(rst) > 0 { g_fn_ret_stype.set(msym, rst) }
+                    let rtk = encode_tuple_type_kinds(rty)
+                    if str.len(rtk) > 0 { g_fn_ret_tkinds.set(msym, rtk) }
+                    if g_fn_ret_kind.get_or(msym, LK_SCALAR) == LK_STR && fn_returns_owned_str(m) {
+                        g_fn_ret_kind.insert(msym, LK_OWNED_STR)
+                    }
                 }
                 mi += 1
             }
@@ -5126,12 +5188,510 @@ fn prescan_module(mod_node: i64) {
     g_cur_cg_mod = 0
 }
 
-/// Emits complete LLVM IR for `mod_node` (executable if `main` exists).
+// ---------------------------------------------------------------------------
+// Per-Module `.gmeta` Export Serializer (Early-Cutoff Transitive ABI Hashing)
+// ---------------------------------------------------------------------------
+fn gmeta_append_fn_sig_fields(mut sb: StringBuilder, f: i64, ms: str) {
+    let fflags: i64 = g_n_i0[f]
+    var is_must: i64 = 0
+    if (fflags & FN_MUST) != 0 { is_must = 1 }
+    var is_thr: i64 = 0
+    if g_throwing_fns.contains(ms) { is_thr = 1 }
+    var tailcc: i64 = 0
+    if g_tail_fns.contains(ms) { tailcc = 1 }
+    let ret_lk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
+    let ret_ty = gmeta_ty_tag_of_type_node(g_n_i1[f])
+    let ret_stype = g_fn_ret_stype.get_or(ms, "")
+    let ret_tkinds = g_fn_ret_tkinds.get_or(ms, "")
+
+    var p_sb = StringBuilder.with_capacity(32)
+    var e_sb = StringBuilder.with_capacity(32)
+    var nreqs: i64 = 0
+    var i: i64 = 0
+    let cl = ast_clen(f)
+    while i < cl {
+        let ch = ast_child(f, i)
+        let ck: i64 = g_n_kind[ch]
+        if ck == NK_PARAM {
+            if p_sb.len() > 0 { p_sb.push_byte(44) }
+            p_sb.push_i64(g_n_i0[ch])
+            p_sb.push_byte(58)
+            p_sb.push_i64(gmeta_ty_tag_of_type_node(g_n_i1[ch]))
+        } else if ck == NK_CLAUSE_EFF {
+            if e_sb.len() > 0 { e_sb.push_byte(44) }
+            e_sb.push_str(g_n_s0.get(ch))
+        } else if ck == NK_CLAUSE_REQ {
+            nreqs += 1
+        }
+        i += 1
+    }
+    // Caller writes prefix ("FN\tname\tpub" or "IMPL\ttlocal\ttmangled\tmname\tpub")
+    if is_must >= 0 {
+        sb.push_byte(9); sb.push_i64(is_must)
+    }
+    sb.push_byte(9); sb.push_i64(is_thr)
+    sb.push_byte(9); sb.push_i64(tailcc)
+    sb.push_byte(9); sb.push_i64(ret_lk)
+    sb.push_byte(9); sb.push_i64(ret_ty)
+    sb.push_byte(9); sb.push_str(ret_stype)
+    sb.push_byte(9); sb.push_str(ret_tkinds)
+    sb.push_byte(9); sb.push_i64(nreqs)
+    sb.push_byte(9); sb.push_str(p_sb.finish())
+    sb.push_byte(9); sb.push_str(e_sb.finish())
+    sb.push_byte(10)
+}
+
+fn gmeta_append_impl_sig_fields(mut sb: StringBuilder, f: i64, ms: str) {
+    var is_thr: i64 = 0
+    if g_throwing_fns.contains(ms) { is_thr = 1 }
+    var tailcc: i64 = 0
+    if g_tail_fns.contains(ms) { tailcc = 1 }
+    let ret_lk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
+    let ret_ty = gmeta_ty_tag_of_type_node(g_n_i1[f])
+    let ret_stype = g_fn_ret_stype.get_or(ms, "")
+    let ret_tkinds = g_fn_ret_tkinds.get_or(ms, "")
+
+    var p_sb = StringBuilder.with_capacity(32)
+    var e_sb = StringBuilder.with_capacity(32)
+    var nreqs: i64 = 0
+    var i: i64 = 0
+    let cl = ast_clen(f)
+    while i < cl {
+        let ch = ast_child(f, i)
+        let ck: i64 = g_n_kind[ch]
+        if ck == NK_PARAM {
+            if p_sb.len() > 0 { p_sb.push_byte(44) }
+            p_sb.push_i64(g_n_i0[ch])
+            p_sb.push_byte(58)
+            p_sb.push_i64(gmeta_ty_tag_of_type_node(g_n_i1[ch]))
+        } else if ck == NK_CLAUSE_EFF {
+            if e_sb.len() > 0 { e_sb.push_byte(44) }
+            e_sb.push_str(g_n_s0.get(ch))
+        } else if ck == NK_CLAUSE_REQ {
+            nreqs += 1
+        }
+        i += 1
+    }
+    sb.push_byte(9); sb.push_i64(is_thr)
+    sb.push_byte(9); sb.push_i64(tailcc)
+    sb.push_byte(9); sb.push_i64(ret_lk)
+    sb.push_byte(9); sb.push_i64(ret_ty)
+    sb.push_byte(9); sb.push_str(ret_stype)
+    sb.push_byte(9); sb.push_str(ret_tkinds)
+    sb.push_byte(9); sb.push_i64(nreqs)
+    sb.push_byte(9); sb.push_str(p_sb.finish())
+    sb.push_byte(9); sb.push_str(e_sb.finish())
+    sb.push_byte(10)
+}
+
+fn cg_compute_and_save_one_gmeta(mid: i64, mod_node: i64, save_to_disk: bool, mut visited: Vec) with fs.Read + fs.Write {
+    if mid < 0 || mid >= g_mod_count { return }
+    if visited[mid] != 0 { return }
+    visited[mid] = 1
+
+    // Recursively finalize direct dependencies first (topological post-order!)
+    let deps_csv = g_mod_deps_str.get(mid)
+    if str.len(deps_csv) > 0 {
+        var deps = str.split(deps_csv, ",")
+        deps.sort()
+        var di: i64 = 0
+        while di < deps.len() {
+            let dmid = g_mod_by_key.get_or(deps.get(di), -1)
+            if dmid >= 0 {
+                cg_compute_and_save_one_gmeta(dmid, mod_node, save_to_disk, visited)
+            }
+            di += 1
+        }
+    }
+
+    // Already hydrated from valid `.gmeta` -> ABI hash is already populated!
+    if g_mod_from_gmeta[mid] != 0 && str.len(g_mod_abi_hash.get(mid)) > 0 { return }
+
+    // Build public export interface body + private name list
+    var body = StringBuilder.with_capacity(512)
+    var priv_sb = StringBuilder.with_capacity(128)
+    let n = ast_clen(mod_node)
+    var i: i64 = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        if g_n_mod[it] != mid { i += 1; continue }
+        let k: i64 = g_n_kind[it]
+        let pub_fl = mod_item_is_pub(it)
+        if k == NK_FN {
+            let nm = g_n_s0.get(it)
+            if pub_fl != 0 {
+                let ms = mod_mangle(mid, nm)
+                body.push_str("FN\t"); body.push_str(nm); body.push_str("\t1")
+                gmeta_append_fn_sig_fields(body, it, ms)
+            } else {
+                priv_sb.push_str("PRIV\t"); priv_sb.push_str(nm); priv_sb.push_byte(10)
+            }
+        } else if k == NK_STRUCT {
+            let nm = g_n_s0.get(it)
+            if pub_fl != 0 {
+                let ms = mod_mangle(mid, nm)
+                body.push_str("STRUCT\t"); body.push_str(nm); body.push_str("\t1\t")
+                var fi: i64 = 0
+                while fi < ast_clen(it) {
+                    if fi > 0 { body.push_byte(44) }
+                    let f = ast_child(it, fi)
+                    let fnm = g_n_s0.get(f)
+                    let fkey = str.concat(ms, str.concat(".", fnm))
+                    body.push_str(fnm)
+                    body.push_byte(58)
+                    body.push_i64(g_struct_fkind.get_or(fkey, LK_SCALAR))
+                    body.push_byte(58)
+                    body.push_str(g_struct_fstype.get_or(fkey, ""))
+                    fi += 1
+                }
+                body.push_byte(10)
+            } else {
+                priv_sb.push_str("PRIV\t"); priv_sb.push_str(nm); priv_sb.push_byte(10)
+            }
+        } else if k == NK_ENUM {
+            let nm = g_n_s0.get(it)
+            if pub_fl != 0 {
+                body.push_str("ENUM\t"); body.push_str(nm); body.push_str("\t1\t")
+                var vi: i64 = 0
+                while vi < ast_clen(it) {
+                    if vi > 0 { body.push_byte(44) }
+                    let v = ast_child(it, vi)
+                    body.push_str(g_n_s0.get(v))
+                    body.push_byte(58)
+                    body.push_i64(g_n_i0[v])
+                    vi += 1
+                }
+                body.push_byte(10)
+            } else {
+                priv_sb.push_str("PRIV\t"); priv_sb.push_str(nm); priv_sb.push_byte(10)
+            }
+        } else if k == NK_IMPL {
+            let tlocal = g_n_s0.get(it)
+            let tmangled = resolve_impl_target(it)
+            var mi: i64 = 0
+            while mi < ast_clen(it) {
+                let m = ast_child(it, mi)
+                if mod_item_is_pub(m) != 0 {
+                    let mnm = g_n_s0.get(m)
+                    let msym = str.concat(tmangled, str.concat("_", mnm))
+                    body.push_str("IMPL\t"); body.push_str(tlocal); body.push_byte(9)
+                    body.push_str(tmangled); body.push_byte(9)
+                    body.push_str(mnm); body.push_str("\t1")
+                    gmeta_append_impl_sig_fields(body, m, msym)
+                }
+                mi += 1
+            }
+        } else if k == NK_CONST {
+            let nm = g_n_s0.get(it)
+            if pub_fl != 0 {
+                let ms = mod_mangle(mid, nm)
+                if g_const_str_idx.contains(ms) {
+                    let sidx = g_const_str_idx.get_or(ms, 0)
+                    body.push_str("CONST_S\t"); body.push_str(nm); body.push_str("\t1\t")
+                    body.push_str(gmeta_escape(g_const_str_val.get(sidx)))
+                    body.push_byte(10)
+                } else {
+                    var cty = gmeta_ty_tag_of_type_node(g_n_i0[it])
+                    if cty == 0 { cty = 1 }
+                    body.push_str("CONST_I\t"); body.push_str(nm); body.push_str("\t1\t")
+                    body.push_i64(cty); body.push_byte(9)
+                    body.push_i64(g_const_i64.get_or(ms, 0))
+                    body.push_byte(10)
+                }
+            } else {
+                priv_sb.push_str("PRIV\t"); priv_sb.push_str(nm); priv_sb.push_byte(10)
+            }
+        } else if k == NK_STATIC {
+            let nm = g_n_s0.get(it)
+            if pub_fl != 0 {
+                let ms = mod_mangle(mid, nm)
+                body.push_str("STATIC\t"); body.push_str(nm); body.push_str("\t1\t")
+                body.push_i64(g_n_i2[it]); body.push_byte(9)
+                body.push_i64(g_static_kind.get_or(ms, LK_SCALAR)); body.push_byte(9)
+                body.push_i64(gmeta_ty_tag_of_type_node(g_n_i0[it])); body.push_byte(9)
+                body.push_str(g_static_stype.get_or(ms, ""))
+                body.push_byte(10)
+            } else {
+                priv_sb.push_str("PRIV\t"); priv_sb.push_str(nm); priv_sb.push_byte(10)
+            }
+        } else if k == NK_EFFECT {
+            let nm = g_n_s0.get(it)
+            if pub_fl != 0 { body.push_str("EFFECT\t"); body.push_str(nm); body.push_str("\t1\n") }
+            else { priv_sb.push_str("PRIV\t"); priv_sb.push_str(nm); priv_sb.push_byte(10) }
+        } else if k == NK_TRAIT {
+            let nm = g_n_s0.get(it)
+            if pub_fl != 0 { body.push_str("TRAIT\t"); body.push_str(nm); body.push_str("\t1\n") }
+            else { priv_sb.push_str("PRIV\t"); priv_sb.push_str(nm); priv_sb.push_byte(10) }
+        } else if k == NK_TYPE_ALIAS {
+            let nm = g_n_s0.get(it)
+            if pub_fl != 0 { body.push_str("ALIAS\t"); body.push_str(nm); body.push_str("\t1\n") }
+            else { priv_sb.push_str("PRIV\t"); priv_sb.push_str(nm); priv_sb.push_byte(10) }
+        }
+        i += 1
+    }
+
+    let body_str = body.finish()
+    var dep_abi_hdr = StringBuilder.with_capacity(128)
+    var abi_in = StringBuilder.with_capacity(str.len(body_str) + 128)
+    abi_in.push_str(body_str)
+    if str.len(deps_csv) > 0 {
+        var deps = str.split(deps_csv, ",")
+        deps.sort()
+        var di: i64 = 0
+        while di < deps.len() {
+            let dk = deps.get(di)
+            let dmid = g_mod_by_key.get_or(dk, -1)
+            var dabi: str = ""
+            if dmid >= 0 { dabi = g_mod_abi_hash.get(dmid) }
+            dep_abi_hdr.push_str("DEP\t"); dep_abi_hdr.push_str(dk); dep_abi_hdr.push_byte(10)
+            dep_abi_hdr.push_str("DEP_ABI\t"); dep_abi_hdr.push_str(dk); dep_abi_hdr.push_byte(9)
+            dep_abi_hdr.push_str(dabi); dep_abi_hdr.push_byte(10)
+            abi_in.push_str("D:"); abi_in.push_str(dk); abi_in.push_byte(61); abi_in.push_str(dabi); abi_in.push_byte(10)
+            di += 1
+        }
+    }
+    let abi_hash = crypto.sha256_str(abi_in.finish())
+    g_mod_abi_hash.set(mid, abi_hash)
+
+    if !save_to_disk || mid <= 0 { return }
+    let mkey = g_mod_key.get(mid)
+    let shash = g_mod_src_hash.get(mid)
+    if str.len(shash) == 0 { return }
+
+    var full = StringBuilder.with_capacity(str.len(body_str) + 384)
+    full.push_str("GMETA\t"); full.push_str(GMETA_SCHEMA); full.push_byte(9); full.push_str(GRACE_VERSION); full.push_byte(10)
+    full.push_str("KEY\t"); full.push_str(mkey); full.push_byte(10)
+    full.push_str("SRC\t"); full.push_str(shash); full.push_byte(10)
+    full.push_str("ABI\t"); full.push_str(abi_hash); full.push_byte(10)
+    full.push_str(dep_abi_hdr.finish())
+    let incs = g_mod_incs_str.get(mid)
+    if str.len(incs) > 0 {
+        let ilines = str.lines(incs)
+        var ii: i64 = 0
+        while ii < ilines.len() {
+            let iln = ilines.get(ii)
+            let bar = str.rfind(iln, "|")
+            if bar > 0 {
+                full.push_str("INC\t")
+                full.push_str(gmeta_escape(str.slice(iln, 0, bar)))
+                full.push_byte(9)
+                full.push_str(str.slice(iln, bar + 1, str.len(iln)))
+                full.push_byte(10)
+            }
+            ii += 1
+        }
+    }
+    full.push_str(priv_sb.finish())
+    full.push_str("---BODY---\n")
+    full.push_str(body_str)
+
+    let dest = gmeta_meta_path(mkey, shash)
+    let tmp = str.concat(dest, str.concat(".tmp.", str.from_i64(sys.pid())))
+    if fs.write_text(tmp, full.finish()) {
+        if !fs.rename(tmp, dest) { let _ = fs.remove(tmp) }
+    }
+}
+
+/// Initializes codegen tables once for separate per-module compilation, computes
+/// transitive early-cutoff ABI hashes, and saves `.gmeta` files for freshly parsed modules.
+pub fn cg_prepare_separate(mod_node: i64, checked_arith: bool, save_gmeta: bool) with fs.Read + fs.Write {
+    cg_init()
+    if checked_arith { g_checked_arith = 1 } else { g_checked_arith = 0 }
+    prescan_module(mod_node, false)
+    var visited = Vec.zeroed(g_mod_count)
+    var m: i64 = 0
+    while m < g_mod_count {
+        cg_compute_and_save_one_gmeta(m, mod_node, save_gmeta, visited)
+        m += 1
+    }
+}
+
+fn emit_extern_fn_decl(ms: str, mut declared: StrMap) {
+    if !g_defined_fns.contains(ms) || declared.contains(ms) { return }
+    declared.insert(ms, 1)
+    let np = g_fn_param_count.get_or(ms, 0)
+    g_mod_ir.push_str("declare ")
+    if g_tail_fns.contains(ms) { g_mod_ir.push_str("fastcc ") }
+    if g_throwing_fns.contains(ms) { g_mod_ir.push_str("%GraceResult ") } else { g_mod_ir.push_str("i64 ") }
+    g_mod_ir.push_str("@grace_fn_")
+    g_mod_ir.push_str(ms)
+    g_mod_ir.push_byte(40)
+    var i: i64 = 0
+    while i < np {
+        if i > 0 { g_mod_ir.push_str(", ") }
+        g_mod_ir.push_str("i64")
+        i += 1
+    }
+    g_mod_ir.push_str(")\n")
+}
+
+/// Emits standalone LLVM IR for ONLY module `target_mid` (after `cg_prepare_separate`).
+/// External functions are emitted as `declare`, external `pub static`s as `external global`,
+/// and own `pub static`s as `global` for seamless native multi-`.o` linking!
+pub fn cg_emit_one_module(mod_node: i64, target_mid: i64, checked_arith: bool, is_test_runner: bool) -> str {
+    g_mod_ir.clear()
+    g_glob.clear()
+    g_help.clear()
+    g_fn_allocas.clear()
+    g_ir.clear()
+    g_fn_thunk_emitted.clear()
+    g_tmp_id = 0
+    g_lbl_id = 0
+    g_str_id = 0
+    g_helper_id = 0
+
+    let n = ast_clen(mod_node)
+    var declared = StrMap.with_capacity(256)
+    var test_nodes = Vec.with_capacity(32)
+    var i: i64 = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        let k: i64 = g_n_kind[it]
+        let mid: i64 = g_n_mod[it]
+        if k == NK_STATIC {
+            let ms = mod_mangle(mid, g_n_s0.get(it))
+            if mid == target_mid {
+                g_cur_cg_mod = mid
+                emit_static_global_def(it, ms, true)
+            } else if g_n_i3[it] != 0 {
+                g_glob.push_str("@gstatic_")
+                g_glob.push_str(ms)
+                g_glob.push_str(" = external global i64\n")
+            }
+        } else if k == NK_FN {
+            let ms = mod_mangle(mid, g_n_s0.get(it))
+            if mid == target_mid {
+                emit_fn_item(it, "")
+            } else {
+                emit_extern_fn_decl(ms, declared)
+            }
+        } else if k == NK_IMPL {
+            let target = resolve_impl_target(it)
+            var mi: i64 = 0
+            while mi < ast_clen(it) {
+                let m = ast_child(it, mi)
+                let ms = str.concat(target, str.concat("_", g_n_s0.get(m)))
+                if mid == target_mid {
+                    emit_fn_item(m, target)
+                } else {
+                    emit_extern_fn_decl(ms, declared)
+                }
+                mi += 1
+            }
+        } else if k == NK_TEST && is_test_runner && mid == target_mid {
+            test_nodes.push(it)
+        }
+        i += 1
+    }
+
+    if is_test_runner && target_mid == 0 {
+        var ti: i64 = 0
+        while ti < test_nodes.len() {
+            let tn = test_nodes[ti]
+            g_cur_cg_mod = g_n_mod[tn]
+            g_cg_loc_name.clear()
+            g_cg_loc_slot.clear()
+            g_cg_loc_kind.clear()
+            g_cg_loc_stype.clear()
+            g_cg_loc_tkinds.clear()
+            g_drop_name.clear()
+            g_drop_kind.clear()
+            g_drop_slot.clear()
+            g_defer_expr.clear()
+            g_defer_is_err.clear()
+            g_loop_cont.clear()
+            g_loop_exit.clear()
+            g_loop_dmark.clear()
+            g_loop_defmark.clear()
+            g_cg_loc_base = 0
+            g_drop_base = 0
+            g_defer_base = 0
+            g_closure_hint_p0 = 0
+            g_ret_vars.clear()
+            g_fn_allocas.clear()
+            g_ir.clear()
+            g_arena_depth = 0
+            g_terminated = 0
+            g_cur_fn_throws = 0
+            g_cur_fn_fastcc = 0
+
+            let _ = emit_block(g_n_i0[tn])
+            if g_terminated == 0 { ir_ln("  ret i64 0") }
+
+            g_mod_ir.push_str("define i64 @grace_test_")
+            g_mod_ir.push_i64(ti)
+            g_mod_ir.push_str("() {\nentry:\n")
+            g_mod_ir.push_str(g_fn_allocas.finish())
+            g_mod_ir.push_str(g_ir.finish())
+            g_mod_ir.push_str("}\n\n")
+            ti += 1
+        }
+        g_mod_ir.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n")
+        g_mod_ir.push_str("  call void @grace_sys_init_args(i32 %argc, ptr %argv)\n")
+        ti = 0
+        while ti < test_nodes.len() {
+            let tname = g_n_s0.get(test_nodes[ti])
+            let pass_sym = intern_cstr(str.concat("  ok: ", tname))
+            g_mod_ir.push_str("  %tr.")
+            g_mod_ir.push_i64(ti)
+            g_mod_ir.push_str(" = call i64 @grace_test_")
+            g_mod_ir.push_i64(ti)
+            g_mod_ir.push_str("()\n")
+            g_mod_ir.push_str("  call void @grace_println_str(ptr ")
+            g_mod_ir.push_str(pass_sym)
+            g_mod_ir.push_str(")\n")
+            ti += 1
+        }
+        let sum_sym = intern_cstr(str.concat("test result: ok. ", str.concat(str.from_i64(test_nodes.len()), " passed; 0 failed")))
+        g_mod_ir.push_str("  call void @grace_println_str(ptr ")
+        g_mod_ir.push_str(sum_sym)
+        g_mod_ir.push_str(")\n  ret i32 0\n}\n")
+    } else if !is_test_runner && target_mid == 0 && g_defined_fns.contains("main") {
+        let main_throws = g_throwing_fns.contains("main")
+        var cc: str = ""
+        if g_tail_fns.contains("main") { cc = "fastcc " }
+        g_mod_ir.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n")
+        g_mod_ir.push_str("  call void @grace_sys_init_args(i32 %argc, ptr %argv)\n")
+        if main_throws {
+            g_mod_ir.push_str("  %res = call ")
+            g_mod_ir.push_str(cc)
+            g_mod_ir.push_str("%GraceResult @grace_fn_main()\n")
+            g_mod_ir.push_str("  %is_err = extractvalue %GraceResult %res, 0\n")
+            g_mod_ir.push_str("  %val = extractvalue %GraceResult %res, 1\n")
+            g_mod_ir.push_str("  %exit_ok = trunc i64 %val to i32\n")
+            g_mod_ir.push_str("  %exit = select i1 %is_err, i32 1, i32 %exit_ok\n")
+            g_mod_ir.push_str("  ret i32 %exit\n}\n")
+        } else {
+            g_mod_ir.push_str("  %val = call ")
+            g_mod_ir.push_str(cc)
+            g_mod_ir.push_str("i64 @grace_fn_main()\n")
+            g_mod_ir.push_str("  %exit = trunc i64 %val to i32\n")
+            g_mod_ir.push_str("  ret i32 %exit\n}\n")
+        }
+    }
+
+    let hdr = emit_runtime_header(false, checked_arith)
+    var out = StringBuilder.with_capacity(g_mod_ir.len() + g_glob.len() + str.len(hdr) + 320)
+    out.push_str("source_filename = \"")
+    out.push_str(g_mod_key.get(target_mid))
+    out.push_str("\"\n")
+    out.push_str(hdr)
+    out.push_byte(10)
+    out.push_str(g_glob.finish())
+    out.push_byte(10)
+    out.push_str(g_help.finish())
+    out.push_byte(10)
+    out.push_str(g_mod_ir.finish())
+    out.push_str("\nattributes #0 = { cold noreturn nounwind }\n!0 = !{!\"branch_weights\", i32 1, i32 10000}\n!1 = !{!\"branch_weights\", i32 10000, i32 1}\n")
+    out.finish()
+}
+
+/// Emits complete monolithic LLVM IR for `mod_node` (`--emit-ir`, `--portable-ir`, single-file).
 pub fn cg_emit_module(mod_node: i64, portable: bool, checked_arith: bool) -> str {
     cg_init()
     if checked_arith { g_checked_arith = 1 } else { g_checked_arith = 0 }
 
-    prescan_module(mod_node)
+    prescan_module(mod_node, true)
 
     let n = ast_clen(mod_node)
     var i: i64 = 0
@@ -5193,7 +5753,7 @@ pub fn cg_emit_module(mod_node: i64, portable: bool, checked_arith: bool) -> str
 pub fn cg_emit_test_runner(mod_node: i64) -> str {
     cg_init()
     g_checked_arith = 0
-    prescan_module(mod_node)
+    prescan_module(mod_node, true)
 
     let n = ast_clen(mod_node)
     var test_nodes = Vec.with_capacity(32)
