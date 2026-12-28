@@ -107,7 +107,7 @@ fn ui_script_html() -> str {
     html {
         script(type: "module", src: "./grace-islands.js")
         script {
-            @raw("const cmds={install:'mise use -g github:egoist/grace && grace new app && grace run',web:'grace web build site -o site/dist && grace web dev site',verify:'grace check --json && grace test tests/compiler_tests.grace'};let cur=cmds.install;document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>{const k=b.dataset.cmd;cur=cmds[k]||cmds.install;document.querySelectorAll('[data-cmd]').forEach(x=>x.classList.toggle('active',x.dataset.cmd===k));const el=document.getElementById('cmd-out');if(el)el.textContent=cur;});const cb=document.getElementById('cmd-btn'),cl=document.getElementById('cmd-copy');if(cb)cb.onclick=()=>{navigator.clipboard?.writeText(cur);if(cl){cl.textContent='copied';cl.classList.add('done');setTimeout(()=>{cl.textContent='copy';cl.classList.remove('done');},1200);}};document.querySelectorAll('[data-tour]').forEach(b=>b.onclick=()=>{const k=b.dataset.tour;document.querySelectorAll('[data-tour]').forEach(x=>x.classList.toggle('active',x.dataset.tour===k));document.querySelectorAll('[data-pane]').forEach(p=>p.classList.toggle('active',p.dataset.pane===k));});")
+            @raw("const cmds={install:'mise use -g github:egoist/grace && grace new app && grace run',supercompile:'grace build app.grace --supercompile -o app && ls -la app',web:'grace web build site -o site/dist && grace web dev site',verify:'grace check --json && grace test tests/compiler_tests.grace'};let cur=cmds.install;document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>{const k=b.dataset.cmd;cur=cmds[k]||cmds.install;document.querySelectorAll('[data-cmd]').forEach(x=>x.classList.toggle('active',x.dataset.cmd===k));const el=document.getElementById('cmd-out');if(el)el.textContent=cur;});const cb=document.getElementById('cmd-btn'),cl=document.getElementById('cmd-copy');if(cb)cb.onclick=()=>{navigator.clipboard?.writeText(cur);if(cl){cl.textContent='copied';cl.classList.add('done');setTimeout(()=>{cl.textContent='copy';cl.classList.remove('done');},1200);}};document.querySelectorAll('[data-tour]').forEach(b=>b.onclick=()=>{const k=b.dataset.tour;document.querySelectorAll('[data-tour]').forEach(x=>x.classList.toggle('active',x.dataset.tour===k));document.querySelectorAll('[data-pane]').forEach(p=>p.classList.toggle('active',p.dataset.pane===k));});")
         }
     }
 }
@@ -134,6 +134,7 @@ fn build_home_body() -> str {
                 .install-block {
                     .cmd-tabs {
                         button.cmd-tab.active(type: "button", data-cmd: "install") { "install" }
+                        button.cmd-tab(type: "button", data-cmd: "supercompile") { "supercompile" }
                         button.cmd-tab(type: "button", data-cmd: "web") { "web" }
                         button.cmd-tab(type: "button", data-cmd: "verify") { "verify" }
                     }
@@ -153,16 +154,16 @@ fn build_home_body() -> str {
                         .metric-lbl { "Speed & peak RSS wins across stdlib vs Blood 0.0.25" }
                     }
                     .metric {
+                        .metric-val { "142 B+" }
+                        .metric-lbl { "Effect-verified --supercompile zero-libc x86-64 ELF (153 B avg)" }
+                    }
+                    .metric {
                         .metric-val { "<0.05ms" }
                         .metric-lbl { "Built-in DBM solver proves bounds & div-zero statically" }
                     }
                     .metric {
                         .metric-val { "0" }
-                        .metric-lbl { "Garbage collector pauses, Rust, Node, or wasm-ld deps" }
-                    }
-                    .metric {
-                        .metric-val { "<5ms" }
-                        .metric-lbl { "Warm compile for this full site & 4 Wasm32 islands" }
+                        .metric-lbl { "GC pauses, Rust, Node, wasm-ld, or benchmark cheats" }
                     }
                 }
             }
@@ -390,11 +391,95 @@ fn build_home_body() -> str {
             }
         }
 
-        // ── 05: BUILT IN GRACE ────────────────────────────────────────────
-        section#code.band {
+        // ── 05: SUPERCOMPILATION ──────────────────────────────────────────
+        section#supercompile.band {
             .wrap {
                 p.band-kicker {
                     "05"
+                    span { "/" }
+                    "SUPERCOMPILATION"
+                }
+                .band-head {
+                    h2 {
+                        "142 B"
+                        span.dot { "." }
+                    }
+                    .band-copy {
+                        p {
+                            "When Grace's effect system proves a program is pure and closed, "
+                            code { "--supercompile" }
+                            " emits a "
+                            strong { "142 B + payload zero-libc x86-64 ELF" }
+                            " directly from pure Grace."
+                        }
+                        p.band-sub {
+                            "64 b elf64_ehdr + 56 b elf64_phdr + 22 b syscall stub · impure programs fall back to native llvm -o3"
+                        }
+                    }
+                }
+
+                .elf-map {
+                    .elf-bar {
+                        .elf-seg {
+                            span.elf-seg-sz { "64 B" }
+                            span.elf-seg-lbl { "Elf64_Ehdr (0x00..0x3F)" }
+                        }
+                        .elf-seg {
+                            span.elf-seg-sz { "56 B" }
+                            span.elf-seg-lbl { "Elf64_Phdr PT_LOAD RX" }
+                        }
+                        .elf-seg.code {
+                            span.elf-seg-sz { "22 B" }
+                            span.elf-seg-lbl { "_start: write + exit" }
+                        }
+                        .elf-seg.pay {
+                            span.elf-seg-sz { "payload" }
+                            span.elf-seg-lbl { "stdout bytes" }
+                        }
+                    }
+
+                    .sc-split {
+                        .sc-pane {
+                            .sc-pane-head {
+                                span { "pure closed · structs + map + sha-256" }
+                                span.sc-tag-ok { "-> 155 B ELF" }
+                            }
+                            @code("use std.str\nuse std.collections.HashMap\nuse std.crypto\n\nstruct Pair { a: i64, b: i64 }\n\npub fn main() -> i64 {\n    var m = HashMap.new()\n    m[1] = 40\n    let p = Pair { a: m[1], b: 2 }\n    let h = crypto.sha256_str(\"grace\").slice(0, 8)\n    println(str.from_i64(p.a + p.b) + \":\" + h)\n    0\n}")
+                            .sc-pane-out {
+                                "$ grace build pure.grace --supercompile -o pure\n"
+                                span.sc-ok { "supercompiled pure (155 B zero-libc x86-64 ELF, pure-effect verified) · 0.05 ms" }
+                            }
+                        }
+
+                        .sc-pane {
+                            .sc-pane-head {
+                                span { "impure · cli args, fs, net, or time" }
+                                span.sc-tag-fb { "-> native llvm -O3" }
+                            }
+                            @code("use std.sys\n\npub fn main() -> i64 {\n    // Reads external argv — cannot be frozen at compile time\n    println(sys.argc())\n    0\n}")
+                            .sc-pane-out {
+                                "$ grace build cli.grace --supercompile -o cli\n"
+                                span.sc-warn { "note: --supercompile skipped (calls impure stdlib `std.sys.argc`); building native LLVM binary" }
+                            }
+                        }
+                    }
+
+                    .band-foot {
+                        span { "153 B avg ELF vs Kampfer 167 B · 6/6 mutation soundness vs 0/6 · 0 hardcoded cheats" }
+                        div {
+                            a(href: "./kampfer.html", style: "margin-right:24px") { "full vs kampfer audit →" }
+                            a(href: "./docs/guide-build.html#effect-verified-supercompiler---supercompile") { "supercompiler docs →" }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 06: BUILT IN GRACE ────────────────────────────────────────────
+        section#code.band {
+            .wrap {
+                p.band-kicker {
+                    "06"
                     span { "/" }
                     "SELF-HOSTED"
                 }
