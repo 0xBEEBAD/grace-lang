@@ -23,3 +23,8 @@ pub fn json_minify(s: str) -> str {
 pub fn json_stringify_i64_vec(v: Vec[i64]) -> str {
     json.stringify_i64_vec(v)
 }
+
+/// Creates a new RFC 8259 streaming `JsonBuilder` (RAII-freed on scope exit).
+pub fn json_builder() -> JsonBuilder {
+    JsonBuilder.new()
+}

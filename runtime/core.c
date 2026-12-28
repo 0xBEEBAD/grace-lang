@@ -3,6 +3,7 @@
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
 #endif
+#include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -12,10 +13,10 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <pthread.h>
 #if defined(__linux__) && defined(__GLIBC__)
 #include <ucontext.h>
 #else
-#include <pthread.h>
 #include <setjmp.h>
 #endif
 #include <unistd.h>
@@ -54,6 +55,61 @@ void grace_assert_fail(const char *msg) {
 
 void grace_println_i64(int64_t v) {
     printf("%lld\n", (long long)v);
+}
+
+void grace_print_i64(int64_t v) {
+    printf("%lld", (long long)v);
+}
+
+void grace_eprintln_i64(int64_t v) {
+    fprintf(stderr, "%lld\n", (long long)v);
+}
+
+void grace_eprint_i64(int64_t v) {
+    fprintf(stderr, "%lld", (long long)v);
+}
+
+void grace_println_f64(int64_t bits) {
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(double));
+    printf("%.15g\n", d);
+}
+
+void grace_print_f64(int64_t bits) {
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(double));
+    printf("%.15g", d);
+}
+
+void grace_eprintln_f64(int64_t bits) {
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(double));
+    fprintf(stderr, "%.15g\n", d);
+}
+
+void grace_eprint_f64(int64_t bits) {
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(double));
+    fprintf(stderr, "%.15g", d);
+}
+
+char *grace_str_from_f64(int64_t bits, int64_t prec) {
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(double));
+    char buf[64];
+    int n = 0;
+    if (prec < 0) {
+        n = snprintf(buf, sizeof(buf), "%.15g", d);
+    } else {
+        if (prec > 15) prec = 15;
+        n = snprintf(buf, sizeof(buf), "%.*f", (int)prec, d);
+    }
+    if (n < 0) n = 0;
+    char *out = (char *)malloc((size_t)n + 1);
+    if (!out) grace_trap("oom", "failed to allocate f64 string");
+    memcpy(out, buf, (size_t)n);
+    out[n] = '\0';
+    return out;
 }
 
 void grace_println_str(const char *s) {

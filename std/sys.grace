@@ -75,3 +75,28 @@ pub fn sys_read_stdin_bytes(n: i64) -> str {
 pub fn sys_exit(code: i64) {
     sys.exit(code)
 }
+
+/// Sets environment variable `name` to `value`.
+pub fn sys_set_env(name: str, value: str) -> bool {
+    sys.set_env(name, value)
+}
+
+/// Removes environment variable `name`.
+pub fn sys_unset_env(name: str) -> bool {
+    sys.unset_env(name)
+}
+
+/// Changes current working directory to `dir`.
+pub fn sys_chdir(dir: str) -> bool {
+    sys.chdir(dir)
+}
+
+/// Reads all remaining bytes from stdin until EOF as a UTF-8 string.
+pub fn sys_read_stdin_all() -> str {
+    sys.read_stdin_all()
+}
+
+/// Returns the current user's home directory (`$HOME`).
+pub fn sys_home_dir() -> str {
+    sys.home_dir()
+}

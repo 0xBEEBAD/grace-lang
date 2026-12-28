@@ -207,6 +207,12 @@ static mut g_diag_msg: StrVec  = 0
 static mut g_diag_help: StrVec = 0
 static mut g_diag_file: StrVec = 0
 
+// Multi-file source span registry (maps global byte offsets -> exact imported file + text)
+static mut g_src_base: Vec    = 0
+static mut g_src_end: Vec     = 0
+static mut g_src_path: StrVec = 0
+static mut g_src_text: StrVec = 0
+
 // DBM Proof Report pools (span_key = (start << 32) | (end & 0xFFFFFFFF))
 static mut g_proved_bounds: HashSet = 0
 static mut g_proved_div0: HashSet   = 0
@@ -234,6 +240,10 @@ pub fn ast_init() {
         g_diag_msg.clear()
         g_diag_help.clear()
         g_diag_file.clear()
+        g_src_base.clear()
+        g_src_end.clear()
+        g_src_path.clear()
+        g_src_text.clear()
         g_proved_bounds.clear()
         g_proved_div0.clear()
         g_proved_preconds = 0
@@ -260,6 +270,11 @@ pub fn ast_init() {
     g_diag_msg  = StrVec.with_capacity(64)
     g_diag_help = StrVec.with_capacity(64)
     g_diag_file = StrVec.with_capacity(64)
+
+    g_src_base  = Vec.with_capacity(32)
+    g_src_end   = Vec.with_capacity(32)
+    g_src_path  = StrVec.with_capacity(32)
+    g_src_text  = StrVec.with_capacity(32)
 
     g_proved_bounds = HashSet.with_capacity(256)
     g_proved_div0   = HashSet.with_capacity(64)
@@ -313,6 +328,39 @@ pub fn ast_span_key(id: i64) -> i64 {
     (g_n_start[id] << 32) | (g_n_end[id] & 0xFFFFFFFF)
 }
 
+pub fn ast_register_source(base: i64, end_pos: i64, path: str, src_text: str) {
+    g_src_base.push(base)
+    g_src_end.push(end_pos)
+    g_src_path.push(path)
+    g_src_text.push(src_text)
+}
+
+pub fn ast_format_loc(raw_st: i64) -> str {
+    let nsrc = g_src_base.len()
+    var si: i64 = 0
+    while si < nsrc {
+        let lo: i64 = g_src_base[si]
+        let hi: i64 = g_src_end[si]
+        if raw_st >= lo && raw_st <= hi {
+            let src = g_src_text.get(si)
+            let path = g_src_path.get(si)
+            let slen = str_len(src)
+            var st: i64 = raw_st - lo
+            if st < 0 { st = 0 }
+            if st > slen { st = slen }
+            var line: i64 = 1
+            var p: i64 = 0
+            while p < st {
+                if str_byte_at(src, p) == 10 { line += 1 }
+                p += 1
+            }
+            return str_concat(path, str_concat(":", i64_to_str(line)))
+        }
+        si += 1
+    }
+    ""
+}
+
 pub fn diag_clear() {
     g_diag_sev.clear()
     g_diag_st.clear()
@@ -357,16 +405,36 @@ pub fn diag_error_count() -> i64 {
 pub fn diag_render_all(src: str, file_path: str) -> str {
     let total = g_diag_sev.len()
     if total == 0 { return "" }
-    let slen = str_len(src)
     var sb = StringBuilder.with_capacity(512)
+    let nsrc = g_src_base.len()
     var i: i64 = 0
     while i < total {
         let sev = g_diag_sev[i]
-        let st = g_diag_st[i]
-        let en = g_diag_en[i]
+        let raw_st: i64 = g_diag_st[i]
+        let raw_en: i64 = g_diag_en[i]
         let code = g_diag_code.get(i)
         let msg = g_diag_msg.get(i)
         let help = g_diag_help.get(i)
+
+        // Resolve exact source file & local byte offsets from multi-file registry
+        var use_src: str = src
+        var use_path: str = file_path
+        var st: i64 = raw_st
+        var en: i64 = raw_en
+        var si: i64 = 0
+        while si < nsrc {
+            let sb_lo: i64 = g_src_base[si]
+            let sb_hi: i64 = g_src_end[si]
+            if raw_st >= sb_lo && raw_st <= sb_hi {
+                use_src = g_src_text.get(si)
+                use_path = g_src_path.get(si)
+                st = raw_st - sb_lo
+                en = raw_en - sb_lo
+                break
+            }
+            si += 1
+        }
+        let slen = str_len(use_src)
 
         if sev == 1 { sb.push_str("error[") } else { sb.push_str("warning[") }
         sb.push_str(code)
@@ -382,7 +450,7 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
         if clamped_st < 0 { clamped_st = 0 }
         if clamped_st > slen { clamped_st = slen }
         while p < clamped_st {
-            if str_byte_at(src, p) == 10 {
+            if str_byte_at(use_src, p) == 10 {
                 line += 1
                 line_st = p + 1
             }
@@ -390,13 +458,13 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
         }
         let col = clamped_st - line_st + 1
         var line_en = line_st
-        while line_en < slen && str_byte_at(src, line_en) != 10 {
+        while line_en < slen && str_byte_at(use_src, line_en) != 10 {
             line_en += 1
         }
-        let line_txt = str_slice(src, line_st, line_en)
+        let line_txt = str_slice(use_src, line_st, line_en)
 
         sb.push_str("  --> ")
-        sb.push_str(file_path)
+        sb.push_str(use_path)
         sb.push_byte(58)
         sb.push_i64(line)
         sb.push_byte(58)

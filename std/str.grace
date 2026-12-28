@@ -108,3 +108,58 @@ pub fn str_replace_all(s: str, from: str, to: str) -> str {
 pub fn str_parse_f64_bits(s: str) -> i64 {
     text.parse_f64_bits(s)
 }
+
+/// Returns `true` if `s` has zero length.
+pub fn str_is_empty(s: str) -> bool {
+    text.len(s) == 0
+}
+
+/// Splits `s` by `delim` into an owned `StrVec`.
+pub fn str_split(s: str, delim: str) -> StrVec {
+    text.split(s, delim)
+}
+
+/// Splits `s` into lines (handling `\n` and `\r\n`, omitting trailing empty newline).
+pub fn str_lines(s: str) -> StrVec {
+    text.lines(s)
+}
+
+/// Repeats `s` `count` times.
+pub fn str_repeat(s: str, count: i64) -> str {
+    text.repeat(s, count)
+}
+
+/// Pads `s` on the left with `pad` up to `width` bytes.
+pub fn str_pad_left(s: str, width: i64, pad: str) -> str {
+    text.pad_left(s, width, pad)
+}
+
+/// Pads `s` on the right with `pad` up to `width` bytes.
+pub fn str_pad_right(s: str, width: i64, pad: str) -> str {
+    text.pad_right(s, width, pad)
+}
+
+/// Returns index of the last occurrence of `needle` in `haystack`, or `-1`.
+pub fn str_rfind(haystack: str, needle: str) -> i64 {
+    text.rfind(haystack, needle)
+}
+
+/// Strips `prefix` from `s` if present, otherwise returns a copy of `s`.
+pub fn str_strip_prefix(s: str, prefix: str) -> str {
+    text.strip_prefix(s, prefix)
+}
+
+/// Strips `suffix` from `s` if present, otherwise returns a copy of `s`.
+pub fn str_strip_suffix(s: str, suffix: str) -> str {
+    text.strip_suffix(s, suffix)
+}
+
+/// Formats an `f64` value with `prec` decimal digits (or compact precision if `prec < 0`).
+pub fn f64_to_str(x: f64, prec: i64) -> str {
+    text.from_f64(x, prec)
+}
+
+/// Parses an `f64` from `s`, returning `default_val` if invalid.
+pub fn parse_f64_or(s: str, default_val: f64) -> f64 {
+    text.parse_f64_or(s, default_val)
+}

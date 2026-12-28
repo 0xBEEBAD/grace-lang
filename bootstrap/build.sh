@@ -93,25 +93,35 @@ if [ "$VERIFY" = "1" ]; then
         echo "ERROR: Stage-1 and Stage-2 LLVM IR diverged!" >&2
         exit 1
     fi
-    if [ "$H_BIN1" != "$H_BIN2" ]; then
-        echo "ERROR: Stage-1 and Stage-2 binaries diverged!" >&2
-        exit 1
+    if [ "$OS" != "Darwin" ]; then
+        if [ "$H_BIN1" != "$H_BIN2" ]; then
+            echo "ERROR: Stage-1 and Stage-2 binaries diverged!" >&2
+            exit 1
+        fi
+        echo "  FIXED POINT VERIFIED (bit-for-bit identical IR and ELF binary!)"
+    else
+        ./build/grace-stage2 --version >/dev/null
+        echo "  FIXED POINT VERIFIED (bit-for-bit identical IR; Mach-O embeds per-link LC_UUID/codesign)"
     fi
-    echo "  FIXED POINT VERIFIED (bit-for-bit identical IR and binary!)"
 
     echo "==> Running full Grace-native test suites..."
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/compiler_tests.grace
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/stdlib_tests.grace
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/view_dsl_tests.grace
+    GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/day_to_day_tests.grace
     ./build/grace test examples/wasm_math.grace
     ./build/grace test examples/ui_and_web_dsl.grace
     ./build/grace test bench/grace/det_race_1000.grace
 
-    echo "==> Verifying all 10 examples & all 22 stdlib modules..."
+    echo "==> Verifying live web API server & CLI grep tool examples..."
+    ./build/grace run examples/web_api_server.grace -- --self-test
+    printf "alpha\ngrace-fast\nbeta\n" | ./build/grace run examples/cli_grep_tool.grace -- -n "grace-[a-z]+" | grep -q "2:grace-fast"
+
+    echo "==> Verifying all 12 examples & all 24 stdlib modules..."
     for f in examples/*.grace std/*.grace; do
         ./build/grace check "$f" >/dev/null
     done
-    echo "  ALL TESTS, EXAMPLES (10/10), AND STDLIB MODULES (22/22) PASSED!"
+    echo "  ALL TESTS, EXAMPLES (12/12), AND STDLIB MODULES (24/24) PASSED!"
 fi
 
 echo "done: build/grace"

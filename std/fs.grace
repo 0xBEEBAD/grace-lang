@@ -107,3 +107,28 @@ pub fn path_ext(path: str) -> str {
 pub fn path_join(a: str, b: str) -> str {
     fs.path_join(a, b)
 }
+
+/// Appends UTF-8 `content` to the end of file at `path` (creating if missing).
+pub fn fs_append_text(path: str, content: str) -> bool with fs.Write {
+    fs.append_text(path, content)
+}
+
+/// Recursively walks `root` and returns sorted file paths as an owned `StrVec`.
+pub fn fs_walk_dir(root: str) -> StrVec with fs.Read {
+    fs.walk_dir(root)
+}
+
+/// Reads UTF-8 file at `path` and returns its lines as a `StrVec`.
+pub fn fs_read_lines(path: str) -> StrVec with fs.Read {
+    fs.read_lines(path)
+}
+
+/// Resolves `path` to an absolute filesystem path.
+pub fn fs_abs_path(path: str) -> str with fs.Read {
+    fs.abs_path(path)
+}
+
+/// Matches `text` against a glob `pattern` supporting `*`, `**`, `?`, and `[a-z]`.
+pub fn fs_glob_match(pattern: str, text: str) -> bool {
+    fs.glob_match(pattern, text)
+}

@@ -12,6 +12,7 @@ use compiler.ast
 // Parser cursor & state
 static mut g_p_pos: i64 = 0
 static mut g_p_no_struct: i64 = 0
+static mut g_p_no_pipe_type: i64 = 0
 static mut g_p_span_base: i64 = 0
 static mut g_p_cur_dir: str = ""
 static mut g_p_src: str = ""
@@ -130,8 +131,8 @@ fn parse_type() -> i64 {
         p_bump()
         p_skip_balanced(TK_LPAREN, TK_RPAREN)
     }
-    // Optional union `A | B`
-    while p_at(TK_PIPE) {
+    // Optional union `A | B` (suppressed inside `|param: Ty|` closure param lists)
+    while g_p_no_pipe_type == 0 && p_at(TK_PIPE) {
         p_bump()
         let _rhs = parse_base_type()
     }
@@ -1223,7 +1224,7 @@ fn parse_primary() -> i64 {
             ast_set_children(id, entries)
             return id
         }
-        return parse_block()
+        return parse_trailing_closure_block()
     }
     if k == TK_RETURN {
         p_bump()
@@ -1576,6 +1577,8 @@ fn parse_closure_expr() -> i64 {
         // zero params
     } else {
         p_expect(TK_PIPE, "`|`")
+        let saved_pipe = g_p_no_pipe_type
+        g_p_no_pipe_type = 1
         while !p_at(TK_PIPE) && !p_eof() {
             let pst = p_start()
             var mode = PM_READ
@@ -1587,6 +1590,7 @@ fn parse_closure_expr() -> i64 {
             params.push(ast_new(NK_PARAM, pst, p_prev_end(), mode, pty, 0, 0, pname, ""))
             if !p_eat(TK_COMMA) { break }
         }
+        g_p_no_pipe_type = saved_pipe
         p_expect(TK_PIPE, "`|`")
     }
     if p_eat(TK_ARROW) { let _ = parse_type() }
@@ -2365,6 +2369,7 @@ fn load_imports_recursive(
                     if str_len(src) > 0 {
                         let base = g_link_span_cursor
                         g_link_span_cursor += str_len(src) + 16
+                        ast_register_source(base, base + str_len(src), str_concat("std/", str_concat(mname, ".grace")), src)
                         let sub = parse_file_into_ast(src, "", base)
                         load_imports_recursive(sub, entry_dir, visited, defined, out_items)
                         let sn = ast_clen(sub)
@@ -2390,6 +2395,7 @@ fn load_imports_recursive(
                     let src = fs_read_text(fpath)
                     let base = g_link_span_cursor
                     g_link_span_cursor += str_len(src) + 16
+                    ast_register_source(base, base + str_len(src), fpath, src)
                     let sub_st = g_n_kind.len()
                     let fdir = path_parent(fpath)
                     let sub = parse_file_into_ast(src, fdir, base)
@@ -2424,6 +2430,7 @@ pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
     g_link_span_cursor = str_len(entry_src) + 16
 
     // Parse root file first with span_base = 0 so diagnostics map 1:1 to entry_src!
+    ast_register_source(0, str_len(entry_src), entry_path, entry_src)
     let root_st = g_n_kind.len()
     let root = parse_file_into_ast(entry_src, entry_dir, 0)
     expand_include_strs_range(root_st, g_n_kind.len(), entry_dir)

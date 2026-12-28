@@ -9,10 +9,13 @@
  */
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 /* ---------- Extended FS helpers (`mkdir_all`, `copy_file`) ---------- */
 
@@ -63,13 +66,6 @@ int64_t grace_fs_copy_file(const char *src, const char *dst) {
 /* ---------- Auto-XSS-Escaped HTML Builder (`Html`) ---------- */
 
 typedef GraceStrBuilder GraceHtml;
-
-static void grace_sb_push_mem(GraceStrBuilder *sb, const char *p, size_t n) {
-    if (!sb || !p || n == 0) return;
-    grace_sb_reserve(sb, (int64_t)n);
-    memcpy(sb->data + sb->len, p, n);
-    sb->len += (int64_t)n;
-}
 
 static void grace_sb_push_escaped_html(GraceStrBuilder *sb, const char *s, size_t len) {
     if (!sb || !s || len == 0) return;
@@ -1216,7 +1212,7 @@ char *grace_web_islands_runtime_js(void) {
     return out;
 }
 
-/* ---------- Native Zero-Dependency POSIX HTTP/1.1 Server (`std.http`) ---------- */
+/* ---------- Native Zero-Dependency POSIX HTTP/1.1 Server & Client (`std.http`) ---------- */
 
 static const char *grace_mime_type(const char *path) {
     const char *dot = strrchr(path, '.');
@@ -1236,33 +1232,385 @@ static const char *grace_mime_type(const char *path) {
     return "application/octet-stream";
 }
 
+static const char *grace_http_status_text(int64_t code) {
+    switch (code) {
+        case 200: return "OK";
+        case 201: return "Created";
+        case 202: return "Accepted";
+        case 204: return "No Content";
+        case 301: return "Moved Permanently";
+        case 302: return "Found";
+        case 304: return "Not Modified";
+        case 307: return "Temporary Redirect";
+        case 308: return "Permanent Redirect";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 409: return "Conflict";
+        case 413: return "Payload Too Large";
+        case 422: return "Unprocessable Entity";
+        case 429: return "Too Many Requests";
+        case 500: return "Internal Server Error";
+        case 502: return "Bad Gateway";
+        case 503: return "Service Unavailable";
+        default: return (code >= 200 && code < 300) ? "OK" : (code >= 400 && code < 500) ? "Client Error" : "Server Error";
+    }
+}
+
+static int grace_ascii_ieq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static char *grace_http_dup_n(const char *s, size_t n) {
+    char *out = (char *)malloc(n + 1);
+    if (!out) grace_trap("oom", "failed to allocate http string");
+    if (n > 0 && s) memcpy(out, s, n);
+    out[n] = '\0';
+    return out;
+}
+
+static char *grace_http_dup(const char *s) {
+    return s ? grace_http_dup_n(s, strlen(s)) : grace_http_dup_n("", 0);
+}
+
+char *grace_url_encode(const char *s) {
+    if (!s) return grace_http_dup_n("", 0);
+    static const char HEX[] = "0123456789ABCDEF";
+    size_t len = strlen(s);
+    GraceStrBuilder *sb = grace_sb_with_capacity((int64_t)(len * 3 + 1));
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            grace_sb_push_byte(sb, c);
+        } else {
+            char buf[3] = {'%', HEX[c >> 4], HEX[c & 15]};
+            grace_sb_push_mem(sb, buf, 3);
+        }
+    }
+    char *out = grace_sb_finish(sb);
+    grace_sb_free(sb);
+    return out;
+}
+
+static char *grace_url_decode_inner(const char *s, size_t len, int plus_as_space) {
+    char *out = (char *)malloc(len + 1);
+    if (!out) grace_trap("oom", "failed to allocate url decode");
+    size_t o = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] == '%' && i + 2 < len) {
+            int hi = hex_nibble((uint8_t)s[i + 1]);
+            int lo = hex_nibble((uint8_t)s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out[o++] = (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        } else if (plus_as_space && s[i] == '+') {
+            out[o++] = ' ';
+            continue;
+        }
+        out[o++] = s[i];
+    }
+    out[o] = '\0';
+    return out;
+}
+
+char *grace_url_decode(const char *s) {
+    if (!s) return grace_http_dup_n("", 0);
+    return grace_url_decode_inner(s, strlen(s), 1);
+}
+
+typedef struct {
+    char *k;
+    char *v;
+} GraceHttpKV;
+
+static void grace_http_kv_push(GraceHttpKV **arr, size_t *len, size_t *cap, const char *k, const char *v) {
+    if (*len >= *cap) {
+        size_t nc = (*cap == 0) ? 8 : (*cap * 2);
+        *arr = (GraceHttpKV *)realloc(*arr, nc * sizeof(GraceHttpKV));
+        *cap = nc;
+    }
+    (*arr)[*len].k = grace_http_dup(k);
+    (*arr)[*len].v = grace_http_dup(v);
+    (*len)++;
+}
+
+static void grace_http_kv_free(GraceHttpKV *arr, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        free(arr[i].k);
+        free(arr[i].v);
+    }
+    free(arr);
+}
+
+/* ---------- HTTP Request (`Request`) ---------- */
+
+typedef struct {
+    char *method;
+    char *path;
+    char *raw_query;
+    char *body;
+    size_t body_len;
+    char *remote_addr;
+    GraceHttpKV *headers; size_t hlen, hcap;
+    GraceHttpKV *params;  size_t plen, pcap;
+    GraceHttpKV *queries; size_t qlen, qcap;
+} GraceHttpReq;
+
+static void grace_http_req_free(GraceHttpReq *r) {
+    if (!r) return;
+    free(r->method);
+    free(r->path);
+    free(r->raw_query);
+    free(r->body);
+    free(r->remote_addr);
+    grace_http_kv_free(r->headers, r->hlen);
+    grace_http_kv_free(r->params, r->plen);
+    grace_http_kv_free(r->queries, r->qlen);
+}
+
+char *grace_http_req_method(GraceHttpReq *r)      { return grace_http_dup(r ? r->method : ""); }
+char *grace_http_req_path(GraceHttpReq *r)        { return grace_http_dup(r ? r->path : ""); }
+char *grace_http_req_raw_query(GraceHttpReq *r)   { return grace_http_dup(r ? r->raw_query : ""); }
+char *grace_http_req_body(GraceHttpReq *r)        { return grace_http_dup_n(r ? r->body : "", r ? r->body_len : 0); }
+char *grace_http_req_remote_addr(GraceHttpReq *r) { return grace_http_dup(r ? r->remote_addr : ""); }
+
+char *grace_http_req_param(GraceHttpReq *r, const char *name) {
+    if (!r || !name) return grace_http_dup_n("", 0);
+    for (size_t i = 0; i < r->plen; i++) {
+        if (strcmp(r->params[i].k, name) == 0) return grace_http_dup(r->params[i].v);
+    }
+    return grace_http_dup_n("", 0);
+}
+
+char *grace_http_req_query(GraceHttpReq *r, const char *name) {
+    if (!r || !name) return grace_http_dup_n("", 0);
+    for (size_t i = 0; i < r->qlen; i++) {
+        if (strcmp(r->queries[i].k, name) == 0) return grace_http_dup(r->queries[i].v);
+    }
+    return grace_http_dup_n("", 0);
+}
+
+char *grace_http_req_query_or(GraceHttpReq *r, const char *name, const char *def) {
+    if (!r || !name) return grace_http_dup(def);
+    for (size_t i = 0; i < r->qlen; i++) {
+        if (strcmp(r->queries[i].k, name) == 0) return grace_http_dup(r->queries[i].v);
+    }
+    return grace_http_dup(def);
+}
+
+int64_t grace_http_req_query_i64(GraceHttpReq *r, const char *name, int64_t def) {
+    if (!r || !name) return def;
+    for (size_t i = 0; i < r->qlen; i++) {
+        if (strcmp(r->queries[i].k, name) == 0) {
+            const char *v = r->queries[i].v;
+            if (!v || !v[0]) return def;
+            char *end = NULL;
+            long long val = strtoll(v, &end, 10);
+            if (end == v) return def;
+            return (int64_t)val;
+        }
+    }
+    return def;
+}
+
+char *grace_http_req_header(GraceHttpReq *r, const char *name) {
+    if (!r || !name) return grace_http_dup_n("", 0);
+    for (size_t i = 0; i < r->hlen; i++) {
+        if (grace_ascii_ieq(r->headers[i].k, name)) return grace_http_dup(r->headers[i].v);
+    }
+    return grace_http_dup_n("", 0);
+}
+
+char *grace_http_req_cookie(GraceHttpReq *r, const char *name) {
+    if (!r || !name || !name[0]) return grace_http_dup_n("", 0);
+    size_t nlen = strlen(name);
+    for (size_t i = 0; i < r->hlen; i++) {
+        if (!grace_ascii_ieq(r->headers[i].k, "cookie")) continue;
+        const char *p = r->headers[i].v;
+        while (*p) {
+            while (*p == ' ' || *p == ';' || *p == '\t') p++;
+            if (!*p) break;
+            const char *semi = strchr(p, ';');
+            const char *end = semi ? semi : (p + strlen(p));
+            const char *eq = (const char *)memchr(p, '=', (size_t)(end - p));
+            if (eq) {
+                size_t klen = (size_t)(eq - p);
+                while (klen > 0 && (p[klen - 1] == ' ' || p[klen - 1] == '\t')) klen--;
+                if (klen == nlen && memcmp(p, name, nlen) == 0) {
+                    const char *vs = eq + 1;
+                    while (vs < end && (*vs == ' ' || *vs == '\t')) vs++;
+                    const char *ve = end;
+                    while (ve > vs && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+                    return grace_http_dup_n(vs, (size_t)(ve - vs));
+                }
+            }
+            if (!semi) break;
+            p = semi + 1;
+        }
+    }
+    return grace_http_dup_n("", 0);
+}
+
+GraceJsonDoc *grace_http_req_json(GraceHttpReq *r) {
+    return grace_json_parse((r && r->body) ? r->body : "");
+}
+
+/* ---------- HTTP Response Builder (`Response`) ---------- */
+
+typedef struct {
+    int64_t status;
+    char *ctype;
+    char *body;
+    size_t body_len;
+    GraceHttpKV *headers;
+    size_t hlen, hcap;
+} GraceHttpResp;
+
+GraceHttpResp *grace_http_resp_new(int64_t status, const char *ctype, const char *body) {
+    GraceHttpResp *r = (GraceHttpResp *)calloc(1, sizeof(GraceHttpResp));
+    if (!r) grace_trap("oom", "failed to allocate HttpResp");
+    r->status = status > 0 ? status : 200;
+    r->ctype = grace_http_dup(ctype ? ctype : "text/plain; charset=utf-8");
+    r->body = grace_http_dup(body ? body : "");
+    r->body_len = strlen(r->body);
+    return r;
+}
+
+GraceHttpResp *grace_http_resp_html(int64_t status, const char *body) {
+    return grace_http_resp_new(status, "text/html; charset=utf-8", body);
+}
+
+GraceHttpResp *grace_http_resp_json(int64_t status, const char *body) {
+    return grace_http_resp_new(status, "application/json; charset=utf-8", body);
+}
+
+GraceHttpResp *grace_http_resp_text(int64_t status, const char *body) {
+    return grace_http_resp_new(status, "text/plain; charset=utf-8", body);
+}
+
+GraceHttpResp *grace_http_resp_empty(int64_t status) {
+    return grace_http_resp_new(status > 0 ? status : 204, "", "");
+}
+
+GraceHttpResp *grace_http_resp_redirect(const char *location, int64_t status) {
+    GraceHttpResp *r = grace_http_resp_new(status > 0 ? status : 302, "text/plain; charset=utf-8", "");
+    if (location && location[0]) {
+        grace_http_kv_push(&r->headers, &r->hlen, &r->hcap, "Location", location);
+    }
+    return r;
+}
+
+GraceHttpResp *grace_http_resp_set_status(GraceHttpResp *r, int64_t status) {
+    if (r && status > 0) r->status = status;
+    return r;
+}
+
+GraceHttpResp *grace_http_resp_header(GraceHttpResp *r, const char *k, const char *v) {
+    if (r && k && k[0]) {
+        grace_http_kv_push(&r->headers, &r->hlen, &r->hcap, k, v ? v : "");
+    }
+    return r;
+}
+
+GraceHttpResp *grace_http_resp_cookie(GraceHttpResp *r, const char *k, const char *v) {
+    if (r && k && k[0]) {
+        GraceStrBuilder *sb = grace_sb_with_capacity(64);
+        grace_sb_push_str(sb, k);
+        grace_sb_push_byte(sb, '=');
+        grace_sb_push_str(sb, v ? v : "");
+        grace_sb_push_str(sb, "; Path=/; HttpOnly; SameSite=Lax");
+        char *val = grace_sb_finish(sb);
+        grace_sb_free(sb);
+        grace_http_kv_push(&r->headers, &r->hlen, &r->hcap, "Set-Cookie", val);
+        free(val);
+    }
+    return r;
+}
+
+void grace_http_resp_free(GraceHttpResp *r) {
+    if (!r) return;
+    free(r->ctype);
+    free(r->body);
+    grace_http_kv_free(r->headers, r->hlen);
+    free(r);
+}
+
+/* ---------- Socket Send & Dynamic Router ---------- */
+
 static void grace_http_send_all(int fd, const void *buf, size_t len) {
     const uint8_t *p = (const uint8_t *)buf;
     size_t off = 0;
     while (off < len) {
         ssize_t n = send(fd, p + off, len - off, 0);
-        if (n <= 0) break;
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
         off += (size_t)n;
     }
 }
 
-static void grace_http_send_resp(int fd, int status, const char *status_text, const char *ctype, const void *body, size_t blen) {
-    char hdr[512];
-    int hlen = snprintf(
-        hdr, sizeof(hdr),
-        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-        "X-Powered-By: Grace/0.1\r\nConnection: close\r\n\r\n",
-        status, status_text, ctype, blen
-    );
-    if (hlen > 0) grace_http_send_all(fd, hdr, (size_t)hlen);
-    if (body && blen > 0) grace_http_send_all(fd, body, blen);
+static void grace_http_send_full(
+    int fd, int64_t status, const char *ctype,
+    const GraceHttpKV *extra_hdrs, size_t extra_n,
+    const char *cors_origin, int keep_alive,
+    const void *body, size_t blen, int head_only
+) {
+    GraceStrBuilder *sb = grace_sb_with_capacity(512);
+    char head[128];
+    int n = snprintf(head, sizeof(head), "HTTP/1.1 %lld %s\r\n", (long long)status, grace_http_status_text(status));
+    if (n > 0) grace_sb_push_mem(sb, head, (size_t)n);
+    if (ctype && ctype[0]) {
+        grace_sb_push_str(sb, "Content-Type: ");
+        grace_sb_push_str(sb, ctype);
+        grace_sb_push_mem(sb, "\r\n", 2);
+    }
+    grace_sb_push_str(sb, "Content-Length: ");
+    grace_sb_push_i64(sb, (int64_t)blen);
+    grace_sb_push_mem(sb, "\r\n", 2);
+    grace_sb_push_str(sb, "X-Powered-By: Grace/0.2.1\r\n");
+    if (cors_origin && cors_origin[0]) {
+        grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
+        grace_sb_push_str(sb, cors_origin);
+        grace_sb_push_str(sb, "\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\n"
+                              "Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With\r\n");
+    }
+    for (size_t i = 0; i < extra_n; i++) {
+        grace_sb_push_str(sb, extra_hdrs[i].k);
+        grace_sb_push_mem(sb, ": ", 2);
+        grace_sb_push_str(sb, extra_hdrs[i].v);
+        grace_sb_push_mem(sb, "\r\n", 2);
+    }
+    grace_sb_push_str(sb, keep_alive ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n");
+    grace_http_send_all(fd, sb->data, (size_t)sb->len);
+    grace_sb_free(sb);
+    if (!head_only && body && blen > 0) {
+        grace_http_send_all(fd, body, blen);
+    }
 }
 
+typedef int64_t (*GraceHttpRawHandler)(int64_t);
+
 typedef struct {
-    char *path;
+    char *method; /* "*" matches any */
+    char *pattern;
     char *ctype;
     char *body;
     size_t blen;
+    GraceHttpRawHandler handler; /* NULL for static inline route */
 } GraceHttpRoute;
 
 typedef struct {
@@ -1270,25 +1618,49 @@ typedef struct {
     size_t rlen;
     size_t rcap;
     char *static_dir;
+    char *cors_origin;
+    int logger_enabled;
+    int listen_fd;
+    int64_t bound_port;
+    atomic_int stop_flag;
+    atomic_int active_conns;
+    int bg_running;
+    pthread_t bg_thread;
 } GraceHttpServer;
 
 GraceHttpServer *grace_http_new(void) {
     GraceHttpServer *s = (GraceHttpServer *)calloc(1, sizeof(GraceHttpServer));
     if (!s) grace_trap("oom", "failed to allocate HttpServer");
+    s->listen_fd = -1;
     return s;
 }
 
-void grace_http_add_route(GraceHttpServer *s, const char *path, const char *ctype, const char *body) {
-    if (!s || !path) return;
+static GraceHttpRoute *grace_http_alloc_route(GraceHttpServer *s) {
     if (s->rlen >= s->rcap) {
         size_t ncap = s->rcap == 0 ? 16 : s->rcap * 2;
         s->routes = (GraceHttpRoute *)realloc(s->routes, ncap * sizeof(GraceHttpRoute));
         s->rcap = ncap;
     }
     GraceHttpRoute *r = &s->routes[s->rlen++];
-    r->path = strdup(path);
-    r->ctype = strdup(ctype ? ctype : "text/plain; charset=utf-8");
-    r->body = strdup(body ? body : "");
+    memset(r, 0, sizeof(*r));
+    return r;
+}
+
+void grace_http_route(GraceHttpServer *s, const char *method, const char *pattern, int64_t handler_fn) {
+    if (!s || !pattern) return;
+    GraceHttpRoute *r = grace_http_alloc_route(s);
+    r->method = grace_http_dup((method && method[0]) ? method : "*");
+    r->pattern = grace_http_dup(pattern);
+    r->handler = (GraceHttpRawHandler)(uintptr_t)handler_fn;
+}
+
+void grace_http_add_route(GraceHttpServer *s, const char *path, const char *ctype, const char *body) {
+    if (!s || !path) return;
+    GraceHttpRoute *r = grace_http_alloc_route(s);
+    r->method = grace_http_dup("GET");
+    r->pattern = grace_http_dup(path);
+    r->ctype = grace_http_dup(ctype ? ctype : "text/plain; charset=utf-8");
+    r->body = grace_http_dup(body ? body : "");
     r->blen = strlen(r->body);
 }
 
@@ -1307,10 +1679,94 @@ void grace_http_get_text(GraceHttpServer *s, const char *path, const char *body)
 void grace_http_static_dir(GraceHttpServer *s, const char *dir) {
     if (!s || !dir) return;
     free(s->static_dir);
-    s->static_dir = strdup(dir);
+    s->static_dir = grace_http_dup(dir);
 }
 
-static void grace_http_serve_file_path(int client, const char *full_path, int status, const char *st_text) {
+void grace_http_cors(GraceHttpServer *s, const char *allow_origin) {
+    if (!s) return;
+    free(s->cors_origin);
+    s->cors_origin = (allow_origin && allow_origin[0]) ? grace_http_dup(allow_origin) : NULL;
+}
+
+void grace_http_logger(GraceHttpServer *s, int64_t enabled) {
+    if (s) s->logger_enabled = enabled ? 1 : 0;
+}
+
+static int grace_http_match_pattern(const char *pat, const char *path, GraceHttpReq *req) {
+    if (strcmp(pat, path) == 0) return 1;
+    const char *pp = pat;
+    const char *rp = path;
+    if (*pp == '/') pp++;
+    if (*rp == '/') rp++;
+    size_t saved_plen = req->plen;
+    while (*pp || *rp) {
+        const char *ps = strchr(pp, '/');
+        size_t plen = ps ? (size_t)(ps - pp) : strlen(pp);
+        if (plen > 0 && pp[0] == '*') {
+            /* Wildcard consumes remainder of path */
+            char *k = grace_http_dup_n(pp + 1, plen - 1);
+            char *v = grace_url_decode_inner(rp, strlen(rp), 0);
+            grace_http_kv_push(&req->params, &req->plen, &req->pcap, k, v);
+            free(k);
+            free(v);
+            return 1;
+        }
+        if (!*pp || !*rp) {
+            while (req->plen > saved_plen) {
+                req->plen--;
+                free(req->params[req->plen].k);
+                free(req->params[req->plen].v);
+            }
+            return 0;
+        }
+        const char *rs = strchr(rp, '/');
+        size_t rlen = rs ? (size_t)(rs - rp) : strlen(rp);
+        if (plen > 0 && pp[0] == ':') {
+            char *k = grace_http_dup_n(pp + 1, plen - 1);
+            char *v = grace_url_decode_inner(rp, rlen, 0);
+            grace_http_kv_push(&req->params, &req->plen, &req->pcap, k, v);
+            free(k);
+            free(v);
+        } else if (plen != rlen || memcmp(pp, rp, plen) != 0) {
+            while (req->plen > saved_plen) {
+                req->plen--;
+                free(req->params[req->plen].k);
+                free(req->params[req->plen].v);
+            }
+            return 0;
+        }
+        pp = ps ? (ps + 1) : (pp + plen);
+        rp = rs ? (rs + 1) : (rp + rlen);
+    }
+    return 1;
+}
+
+static void grace_http_parse_query(const char *qs, GraceHttpReq *req) {
+    if (!qs || !qs[0]) return;
+    const char *p = qs;
+    while (*p) {
+        const char *amp = strchr(p, '&');
+        size_t slen = amp ? (size_t)(amp - p) : strlen(p);
+        if (slen > 0) {
+            const char *eq = (const char *)memchr(p, '=', slen);
+            if (eq) {
+                char *k = grace_url_decode_inner(p, (size_t)(eq - p), 1);
+                char *v = grace_url_decode_inner(eq + 1, slen - (size_t)(eq - p) - 1, 1);
+                grace_http_kv_push(&req->queries, &req->qlen, &req->qcap, k, v);
+                free(k);
+                free(v);
+            } else {
+                char *k = grace_url_decode_inner(p, slen, 1);
+                grace_http_kv_push(&req->queries, &req->qlen, &req->qcap, k, "");
+                free(k);
+            }
+        }
+        if (!amp) break;
+        p = amp + 1;
+    }
+}
+
+static void grace_http_serve_file_path(int client, const char *full_path, int64_t status, const char *cors_origin, int keep_alive, int head_only) {
     int fd = open(full_path, O_RDONLY);
     if (fd < 0) return;
     struct stat st;
@@ -1324,98 +1780,362 @@ static void grace_http_serve_file_path(int client, const char *full_path, int st
         off += (size_t)n;
     }
     close(fd);
-    grace_http_send_resp(client, status, st_text, grace_mime_type(full_path), buf, off);
+    grace_http_send_full(client, status, grace_mime_type(full_path), NULL, 0, cors_origin, keep_alive, buf, off, head_only);
     free(buf);
 }
 
-int64_t grace_http_listen(GraceHttpServer *s, int64_t port) {
-    if (!s) return 1;
+typedef struct {
+    GraceHttpServer *srv;
+    int client_fd;
+    char remote_ip[64];
+} GraceHttpConnTask;
+
+static void *grace_http_conn_worker(void *arg) {
+    GraceHttpConnTask *task = (GraceHttpConnTask *)arg;
+    GraceHttpServer *s = task->srv;
+    int client = task->client_fd;
+    char remote_ip[64];
+    memcpy(remote_ip, task->remote_ip, sizeof(remote_ip));
+    free(task);
+
+    struct timeval tv;
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    size_t buf_cap = 8192;
+    size_t buf_len = 0;
+    char *buf = (char *)malloc(buf_cap + 1);
+    if (!buf) { close(client); atomic_fetch_sub(&s->active_conns, 1); return NULL; }
+
+    int max_reqs = 64;
+    while (max_reqs-- > 0 && !atomic_load(&s->stop_flag)) {
+        /* Read until \r\n\r\n */
+        char *hdr_end = NULL;
+        while (!hdr_end) {
+            for (size_t i = 0; i + 3 < buf_len; i++) {
+                if (buf[i] == '\r' && buf[i+1] == '\n' && buf[i+2] == '\r' && buf[i+3] == '\n') {
+                    hdr_end = buf + i;
+                    break;
+                }
+            }
+            if (hdr_end) break;
+            if (buf_len >= 65536) {
+                grace_http_send_full(client, 431, "text/plain", NULL, 0, s->cors_origin, 0, "Headers Too Large\n", 18, 0);
+                goto done;
+            }
+            if (buf_len + 4096 > buf_cap) {
+                buf_cap *= 2;
+                buf = (char *)realloc(buf, buf_cap + 1);
+            }
+            ssize_t n = recv(client, buf + buf_len, buf_cap - buf_len, 0);
+            if (n <= 0) goto done;
+            buf_len += (size_t)n;
+            buf[buf_len] = '\0';
+        }
+
+        int64_t t0 = s->logger_enabled ? grace_time_now_ns() : 0;
+        size_t hdr_bytes = (size_t)(hdr_end - buf) + 4;
+
+        /* Parse request line */
+        char *line_end = strstr(buf, "\r\n");
+        if (!line_end || line_end > hdr_end) {
+            grace_http_send_full(client, 400, "text/plain", NULL, 0, s->cors_origin, 0, "Bad Request\n", 12, 0);
+            goto done;
+        }
+        char method[16] = {0}, target[2048] = {0}, version[16] = {0};
+        *line_end = '\0';
+        int parts = sscanf(buf, "%15s %2047s %15s", method, target, version);
+        *line_end = '\r';
+        if (parts < 2) {
+            grace_http_send_full(client, 400, "text/plain", NULL, 0, s->cors_origin, 0, "Bad Request\n", 12, 0);
+            goto done;
+        }
+
+        GraceHttpReq req;
+        memset(&req, 0, sizeof(req));
+        req.method = grace_http_dup(method);
+        req.remote_addr = grace_http_dup(remote_ip);
+
+        char *qmark = strchr(target, '?');
+        if (qmark) {
+            *qmark = '\0';
+            req.raw_query = grace_http_dup(qmark + 1);
+            grace_http_parse_query(req.raw_query, &req);
+        } else {
+            req.raw_query = grace_http_dup_n("", 0);
+        }
+        req.path = grace_url_decode_inner(target, strlen(target), 0);
+
+        /* Parse headers */
+        size_t content_len = 0;
+        int keep_alive = (strcmp(version, "HTTP/1.0") != 0);
+        const char *hp = line_end + 2;
+        while (hp < hdr_end) {
+            const char *nl = strstr(hp, "\r\n");
+            if (!nl || nl > hdr_end) break;
+            const char *col = (const char *)memchr(hp, ':', (size_t)(nl - hp));
+            if (col) {
+                char *k = grace_http_dup_n(hp, (size_t)(col - hp));
+                const char *vs = col + 1;
+                while (vs < nl && (*vs == ' ' || *vs == '\t')) vs++;
+                const char *ve = nl;
+                while (ve > vs && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+                char *v = grace_http_dup_n(vs, (size_t)(ve - vs));
+                if (grace_ascii_ieq(k, "content-length")) {
+                    long long cl = strtoll(v, NULL, 10);
+                    if (cl > 0) content_len = (size_t)cl;
+                } else if (grace_ascii_ieq(k, "connection")) {
+                    if (grace_ascii_ieq(v, "close")) keep_alive = 0;
+                    else if (grace_ascii_ieq(v, "keep-alive")) keep_alive = 1;
+                }
+                grace_http_kv_push(&req.headers, &req.hlen, &req.hcap, k, v);
+                free(k);
+                free(v);
+            }
+            hp = nl + 2;
+        }
+
+        if (content_len > 16u * 1024u * 1024u) {
+            grace_http_send_full(client, 413, "text/plain", NULL, 0, s->cors_origin, 0, "Payload Too Large\n", 18, 0);
+            grace_http_req_free(&req);
+            goto done;
+        }
+
+        /* Read remaining body bytes if needed */
+        size_t total_need = hdr_bytes + content_len;
+        if (total_need > buf_cap) {
+            buf_cap = total_need + 1024;
+            buf = (char *)realloc(buf, buf_cap + 1);
+        }
+        while (buf_len < total_need) {
+            ssize_t n = recv(client, buf + buf_len, total_need - buf_len, 0);
+            if (n <= 0) { grace_http_req_free(&req); goto done; }
+            buf_len += (size_t)n;
+        }
+        req.body = grace_http_dup_n(buf + hdr_bytes, content_len);
+        req.body_len = content_len;
+
+        /* Shift any pipelined bytes for next keep-alive request */
+        size_t rem = buf_len - total_need;
+        if (rem > 0) memmove(buf, buf + total_need, rem);
+        buf_len = rem;
+        buf[buf_len] = '\0';
+
+        int head_only = (strcmp(req.method, "HEAD") == 0);
+        int64_t resp_status = 404;
+
+        /* Path traversal guard */
+        if (strstr(req.path, "..") != NULL) {
+            resp_status = 403;
+            grace_http_send_full(client, 403, "text/plain", NULL, 0, s->cors_origin, keep_alive, "Forbidden\n", 10, head_only);
+        } else if (s->cors_origin && strcmp(req.method, "OPTIONS") == 0) {
+            resp_status = 204;
+            grace_http_send_full(client, 204, "", NULL, 0, s->cors_origin, keep_alive, "", 0, 1);
+        } else {
+            int handled = 0;
+            for (size_t i = 0; i < s->rlen; i++) {
+                GraceHttpRoute *rt = &s->routes[i];
+                int method_ok = (strcmp(rt->method, "*") == 0) ||
+                                (strcmp(rt->method, req.method) == 0) ||
+                                (head_only && strcmp(rt->method, "GET") == 0);
+                if (!method_ok) continue;
+                if (grace_http_match_pattern(rt->pattern, req.path, &req)) {
+                    if (rt->handler) {
+                        int64_t raw_resp = rt->handler((int64_t)(uintptr_t)&req);
+                        GraceHttpResp *resp = (GraceHttpResp *)(uintptr_t)raw_resp;
+                        if (resp) {
+                            resp_status = resp->status;
+                            grace_http_send_full(client, resp->status, resp->ctype,
+                                                 resp->headers, resp->hlen, s->cors_origin,
+                                                 keep_alive, resp->body, resp->body_len, head_only);
+                            grace_http_resp_free(resp);
+                        } else {
+                            resp_status = 204;
+                            grace_http_send_full(client, 204, "", NULL, 0, s->cors_origin, keep_alive, "", 0, 1);
+                        }
+                    } else {
+                        resp_status = 200;
+                        grace_http_send_full(client, 200, rt->ctype, NULL, 0, s->cors_origin,
+                                             keep_alive, rt->body, rt->blen, head_only);
+                    }
+                    handled = 1;
+                    break;
+                }
+            }
+            if (!handled && s->static_dir && (strcmp(req.method, "GET") == 0 || head_only)) {
+                char full[2048];
+                if (strcmp(req.path, "/") == 0) {
+                    snprintf(full, sizeof(full), "%s/index.html", s->static_dir);
+                } else {
+                    snprintf(full, sizeof(full), "%s%s", s->static_dir, req.path);
+                }
+                struct stat st;
+                if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+                    size_t fl = strlen(full);
+                    snprintf(full + fl, sizeof(full) - fl, "/index.html");
+                }
+                if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+                    resp_status = 200;
+                    grace_http_serve_file_path(client, full, 200, s->cors_origin, keep_alive, head_only);
+                    handled = 1;
+                } else {
+                    snprintf(full, sizeof(full), "%s/404.html", s->static_dir);
+                    if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+                        resp_status = 404;
+                        grace_http_serve_file_path(client, full, 404, s->cors_origin, keep_alive, head_only);
+                        handled = 1;
+                    }
+                }
+            }
+            if (!handled) {
+                resp_status = 404;
+                grace_http_send_full(client, 404, "text/plain; charset=utf-8", NULL, 0, s->cors_origin,
+                                     keep_alive, "404 Not Found\n", 14, head_only);
+            }
+        }
+
+        if (s->logger_enabled) {
+            double ms = (double)(grace_time_now_ns() - t0) / 1e6;
+            fprintf(stderr, "[HTTP] %s %s -> %lld (%.2f ms)\n", req.method, req.path, (long long)resp_status, ms);
+        }
+
+        grace_http_req_free(&req);
+        if (!keep_alive) break;
+    }
+
+done:
+    free(buf);
+    close(client);
+    atomic_fetch_sub(&s->active_conns, 1);
+    return NULL;
+}
+
+static int grace_http_bind_socket(GraceHttpServer *s, const char *host, int64_t port) {
     signal(SIGPIPE, SIG_IGN);
     int srv = socket(AF_INET, SOCK_STREAM, 0);
-    if (srv < 0) return 1;
+    if (srv < 0) return -1;
     int yes = 1;
     setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons((uint16_t)port);
-    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(srv); return 1; }
-    if (listen(srv, 128) != 0) { close(srv); return 1; }
-    printf("Grace HTTP server listening on http://127.0.0.1:%lld\n", (long long)port);
-    fflush(stdout);
-
-    while (1) {
-        int client = accept(srv, NULL, NULL);
-        if (client < 0) continue;
-        char req[4096];
-        ssize_t n = recv(client, req, sizeof(req) - 1, 0);
-        if (n <= 0) { close(client); continue; }
-        req[n] = '\0';
-        char method[16] = {0}, raw_path[1024] = {0};
-        if (sscanf(req, "%15s %1023s", method, raw_path) != 2) {
-            grace_http_send_resp(client, 400, "Bad Request", "text/plain", "Bad Request\n", 12);
-            close(client);
-            continue;
-        }
-        /* Strip query string */
-        char *qmark = strchr(raw_path, '?');
-        if (qmark) *qmark = '\0';
-        /* Reject path traversal */
-        if (strstr(raw_path, "..") != NULL) {
-            grace_http_send_resp(client, 403, "Forbidden", "text/plain", "Forbidden\n", 10);
-            close(client);
-            continue;
-        }
-        int handled = 0;
-        for (size_t i = 0; i < s->rlen; i++) {
-            if (strcmp(s->routes[i].path, raw_path) == 0) {
-                grace_http_send_resp(client, 200, "OK", s->routes[i].ctype, s->routes[i].body, s->routes[i].blen);
-                handled = 1;
-                break;
-            }
-        }
-        if (!handled && s->static_dir) {
-            char full[2048];
-            if (strcmp(raw_path, "/") == 0) {
-                snprintf(full, sizeof(full), "%s/index.html", s->static_dir);
-            } else {
-                snprintf(full, sizeof(full), "%s%s", s->static_dir, raw_path);
-            }
-            struct stat st;
-            if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
-                size_t fl = strlen(full);
-                snprintf(full + fl, sizeof(full) - fl, "/index.html");
-            }
-            if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
-                grace_http_serve_file_path(client, full, 200, "OK");
-                handled = 1;
-            } else {
-                snprintf(full, sizeof(full), "%s/404.html", s->static_dir);
-                if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
-                    grace_http_serve_file_path(client, full, 404, "Not Found");
-                    handled = 1;
-                }
-            }
-        }
-        if (!handled) {
-            grace_http_send_resp(client, 404, "Not Found", "text/plain", "404 Not Found\n", 14);
-        }
-        close(client);
+    if (!host || !host[0] || strcmp(host, "127.0.0.1") == 0 || strcmp(host, "localhost") == 0) {
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    } else if (strcmp(host, "0.0.0.0") == 0) {
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    } else if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     }
-    close(srv);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) { close(srv); return -1; }
+    if (listen(srv, 128) != 0) { close(srv); return -1; }
+    struct sockaddr_in bound;
+    socklen_t blen = sizeof(bound);
+    if (getsockname(srv, (struct sockaddr *)&bound, &blen) == 0) {
+        s->bound_port = (int64_t)ntohs(bound.sin_port);
+    } else {
+        s->bound_port = port;
+    }
+    s->listen_fd = srv;
+    atomic_store(&s->stop_flag, 0);
+    return srv;
+}
+
+static void grace_http_accept_loop(GraceHttpServer *s) {
+    while (!atomic_load(&s->stop_flag)) {
+        struct sockaddr_in caddr;
+        socklen_t clen = sizeof(caddr);
+        int client = accept(s->listen_fd, (struct sockaddr *)&caddr, &clen);
+        if (client < 0) {
+            if (atomic_load(&s->stop_flag)) break;
+            if (errno == EINTR) continue;
+            break;
+        }
+        GraceHttpConnTask *task = (GraceHttpConnTask *)calloc(1, sizeof(GraceHttpConnTask));
+        if (!task) { close(client); continue; }
+        task->srv = s;
+        task->client_fd = client;
+        if (!inet_ntop(AF_INET, &caddr.sin_addr, task->remote_ip, sizeof(task->remote_ip))) {
+            snprintf(task->remote_ip, sizeof(task->remote_ip), "127.0.0.1");
+        }
+        atomic_fetch_add(&s->active_conns, 1);
+        pthread_t th;
+        if (pthread_create(&th, NULL, grace_http_conn_worker, task) == 0) {
+            pthread_detach(th);
+        } else {
+            grace_http_conn_worker(task);
+        }
+    }
+}
+
+static void *grace_http_bg_main(void *arg) {
+    grace_http_accept_loop((GraceHttpServer *)arg);
+    return NULL;
+}
+
+int64_t grace_http_listen_host(GraceHttpServer *s, const char *host, int64_t port) {
+    if (!s) return 1;
+    if (grace_http_bind_socket(s, host, port) < 0) return 1;
+    const char *disp = (host && host[0]) ? host : "127.0.0.1";
+    printf("Grace HTTP server listening on http://%s:%lld\n", disp, (long long)s->bound_port);
+    fflush(stdout);
+    grace_http_accept_loop(s);
+    if (s->listen_fd >= 0) { close(s->listen_fd); s->listen_fd = -1; }
     return 0;
+}
+
+int64_t grace_http_listen(GraceHttpServer *s, int64_t port) {
+    return grace_http_listen_host(s, "127.0.0.1", port);
+}
+
+int64_t grace_http_start_bg(GraceHttpServer *s, int64_t port) {
+    if (!s) return -1;
+    if (grace_http_bind_socket(s, "127.0.0.1", port) < 0) return -1;
+    if (pthread_create(&s->bg_thread, NULL, grace_http_bg_main, s) != 0) {
+        close(s->listen_fd);
+        s->listen_fd = -1;
+        return -1;
+    }
+    s->bg_running = 1;
+    return s->bound_port;
+}
+
+int64_t grace_http_bound_port(GraceHttpServer *s) {
+    return s ? s->bound_port : 0;
+}
+
+void grace_http_stop(GraceHttpServer *s) {
+    if (!s) return;
+    atomic_store(&s->stop_flag, 1);
+    if (s->listen_fd >= 0) {
+        shutdown(s->listen_fd, SHUT_RDWR);
+        close(s->listen_fd);
+        s->listen_fd = -1;
+    }
+    if (s->bg_running) {
+        pthread_join(s->bg_thread, NULL);
+        s->bg_running = 0;
+    }
+    /* Wait briefly for detached worker threads to finish */
+    for (int i = 0; i < 100 && atomic_load(&s->active_conns) > 0; i++) {
+        grace_time_sleep_ms(5);
+    }
 }
 
 void grace_http_free(GraceHttpServer *s) {
     if (!s) return;
+    grace_http_stop(s);
     for (size_t i = 0; i < s->rlen; i++) {
-        free(s->routes[i].path);
+        free(s->routes[i].method);
+        free(s->routes[i].pattern);
         free(s->routes[i].ctype);
         free(s->routes[i].body);
     }
     free(s->routes);
     free(s->static_dir);
+    free(s->cors_origin);
     free(s);
 }
 
@@ -1425,4 +2145,223 @@ int64_t grace_http_serve_dir(int64_t port, const char *root_dir) {
     int64_t rc = grace_http_listen(s, port);
     grace_http_free(s);
     return rc;
+}
+
+/* ---------- Zero-Dependency POSIX HTTP/1.1 Client (`HttpResp`) ---------- */
+
+typedef struct {
+    int64_t status;
+    char *body;
+    size_t body_len;
+    GraceHttpKV *headers;
+    size_t hlen, hcap;
+} GraceHttpClientResp;
+
+static char *grace_http_dechunk(const char *src, size_t len, size_t *out_len) {
+    GraceStrBuilder *sb = grace_sb_with_capacity((int64_t)len);
+    size_t pos = 0;
+    while (pos < len) {
+        size_t nl = pos;
+        while (nl + 1 < len && !(src[nl] == '\r' && src[nl + 1] == '\n')) nl++;
+        if (nl + 1 >= len) break;
+        size_t chunk_sz = 0;
+        for (size_t i = pos; i < nl; i++) {
+            int nib = hex_nibble((uint8_t)src[i]);
+            if (nib < 0) break;
+            chunk_sz = (chunk_sz << 4) | (size_t)nib;
+        }
+        pos = nl + 2;
+        if (chunk_sz == 0) break;
+        if (pos + chunk_sz > len) chunk_sz = len - pos;
+        grace_sb_push_mem(sb, src + pos, chunk_sz);
+        pos += chunk_sz;
+        if (pos + 2 <= len && src[pos] == '\r' && src[pos + 1] == '\n') pos += 2;
+    }
+    *out_len = (size_t)sb->len;
+    char *out = grace_sb_finish(sb);
+    grace_sb_free(sb);
+    return out;
+}
+
+GraceHttpClientResp *grace_http_client_request(
+    const char *method, const char *url, const char *body, const char *ctype, const char *extra_hdrs
+) {
+    GraceHttpClientResp *res = (GraceHttpClientResp *)calloc(1, sizeof(GraceHttpClientResp));
+    if (!res) grace_trap("oom", "failed to allocate HttpClientResp");
+    if (!url || strncmp(url, "http://", 7) != 0) {
+        res->body = grace_http_dup_n("", 0);
+        return res;
+    }
+    signal(SIGPIPE, SIG_IGN);
+
+    const char *p = url + 7;
+    const char *slash = strchr(p, '/');
+    const char *host_end = slash ? slash : (p + strlen(p));
+    const char *colon = (const char *)memchr(p, ':', (size_t)(host_end - p));
+    char host[256];
+    char port_str[16] = "80";
+    if (colon) {
+        size_t hl = (size_t)(colon - p);
+        if (hl >= sizeof(host)) hl = sizeof(host) - 1;
+        memcpy(host, p, hl); host[hl] = '\0';
+        size_t pl = (size_t)(host_end - (colon + 1));
+        if (pl > 0 && pl < sizeof(port_str)) {
+            memcpy(port_str, colon + 1, pl); port_str[pl] = '\0';
+        }
+    } else {
+        size_t hl = (size_t)(host_end - p);
+        if (hl >= sizeof(host)) hl = sizeof(host) - 1;
+        memcpy(host, p, hl); host[hl] = '\0';
+    }
+    const char *req_path = slash ? slash : "/";
+
+    struct addrinfo hints, *ai = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port_str, &hints, &ai) != 0 || !ai) {
+        res->body = grace_http_dup_n("", 0);
+        return res;
+    }
+    int fd = -1;
+    for (struct addrinfo *cur = ai; cur; cur = cur->ai_next) {
+        fd = socket(cur->ai_family, cur->ai_socktype, cur->ai_protocol);
+        if (fd < 0) continue;
+        struct timeval tv;
+        tv.tv_sec = 10; tv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, cur->ai_addr, cur->ai_addrlen) == 0) break;
+        close(fd); fd = -1;
+    }
+    freeaddrinfo(ai);
+    if (fd < 0) {
+        res->body = grace_http_dup_n("", 0);
+        return res;
+    }
+
+    size_t blen = body ? strlen(body) : 0;
+    GraceStrBuilder *req_sb = grace_sb_with_capacity((int64_t)blen + 256);
+    grace_sb_push_str(req_sb, (method && method[0]) ? method : "GET");
+    grace_sb_push_byte(req_sb, ' ');
+    grace_sb_push_str(req_sb, req_path);
+    grace_sb_push_str(req_sb, " HTTP/1.1\r\nHost: ");
+    grace_sb_push_str(req_sb, host);
+    if (strcmp(port_str, "80") != 0) {
+        grace_sb_push_byte(req_sb, ':');
+        grace_sb_push_str(req_sb, port_str);
+    }
+    grace_sb_push_str(req_sb, "\r\nUser-Agent: Grace/0.2.1\r\nConnection: close\r\n");
+    if (ctype && ctype[0]) {
+        grace_sb_push_str(req_sb, "Content-Type: ");
+        grace_sb_push_str(req_sb, ctype);
+        grace_sb_push_mem(req_sb, "\r\n", 2);
+    }
+    if (blen > 0 || (method && (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0))) {
+        grace_sb_push_str(req_sb, "Content-Length: ");
+        grace_sb_push_i64(req_sb, (int64_t)blen);
+        grace_sb_push_mem(req_sb, "\r\n", 2);
+    }
+    if (extra_hdrs && extra_hdrs[0]) {
+        grace_sb_push_str(req_sb, extra_hdrs);
+        size_t ehl = strlen(extra_hdrs);
+        if (ehl < 2 || extra_hdrs[ehl - 2] != '\r' || extra_hdrs[ehl - 1] != '\n') {
+            grace_sb_push_mem(req_sb, "\r\n", 2);
+        }
+    }
+    grace_sb_push_mem(req_sb, "\r\n", 2);
+    if (blen > 0) grace_sb_push_mem(req_sb, body, blen);
+    grace_http_send_all(fd, req_sb->data, (size_t)req_sb->len);
+    grace_sb_free(req_sb);
+
+    GraceStrBuilder *raw = grace_sb_with_capacity(4096);
+    char chunk[4096];
+    for (;;) {
+        ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+        if (n > 0) grace_sb_push_mem(raw, chunk, (size_t)n);
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+    close(fd);
+
+    char *data = grace_sb_finish(raw);
+    size_t dlen = (size_t)raw->len;
+    grace_sb_free(raw);
+
+    const char *hdr_end = NULL;
+    for (size_t i = 0; i + 3 < dlen; i++) {
+        if (data[i] == '\r' && data[i+1] == '\n' && data[i+2] == '\r' && data[i+3] == '\n') {
+            hdr_end = data + i;
+            break;
+        }
+    }
+    if (!hdr_end) {
+        free(data);
+        res->body = grace_http_dup_n("", 0);
+        return res;
+    }
+
+    int st_code = 0;
+    sscanf(data, "HTTP/%*d.%*d %d", &st_code);
+    res->status = (int64_t)st_code;
+
+    int is_chunked = 0;
+    const char *line = strstr(data, "\r\n");
+    if (line && line < hdr_end) {
+        const char *hp = line + 2;
+        while (hp < hdr_end) {
+            const char *nl = strstr(hp, "\r\n");
+            if (!nl || nl > hdr_end) break;
+            const char *col = (const char *)memchr(hp, ':', (size_t)(nl - hp));
+            if (col) {
+                char *k = grace_http_dup_n(hp, (size_t)(col - hp));
+                const char *vs = col + 1;
+                while (vs < nl && (*vs == ' ' || *vs == '\t')) vs++;
+                const char *ve = nl;
+                while (ve > vs && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+                char *v = grace_http_dup_n(vs, (size_t)(ve - vs));
+                if (grace_ascii_ieq(k, "transfer-encoding") && strstr(v, "chunked")) {
+                    is_chunked = 1;
+                }
+                grace_http_kv_push(&res->headers, &res->hlen, &res->hcap, k, v);
+                free(k);
+                free(v);
+            }
+            hp = nl + 2;
+        }
+    }
+
+    const char *body_start = hdr_end + 4;
+    size_t raw_blen = dlen - (size_t)(body_start - data);
+    if (is_chunked) {
+        res->body = grace_http_dechunk(body_start, raw_blen, &res->body_len);
+    } else {
+        res->body = grace_http_dup_n(body_start, raw_blen);
+        res->body_len = raw_blen;
+    }
+    free(data);
+    return res;
+}
+
+int64_t grace_http_cresp_status(GraceHttpClientResp *r) { return r ? r->status : 0; }
+int64_t grace_http_cresp_ok(GraceHttpClientResp *r)     { return (r && r->status >= 200 && r->status < 300) ? 1 : 0; }
+char *grace_http_cresp_body(GraceHttpClientResp *r)     { return grace_http_dup_n(r ? r->body : "", r ? r->body_len : 0); }
+
+char *grace_http_cresp_header(GraceHttpClientResp *r, const char *name) {
+    if (!r || !name) return grace_http_dup_n("", 0);
+    for (size_t i = 0; i < r->hlen; i++) {
+        if (grace_ascii_ieq(r->headers[i].k, name)) return grace_http_dup(r->headers[i].v);
+    }
+    return grace_http_dup_n("", 0);
+}
+
+GraceJsonDoc *grace_http_cresp_json(GraceHttpClientResp *r) {
+    return grace_json_parse((r && r->body) ? r->body : "");
+}
+
+void grace_http_cresp_free(GraceHttpClientResp *r) {
+    if (!r) return;
+    free(r->body);
+    grace_http_kv_free(r->headers, r->hlen);
+    free(r);
 }

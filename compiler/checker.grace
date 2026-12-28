@@ -135,13 +135,21 @@ fn is_mutating_method(m: str) -> bool {
     str_eq(m, "push") || str_eq(m, "pop") || str_eq(m, "set") || str_eq(m, "clear") ||
         str_eq(m, "insert") || str_eq(m, "remove") || str_eq(m, "sort") ||
         str_eq(m, "push_str") || str_eq(m, "push_byte") || str_eq(m, "push_i64") ||
-        str_eq(m, "push_slice") || str_eq(m, "push_u32_le") || str_eq(m, "push_u16_le") ||
-        str_eq(m, "push_u64_le") || str_eq(m, "push_bytes") || str_eq(m, "push_back") ||
-        str_eq(m, "push_front") || str_eq(m, "pop_back") || str_eq(m, "pop_front") ||
-        str_eq(m, "reserve") || str_eq(m, "swap") || str_eq(m, "reverse") ||
-        str_eq(m, "raw") || str_eq(m, "text") || str_eq(m, "open") ||
-        str_eq(m, "elem") || str_eq(m, "link") || str_eq(m, "island") || str_eq(m, "code_grace") ||
-        str_eq(m, "route") || str_eq(m, "static_dir") || str_eq(m, "add") || str_eq(m, "store")
+        str_eq(m, "push_f64") || str_eq(m, "push_bool") || str_eq(m, "push_null") ||
+        str_eq(m, "push_raw") || str_eq(m, "push_slice") || str_eq(m, "push_u32_le") ||
+        str_eq(m, "push_u16_le") || str_eq(m, "push_u64_le") || str_eq(m, "push_bytes") ||
+        str_eq(m, "push_back") || str_eq(m, "push_front") || str_eq(m, "pop_back") ||
+        str_eq(m, "pop_front") || str_eq(m, "reserve") || str_eq(m, "swap") ||
+        str_eq(m, "reverse") || str_eq(m, "raw") || str_eq(m, "text") ||
+        str_eq(m, "open") || str_eq(m, "elem") || str_eq(m, "link") ||
+        str_eq(m, "island") || str_eq(m, "code_grace") || str_eq(m, "route") ||
+        str_eq(m, "static_dir") || str_eq(m, "add") || str_eq(m, "store") ||
+        str_eq(m, "begin_obj") || str_eq(m, "end_obj") || str_eq(m, "begin_arr") ||
+        str_eq(m, "end_arr") || str_eq(m, "key") || str_eq(m, "kv_str") ||
+        str_eq(m, "kv_i64") || str_eq(m, "kv_f64") || str_eq(m, "kv_bool") ||
+        str_eq(m, "kv_null") || str_eq(m, "kv_raw") || str_eq(m, "flag") ||
+        str_eq(m, "opt") || str_eq(m, "cors") || str_eq(m, "logger") ||
+        str_eq(m, "post") || str_eq(m, "put") || str_eq(m, "patch") || str_eq(m, "delete")
 }
 
 // ---------------------------------------------------------------------------

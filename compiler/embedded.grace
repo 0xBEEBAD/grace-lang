@@ -1,11 +1,11 @@
-// compiler/embedded.grace — Self-contained embedded stdlib (22 modules) & native C runtime (6 files).
+// compiler/embedded.grace — Self-contained embedded stdlib (24 modules) & native C runtime (6 files).
 //
 // Embedded at compile time via `include_str(...)` directly into `.rodata`, so the
 // self-hosted `grace` binary runs standalone from any directory with zero external files.
 
 use std.str
 
-pub const GRACE_VERSION: str = "0.2.0"
+pub const GRACE_VERSION: str = "0.2.1"
 
 pub fn embedded_std_source(name: str) -> str {
     if str_eq(name, "prelude")     { return include_str("std/prelude.grace") }
@@ -30,6 +30,8 @@ pub fn embedded_std_source(name: str) -> str {
     if str_eq(name, "web")         { return include_str("std/web.grace") }
     if str_eq(name, "http")        { return include_str("std/http.grace") }
     if str_eq(name, "sys")         { return include_str("std/sys.grace") }
+    if str_eq(name, "cli")         { return include_str("std/cli.grace") }
+    if str_eq(name, "regex")       { return include_str("std/regex.grace") }
     ""
 }
 
@@ -38,7 +40,7 @@ pub fn embedded_has_std(name: str) -> bool {
 }
 
 pub fn embedded_full_runtime_c() -> str {
-    var sb = StringBuilder.with_capacity(140000)
+    var sb = StringBuilder.with_capacity(240000)
     sb.push_str(include_str("runtime/core.c"))
     sb.push_byte(10)
     sb.push_str(include_str("runtime/swisstable.c"))

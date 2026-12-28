@@ -1,5 +1,5 @@
 // compiler/llvm_runtime.grace — LLVM IR Buffer Helpers, LocalKind Table,
-// Runtime Declarations, and Complete 22-Module `std.*` Intrinsic Dispatch.
+// Runtime Declarations, and Complete 24-Module `std.*` Intrinsic Dispatch.
 
 use std.str
 use std.sys
@@ -28,58 +28,81 @@ pub const LK_STRVEC: i64      = 16
 pub const LK_HTML: i64        = 17
 pub const LK_UINODE: i64      = 18
 pub const LK_HTTP: i64        = 19
-pub const LK_JSON: i64        = 20
-pub const LK_RNG: i64         = 21
-pub const LK_ATOMIC: i64      = 22
+pub const LK_JSON: i64             = 20
+pub const LK_RNG: i64              = 21
+pub const LK_ATOMIC: i64           = 22
+pub const LK_FLOAT: i64            = 23
+pub const LK_JSON_BUILDER: i64     = 24
+pub const LK_DICT: i64             = 25
+pub const LK_REGEX: i64            = 26
+pub const LK_CLI: i64              = 27
+pub const LK_HTTP_REQ: i64         = 28
+pub const LK_HTTP_RESP: i64        = 29
+pub const LK_HTTP_CLIENT_RESP: i64 = 30
+pub const LK_FN: i64               = 31
 
 pub fn lk_is_bytes(k: i64) -> bool { k == LK_BYTES || k == LK_STACK_BYTES }
 pub fn lk_is_vec(k: i64) -> bool { k == LK_VEC || k == LK_STACK_VEC }
 pub fn lk_is_str(k: i64) -> bool { k == LK_STR || k == LK_OWNED_STR }
 
 pub fn lk_drop_fn(k: i64) -> str {
-    if k == LK_OWNED_STR   { return "@grace_str_free" }
-    if k == LK_VEC         { return "@grace_vec_free" }
-    if k == LK_STACK_VEC   { return "@grace_vec_drop_buf" }
-    if k == LK_BYTES       { return "@grace_bytes_free" }
-    if k == LK_STACK_BYTES { return "@grace_bytes_drop_buf" }
-    if k == LK_ARENA       { return "@grace_arena_free" }
-    if k == LK_HASHMAP     { return "@grace_map_free" }
-    if k == LK_HASHSET     { return "@grace_set_free" }
-    if k == LK_STRMAP      { return "@grace_strmap_free" }
-    if k == LK_BITSET      { return "@grace_bitset_free" }
-    if k == LK_DEQUE       { return "@grace_deque_free" }
-    if k == LK_HEAP        { return "@grace_heap_free" }
-    if k == LK_SB          { return "@grace_sb_free" }
-    if k == LK_STRVEC      { return "@grace_strvec_free" }
-    if k == LK_HTML        { return "@grace_html_free" }
-    if k == LK_UINODE      { return "@grace_ui_free" }
-    if k == LK_HTTP        { return "@grace_http_free" }
-    if k == LK_JSON        { return "@grace_json_free" }
-    if k == LK_RNG         { return "@grace_rng_free" }
-    if k == LK_ATOMIC      { return "@grace_atomic_free" }
+    if k == LK_OWNED_STR        { return "@grace_str_free" }
+    if k == LK_VEC              { return "@grace_vec_free" }
+    if k == LK_STACK_VEC        { return "@grace_vec_drop_buf" }
+    if k == LK_BYTES            { return "@grace_bytes_free" }
+    if k == LK_STACK_BYTES      { return "@grace_bytes_drop_buf" }
+    if k == LK_ARENA            { return "@grace_arena_free" }
+    if k == LK_HASHMAP          { return "@grace_map_free" }
+    if k == LK_HASHSET          { return "@grace_set_free" }
+    if k == LK_STRMAP           { return "@grace_strmap_free" }
+    if k == LK_BITSET           { return "@grace_bitset_free" }
+    if k == LK_DEQUE            { return "@grace_deque_free" }
+    if k == LK_HEAP             { return "@grace_heap_free" }
+    if k == LK_SB               { return "@grace_sb_free" }
+    if k == LK_STRVEC           { return "@grace_strvec_free" }
+    if k == LK_HTML             { return "@grace_html_free" }
+    if k == LK_UINODE           { return "@grace_ui_free" }
+    if k == LK_HTTP             { return "@grace_http_free" }
+    if k == LK_JSON             { return "@grace_json_free" }
+    if k == LK_RNG              { return "@grace_rng_free" }
+    if k == LK_ATOMIC           { return "@grace_atomic_free" }
+    if k == LK_JSON_BUILDER     { return "@grace_jb_free" }
+    if k == LK_DICT             { return "@grace_dict_free" }
+    if k == LK_REGEX            { return "@grace_regex_free" }
+    if k == LK_CLI              { return "@grace_cli_free" }
+    if k == LK_HTTP_RESP        { return "@grace_http_resp_free" }
+    if k == LK_HTTP_CLIENT_RESP { return "@grace_http_cresp_free" }
     ""
 }
 
 pub fn lk_from_type_name(name: str) -> i64 {
-    if str_eq(name, "bool")          { return LK_BOOL }
-    if str_eq(name, "str")           { return LK_STR }
-    if str_eq(name, "Bytes")         { return LK_BYTES }
-    if str_eq(name, "Vec")           { return LK_VEC }
-    if str_eq(name, "Arena")         { return LK_ARENA }
+    if str_eq(name, "bool")        { return LK_BOOL }
+    if str_eq(name, "f64") || str_eq(name, "f32") { return LK_FLOAT }
+    if str_eq(name, "str")         { return LK_STR }
+    if str_eq(name, "Bytes")       { return LK_BYTES }
+    if str_eq(name, "Vec")         { return LK_VEC }
+    if str_eq(name, "Arena")       { return LK_ARENA }
     if str_eq(name, "HashMap") || str_eq(name, "SecureMap") { return LK_HASHMAP }
-    if str_eq(name, "HashSet")       { return LK_HASHSET }
-    if str_eq(name, "StrMap")        { return LK_STRMAP }
-    if str_eq(name, "BitSet")        { return LK_BITSET }
-    if str_eq(name, "Deque")         { return LK_DEQUE }
-    if str_eq(name, "BinaryHeap")    { return LK_HEAP }
+    if str_eq(name, "HashSet")     { return LK_HASHSET }
+    if str_eq(name, "StrMap")      { return LK_STRMAP }
+    if str_eq(name, "BitSet")      { return LK_BITSET }
+    if str_eq(name, "Deque")       { return LK_DEQUE }
+    if str_eq(name, "BinaryHeap")  { return LK_HEAP }
     if str_eq(name, "StringBuilder") { return LK_SB }
-    if str_eq(name, "StrVec")        { return LK_STRVEC }
-    if str_eq(name, "Html")          { return LK_HTML }
-    if str_eq(name, "UiNode")        { return LK_UINODE }
-    if str_eq(name, "HttpServer")    { return LK_HTTP }
-    if str_eq(name, "JsonDoc")       { return LK_JSON }
-    if str_eq(name, "Rng")           { return LK_RNG }
-    if str_eq(name, "AtomicI64")     { return LK_ATOMIC }
+    if str_eq(name, "StrVec")      { return LK_STRVEC }
+    if str_eq(name, "Html")        { return LK_HTML }
+    if str_eq(name, "UiNode")      { return LK_UINODE }
+    if str_eq(name, "HttpServer")  { return LK_HTTP }
+    if str_eq(name, "JsonDoc")     { return LK_JSON }
+    if str_eq(name, "Rng")         { return LK_RNG }
+    if str_eq(name, "AtomicI64")   { return LK_ATOMIC }
+    if str_eq(name, "JsonBuilder") { return LK_JSON_BUILDER }
+    if str_eq(name, "Dict")        { return LK_DICT }
+    if str_eq(name, "Regex")       { return LK_REGEX }
+    if str_eq(name, "Cli")         { return LK_CLI }
+    if str_eq(name, "Request")     { return LK_HTTP_REQ }
+    if str_eq(name, "Response")    { return LK_HTTP_RESP }
+    if str_eq(name, "HttpResp")    { return LK_HTTP_CLIENT_RESP }
     LK_SCALAR
 }
 
@@ -205,6 +228,14 @@ pub fn emit_runtime_header(portable: bool, checked_arith: bool) -> str {
     h.push_str("declare void @grace_trap(ptr, ptr) #0\n")
     h.push_str("declare void @grace_assert_fail(ptr) #0\n")
     h.push_str("declare void @grace_println_i64(i64)\n")
+    h.push_str("declare void @grace_print_i64(i64)\n")
+    h.push_str("declare void @grace_eprintln_i64(i64)\n")
+    h.push_str("declare void @grace_eprint_i64(i64)\n")
+    h.push_str("declare void @grace_println_f64(i64)\n")
+    h.push_str("declare void @grace_print_f64(i64)\n")
+    h.push_str("declare void @grace_eprintln_f64(i64)\n")
+    h.push_str("declare void @grace_eprint_f64(i64)\n")
+    h.push_str("declare ptr @grace_str_from_f64(i64, i64)\n")
     h.push_str("declare void @grace_println_str(ptr)\n")
     h.push_str("declare void @grace_print_str(ptr)\n")
     h.push_str("declare void @grace_str_free(ptr)\n")
@@ -380,12 +411,22 @@ pub fn emit_runtime_header(portable: bool, checked_arith: bool) -> str {
     h.push_str("declare i64 @grace_str_find_from(ptr, ptr, i64)\n")
     h.push_str("declare ptr @grace_str_replace_all(ptr, ptr, ptr)\n")
     h.push_str("declare i64 @grace_str_parse_f64_bits(ptr)\n")
+    h.push_str("declare i64 @grace_str_parse_f64_or(ptr, i64)\n")
+    h.push_str("declare noalias ptr @grace_str_split(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_str_lines(ptr)\n")
+    h.push_str("declare ptr @grace_str_repeat(ptr, i64)\n")
+    h.push_str("declare ptr @grace_str_pad_left(ptr, i64, ptr)\n")
+    h.push_str("declare ptr @grace_str_pad_right(ptr, i64, ptr)\n")
+    h.push_str("declare i64 @grace_str_rfind(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_str_strip_prefix(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_str_strip_suffix(ptr, ptr)\n")
     h.push_str("declare noalias ptr @grace_sb_new()\n")
     h.push_str("declare noalias ptr @grace_sb_with_capacity(i64)\n")
     h.push_str("declare void @grace_sb_push_str(ptr, ptr)\n")
     h.push_str("declare void @grace_sb_push_slice(ptr, ptr, i64, i64)\n")
     h.push_str("declare void @grace_sb_push_byte(ptr, i64)\n")
     h.push_str("declare void @grace_sb_push_i64(ptr, i64)\n")
+    h.push_str("declare void @grace_sb_push_f64(ptr, i64)\n")
     h.push_str("declare i64 @grace_sb_len(ptr)\n")
     h.push_str("declare void @grace_sb_clear(ptr)\n")
     h.push_str("declare ptr @grace_sb_finish(ptr)\n")
@@ -409,12 +450,83 @@ pub fn emit_runtime_header(portable: bool, checked_arith: bool) -> str {
     h.push_str("declare i64 @grace_json_get_i64(ptr, ptr)\n")
     h.push_str("declare i64 @grace_json_get_bool(ptr, ptr)\n")
     h.push_str("declare ptr @grace_json_get_str(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_json_has_key(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_json_get_path(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_json_get_path_i64(ptr, ptr)\n")
     h.push_str("declare i64 @grace_json_at_i64(ptr, i64)\n")
     h.push_str("declare ptr @grace_json_at_str(ptr, i64)\n")
     h.push_str("declare void @grace_json_free(ptr)\n")
     h.push_str("declare i64 @grace_json_validate(ptr)\n")
     h.push_str("declare ptr @grace_json_minify(ptr)\n")
     h.push_str("declare ptr @grace_json_stringify_i64_vec(ptr)\n")
+    // JsonBuilder, Dict, Regex, Cli
+    h.push_str("declare noalias ptr @grace_jb_new()\n")
+    h.push_str("declare noalias ptr @grace_jb_with_capacity(i64)\n")
+    h.push_str("declare void @grace_jb_begin_obj(ptr)\n")
+    h.push_str("declare void @grace_jb_end_obj(ptr)\n")
+    h.push_str("declare void @grace_jb_begin_arr(ptr)\n")
+    h.push_str("declare void @grace_jb_end_arr(ptr)\n")
+    h.push_str("declare void @grace_jb_key(ptr, ptr)\n")
+    h.push_str("declare void @grace_jb_kv_str(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_jb_kv_i64(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_jb_kv_f64(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_jb_kv_bool(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_jb_kv_null(ptr, ptr)\n")
+    h.push_str("declare void @grace_jb_kv_raw(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_jb_push_str(ptr, ptr)\n")
+    h.push_str("declare void @grace_jb_push_i64(ptr, i64)\n")
+    h.push_str("declare void @grace_jb_push_f64(ptr, i64)\n")
+    h.push_str("declare void @grace_jb_push_bool(ptr, i64)\n")
+    h.push_str("declare void @grace_jb_push_null(ptr)\n")
+    h.push_str("declare void @grace_jb_push_raw(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_jb_finish(ptr)\n")
+    h.push_str("declare void @grace_jb_free(ptr)\n")
+    h.push_str("declare noalias ptr @grace_dict_new()\n")
+    h.push_str("declare noalias ptr @grace_dict_with_capacity(i64)\n")
+    h.push_str("declare void @grace_dict_set(ptr, ptr, ptr)\n")
+    h.push_str("declare ptr @grace_dict_get(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_dict_get_or(ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_dict_contains(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_dict_remove(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_dict_len(ptr)\n")
+    h.push_str("declare noalias ptr @grace_dict_keys(ptr)\n")
+    h.push_str("declare void @grace_dict_clear(ptr)\n")
+    h.push_str("declare void @grace_dict_free(ptr)\n")
+    h.push_str("declare noalias ptr @grace_regex_compile(ptr)\n")
+    h.push_str("declare i64 @grace_regex_is_valid(ptr)\n")
+    h.push_str("declare i64 @grace_regex_is_match(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_regex_find(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_regex_find_start(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_regex_find_end(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_regex_group(ptr, ptr, i64)\n")
+    h.push_str("declare noalias ptr @grace_regex_find_all(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_regex_replace_all(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_regex_free(ptr)\n")
+    h.push_str("declare i64 @grace_re_is_match(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_re_find(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_re_replace_all(ptr, ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_cli_new(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_cli_flag(ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_cli_opt(ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_cli_parse(ptr)\n")
+    h.push_str("declare i64 @grace_cli_parse_args(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_cli_has(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_cli_get(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_cli_get_i64(ptr, ptr, i64)\n")
+    h.push_str("declare i64 @grace_cli_pos_count(ptr)\n")
+    h.push_str("declare ptr @grace_cli_pos(ptr, i64)\n")
+    h.push_str("declare ptr @grace_cli_subcommand(ptr)\n")
+    h.push_str("declare i64 @grace_cli_wants_help(ptr)\n")
+    h.push_str("declare i64 @grace_cli_wants_version(ptr)\n")
+    h.push_str("declare ptr @grace_cli_help_text(ptr)\n")
+    h.push_str("declare void @grace_cli_free(ptr)\n")
+    h.push_str("declare i64 @grace_term_is_tty()\n")
+    h.push_str("declare i64 @grace_term_width()\n")
+    h.push_str("declare i64 @grace_term_color_enabled()\n")
+    h.push_str("declare ptr @grace_ansi_wrap(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_ansi_strip(ptr)\n")
+    h.push_str("declare ptr @grace_cli_prompt(ptr)\n")
+    h.push_str("declare i64 @grace_cli_confirm(ptr, i64)\n")
     h.push_str("declare void @grace_io_print(ptr)\n")
     h.push_str("declare void @grace_io_println(ptr)\n")
     h.push_str("declare void @grace_io_eprintln(ptr)\n")
@@ -441,6 +553,11 @@ pub fn emit_runtime_header(portable: bool, checked_arith: bool) -> str {
     h.push_str("declare ptr @grace_fs_path_stem(ptr)\n")
     h.push_str("declare ptr @grace_fs_path_ext(ptr)\n")
     h.push_str("declare ptr @grace_fs_path_join(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_fs_append_text(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_fs_walk_dir(ptr)\n")
+    h.push_str("declare noalias ptr @grace_fs_read_lines(ptr)\n")
+    h.push_str("declare ptr @grace_fs_abs_path(ptr)\n")
+    h.push_str("declare i64 @grace_fs_glob_match(ptr, ptr)\n")
     h.push_str("declare void @grace_sys_init_args(i32, ptr)\n")
     h.push_str("declare i64 @grace_sys_argc()\n")
     h.push_str("declare ptr @grace_sys_arg(i64)\n")
@@ -461,6 +578,11 @@ pub fn emit_runtime_header(portable: bool, checked_arith: bool) -> str {
     h.push_str("declare i64 @grace_sys_stdin_eof()\n")
     h.push_str("declare ptr @grace_sys_read_stdin_bytes(i64)\n")
     h.push_str("declare void @grace_sys_exit(i64) #0\n")
+    h.push_str("declare i64 @grace_sys_set_env(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_sys_unset_env(ptr)\n")
+    h.push_str("declare i64 @grace_sys_chdir(ptr)\n")
+    h.push_str("declare ptr @grace_sys_read_stdin_all()\n")
+    h.push_str("declare ptr @grace_sys_home_dir()\n")
     h.push_str("declare noalias ptr @grace_html_new()\n")
     h.push_str("declare noalias ptr @grace_html_with_capacity(i64)\n")
     h.push_str("declare void @grace_html_free(ptr)\n")
@@ -515,14 +637,57 @@ pub fn emit_runtime_header(portable: bool, checked_arith: bool) -> str {
     h.push_str("declare ptr @grace_web_islands_runtime_js()\n")
     h.push_str("declare ptr @grace_web_island_tag(ptr, ptr, ptr, ptr, ptr)\n")
     h.push_str("declare noalias ptr @grace_http_new()\n")
+    h.push_str("declare void @grace_http_route(ptr, ptr, ptr, i64)\n")
     h.push_str("declare void @grace_http_get_html(ptr, ptr, ptr)\n")
     h.push_str("declare void @grace_http_get_json(ptr, ptr, ptr)\n")
     h.push_str("declare void @grace_http_get_text(ptr, ptr, ptr)\n")
     h.push_str("declare void @grace_http_static_dir(ptr, ptr)\n")
+    h.push_str("declare void @grace_http_cors(ptr, ptr)\n")
+    h.push_str("declare void @grace_http_logger(ptr, i64)\n")
+    h.push_str("declare i64 @grace_http_listen_host(ptr, ptr, i64)\n")
     h.push_str("declare i64 @grace_http_listen(ptr, i64)\n")
+    h.push_str("declare i64 @grace_http_start_bg(ptr, i64)\n")
+    h.push_str("declare i64 @grace_http_bound_port(ptr)\n")
+    h.push_str("declare void @grace_http_stop(ptr)\n")
     h.push_str("declare void @grace_http_free(ptr)\n")
     h.push_str("declare i64 @grace_http_serve_dir(i64, ptr)\n")
+    h.push_str("declare ptr @grace_url_encode(ptr)\n")
+    h.push_str("declare ptr @grace_url_decode(ptr)\n")
+    h.push_str("declare ptr @grace_http_req_method(ptr)\n")
+    h.push_str("declare ptr @grace_http_req_path(ptr)\n")
+    h.push_str("declare ptr @grace_http_req_raw_query(ptr)\n")
+    h.push_str("declare ptr @grace_http_req_body(ptr)\n")
+    h.push_str("declare ptr @grace_http_req_remote_addr(ptr)\n")
+    h.push_str("declare ptr @grace_http_req_param(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_http_req_query(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_http_req_query_or(ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_http_req_query_i64(ptr, ptr, i64)\n")
+    h.push_str("declare ptr @grace_http_req_header(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_http_req_cookie(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_req_json(ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_resp_new(i64, ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_resp_html(i64, ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_resp_json(i64, ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_resp_text(i64, ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_resp_empty(i64)\n")
+    h.push_str("declare noalias ptr @grace_http_resp_redirect(ptr, i64)\n")
+    h.push_str("declare ptr @grace_http_resp_set_status(ptr, i64)\n")
+    h.push_str("declare ptr @grace_http_resp_header(ptr, ptr, ptr)\n")
+    h.push_str("declare ptr @grace_http_resp_cookie(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_http_resp_free(ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_client_request(ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_http_cresp_status(ptr)\n")
+    h.push_str("declare i64 @grace_http_cresp_ok(ptr)\n")
+    h.push_str("declare ptr @grace_http_cresp_body(ptr)\n")
+    h.push_str("declare ptr @grace_http_cresp_header(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_cresp_json(ptr)\n")
+    h.push_str("declare void @grace_http_cresp_free(ptr)\n")
     h.push_str("declare i64 @grace_time_now_ns()\n")
+    h.push_str("declare i64 @grace_time_unix_sec()\n")
+    h.push_str("declare i64 @grace_time_unix_ms()\n")
+    h.push_str("declare ptr @grace_time_format_iso8601(i64)\n")
+    h.push_str("declare ptr @grace_time_format_http_date(i64)\n")
+    h.push_str("declare void @grace_time_sleep_ms(i64)\n")
     h.push_str("declare noalias ptr @grace_arena_new()\n")
     h.push_str("declare ptr @grace_arena_alloc(ptr, i64)\n")
     h.push_str("declare void @grace_arena_free(ptr)\n")
@@ -633,6 +798,62 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str_eq(method, "seeded") { return emit_rt_call("@grace_rng_seeded", 2, "i", av) }
     } else if str_eq(m, "AtomicI64") {
         if str_eq(method, "new") { return emit_rt_call("@grace_atomic_new", 2, "i", av) }
+    } else if str_eq(m, "JsonBuilder") {
+        if str_eq(method, "new") { return emit_rt_call("@grace_jb_new", 2, "", av) }
+        if str_eq(method, "with_capacity") { return emit_rt_call("@grace_jb_with_capacity", 2, "i", av) }
+    } else if str_eq(m, "Dict") {
+        if str_eq(method, "new") { return emit_rt_call("@grace_dict_new", 2, "", av) }
+        if str_eq(method, "with_capacity") { return emit_rt_call("@grace_dict_with_capacity", 2, "i", av) }
+    } else if str_eq(m, "Regex") {
+        if str_eq(method, "compile") { return emit_rt_call("@grace_regex_compile", 2, "p", av) }
+    } else if str_eq(m, "Cli") {
+        if str_eq(method, "new") { return emit_rt_call("@grace_cli_new", 2, "ppp", av) }
+    } else if str_eq(m, "Response") {
+        if str_eq(method, "new") { return emit_rt_call("@grace_http_resp_new", 2, "ipp", av) }
+        if str_eq(method, "html") {
+            if av.len() == 1 {
+                var a2 = StrVec.with_capacity(2)
+                a2.push("200")
+                a2.push(av.get(0))
+                return emit_rt_call("@grace_http_resp_html", 2, "ip", a2)
+            }
+            return emit_rt_call("@grace_http_resp_html", 2, "ip", av)
+        }
+        if str_eq(method, "json") {
+            if av.len() == 1 {
+                var a2 = StrVec.with_capacity(2)
+                a2.push("200")
+                a2.push(av.get(0))
+                return emit_rt_call("@grace_http_resp_json", 2, "ip", a2)
+            }
+            return emit_rt_call("@grace_http_resp_json", 2, "ip", av)
+        }
+        if str_eq(method, "text") {
+            if av.len() == 1 {
+                var a2 = StrVec.with_capacity(2)
+                a2.push("200")
+                a2.push(av.get(0))
+                return emit_rt_call("@grace_http_resp_text", 2, "ip", a2)
+            }
+            return emit_rt_call("@grace_http_resp_text", 2, "ip", av)
+        }
+        if str_eq(method, "empty") {
+            if av.len() == 0 {
+                var a1 = StrVec.with_capacity(1)
+                a1.push("204")
+                return emit_rt_call("@grace_http_resp_empty", 2, "i", a1)
+            }
+            return emit_rt_call("@grace_http_resp_empty", 2, "i", av)
+        }
+        if str_eq(method, "redirect") {
+            if av.len() == 1 {
+                var a2 = StrVec.with_capacity(2)
+                a2.push(av.get(0))
+                a2.push("302")
+                return emit_rt_call("@grace_http_resp_redirect", 2, "pi", a2)
+            }
+            return emit_rt_call("@grace_http_resp_redirect", 2, "pi", av)
+        }
     } else if str_eq(m, "math") {
         if str_eq(method, "popcnt") { return emit_rt_call("@grace_math_popcnt", 1, "i", av) }
         if str_eq(method, "clz") { return emit_rt_call("@grace_math_clz", 1, "i", av) }
@@ -672,6 +893,16 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str_eq(method, "find_from") { return emit_rt_call("@grace_str_find_from", 1, "ppi", av) }
         if str_eq(method, "replace_all") { return emit_rt_call("@grace_str_replace_all", 2, "ppp", av) }
         if str_eq(method, "parse_f64_bits") { return emit_rt_call("@grace_str_parse_f64_bits", 1, "p", av) }
+        if str_eq(method, "parse_f64_or") { return emit_rt_call("@grace_str_parse_f64_or", 1, "pi", av) }
+        if str_eq(method, "from_f64") { return emit_rt_call("@grace_str_from_f64", 2, "ii", av) }
+        if str_eq(method, "split") { return emit_rt_call("@grace_str_split", 2, "pp", av) }
+        if str_eq(method, "lines") { return emit_rt_call("@grace_str_lines", 2, "p", av) }
+        if str_eq(method, "repeat") { return emit_rt_call("@grace_str_repeat", 2, "pi", av) }
+        if str_eq(method, "pad_left") { return emit_rt_call("@grace_str_pad_left", 2, "pip", av) }
+        if str_eq(method, "pad_right") { return emit_rt_call("@grace_str_pad_right", 2, "pip", av) }
+        if str_eq(method, "rfind") { return emit_rt_call("@grace_str_rfind", 1, "pp", av) }
+        if str_eq(method, "strip_prefix") { return emit_rt_call("@grace_str_strip_prefix", 2, "pp", av) }
+        if str_eq(method, "strip_suffix") { return emit_rt_call("@grace_str_strip_suffix", 2, "pp", av) }
     } else if str_eq(m, "sort") {
         if str_eq(method, "i64_asc") { return emit_rt_call("@grace_sort_i64_asc", 0, "p", av) }
         if str_eq(method, "i64_desc") { return emit_rt_call("@grace_sort_i64_desc", 0, "p", av) }
@@ -732,6 +963,11 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str_eq(method, "path_stem") { return emit_rt_call("@grace_fs_path_stem", 2, "p", av) }
         if str_eq(method, "path_ext") { return emit_rt_call("@grace_fs_path_ext", 2, "p", av) }
         if str_eq(method, "path_join") { return emit_rt_call("@grace_fs_path_join", 2, "pp", av) }
+        if str_eq(method, "append_text") { return emit_rt_call("@grace_fs_append_text", 1, "pp", av) }
+        if str_eq(method, "walk_dir") { return emit_rt_call("@grace_fs_walk_dir", 2, "p", av) }
+        if str_eq(method, "read_lines") { return emit_rt_call("@grace_fs_read_lines", 2, "p", av) }
+        if str_eq(method, "abs_path") { return emit_rt_call("@grace_fs_abs_path", 2, "p", av) }
+        if str_eq(method, "glob_match") { return emit_rt_call("@grace_fs_glob_match", 1, "pp", av) }
     } else if str_eq(m, "sys") {
         if str_eq(method, "argc") { return emit_rt_call("@grace_sys_argc", 1, "", av) }
         if str_eq(method, "arg") { return emit_rt_call("@grace_sys_arg", 2, "i", av) }
@@ -752,6 +988,11 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str_eq(method, "stdin_eof") { return emit_rt_call("@grace_sys_stdin_eof", 1, "", av) }
         if str_eq(method, "read_stdin_bytes") { return emit_rt_call("@grace_sys_read_stdin_bytes", 2, "i", av) }
         if str_eq(method, "exit") { return emit_rt_call("@grace_sys_exit", 0, "i", av) }
+        if str_eq(method, "set_env") { return emit_rt_call("@grace_sys_set_env", 1, "pp", av) }
+        if str_eq(method, "unset_env") { return emit_rt_call("@grace_sys_unset_env", 1, "p", av) }
+        if str_eq(method, "chdir") { return emit_rt_call("@grace_sys_chdir", 1, "p", av) }
+        if str_eq(method, "read_stdin_all") { return emit_rt_call("@grace_sys_read_stdin_all", 2, "", av) }
+        if str_eq(method, "home_dir") { return emit_rt_call("@grace_sys_home_dir", 2, "", av) }
     } else if str_eq(m, "web") {
         if str_eq(method, "escape_html") { return emit_rt_call("@grace_web_escape_html", 2, "p", av) }
         if str_eq(method, "escape_attr") { return emit_rt_call("@grace_web_escape_attr", 2, "p", av) }
@@ -764,8 +1005,28 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str_eq(method, "island_tag") { return emit_rt_call("@grace_web_island_tag", 2, "ppppp", av) }
     } else if str_eq(m, "http") {
         if str_eq(method, "serve_dir") { return emit_rt_call("@grace_http_serve_dir", 1, "ip", av) }
+        if str_eq(method, "request") { return emit_rt_call("@grace_http_client_request", 2, "ppppp", av) }
+        if str_eq(method, "url_encode") { return emit_rt_call("@grace_url_encode", 2, "p", av) }
+        if str_eq(method, "url_decode") { return emit_rt_call("@grace_url_decode", 2, "p", av) }
     } else if str_eq(m, "time") {
         if str_eq(method, "now_ns") { return emit_rt_call("@grace_time_now_ns", 1, "", av) }
+        if str_eq(method, "unix_sec") { return emit_rt_call("@grace_time_unix_sec", 1, "", av) }
+        if str_eq(method, "unix_ms") { return emit_rt_call("@grace_time_unix_ms", 1, "", av) }
+        if str_eq(method, "format_iso8601") { return emit_rt_call("@grace_time_format_iso8601", 2, "i", av) }
+        if str_eq(method, "format_http_date") { return emit_rt_call("@grace_time_format_http_date", 2, "i", av) }
+        if str_eq(method, "sleep_ms") { return emit_rt_call("@grace_time_sleep_ms", 0, "i", av) }
+    } else if str_eq(m, "cli") {
+        if str_eq(method, "term_is_tty") { return emit_rt_call("@grace_term_is_tty", 1, "", av) }
+        if str_eq(method, "term_width") { return emit_rt_call("@grace_term_width", 1, "", av) }
+        if str_eq(method, "term_color_enabled") { return emit_rt_call("@grace_term_color_enabled", 1, "", av) }
+        if str_eq(method, "ansi_wrap") { return emit_rt_call("@grace_ansi_wrap", 2, "pp", av) }
+        if str_eq(method, "ansi_strip") { return emit_rt_call("@grace_ansi_strip", 2, "p", av) }
+        if str_eq(method, "prompt") { return emit_rt_call("@grace_cli_prompt", 2, "p", av) }
+        if str_eq(method, "confirm") { return emit_rt_call("@grace_cli_confirm", 1, "pi", av) }
+    } else if str_eq(m, "regex") {
+        if str_eq(method, "is_match") { return emit_rt_call("@grace_re_is_match", 1, "pp", av) }
+        if str_eq(method, "find") { return emit_rt_call("@grace_re_find", 2, "pp", av) }
+        if str_eq(method, "replace_all") { return emit_rt_call("@grace_re_replace_all", 2, "ppp", av) }
     } else if str_eq(m, "rand") {
         if str_eq(method, "splitmix64") { return emit_rt_call("@grace_rand_splitmix64", 1, "i", av) }
     } else if str_eq(m, "Clock") {
@@ -924,6 +1185,7 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str_eq(method, "push_slice") { return emit_rt_call("@grace_sb_push_slice", 0, "ppii", all) }
         if str_eq(method, "push_byte") { return emit_rt_call("@grace_sb_push_byte", 0, "pi", all) }
         if str_eq(method, "push_i64") { return emit_rt_call("@grace_sb_push_i64", 0, "pi", all) }
+        if str_eq(method, "push_f64") { return emit_rt_call("@grace_sb_push_f64", 0, "pi", all) }
         if str_eq(method, "len") { return emit_rt_call("@grace_sb_len", 1, "p", all) }
         if str_eq(method, "clear") { return emit_rt_call("@grace_sb_clear", 0, "p", all) }
         if str_eq(method, "finish") { return emit_rt_call("@grace_sb_finish", 2, "p", all) }
@@ -932,6 +1194,14 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str_eq(method, "get") { return emit_rt_call("@grace_strvec_get", 2, "pi", all) }
         if str_eq(method, "set") { return emit_rt_call("@grace_strvec_set", 0, "pip", all) }
         if str_eq(method, "len") { return emit_rt_call("@grace_strvec_len", 1, "p", all) }
+        if str_eq(method, "is_empty") {
+            let l = emit_rt_call("@grace_strvec_len", 1, "p", all)
+            let z = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(z); ir_s(" = icmp eq i64 "); ir_s(l); ir_ln(", 0")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(z); ir_ln(" to i64")
+            return r
+        }
         if str_eq(method, "pop") { return emit_rt_call("@grace_strvec_pop", 2, "p", all) }
         if str_eq(method, "clear") { return emit_rt_call("@grace_strvec_clear", 0, "p", all) }
         if str_eq(method, "sort") { return emit_rt_call("@grace_strvec_sort", 0, "p", all) }
@@ -965,11 +1235,60 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str_eq(method, "to_html") { return emit_rt_call("@grace_ui_to_html", 2, "p", all) }
         if str_eq(method, "diff_count") { return emit_rt_call("@grace_ui_diff_count", 1, "pp", all) }
     } else if rk == LK_HTTP {
+        if str_eq(method, "route") { return emit_rt_call("@grace_http_route", 0, "pppi", all) }
+        if str_eq(method, "get") || str_eq(method, "post") || str_eq(method, "put") ||
+            str_eq(method, "patch") || str_eq(method, "delete") || str_eq(method, "any")
+        {
+            var verb: str = "*"
+            if str_eq(method, "get") { verb = "GET" }
+            else if str_eq(method, "post") { verb = "POST" }
+            else if str_eq(method, "put") { verb = "PUT" }
+            else if str_eq(method, "patch") { verb = "PATCH" }
+            else if str_eq(method, "delete") { verb = "DELETE" }
+            let vsym = intern_cstr(verb)
+            let vreg = next_tmp()
+            ir_s("  "); ir_s(vreg); ir_s(" = ptrtoint ptr "); ir_s(vsym); ir_ln(" to i64")
+            var rargs = StrVec.with_capacity(4)
+            rargs.push(rv)
+            rargs.push(vreg)
+            rargs.push(av.get(0))
+            rargs.push(av.get(1))
+            return emit_rt_call("@grace_http_route", 0, "pppi", rargs)
+        }
         if str_eq(method, "get_html") { return emit_rt_call("@grace_http_get_html", 0, "ppp", all) }
         if str_eq(method, "get_json") { return emit_rt_call("@grace_http_get_json", 0, "ppp", all) }
         if str_eq(method, "get_text") { return emit_rt_call("@grace_http_get_text", 0, "ppp", all) }
         if str_eq(method, "static_dir") { return emit_rt_call("@grace_http_static_dir", 0, "pp", all) }
+        if str_eq(method, "cors") { return emit_rt_call("@grace_http_cors", 0, "pp", all) }
+        if str_eq(method, "logger") { return emit_rt_call("@grace_http_logger", 0, "pi", all) }
+        if str_eq(method, "listen_host") { return emit_rt_call("@grace_http_listen_host", 1, "ppi", all) }
         if str_eq(method, "listen") { return emit_rt_call("@grace_http_listen", 1, "pi", all) }
+        if str_eq(method, "start_bg") { return emit_rt_call("@grace_http_start_bg", 1, "pi", all) }
+        if str_eq(method, "bound_port") { return emit_rt_call("@grace_http_bound_port", 1, "p", all) }
+        if str_eq(method, "stop") { return emit_rt_call("@grace_http_stop", 0, "p", all) }
+    } else if rk == LK_HTTP_REQ {
+        if str_eq(method, "method") { return emit_rt_call("@grace_http_req_method", 2, "p", all) }
+        if str_eq(method, "path") { return emit_rt_call("@grace_http_req_path", 2, "p", all) }
+        if str_eq(method, "raw_query") { return emit_rt_call("@grace_http_req_raw_query", 2, "p", all) }
+        if str_eq(method, "body") { return emit_rt_call("@grace_http_req_body", 2, "p", all) }
+        if str_eq(method, "remote_addr") { return emit_rt_call("@grace_http_req_remote_addr", 2, "p", all) }
+        if str_eq(method, "param") { return emit_rt_call("@grace_http_req_param", 2, "pp", all) }
+        if str_eq(method, "query") { return emit_rt_call("@grace_http_req_query", 2, "pp", all) }
+        if str_eq(method, "query_or") { return emit_rt_call("@grace_http_req_query_or", 2, "ppp", all) }
+        if str_eq(method, "query_i64") { return emit_rt_call("@grace_http_req_query_i64", 1, "ppi", all) }
+        if str_eq(method, "header") { return emit_rt_call("@grace_http_req_header", 2, "pp", all) }
+        if str_eq(method, "cookie") { return emit_rt_call("@grace_http_req_cookie", 2, "pp", all) }
+        if str_eq(method, "json") { return emit_rt_call("@grace_http_req_json", 2, "p", all) }
+    } else if rk == LK_HTTP_RESP {
+        if str_eq(method, "status") { return emit_rt_call("@grace_http_resp_set_status", 2, "pi", all) }
+        if str_eq(method, "header") { return emit_rt_call("@grace_http_resp_header", 2, "ppp", all) }
+        if str_eq(method, "cookie") { return emit_rt_call("@grace_http_resp_cookie", 2, "ppp", all) }
+    } else if rk == LK_HTTP_CLIENT_RESP {
+        if str_eq(method, "status") { return emit_rt_call("@grace_http_cresp_status", 1, "p", all) }
+        if str_eq(method, "ok") { return emit_rt_call("@grace_http_cresp_ok", 1, "p", all) }
+        if str_eq(method, "body") { return emit_rt_call("@grace_http_cresp_body", 2, "p", all) }
+        if str_eq(method, "header") { return emit_rt_call("@grace_http_cresp_header", 2, "pp", all) }
+        if str_eq(method, "json") { return emit_rt_call("@grace_http_cresp_json", 2, "p", all) }
     } else if rk == LK_JSON {
         if str_eq(method, "is_valid") { return emit_rt_call("@grace_json_is_valid", 1, "p", all) }
         if str_eq(method, "root_kind") { return emit_rt_call("@grace_json_root_kind", 1, "p", all) }
@@ -978,8 +1297,70 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str_eq(method, "get_i64") { return emit_rt_call("@grace_json_get_i64", 1, "pp", all) }
         if str_eq(method, "get_bool") { return emit_rt_call("@grace_json_get_bool", 1, "pp", all) }
         if str_eq(method, "get_str") { return emit_rt_call("@grace_json_get_str", 2, "pp", all) }
+        if str_eq(method, "has_key") { return emit_rt_call("@grace_json_has_key", 1, "pp", all) }
+        if str_eq(method, "get_path") { return emit_rt_call("@grace_json_get_path", 2, "pp", all) }
+        if str_eq(method, "get_path_i64") { return emit_rt_call("@grace_json_get_path_i64", 1, "pp", all) }
         if str_eq(method, "at_i64") { return emit_rt_call("@grace_json_at_i64", 1, "pi", all) }
         if str_eq(method, "at_str") { return emit_rt_call("@grace_json_at_str", 2, "pi", all) }
+    } else if rk == LK_JSON_BUILDER {
+        if str_eq(method, "begin_obj") { return emit_rt_call("@grace_jb_begin_obj", 0, "p", all) }
+        if str_eq(method, "end_obj") { return emit_rt_call("@grace_jb_end_obj", 0, "p", all) }
+        if str_eq(method, "begin_arr") { return emit_rt_call("@grace_jb_begin_arr", 0, "p", all) }
+        if str_eq(method, "end_arr") { return emit_rt_call("@grace_jb_end_arr", 0, "p", all) }
+        if str_eq(method, "key") { return emit_rt_call("@grace_jb_key", 0, "pp", all) }
+        if str_eq(method, "kv_str") { return emit_rt_call("@grace_jb_kv_str", 0, "ppp", all) }
+        if str_eq(method, "kv_i64") { return emit_rt_call("@grace_jb_kv_i64", 0, "ppi", all) }
+        if str_eq(method, "kv_f64") { return emit_rt_call("@grace_jb_kv_f64", 0, "ppi", all) }
+        if str_eq(method, "kv_bool") { return emit_rt_call("@grace_jb_kv_bool", 0, "ppi", all) }
+        if str_eq(method, "kv_null") { return emit_rt_call("@grace_jb_kv_null", 0, "pp", all) }
+        if str_eq(method, "kv_raw") { return emit_rt_call("@grace_jb_kv_raw", 0, "ppp", all) }
+        if str_eq(method, "push_str") { return emit_rt_call("@grace_jb_push_str", 0, "pp", all) }
+        if str_eq(method, "push_i64") { return emit_rt_call("@grace_jb_push_i64", 0, "pi", all) }
+        if str_eq(method, "push_f64") { return emit_rt_call("@grace_jb_push_f64", 0, "pi", all) }
+        if str_eq(method, "push_bool") { return emit_rt_call("@grace_jb_push_bool", 0, "pi", all) }
+        if str_eq(method, "push_null") { return emit_rt_call("@grace_jb_push_null", 0, "p", all) }
+        if str_eq(method, "push_raw") { return emit_rt_call("@grace_jb_push_raw", 0, "pp", all) }
+        if str_eq(method, "finish") { return emit_rt_call("@grace_jb_finish", 2, "p", all) }
+    } else if rk == LK_DICT {
+        if str_eq(method, "set") { return emit_rt_call("@grace_dict_set", 0, "ppp", all) }
+        if str_eq(method, "get") { return emit_rt_call("@grace_dict_get", 2, "pp", all) }
+        if str_eq(method, "get_or") { return emit_rt_call("@grace_dict_get_or", 2, "ppp", all) }
+        if str_eq(method, "contains") { return emit_rt_call("@grace_dict_contains", 1, "pp", all) }
+        if str_eq(method, "remove") { return emit_rt_call("@grace_dict_remove", 1, "pp", all) }
+        if str_eq(method, "len") { return emit_rt_call("@grace_dict_len", 1, "p", all) }
+        if str_eq(method, "is_empty") {
+            let l = emit_rt_call("@grace_dict_len", 1, "p", all)
+            let z = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(z); ir_s(" = icmp eq i64 "); ir_s(l); ir_ln(", 0")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(z); ir_ln(" to i64")
+            return r
+        }
+        if str_eq(method, "keys") { return emit_rt_call("@grace_dict_keys", 2, "p", all) }
+        if str_eq(method, "clear") { return emit_rt_call("@grace_dict_clear", 0, "p", all) }
+    } else if rk == LK_REGEX {
+        if str_eq(method, "is_valid") { return emit_rt_call("@grace_regex_is_valid", 1, "p", all) }
+        if str_eq(method, "is_match") { return emit_rt_call("@grace_regex_is_match", 1, "pp", all) }
+        if str_eq(method, "find") { return emit_rt_call("@grace_regex_find", 2, "pp", all) }
+        if str_eq(method, "find_start") { return emit_rt_call("@grace_regex_find_start", 1, "pp", all) }
+        if str_eq(method, "find_end") { return emit_rt_call("@grace_regex_find_end", 1, "pp", all) }
+        if str_eq(method, "group") { return emit_rt_call("@grace_regex_group", 2, "ppi", all) }
+        if str_eq(method, "find_all") { return emit_rt_call("@grace_regex_find_all", 2, "pp", all) }
+        if str_eq(method, "replace_all") { return emit_rt_call("@grace_regex_replace_all", 2, "ppp", all) }
+    } else if rk == LK_CLI {
+        if str_eq(method, "flag") { return emit_rt_call("@grace_cli_flag", 0, "pppp", all) }
+        if str_eq(method, "opt") { return emit_rt_call("@grace_cli_opt", 0, "ppppp", all) }
+        if str_eq(method, "parse") { return emit_rt_call("@grace_cli_parse", 1, "p", all) }
+        if str_eq(method, "parse_args") { return emit_rt_call("@grace_cli_parse_args", 1, "pp", all) }
+        if str_eq(method, "has") { return emit_rt_call("@grace_cli_has", 1, "pp", all) }
+        if str_eq(method, "get") { return emit_rt_call("@grace_cli_get", 2, "pp", all) }
+        if str_eq(method, "get_i64") { return emit_rt_call("@grace_cli_get_i64", 1, "ppi", all) }
+        if str_eq(method, "pos_count") { return emit_rt_call("@grace_cli_pos_count", 1, "p", all) }
+        if str_eq(method, "pos") { return emit_rt_call("@grace_cli_pos", 2, "pi", all) }
+        if str_eq(method, "subcommand") { return emit_rt_call("@grace_cli_subcommand", 2, "p", all) }
+        if str_eq(method, "wants_help") { return emit_rt_call("@grace_cli_wants_help", 1, "p", all) }
+        if str_eq(method, "wants_version") { return emit_rt_call("@grace_cli_wants_version", 1, "p", all) }
+        if str_eq(method, "help_text") { return emit_rt_call("@grace_cli_help_text", 2, "p", all) }
     } else if lk_is_str(rk) {
         if str_eq(method, "len") { return emit_rt_call("@grace_str_len", 1, "p", all) }
         if str_eq(method, "is_empty") {
@@ -992,7 +1373,45 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         }
         if str_eq(method, "starts_with") { return emit_rt_call("@grace_str_starts_with", 1, "pp", all) }
         if str_eq(method, "ends_with") { return emit_rt_call("@grace_str_ends_with", 1, "pp", all) }
+        if str_eq(method, "contains") {
+            let idx = emit_rt_call("@grace_str_find", 1, "pp", all)
+            let ge = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(ge); ir_s(" = icmp sge i64 "); ir_s(idx); ir_ln(", 0")
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(ge); ir_ln(" to i64")
+            return r
+        }
+        if str_eq(method, "find") { return emit_rt_call("@grace_str_find", 1, "pp", all) }
+        if str_eq(method, "rfind") { return emit_rt_call("@grace_str_rfind", 1, "pp", all) }
         if str_eq(method, "trim") { return emit_rt_call("@grace_str_trim", 2, "p", all) }
+        if str_eq(method, "split") { return emit_rt_call("@grace_str_split", 2, "pp", all) }
+        if str_eq(method, "lines") { return emit_rt_call("@grace_str_lines", 2, "p", all) }
+        if str_eq(method, "replace") { return emit_rt_call("@grace_str_replace_all", 2, "ppp", all) }
+        if str_eq(method, "to_lower") || str_eq(method, "to_ascii_lower") { return emit_rt_call("@grace_str_to_ascii_lower", 2, "p", all) }
+        if str_eq(method, "to_upper") || str_eq(method, "to_ascii_upper") { return emit_rt_call("@grace_str_to_ascii_upper", 2, "p", all) }
+        if str_eq(method, "slice") { return emit_rt_call("@grace_str_slice", 2, "pii", all) }
+        if str_eq(method, "strip_prefix") { return emit_rt_call("@grace_str_strip_prefix", 2, "pp", all) }
+        if str_eq(method, "strip_suffix") { return emit_rt_call("@grace_str_strip_suffix", 2, "pp", all) }
+        if str_eq(method, "repeat") { return emit_rt_call("@grace_str_repeat", 2, "pi", all) }
+        if str_eq(method, "byte_at") { return emit_rt_call("@grace_str_byte_at", 1, "pi", all) }
+        if str_eq(method, "parse_i64") || str_eq(method, "parse_i64_or") {
+            if av.len() == 0 {
+                var a2 = StrVec.with_capacity(2)
+                a2.push(rv)
+                a2.push("0")
+                return emit_rt_call("@grace_str_parse_i64_or", 1, "pi", a2)
+            }
+            return emit_rt_call("@grace_str_parse_i64_or", 1, "pi", all)
+        }
+        if str_eq(method, "parse_f64") || str_eq(method, "parse_f64_or") {
+            if av.len() == 0 {
+                var a2 = StrVec.with_capacity(2)
+                a2.push(rv)
+                a2.push("0")
+                return emit_rt_call("@grace_str_parse_f64_or", 1, "pi", a2)
+            }
+            return emit_rt_call("@grace_str_parse_f64_or", 1, "pi", all)
+        }
     } else if rk == LK_RNG {
         if str_eq(method, "next_i64") { return emit_rt_call("@grace_rng_next_i64", 1, "p", all) }
         if str_eq(method, "range") { return emit_rt_call("@grace_rng_range", 1, "pii", all) }

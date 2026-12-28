@@ -129,7 +129,7 @@ fn bp_ensure_runtime(rt_dir: str, cache_dir: str, shared: bool, pid: i64, seq: i
     let csig = bp_clang_version_sig(cache_dir)
 
     var key_sb = StringBuilder.with_capacity(str_len(rt_src) + 128)
-    key_sb.push_str("grace-rt-v2|")
+    key_sb.push_str("grace-rt-v3|")
     key_sb.push_str(arch)
     key_sb.push_byte(124)
     key_sb.push_str(os)
@@ -273,11 +273,12 @@ pub fn bp_compile_ir_to_cached_bin(ir: str, opt_level: i64, checked_arith: bool)
             return ""
         }
 
-        var link_argv = StrVec.with_capacity(10)
+        var link_argv = StrVec.with_capacity(12)
         link_argv.push(bp_cc_linker())
         if str_len(fast_ld) > 0 { link_argv.push(fast_ld) }
         link_argv.push(tmp_obj)
         link_argv.push(rt_art)
+        if !str_eq(os, "windows") { link_argv.push("-pthread") }
         if !str_eq(os, "macos") {
             link_argv.push(str_concat("-Wl,-rpath,", rt_dir))
         }

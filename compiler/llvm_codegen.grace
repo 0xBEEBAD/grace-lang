@@ -62,16 +62,24 @@ static mut g_cg_loc_name: StrVec  = 0
 static mut g_cg_loc_slot: StrVec  = 0
 static mut g_cg_loc_kind: Vec     = 0
 static mut g_cg_loc_stype: StrVec = 0 // struct type name if known, else ""
+static mut g_cg_loc_base: i64     = 0
 
 // Per-function RAII drop stack
 static mut g_drop_name: StrVec = 0
 static mut g_drop_kind: Vec    = 0
 static mut g_drop_slot: StrVec = 0
+static mut g_drop_base: i64    = 0
+
+// Per-function `defer` / `errdefer` LIFO stack
+static mut g_defer_expr: Vec   = 0
+static mut g_defer_is_err: Vec = 0
+static mut g_defer_base: i64   = 0
 
 // Per-function loop stack for `break`/`continue`
 static mut g_loop_cont: StrVec  = 0
 static mut g_loop_exit: StrVec  = 0
 static mut g_loop_dmark: Vec    = 0
+static mut g_loop_defmark: Vec  = 0
 
 // Returned/escaped variables in current function (suppresses stack-unboxing)
 static mut g_ret_vars: StrMap   = 0
@@ -82,6 +90,7 @@ static mut g_cur_fn_fastcc: i64 = 0
 static mut g_cur_fn_name: str   = ""
 static mut g_arena_depth: i64   = 0
 static mut g_terminated: i64    = 0
+static mut g_closure_hint_p0: i64 = 0
 
 fn cg_init() {
     cg_sb_init()
@@ -89,6 +98,10 @@ fn cg_init() {
     g_elided_div0 = 0
     g_arena_depth = 0
     g_terminated = 0
+    g_cg_loc_base = 0
+    g_drop_base = 0
+    g_defer_base = 0
+    g_closure_hint_p0 = 0
     if g_cg_inited == 1 {
         g_mod_ir.clear()
         g_fn_allocas.clear()
@@ -116,9 +129,12 @@ fn cg_init() {
         g_drop_name.clear()
         g_drop_kind.clear()
         g_drop_slot.clear()
+        g_defer_expr.clear()
+        g_defer_is_err.clear()
         g_loop_cont.clear()
         g_loop_exit.clear()
         g_loop_dmark.clear()
+        g_loop_defmark.clear()
         g_ret_vars.clear()
         return
     }
@@ -148,9 +164,12 @@ fn cg_init() {
     g_drop_name    = StrVec.with_capacity(128)
     g_drop_kind    = Vec.with_capacity(128)
     g_drop_slot    = StrVec.with_capacity(128)
+    g_defer_expr   = Vec.with_capacity(32)
+    g_defer_is_err = Vec.with_capacity(32)
     g_loop_cont    = StrVec.with_capacity(16)
     g_loop_exit    = StrVec.with_capacity(16)
     g_loop_dmark   = Vec.with_capacity(16)
+    g_loop_defmark = Vec.with_capacity(16)
     g_ret_vars     = StrMap.with_capacity(64)
     g_cg_inited    = 1
 }
@@ -192,11 +211,45 @@ fn cg_loc_truncate(mark: i64) {
 
 fn cg_loc_find(name: str) -> i64 {
     var i: i64 = g_cg_loc_kind.len() - 1
-    while i >= 0 {
+    while i >= g_cg_loc_base {
         if str_eq(g_cg_loc_name.get(i), name) { return i }
         i -= 1
     }
     -1
+}
+
+fn cg_defer_push(expr: i64, is_err: i64) {
+    g_defer_expr.push(expr)
+    g_defer_is_err.push(is_err)
+}
+
+fn cg_defer_truncate(mark: i64) {
+    while g_defer_expr.len() > mark {
+        let _ = g_defer_expr.pop()
+        let _ = g_defer_is_err.pop()
+    }
+}
+
+fn emit_defers_from(mark: i64, is_err: bool) {
+    let cur_len = g_defer_expr.len()
+    if cur_len <= mark { return }
+    var snap = Vec.with_capacity(cur_len - mark)
+    var i: i64 = cur_len - 1
+    while i >= mark {
+        let err_only: i64 = g_defer_is_err[i]
+        if is_err || err_only == 0 {
+            snap.push(g_defer_expr[i])
+        }
+        i -= 1
+    }
+    var j: i64 = 0
+    while j < snap.len() {
+        let saved_term = g_terminated
+        g_terminated = 0
+        let _ = emit_expr(snap[j])
+        g_terminated = saved_term
+        j += 1
+    }
 }
 
 fn cg_drop_push(name: str, kind: i64, slot: str) {
@@ -249,6 +302,7 @@ fn infer_type_node_kind(ty: i64) -> i64 {
     if ty < 0 { return LK_SCALAR }
     let k: i64 = g_n_kind[ty]
     if k == NK_TY_REF { return infer_type_node_kind(g_n_i1[ty]) }
+    if k == NK_TY_FN { return LK_FN }
     if k == NK_TY_SLICE {
         let el: i64 = g_n_i0[ty]
         if el >= 0 && g_n_kind[el] == NK_TY_PATH && str_eq(g_n_s1.get(el), "u8") {
@@ -275,19 +329,36 @@ fn is_static_owned_str_method(m: str, method: str) -> bool {
     if str_eq(m, "text") {
         return str_eq(method, "trim") || str_eq(method, "to_ascii_lower") ||
             str_eq(method, "to_ascii_upper") || str_eq(method, "from_i64") ||
-            str_eq(method, "slice") || str_eq(method, "concat") ||
-            str_eq(method, "from_byte") || str_eq(method, "replace_all")
+            str_eq(method, "from_f64") || str_eq(method, "slice") ||
+            str_eq(method, "concat") || str_eq(method, "from_byte") ||
+            str_eq(method, "replace_all") || str_eq(method, "repeat") ||
+            str_eq(method, "pad_left") || str_eq(method, "pad_right") ||
+            str_eq(method, "strip_prefix") || str_eq(method, "strip_suffix")
     }
     if str_eq(m, "fs") {
         return str_eq(method, "read_text") || str_eq(method, "path_parent") ||
-            str_eq(method, "path_stem") || str_eq(method, "path_ext") || str_eq(method, "path_join")
+            str_eq(method, "path_stem") || str_eq(method, "path_ext") ||
+            str_eq(method, "path_join") || str_eq(method, "abs_path")
     }
     if str_eq(m, "sys") {
         return str_eq(method, "arg") || str_eq(method, "env") || str_eq(method, "arch") ||
             str_eq(method, "os") || str_eq(method, "cwd") || str_eq(method, "temp_dir") ||
             str_eq(method, "find_in_path") || str_eq(method, "last_stdout") ||
             str_eq(method, "last_stderr") || str_eq(method, "read_stdin_line") ||
-            str_eq(method, "read_stdin_bytes")
+            str_eq(method, "read_stdin_bytes") || str_eq(method, "read_stdin_all") ||
+            str_eq(method, "home_dir")
+    }
+    if str_eq(m, "time") {
+        return str_eq(method, "format_iso8601") || str_eq(method, "format_http_date")
+    }
+    if str_eq(m, "http") {
+        return str_eq(method, "url_encode") || str_eq(method, "url_decode")
+    }
+    if str_eq(m, "cli") {
+        return str_eq(method, "ansi_wrap") || str_eq(method, "ansi_strip") || str_eq(method, "prompt")
+    }
+    if str_eq(m, "regex") {
+        return str_eq(method, "find") || str_eq(method, "replace_all")
     }
     if str_eq(m, "crypto") {
         return str_eq(method, "sha256_str") || str_eq(method, "sha256_bytes") || str_eq(method, "hmac_sha256_str")
@@ -347,6 +418,10 @@ fn infer_expr_kind(e: i64) -> i64 {
     if e < 0 { return LK_SCALAR }
     let k: i64 = g_n_kind[e]
     if k == NK_LIT_BOOL { return LK_BOOL }
+    if k == NK_LIT_FLOAT { return LK_FLOAT }
+    if k == NK_CLOSURE { return LK_FN }
+    if k == NK_IS { return LK_BOOL }
+    if k == NK_CAST { return infer_type_node_kind(g_n_i1[e]) }
     if k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_TAGSTR { return LK_STR }
     if k == NK_INTERP_STR { g_infer_owned = 1; return LK_OWNED_STR }
     if k == NK_VIEW {
@@ -381,10 +456,22 @@ fn infer_expr_kind(e: i64) -> i64 {
             if str_eq(p, "Deque") { g_infer_owned = 1; return LK_DEQUE }
             if str_eq(p, "BinaryHeap") { g_infer_owned = 1; return LK_HEAP }
             if str_eq(p, "StringBuilder") { g_infer_owned = 1; return LK_SB }
-            if str_eq(p, "StrVec") || (str_eq(p, "fs") && str_eq(mth, "list_dir")) { g_infer_owned = 1; return LK_STRVEC }
+            if str_eq(p, "StrVec") ||
+                (str_eq(p, "fs") && (str_eq(mth, "list_dir") || str_eq(mth, "walk_dir") || str_eq(mth, "read_lines"))) ||
+                (str_eq(p, "text") && (str_eq(mth, "split") || str_eq(mth, "lines")))
+            {
+                g_infer_owned = 1; return LK_STRVEC
+            }
             if str_eq(p, "Html") { g_infer_owned = 1; return LK_HTML }
             if str_eq(p, "HttpServer") { g_infer_owned = 1; return LK_HTTP }
             if str_eq(p, "JsonDoc") && str_eq(mth, "parse") { g_infer_owned = 1; return LK_JSON }
+            if str_eq(p, "JsonBuilder") { g_infer_owned = 1; return LK_JSON_BUILDER }
+            if str_eq(p, "Dict") { g_infer_owned = 1; return LK_DICT }
+            if str_eq(p, "Regex") && str_eq(mth, "compile") { g_infer_owned = 1; return LK_REGEX }
+            if str_eq(p, "Cli") && str_eq(mth, "new") { g_infer_owned = 1; return LK_CLI }
+            if str_eq(p, "Response") { g_infer_owned = 1; return LK_HTTP_RESP }
+            if str_eq(p, "http") && str_eq(mth, "request") { g_infer_owned = 1; return LK_HTTP_CLIENT_RESP }
+            if str_eq(p, "text") && str_eq(mth, "parse_f64_or") { return LK_FLOAT }
             if str_eq(p, "Rng") && str_eq(mth, "seeded") { g_infer_owned = 1; return LK_RNG }
             if str_eq(p, "AtomicI64") && str_eq(mth, "new") { g_infer_owned = 1; return LK_ATOMIC }
             if (str_eq(p, "crypto") && str_eq(mth, "sha256_raw")) ||
@@ -396,15 +483,42 @@ fn infer_expr_kind(e: i64) -> i64 {
             if is_static_owned_str_method(p, mth) { g_infer_owned = 1; return LK_OWNED_STR }
         }
         let rk = infer_expr_kind(r)
+        if rk == LK_HTTP_RESP && (str_eq(mth, "status") || str_eq(mth, "header") || str_eq(mth, "cookie")) {
+            g_infer_owned = 0; return LK_HTTP_RESP
+        }
+        if (rk == LK_HTTP_REQ || rk == LK_HTTP_CLIENT_RESP) && str_eq(mth, "json") {
+            g_infer_owned = 1; return LK_JSON
+        }
+        if (lk_is_str(rk) && (str_eq(mth, "split") || str_eq(mth, "lines"))) ||
+            (rk == LK_DICT && str_eq(mth, "keys")) ||
+            (rk == LK_REGEX && str_eq(mth, "find_all"))
+        {
+            g_infer_owned = 1; return LK_STRVEC
+        }
+        if lk_is_str(rk) && (str_eq(mth, "parse_f64") || str_eq(mth, "parse_f64_or")) {
+            g_infer_owned = 0; return LK_FLOAT
+        }
         if str_eq(mth, "finish") || str_eq(mth, "get_str") || str_eq(mth, "at_str") ||
-            str_eq(mth, "to_str") || str_eq(mth, "trim") || str_eq(mth, "tag") ||
-            str_eq(mth, "id") || str_eq(mth, "class") || str_eq(mth, "text") ||
-            str_eq(mth, "prop") || str_eq(mth, "to_json") || str_eq(mth, "to_html") ||
-            str_eq(mth, "join")
+            str_eq(mth, "get_path") || str_eq(mth, "to_str") || str_eq(mth, "trim") ||
+            str_eq(mth, "tag") || str_eq(mth, "id") || str_eq(mth, "class") ||
+            str_eq(mth, "text") || str_eq(mth, "prop") || str_eq(mth, "to_json") ||
+            str_eq(mth, "to_html") || str_eq(mth, "join") ||
+            str_eq(mth, "replace") || str_eq(mth, "replace_all") || str_eq(mth, "to_lower") ||
+            str_eq(mth, "to_ascii_lower") || str_eq(mth, "to_upper") || str_eq(mth, "to_ascii_upper") ||
+            str_eq(mth, "slice") || str_eq(mth, "strip_prefix") || str_eq(mth, "strip_suffix") ||
+            str_eq(mth, "repeat") || str_eq(mth, "group") || str_eq(mth, "help_text") ||
+            str_eq(mth, "subcommand") || str_eq(mth, "pos") || str_eq(mth, "method") ||
+            str_eq(mth, "path") || str_eq(mth, "raw_query") || str_eq(mth, "body") ||
+            str_eq(mth, "remote_addr") || str_eq(mth, "param") || str_eq(mth, "query") ||
+            str_eq(mth, "query_or") || str_eq(mth, "header") || str_eq(mth, "cookie")
         {
             g_infer_owned = 1; return LK_OWNED_STR
         }
-        if rk == LK_STRVEC && (str_eq(mth, "get") || str_eq(mth, "pop")) {
+        if (rk == LK_STRVEC && (str_eq(mth, "get") || str_eq(mth, "pop"))) ||
+            (rk == LK_DICT && (str_eq(mth, "get") || str_eq(mth, "get_or"))) ||
+            (rk == LK_CLI && str_eq(mth, "get")) ||
+            (rk == LK_REGEX && str_eq(mth, "find"))
+        {
             g_infer_owned = 1; return LK_OWNED_STR
         }
         if rk == LK_UINODE && (str_eq(mth, "child") || str_eq(mth, "find_id")) {
@@ -412,6 +526,8 @@ fn infer_expr_kind(e: i64) -> i64 {
         }
         if str_eq(mth, "is_empty") || str_eq(mth, "contains") || str_eq(mth, "starts_with") ||
             str_eq(mth, "ends_with") || str_eq(mth, "has_prop") || str_eq(mth, "is_valid") ||
+            str_eq(mth, "is_match") || str_eq(mth, "has_key") || str_eq(mth, "has") ||
+            str_eq(mth, "wants_help") || str_eq(mth, "wants_version") || str_eq(mth, "ok") ||
             str_eq(mth, "get_bool") || str_eq(mth, "test")
         {
             g_infer_owned = 0; return LK_BOOL
@@ -436,10 +552,37 @@ fn infer_expr_kind(e: i64) -> i64 {
         }
         return LK_SCALAR
     }
-    if k == NK_UNARY && g_n_i0[e] == UOP_NOT { return LK_BOOL }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[e]
+        if op == UOP_NOT { return LK_BOOL }
+        if op == UOP_NEG && infer_expr_kind(g_n_i1[e]) == LK_FLOAT {
+            g_infer_owned = 0
+            return LK_FLOAT
+        }
+        return LK_SCALAR
+    }
     if k == NK_BINARY {
         let op: i64 = g_n_i0[e]
+        if op == BOP_COALESCE {
+            let lk = infer_expr_kind(g_n_i1[e])
+            g_infer_owned = 0
+            if lk == LK_OWNED_STR { return LK_STR }
+            return lk
+        }
         if op >= BOP_EQ && op <= BOP_OR { return LK_BOOL }
+        let lk = infer_expr_kind(g_n_i1[e])
+        let rk = infer_expr_kind(g_n_i2[e])
+        if op == BOP_ADD && lk_is_str(lk) && lk_is_str(rk) {
+            g_infer_owned = 1
+            return LK_OWNED_STR
+        }
+        if (op == BOP_ADD || op == BOP_SUB || op == BOP_MUL || op == BOP_DIV) &&
+            (lk == LK_FLOAT || rk == LK_FLOAT)
+        {
+            g_infer_owned = 0
+            return LK_FLOAT
+        }
+        g_infer_owned = 0
         return LK_SCALAR
     }
     if k == NK_PATH {
@@ -448,12 +591,23 @@ fn infer_expr_kind(e: i64) -> i64 {
         if lidx >= 0 { return g_cg_loc_kind[lidx] }
         if g_static_kind.contains(nm) { return g_static_kind.get_or(nm, LK_SCALAR) }
         if g_const_str_idx.contains(nm) { return LK_STR }
+        if g_defined_fns.contains(nm) { return LK_FN }
         return LK_SCALAR
     }
     if k == NK_IF {
         let tb: i64 = g_n_i1[e]
         if tb >= 0 && g_n_i0[tb] >= 0 {
             let tk = infer_expr_kind(g_n_i0[tb])
+            g_infer_owned = 0
+            if tk == LK_OWNED_STR { return LK_STR }
+            return tk
+        }
+        return LK_SCALAR
+    }
+    if k == NK_MATCH {
+        if ast_clen(e) > 0 {
+            let arm0 = ast_child(e, 0)
+            let tk = infer_expr_kind(g_n_i2[arm0])
             g_infer_owned = 0
             if tk == LK_OWNED_STR { return LK_STR }
             return tk
@@ -473,7 +627,7 @@ fn infer_expr_kind(e: i64) -> i64 {
 fn eval_const_i64(e: i64) -> i64 {
     if e < 0 { return 0 }
     let k: i64 = g_n_kind[e]
-    if k == NK_LIT_INT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return g_n_i0[e] }
+    if k == NK_LIT_INT || k == NK_LIT_FLOAT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return g_n_i0[e] }
     if k == NK_PATH { return g_const_i64.get_or(g_n_s0.get(e), 0) }
     if k == NK_UNARY {
         let op: i64 = g_n_i0[e]
@@ -546,6 +700,20 @@ fn scan_returned_vars(id: i64) {
         return
     }
     if k == NK_STMT_EXPR { scan_returned_vars(g_n_i0[id]); return }
+    if k == NK_STMT_DEFER { scan_returned_vars(g_n_i0[id]); return }
+    if k == NK_CLOSURE { scan_returned_vars(g_n_i0[id]); return }
+    if k == NK_METHOD_CALL {
+        scan_returned_vars(g_n_i0[id])
+        var i: i64 = 0
+        while i < ast_clen(id) { scan_returned_vars(g_n_i0[ast_child(id, i)]); i += 1 }
+        return
+    }
+    if k == NK_CALL {
+        scan_returned_vars(g_n_i0[id])
+        var i: i64 = 0
+        while i < ast_clen(id) { scan_returned_vars(g_n_i0[ast_child(id, i)]); i += 1 }
+        return
+    }
     if k == NK_STMT_CHECK { scan_returned_vars(g_n_i0[id]); scan_returned_vars(g_n_i1[id]); return }
     if k == NK_RETURN {
         let rv: i64 = g_n_i0[id]
@@ -900,6 +1068,11 @@ fn emit_html_view(view_node: i64) -> str {
     var for_done_lbls = StrVec.with_capacity(8)
     var for_slots = StrVec.with_capacity(8)
     var for_loc_marks = Vec.with_capacity(8)
+    var for_drop_marks = Vec.with_capacity(8)
+    var for_modes = Vec.with_capacity(8)
+    var for_item_slots = StrVec.with_capacity(8)
+    var for_col_slots = StrVec.with_capacity(8)
+    var for_col_drop_k = Vec.with_capacity(8)
 
     i = 0
     while i < nops {
@@ -919,6 +1092,8 @@ fn emit_html_view(view_node: i64) -> str {
                 if owned != 0 && ek == LK_OWNED_STR {
                     ir_s("  call void @grace_str_free(ptr "); ir_s(vp); ir_ln(")")
                 }
+            } else if ek == LK_FLOAT {
+                ir_s("  call void @grace_sb_push_f64(ptr "); ir_s(hptr); ir_s(", i64 "); ir_s(v); ir_ln(")")
             } else if ek == LK_BOOL {
                 ir_s("  call void @grace_html_bool(ptr "); ir_s(hptr); ir_s(", i64 "); ir_s(v); ir_ln(")")
             } else {
@@ -1032,41 +1207,141 @@ fn emit_html_view(view_node: i64) -> str {
         } else if k == HOP_FOR_BEGIN {
             let vname = op_s0.get(i)
             let lmark = g_cg_loc_kind.len()
+            let dmark = g_drop_kind.len()
             let slot = alloc_i64_slot()
-            var lo_v: str = "0"
-            var hi_v: str = "0"
-            var incl: i64 = 0
-            if ex >= 0 && g_n_kind[ex] == NK_RANGE {
-                if g_n_i0[ex] >= 0 { lo_v = emit_expr(g_n_i0[ex]) }
-                if g_n_i1[ex] >= 0 { hi_v = emit_expr(g_n_i1[ex]) }
-                incl = g_n_i2[ex]
-            }
-            ir_s("  store i64 "); ir_s(lo_v); ir_s(", ptr "); ir_ln(slot)
             let hdr = next_lbl("vh.for.h")
             let bod = next_lbl("vh.for.b")
             let don = next_lbl("vh.for.d")
-            ir_s("  br label %"); ir_ln(hdr)
-            ir_s(hdr); ir_ln(":")
-            let cur = next_tmp()
-            let cmp = next_tmp()
-            ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(slot)
-            if incl != 0 {
-                ir_s("  "); ir_s(cmp); ir_s(" = icmp sle i64 "); ir_s(cur); ir_s(", "); ir_ln(hi_v)
+            if ex >= 0 && g_n_kind[ex] == NK_RANGE {
+                var lo_v: str = "0"
+                var hi_v: str = "0"
+                var incl: i64 = 0
+                if g_n_i0[ex] >= 0 { lo_v = emit_expr(g_n_i0[ex]) }
+                if g_n_i1[ex] >= 0 { hi_v = emit_expr(g_n_i1[ex]) }
+                incl = g_n_i2[ex]
+                ir_s("  store i64 "); ir_s(lo_v); ir_s(", ptr "); ir_ln(slot)
+                ir_s("  br label %"); ir_ln(hdr)
+                ir_s(hdr); ir_ln(":")
+                let cur = next_tmp()
+                let cmp = next_tmp()
+                ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(slot)
+                if incl != 0 {
+                    ir_s("  "); ir_s(cmp); ir_s(" = icmp sle i64 "); ir_s(cur); ir_s(", "); ir_ln(hi_v)
+                } else {
+                    ir_s("  "); ir_s(cmp); ir_s(" = icmp slt i64 "); ir_s(cur); ir_s(", "); ir_ln(hi_v)
+                }
+                ir_s("  br i1 "); ir_s(cmp); ir_s(", label %"); ir_s(bod); ir_s(", label %"); ir_ln(don)
+                ir_s(bod); ir_ln(":")
+                cg_loc_push(vname, slot, LK_SCALAR, "")
+                for_hdr_lbls.push(hdr)
+                for_done_lbls.push(don)
+                for_slots.push(slot)
+                for_loc_marks.push(lmark)
+                for_drop_marks.push(dmark)
+                for_modes.push(0)
+                for_item_slots.push("")
+                for_col_slots.push("")
+                for_col_drop_k.push(0)
             } else {
-                ir_s("  "); ir_s(cmp); ir_s(" = icmp slt i64 "); ir_s(cur); ir_s(", "); ir_ln(hi_v)
+                // Collection iteration inside `html { ... }`: StrVec, Vec, Bytes, or str
+                let ik = infer_expr_kind(ex)
+                let iowned = g_infer_owned
+                let col_v = emit_expr(ex)
+                let col_slot = alloc_i64_slot()
+                ir_s("  store i64 "); ir_s(col_v); ir_s(", ptr "); ir_ln(col_slot)
+                let cp = to_ptr(col_v)
+                var len_v: str = "0"
+                var mode: i64 = 1
+                var elem_k: i64 = LK_SCALAR
+                if ik == LK_STRVEC {
+                    mode = 2
+                    elem_k = LK_STR
+                    len_v = next_tmp()
+                    ir_s("  "); ir_s(len_v); ir_s(" = call i64 @grace_strvec_len(ptr "); ir_s(cp); ir_ln(")")
+                } else if lk_is_bytes(ik) {
+                    mode = 3
+                    let lp = next_tmp()
+                    len_v = next_tmp()
+                    ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(cp); ir_ln(", i64 1")
+                    ir_s("  "); ir_s(len_v); ir_s(" = load i64, ptr "); ir_ln(lp)
+                } else if lk_is_str(ik) {
+                    mode = 4
+                    len_v = next_tmp()
+                    ir_s("  "); ir_s(len_v); ir_s(" = call i64 @grace_str_len(ptr "); ir_s(cp); ir_ln(")")
+                } else {
+                    mode = 1
+                    let lp = next_tmp()
+                    len_v = next_tmp()
+                    ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(cp); ir_ln(", i64 1")
+                    ir_s("  "); ir_s(len_v); ir_s(" = load i64, ptr "); ir_ln(lp)
+                }
+                let item_slot = alloc_i64_slot()
+                ir_s("  store i64 0, ptr "); ir_ln(slot)
+                ir_s("  br label %"); ir_ln(hdr)
+                ir_s(hdr); ir_ln(":")
+                let cur = next_tmp()
+                let cmp = next_tmp()
+                ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(slot)
+                ir_s("  "); ir_s(cmp); ir_s(" = icmp slt i64 "); ir_s(cur); ir_s(", "); ir_ln(len_v)
+                ir_s("  br i1 "); ir_s(cmp); ir_s(", label %"); ir_s(bod); ir_s(", label %"); ir_ln(don)
+                ir_s(bod); ir_ln(":")
+                if mode == 2 {
+                    let sp = next_tmp()
+                    let si = next_tmp()
+                    ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_strvec_get(ptr "); ir_s(cp); ir_s(", i64 "); ir_s(cur); ir_ln(")")
+                    ir_s("  "); ir_s(si); ir_s(" = ptrtoint ptr "); ir_s(sp); ir_ln(" to i64")
+                    ir_s("  store i64 "); ir_s(si); ir_s(", ptr "); ir_ln(item_slot)
+                } else if mode == 3 {
+                    let dp = next_tmp()
+                    let ep = next_tmp()
+                    let bv = next_tmp()
+                    let iv = next_tmp()
+                    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(cp)
+                    ir_s("  "); ir_s(ep); ir_s(" = getelementptr i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(cur)
+                    ir_s("  "); ir_s(bv); ir_s(" = load i8, ptr "); ir_ln(ep)
+                    ir_s("  "); ir_s(iv); ir_s(" = zext i8 "); ir_s(bv); ir_ln(" to i64")
+                    ir_s("  store i64 "); ir_s(iv); ir_s(", ptr "); ir_ln(item_slot)
+                } else if mode == 4 {
+                    let ch = next_tmp()
+                    ir_s("  "); ir_s(ch); ir_s(" = call i64 @grace_str_byte_at(ptr "); ir_s(cp); ir_s(", i64 "); ir_s(cur); ir_ln(")")
+                    ir_s("  store i64 "); ir_s(ch); ir_s(", ptr "); ir_ln(item_slot)
+                } else {
+                    let dp = next_tmp()
+                    let ep = next_tmp()
+                    let iv = next_tmp()
+                    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(cp)
+                    ir_s("  "); ir_s(ep); ir_s(" = getelementptr i64, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(cur)
+                    ir_s("  "); ir_s(iv); ir_s(" = load i64, ptr "); ir_ln(ep)
+                    ir_s("  store i64 "); ir_s(iv); ir_s(", ptr "); ir_ln(item_slot)
+                }
+                cg_loc_push(vname, item_slot, elem_k, "")
+                for_hdr_lbls.push(hdr)
+                for_done_lbls.push(don)
+                for_slots.push(slot)
+                for_loc_marks.push(lmark)
+                for_drop_marks.push(dmark)
+                for_modes.push(mode)
+                for_item_slots.push(item_slot)
+                for_col_slots.push(col_slot)
+                var drop_k: i64 = 0
+                if iowned != 0 && str_len(lk_drop_fn(ik)) > 0 { drop_k = ik }
+                for_col_drop_k.push(drop_k)
             }
-            ir_s("  br i1 "); ir_s(cmp); ir_s(", label %"); ir_s(bod); ir_s(", label %"); ir_ln(don)
-            ir_s(bod); ir_ln(":")
-            cg_loc_push(vname, slot, LK_SCALAR, "")
-            for_hdr_lbls.push(hdr)
-            for_done_lbls.push(don)
-            for_slots.push(slot)
-            for_loc_marks.push(lmark)
         } else if k == HOP_FOR_END {
             let hdr = for_hdr_lbls.pop()
             let don = for_done_lbls.pop()
             let slot = for_slots.pop()
             let lmark = for_loc_marks.pop()
+            let dmark = for_drop_marks.pop()
+            let mode = for_modes.pop()
+            let item_slot = for_item_slots.pop()
+            let col_slot = for_col_slots.pop()
+            let col_dk = for_col_drop_k.pop()
+            emit_drops_from(dmark, "")
+            cg_drop_truncate(dmark)
+            if mode == 2 {
+                emit_drop_one(LK_OWNED_STR, item_slot)
+            }
             let cur = next_tmp()
             let nxt = next_tmp()
             ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(slot)
@@ -1074,6 +1349,9 @@ fn emit_html_view(view_node: i64) -> str {
             ir_s("  store i64 "); ir_s(nxt); ir_s(", ptr "); ir_ln(slot)
             ir_s("  br label %"); ir_ln(hdr)
             ir_s(don); ir_ln(":")
+            if col_dk != 0 {
+                emit_drop_one(col_dk, col_slot)
+            }
             cg_loc_truncate(lmark)
         } else if k == HOP_STMT {
             emit_stmt(ex)
@@ -1194,30 +1472,113 @@ fn emit_ui_node_into(parent: str, vn: i64) {
         let vname = g_n_s0.get(vn)
         let lmark = g_cg_loc_kind.len()
         let slot = alloc_i64_slot()
-        var lo: str = "0"
-        var hi: str = "0"
-        var incl: i64 = 0
-        if iter >= 0 && g_n_kind[iter] == NK_RANGE {
-            if g_n_i0[iter] >= 0 { lo = emit_expr(g_n_i0[iter]) }
-            if g_n_i1[iter] >= 0 { hi = emit_expr(g_n_i1[iter]) }
-            incl = g_n_i2[iter]
-        }
-        ir_s("  store i64 "); ir_s(lo); ir_s(", ptr "); ir_ln(slot)
         let hdr = next_lbl("ui.for.h")
         let bod = next_lbl("ui.for.b")
         let don = next_lbl("ui.for.d")
+        if iter >= 0 && g_n_kind[iter] == NK_RANGE {
+            var lo: str = "0"
+            var hi: str = "0"
+            var incl: i64 = 0
+            if g_n_i0[iter] >= 0 { lo = emit_expr(g_n_i0[iter]) }
+            if g_n_i1[iter] >= 0 { hi = emit_expr(g_n_i1[iter]) }
+            incl = g_n_i2[iter]
+            ir_s("  store i64 "); ir_s(lo); ir_s(", ptr "); ir_ln(slot)
+            ir_s("  br label %"); ir_ln(hdr)
+            ir_s(hdr); ir_ln(":")
+            let cur = next_tmp()
+            let cmp = next_tmp()
+            ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(slot)
+            if incl != 0 { ir_s("  "); ir_s(cmp); ir_s(" = icmp sle i64 "); ir_s(cur); ir_s(", "); ir_ln(hi) }
+            else { ir_s("  "); ir_s(cmp); ir_s(" = icmp slt i64 "); ir_s(cur); ir_s(", "); ir_ln(hi) }
+            ir_s("  br i1 "); ir_s(cmp); ir_s(", label %"); ir_s(bod); ir_s(", label %"); ir_ln(don)
+            ir_s(bod); ir_ln(":")
+            cg_loc_push(vname, slot, LK_SCALAR, "")
+            var i: i64 = 0
+            while i < ast_clen(vn) { emit_ui_node_into(parent, ast_child(vn, i)); i += 1 }
+            let cur2 = next_tmp()
+            let nxt = next_tmp()
+            ir_s("  "); ir_s(cur2); ir_s(" = load i64, ptr "); ir_ln(slot)
+            ir_s("  "); ir_s(nxt); ir_s(" = add i64 "); ir_s(cur2); ir_ln(", 1")
+            ir_s("  store i64 "); ir_s(nxt); ir_s(", ptr "); ir_ln(slot)
+            ir_s("  br label %"); ir_ln(hdr)
+            ir_s(don); ir_ln(":")
+            cg_loc_truncate(lmark)
+            return
+        }
+        let ik = infer_expr_kind(iter)
+        let iowned = g_infer_owned
+        let col_v = emit_expr(iter)
+        let col_slot = alloc_i64_slot()
+        ir_s("  store i64 "); ir_s(col_v); ir_s(", ptr "); ir_ln(col_slot)
+        let cp = to_ptr(col_v)
+        var len_v: str = "0"
+        var mode: i64 = 1
+        var elem_k: i64 = LK_SCALAR
+        if ik == LK_STRVEC {
+            mode = 2
+            elem_k = LK_STR
+            len_v = next_tmp()
+            ir_s("  "); ir_s(len_v); ir_s(" = call i64 @grace_strvec_len(ptr "); ir_s(cp); ir_ln(")")
+        } else if lk_is_bytes(ik) {
+            mode = 3
+            let lp = next_tmp()
+            len_v = next_tmp()
+            ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(cp); ir_ln(", i64 1")
+            ir_s("  "); ir_s(len_v); ir_s(" = load i64, ptr "); ir_ln(lp)
+        } else if lk_is_str(ik) {
+            mode = 4
+            len_v = next_tmp()
+            ir_s("  "); ir_s(len_v); ir_s(" = call i64 @grace_str_len(ptr "); ir_s(cp); ir_ln(")")
+        } else {
+            mode = 1
+            let lp = next_tmp()
+            len_v = next_tmp()
+            ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(cp); ir_ln(", i64 1")
+            ir_s("  "); ir_s(len_v); ir_s(" = load i64, ptr "); ir_ln(lp)
+        }
+        let item_slot = alloc_i64_slot()
+        ir_s("  store i64 0, ptr "); ir_ln(slot)
         ir_s("  br label %"); ir_ln(hdr)
         ir_s(hdr); ir_ln(":")
         let cur = next_tmp()
         let cmp = next_tmp()
         ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(slot)
-        if incl != 0 { ir_s("  "); ir_s(cmp); ir_s(" = icmp sle i64 "); ir_s(cur); ir_s(", "); ir_ln(hi) }
-        else { ir_s("  "); ir_s(cmp); ir_s(" = icmp slt i64 "); ir_s(cur); ir_s(", "); ir_ln(hi) }
+        ir_s("  "); ir_s(cmp); ir_s(" = icmp slt i64 "); ir_s(cur); ir_s(", "); ir_ln(len_v)
         ir_s("  br i1 "); ir_s(cmp); ir_s(", label %"); ir_s(bod); ir_s(", label %"); ir_ln(don)
         ir_s(bod); ir_ln(":")
-        cg_loc_push(vname, slot, LK_SCALAR, "")
+        if mode == 2 {
+            let sp = next_tmp()
+            let si = next_tmp()
+            ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_strvec_get(ptr "); ir_s(cp); ir_s(", i64 "); ir_s(cur); ir_ln(")")
+            ir_s("  "); ir_s(si); ir_s(" = ptrtoint ptr "); ir_s(sp); ir_ln(" to i64")
+            ir_s("  store i64 "); ir_s(si); ir_s(", ptr "); ir_ln(item_slot)
+        } else if mode == 3 {
+            let dp = next_tmp()
+            let ep = next_tmp()
+            let bv = next_tmp()
+            let iv = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(cp)
+            ir_s("  "); ir_s(ep); ir_s(" = getelementptr i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(cur)
+            ir_s("  "); ir_s(bv); ir_s(" = load i8, ptr "); ir_ln(ep)
+            ir_s("  "); ir_s(iv); ir_s(" = zext i8 "); ir_s(bv); ir_ln(" to i64")
+            ir_s("  store i64 "); ir_s(iv); ir_s(", ptr "); ir_ln(item_slot)
+        } else if mode == 4 {
+            let ch = next_tmp()
+            ir_s("  "); ir_s(ch); ir_s(" = call i64 @grace_str_byte_at(ptr "); ir_s(cp); ir_s(", i64 "); ir_s(cur); ir_ln(")")
+            ir_s("  store i64 "); ir_s(ch); ir_s(", ptr "); ir_ln(item_slot)
+        } else {
+            let dp = next_tmp()
+            let ep = next_tmp()
+            let iv = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(cp)
+            ir_s("  "); ir_s(ep); ir_s(" = getelementptr i64, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(cur)
+            ir_s("  "); ir_s(iv); ir_s(" = load i64, ptr "); ir_ln(ep)
+            ir_s("  store i64 "); ir_s(iv); ir_s(", ptr "); ir_ln(item_slot)
+        }
+        cg_loc_push(vname, item_slot, elem_k, "")
         var i: i64 = 0
         while i < ast_clen(vn) { emit_ui_node_into(parent, ast_child(vn, i)); i += 1 }
+        if mode == 2 { emit_drop_one(LK_OWNED_STR, item_slot) }
         let cur2 = next_tmp()
         let nxt = next_tmp()
         ir_s("  "); ir_s(cur2); ir_s(" = load i64, ptr "); ir_ln(slot)
@@ -1225,6 +1586,7 @@ fn emit_ui_node_into(parent: str, vn: i64) {
         ir_s("  store i64 "); ir_s(nxt); ir_s(", ptr "); ir_ln(slot)
         ir_s("  br label %"); ir_ln(hdr)
         ir_s(don); ir_ln(":")
+        if iowned != 0 && str_len(lk_drop_fn(ik)) > 0 { emit_drop_one(ik, col_slot) }
         cg_loc_truncate(lmark)
         return
     }
@@ -1298,15 +1660,25 @@ fn nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMa
         return
     }
     if k == NK_CALL {
-        nll_scan_node(g_n_i0[id], stmt_idx, last_use, pinned)
+        let cal: i64 = g_n_i0[id]
+        let is_borrow = cal >= 0 && g_n_kind[cal] == NK_PATH && str_eq(g_n_s0.get(cal), "json_parse")
+        nll_scan_node(cal, stmt_idx, last_use, pinned)
         var i: i64 = 0
-        while i < ast_clen(id) { nll_scan_node(g_n_i0[ast_child(id, i)], stmt_idx, last_use, pinned); i += 1 }
+        while i < ast_clen(id) {
+            let av: i64 = g_n_i0[ast_child(id, i)]
+            if is_borrow && av >= 0 && g_n_kind[av] == NK_PATH { pinned.insert(g_n_s0.get(av), 1) }
+            nll_scan_node(av, stmt_idx, last_use, pinned)
+            i += 1
+        }
         return
     }
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[id]
         let mth = g_n_s0.get(id)
         let is_borrow = str_eq(mth, "parse") && r >= 0 && g_n_kind[r] == NK_PATH && str_eq(g_n_s0.get(r), "JsonDoc")
+        if str_eq(mth, "json") && r >= 0 && g_n_kind[r] == NK_PATH {
+            pinned.insert(g_n_s0.get(r), 1)
+        }
         nll_scan_node(r, stmt_idx, last_use, pinned)
         var i: i64 = 0
         while i < ast_clen(id) {
@@ -1327,8 +1699,13 @@ fn nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMa
         nll_scan_node(g_n_i1[id], stmt_idx, last_use, pinned)
         return
     }
-    if k == NK_STMT_EXPR || k == NK_STMT_ASSERT || k == NK_STMT_DEFER {
+    if k == NK_STMT_EXPR || k == NK_STMT_ASSERT {
         nll_scan_node(g_n_i0[id], stmt_idx, last_use, pinned)
+        return
+    }
+    if k == NK_STMT_DEFER {
+        // Pin all locals referenced inside `defer`/`errdefer` until block exit!
+        nll_scan_node(g_n_i0[id], -1, last_use, pinned)
         return
     }
     if k == NK_STMT_CHECK {
@@ -1367,20 +1744,24 @@ fn nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMa
         }
         return
     }
+    if k == NK_VNODE_ELEM || k == NK_VNODE_IF || k == NK_VNODE_FOR {
+        if k == NK_VNODE_IF || k == NK_VNODE_FOR {
+            nll_scan_node(g_n_i0[id], stmt_idx, last_use, pinned)
+        }
+        var j: i64 = 0
+        while j < ast_clen(id) { nll_scan_node(ast_child(id, j), stmt_idx, last_use, pinned); j += 1 }
+        return
+    }
+    if k == NK_VATTR || k == NK_VNODE_TEXT || k == NK_VNODE_RAW || k == NK_VNODE_COMP || k == NK_VNODE_CODE || k == NK_VNODE_STMT {
+        nll_scan_node(g_n_i0[id], stmt_idx, last_use, pinned)
+        return
+    }
     if k == NK_INTERP_STR || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_STRUCT_LIT || k == NK_VIEW {
         var i: i64 = 0
         while i < ast_clen(id) {
             let ch = ast_child(id, i)
             if g_n_kind[ch] == NK_ARG { nll_scan_node(g_n_i0[ch], stmt_idx, last_use, pinned) }
-            else if g_n_kind[ch] == NK_VNODE_ELEM || g_n_kind[ch] == NK_VNODE_IF || g_n_kind[ch] == NK_VNODE_FOR {
-                nll_scan_node(g_n_i0[ch], stmt_idx, last_use, pinned)
-                var j: i64 = 0
-                while j < ast_clen(ch) { nll_scan_node(ast_child(ch, j), stmt_idx, last_use, pinned); j += 1 }
-            } else if g_n_kind[ch] == NK_VATTR || g_n_kind[ch] == NK_VNODE_TEXT || g_n_kind[ch] == NK_VNODE_RAW || g_n_kind[ch] == NK_VNODE_COMP || g_n_kind[ch] == NK_VNODE_CODE || g_n_kind[ch] == NK_VNODE_STMT {
-                nll_scan_node(g_n_i0[ch], stmt_idx, last_use, pinned)
-            } else {
-                nll_scan_node(ch, stmt_idx, last_use, pinned)
-            }
+            else { nll_scan_node(ch, stmt_idx, last_use, pinned) }
             i += 1
         }
         return
@@ -1395,6 +1776,7 @@ fn emit_block(blk: i64) -> str {
     if blk < 0 { return "0" }
     let lmark = g_cg_loc_kind.len()
     let dmark = g_drop_kind.len()
+    let defmark = g_defer_expr.len()
     let n = ast_clen(blk)
 
     var last_use = StrMap.with_capacity(16)
@@ -1423,6 +1805,7 @@ fn emit_block(blk: i64) -> str {
     while i < n {
         emit_stmt(ast_child(blk, i))
         if g_terminated != 0 {
+            cg_defer_truncate(defmark)
             cg_drop_truncate(dmark)
             cg_loc_truncate(lmark)
             return "0"
@@ -1449,8 +1832,10 @@ fn emit_block(blk: i64) -> str {
         res = emit_expr(tail)
     }
     if g_terminated == 0 {
+        emit_defers_from(defmark, false)
         emit_drops_from(dmark, tail_skip)
     }
+    cg_defer_truncate(defmark)
     cg_drop_truncate(dmark)
     cg_loc_truncate(lmark)
     res
@@ -1506,6 +1891,10 @@ fn emit_stmt(s: i64) {
         let _ = emit_expr(g_n_i0[s])
         return
     }
+    if k == NK_STMT_DEFER {
+        cg_defer_push(g_n_i0[s], g_n_i1[s])
+        return
+    }
     if k == NK_STMT_CHECK {
         let c = emit_expr(g_n_i0[s])
         if g_terminated != 0 { return }
@@ -1530,8 +1919,17 @@ fn emit_stmt(s: i64) {
         let fl_l = next_lbl("assert.fail")
         ir_s("  br i1 "); ir_s(b); ir_s(", label %"); ir_s(ok_l); ir_s(", label %"); ir_s(fl_l); ir_ln(", !prof !1")
         ir_s(fl_l); ir_ln(":")
-        let msg = intern_cstr("assertion failed")
-        ir_s("  call void @grace_assert_fail(ptr "); ir_s(msg); ir_ln(")")
+        let msg_e: i64 = g_n_i1[s]
+        if msg_e >= 0 && g_n_kind[msg_e] == NK_LIT_STR {
+            let msg = intern_cstr(g_n_s0.get(msg_e))
+            ir_s("  call void @grace_assert_fail(ptr "); ir_s(msg); ir_ln(")")
+        } else {
+            let loc = ast_format_loc(g_n_start[s])
+            var mtxt: str = "assertion failed"
+            if str_len(loc) > 0 { mtxt = str_concat("assertion failed at ", loc) }
+            let msg = intern_cstr(mtxt)
+            ir_s("  call void @grace_assert_fail(ptr "); ir_s(msg); ir_ln(")")
+        }
         ir_ln("  unreachable")
         ir_s(ok_l); ir_ln(":")
         return
@@ -1577,6 +1975,15 @@ fn emit_interp_str(e: i64) -> str {
                 if owned != 0 && pk == LK_OWNED_STR {
                     ir_s("  call void @grace_str_free(ptr "); ir_s(vp); ir_ln(")")
                 }
+            } else if pk == LK_FLOAT {
+                ir_s("  call void @grace_sb_push_f64(ptr "); ir_s(sb); ir_s(", i64 "); ir_s(v); ir_ln(")")
+            } else if pk == LK_BOOL {
+                let ts = intern_cstr("true")
+                let fs = intern_cstr("false")
+                let b = to_i1(v)
+                let sp = next_tmp()
+                ir_s("  "); ir_s(sp); ir_s(" = select i1 "); ir_s(b); ir_s(", ptr "); ir_s(ts); ir_s(", ptr "); ir_ln(fs)
+                ir_s("  call void @grace_sb_push_str(ptr "); ir_s(sb); ir_s(", ptr "); ir_s(sp); ir_ln(")")
             } else {
                 ir_s("  call void @grace_sb_push_i64(ptr "); ir_s(sb); ir_s(", i64 "); ir_s(v); ir_ln(")")
             }
@@ -1591,8 +1998,202 @@ fn emit_interp_str(e: i64) -> str {
     out
 }
 
+fn emit_f64_val(reg: str, kind: i64) -> str {
+    let d = next_tmp()
+    if kind == LK_FLOAT {
+        ir_s("  "); ir_s(d); ir_s(" = bitcast i64 "); ir_s(reg); ir_ln(" to double")
+    } else {
+        ir_s("  "); ir_s(d); ir_s(" = sitofp i64 "); ir_s(reg); ir_ln(" to double")
+    }
+    d
+}
+
+fn emit_float_arith(op: i64, l: str, lk: i64, r: str, rk: i64) -> str {
+    let ld = emit_f64_val(l, lk)
+    let rd = emit_f64_val(r, rk)
+    let res = next_tmp()
+    var ins: str = "fadd"
+    if op == BOP_SUB { ins = "fsub" }
+    else if op == BOP_MUL { ins = "fmul" }
+    else if op == BOP_DIV { ins = "fdiv" }
+    ir_s("  "); ir_s(res); ir_s(" = "); ir_s(ins); ir_s(" double "); ir_s(ld); ir_s(", "); ir_ln(rd)
+    let out = next_tmp()
+    ir_s("  "); ir_s(out); ir_s(" = bitcast double "); ir_s(res); ir_ln(" to i64")
+    out
+}
+
+fn emit_float_cmp(op: i64, l: str, lk: i64, r: str, rk: i64) -> str {
+    let ld = emit_f64_val(l, lk)
+    let rd = emit_f64_val(r, rk)
+    var pred: str = "oeq"
+    if op == BOP_NE { pred = "one" }
+    else if op == BOP_LT { pred = "olt" }
+    else if op == BOP_LE { pred = "ole" }
+    else if op == BOP_GT { pred = "ogt" }
+    else if op == BOP_GE { pred = "oge" }
+    let cmp = next_tmp()
+    let out = next_tmp()
+    ir_s("  "); ir_s(cmp); ir_s(" = fcmp "); ir_s(pred); ir_s(" double "); ir_s(ld); ir_s(", "); ir_ln(rd)
+    ir_s("  "); ir_s(out); ir_s(" = zext i1 "); ir_s(cmp); ir_ln(" to i64")
+    out
+}
+
+fn emit_match_pat_test(pat: i64, sv: str, sv_kind: i64, hit_l: str, next_l: str) {
+    let pk: i64 = g_n_kind[pat]
+    if pk == NK_PAT_WILD {
+        ir_s("  br label %"); ir_ln(hit_l)
+        return
+    }
+    if pk == NK_PAT_OR {
+        let nsub = ast_clen(pat)
+        var si: i64 = 0
+        while si < nsub {
+            let sub = ast_child(pat, si)
+            if si + 1 < nsub {
+                let alt_l = next_lbl("m.or")
+                emit_match_pat_test(sub, sv, sv_kind, hit_l, alt_l)
+                ir_s(alt_l); ir_ln(":")
+            } else {
+                emit_match_pat_test(sub, sv, sv_kind, hit_l, next_l)
+            }
+            si += 1
+        }
+        return
+    }
+    if pk == NK_PAT_RANGE {
+        let lo_v = emit_expr(g_n_i0[pat])
+        let hi_v = emit_expr(g_n_i1[pat])
+        let incl: i64 = g_n_i2[pat]
+        let c1 = next_tmp()
+        let c2 = next_tmp()
+        let ok = next_tmp()
+        ir_s("  "); ir_s(c1); ir_s(" = icmp sge i64 "); ir_s(sv); ir_s(", "); ir_ln(lo_v)
+        if incl != 0 {
+            ir_s("  "); ir_s(c2); ir_s(" = icmp sle i64 "); ir_s(sv); ir_s(", "); ir_ln(hi_v)
+        } else {
+            ir_s("  "); ir_s(c2); ir_s(" = icmp slt i64 "); ir_s(sv); ir_s(", "); ir_ln(hi_v)
+        }
+        ir_s("  "); ir_s(ok); ir_s(" = and i1 "); ir_s(c1); ir_s(", "); ir_ln(c2)
+        ir_s("  br i1 "); ir_s(ok); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+        return
+    }
+    if pk == NK_PAT_LIT {
+        let lit: i64 = g_n_i0[pat]
+        let lk: i64 = g_n_kind[lit]
+        let lv = emit_expr(lit)
+        if lk_is_str(sv_kind) || lk == NK_LIT_STR || lk == NK_LIT_CSTR {
+            let sp = to_ptr(sv)
+            let lp = to_ptr(lv)
+            let eq64 = next_tmp()
+            let eq = next_tmp()
+            ir_s("  "); ir_s(eq64); ir_s(" = call i64 @grace_str_eq(ptr "); ir_s(sp); ir_s(", ptr "); ir_s(lp); ir_ln(")")
+            ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(eq64); ir_ln(", 0")
+            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+            return
+        }
+        if sv_kind == LK_FLOAT || lk == NK_LIT_FLOAT {
+            let sd = emit_f64_val(sv, LK_FLOAT)
+            let ld = emit_f64_val(lv, LK_FLOAT)
+            let eq = next_tmp()
+            ir_s("  "); ir_s(eq); ir_s(" = fcmp oeq double "); ir_s(sd); ir_s(", "); ir_ln(ld)
+            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+            return
+        }
+        let eq = next_tmp()
+        ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_ln(lv)
+        ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+        return
+    }
+    if pk == NK_PAT_IDENT {
+        let nm = g_n_s0.get(pat)
+        if g_const_str_idx.contains(nm) {
+            let sidx = g_const_str_idx.get_or(nm, 0)
+            let sym = intern_cstr(g_const_str_val.get(sidx))
+            let sp = to_ptr(sv)
+            let eq64 = next_tmp()
+            let eq = next_tmp()
+            ir_s("  "); ir_s(eq64); ir_s(" = call i64 @grace_str_eq(ptr "); ir_s(sp); ir_s(", ptr "); ir_s(sym); ir_ln(")")
+            ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(eq64); ir_ln(", 0")
+            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+            return
+        }
+        if g_const_i64.contains(nm) {
+            let cv = g_const_i64.get_or(nm, 0)
+            let eq = next_tmp()
+            ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(cv); ir_nl()
+            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+            return
+        }
+        if g_var_enum.contains(nm) {
+            let eidx = g_var_enum.get_or(nm, 0)
+            let ename = g_enum_names.get(eidx)
+            let vtag = g_var_tag.get_or(nm, 0)
+            if g_enum_niche.get_or(ename, 0) == 1 {
+                let eq = next_tmp()
+                if vtag == 0 {
+                    ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_ln(", 0")
+                } else {
+                    ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(sv); ir_ln(", 0")
+                }
+                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+            } else {
+                let enc = (vtag << 1) | 1
+                let eq = next_tmp()
+                ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(enc); ir_nl()
+                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+            }
+            return
+        }
+        ir_s("  br label %"); ir_ln(hit_l)
+        return
+    }
+    if pk == NK_PAT_VARIANT {
+        let vname = g_n_s0.get(pat)
+        let vtag = g_var_tag.get_or(vname, 0)
+        let varity = g_var_arity.get_or(vname, 0)
+        var is_niche = false
+        if g_var_enum.contains(vname) {
+            let eidx = g_var_enum.get_or(vname, 0)
+            is_niche = g_enum_niche.get_or(g_enum_names.get(eidx), 0) == 1
+        }
+        if is_niche {
+            let eq = next_tmp()
+            if vtag == 0 {
+                ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_ln(", 0")
+            } else {
+                ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(sv); ir_ln(", 0")
+            }
+            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+        } else if varity == 0 {
+            let enc = (vtag << 1) | 1
+            let eq = next_tmp()
+            ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(enc); ir_nl()
+            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+        } else {
+            let lb = next_tmp()
+            let is_ptr = next_tmp()
+            let chk_t = next_lbl("m.tag")
+            ir_s("  "); ir_s(lb); ir_s(" = and i64 "); ir_s(sv); ir_ln(", 1")
+            ir_s("  "); ir_s(is_ptr); ir_s(" = icmp eq i64 "); ir_s(lb); ir_ln(", 0")
+            ir_s("  br i1 "); ir_s(is_ptr); ir_s(", label %"); ir_s(chk_t); ir_s(", label %"); ir_ln(next_l)
+            ir_s(chk_t); ir_ln(":")
+            let sp = to_ptr(sv)
+            let tv = next_tmp()
+            let teq = next_tmp()
+            ir_s("  "); ir_s(tv); ir_s(" = load i64, ptr "); ir_ln(sp)
+            ir_s("  "); ir_s(teq); ir_s(" = icmp eq i64 "); ir_s(tv); ir_s(", "); ir_i(vtag); ir_nl()
+            ir_s("  br i1 "); ir_s(teq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
+        }
+        return
+    }
+    ir_s("  br label %"); ir_ln(hit_l)
+}
+
 fn emit_match_expr(e: i64) -> str {
-    let sv = emit_expr(g_n_i0[e])
+    let scr: i64 = g_n_i0[e]
+    let sv_kind = infer_expr_kind(scr)
+    let sv_owned = g_infer_owned
+    let sv = emit_expr(scr)
     if g_terminated != 0 { return "0" }
     let res_slot = alloc_i64_slot()
     ir_s("  store i64 0, ptr "); ir_ln(res_slot)
@@ -1611,92 +2212,18 @@ fn emit_match_expr(e: i64) -> str {
         let next_l = next_lbl("m.next")
         let lmark = g_cg_loc_kind.len()
 
-        if pk == NK_PAT_WILD {
-            ir_s("  br label %"); ir_ln(hit_l)
-        } else if pk == NK_PAT_LIT {
-            let lit: i64 = g_n_i0[pat]
-            let lv = emit_expr(lit)
-            let eq = next_tmp()
-            ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_ln(lv)
-            ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-        } else if pk == NK_PAT_IDENT {
-            let nm = g_n_s0.get(pat)
-            if g_const_i64.contains(nm) {
-                let cv = g_const_i64.get_or(nm, 0)
-                let eq = next_tmp()
-                ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(cv); ir_nl()
-                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-            } else if g_var_enum.contains(nm) {
-                let eidx = g_var_enum.get_or(nm, 0)
-                let ename = g_enum_names.get(eidx)
-                let vtag = g_var_tag.get_or(nm, 0)
-                if g_enum_niche.get_or(ename, 0) == 1 {
-                    let eq = next_tmp()
-                    if vtag == 0 {
-                        ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_ln(", 0")
-                    } else {
-                        ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(sv); ir_ln(", 0")
-                    }
-                    ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-                } else {
-                    let enc = (vtag << 1) | 1
-                    let eq = next_tmp()
-                    ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(enc); ir_nl()
-                    ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-                }
-            } else {
-                ir_s("  br label %"); ir_ln(hit_l)
-            }
-        } else if pk == NK_PAT_VARIANT {
-            let vname = g_n_s0.get(pat)
-            let vtag = g_var_tag.get_or(vname, 0)
-            let varity = g_var_arity.get_or(vname, 0)
-            var is_niche = false
-            if g_var_enum.contains(vname) {
-                let eidx = g_var_enum.get_or(vname, 0)
-                is_niche = g_enum_niche.get_or(g_enum_names.get(eidx), 0) == 1
-            }
-            if is_niche {
-                let eq = next_tmp()
-                if vtag == 0 {
-                    ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_ln(", 0")
-                } else {
-                    ir_s("  "); ir_s(eq); ir_s(" = icmp ne i64 "); ir_s(sv); ir_ln(", 0")
-                }
-                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-            } else if varity == 0 {
-                let enc = (vtag << 1) | 1
-                let eq = next_tmp()
-                ir_s("  "); ir_s(eq); ir_s(" = icmp eq i64 "); ir_s(sv); ir_s(", "); ir_i(enc); ir_nl()
-                ir_s("  br i1 "); ir_s(eq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-            } else {
-                // Heap-tagged enum: low bit == 0 and *(i64*)sv == vtag
-                let lb = next_tmp()
-                let is_ptr = next_tmp()
-                let chk_t = next_lbl("m.tag")
-                ir_s("  "); ir_s(lb); ir_s(" = and i64 "); ir_s(sv); ir_ln(", 1")
-                ir_s("  "); ir_s(is_ptr); ir_s(" = icmp eq i64 "); ir_s(lb); ir_ln(", 0")
-                ir_s("  br i1 "); ir_s(is_ptr); ir_s(", label %"); ir_s(chk_t); ir_s(", label %"); ir_ln(next_l)
-                ir_s(chk_t); ir_ln(":")
-                let sp = to_ptr(sv)
-                let tv = next_tmp()
-                let teq = next_tmp()
-                ir_s("  "); ir_s(tv); ir_s(" = load i64, ptr "); ir_ln(sp)
-                ir_s("  "); ir_s(teq); ir_s(" = icmp eq i64 "); ir_s(tv); ir_s(", "); ir_i(vtag); ir_nl()
-                ir_s("  br i1 "); ir_s(teq); ir_s(", label %"); ir_s(hit_l); ir_s(", label %"); ir_ln(next_l)
-            }
-        } else {
-            ir_s("  br label %"); ir_ln(hit_l)
-        }
+        emit_match_pat_test(pat, sv, sv_kind, hit_l, next_l)
 
         ir_s(hit_l); ir_ln(":")
         // Bind pattern variables inside hit block
         if pk == NK_PAT_IDENT {
             let nm = g_n_s0.get(pat)
-            if !g_const_i64.contains(nm) && !g_var_enum.contains(nm) && !str_eq(nm, "_") {
+            if !g_const_i64.contains(nm) && !g_const_str_idx.contains(nm) && !g_var_enum.contains(nm) && !str_eq(nm, "_") {
                 let slot = alloc_i64_slot()
                 ir_s("  store i64 "); ir_s(sv); ir_s(", ptr "); ir_ln(slot)
-                cg_loc_push(nm, slot, LK_SCALAR, "")
+                var bk = sv_kind
+                if bk == LK_OWNED_STR { bk = LK_STR }
+                cg_loc_push(nm, slot, bk, "")
             }
         } else if pk == NK_PAT_VARIANT {
             let vname = g_n_s0.get(pat)
@@ -1752,6 +2279,10 @@ fn emit_match_expr(e: i64) -> str {
 
     ir_s("  br label %"); ir_ln(end_l)
     ir_s(end_l); ir_ln(":")
+    if sv_owned != 0 && sv_kind == LK_OWNED_STR {
+        let svp = to_ptr(sv)
+        ir_s("  call void @grace_str_free(ptr "); ir_s(svp); ir_ln(")")
+    }
     let out = next_tmp()
     ir_s("  "); ir_s(out); ir_s(" = load i64, ptr "); ir_ln(res_slot)
     out
@@ -1818,7 +2349,19 @@ fn emit_expr(e: i64) -> str {
             let eidx = g_var_enum.get_or(nm, 0)
             return emit_enum_construct(g_enum_names.get(eidx), g_var_tag.get_or(nm, 0), -1)
         }
+        if g_defined_fns.contains(nm) {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr @grace_fn_"); ir_s(nm); ir_ln(" to i64")
+            return r
+        }
         return "0"
+    }
+
+    if k == NK_CLOSURE {
+        let cname = emit_closure_helper(e, g_closure_hint_p0)
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = ptrtoint ptr @"); ir_s(cname); ir_ln(" to i64")
+        return r
     }
 
     if k == NK_STRUCT_LIT {
@@ -1930,9 +2473,21 @@ fn emit_expr(e: i64) -> str {
     if k == NK_UNARY {
         let op: i64 = g_n_i0[e]
         let inn: i64 = g_n_i1[e]
+        let ik = infer_expr_kind(inn)
         let v = emit_expr(inn)
         if g_terminated != 0 { return "0" }
-        if op == UOP_NEG { return emit_arith_op(BOP_SUB, "0", v) }
+        if op == UOP_NEG {
+            if ik == LK_FLOAT {
+                let d = next_tmp()
+                let ng = next_tmp()
+                let out = next_tmp()
+                ir_s("  "); ir_s(d); ir_s(" = bitcast i64 "); ir_s(v); ir_ln(" to double")
+                ir_s("  "); ir_s(ng); ir_s(" = fneg double "); ir_ln(d)
+                ir_s("  "); ir_s(out); ir_s(" = bitcast double "); ir_s(ng); ir_ln(" to i64")
+                return out
+            }
+            return emit_arith_op(BOP_SUB, "0", v)
+        }
         if op == UOP_NOT {
             let b = next_tmp()
             let r = next_tmp()
@@ -1961,6 +2516,48 @@ fn emit_expr(e: i64) -> str {
         let op: i64 = g_n_i0[e]
         let lhs: i64 = g_n_i1[e]
         let rhs: i64 = g_n_i2[e]
+        // Short-circuit coalesce `a ?? b` (non-empty `str` / non-zero `i64`)
+        if op == BOP_COALESCE {
+            let lk = infer_expr_kind(lhs)
+            let lv = emit_expr(lhs)
+            if g_terminated != 0 { return "0" }
+            let slot = alloc_i64_slot()
+            let ok_l = next_lbl("coal.ok")
+            let fb_l = next_lbl("coal.fb")
+            let end_l = next_lbl("coal.end")
+            if lk_is_str(lk) {
+                let nz = next_tmp()
+                let chk_l = next_lbl("coal.len")
+                ir_s("  "); ir_s(nz); ir_s(" = icmp ne i64 "); ir_s(lv); ir_ln(", 0")
+                ir_s("  br i1 "); ir_s(nz); ir_s(", label %"); ir_s(chk_l); ir_s(", label %"); ir_ln(fb_l)
+                ir_s(chk_l); ir_ln(":")
+                let lp = to_ptr(lv)
+                let slen = next_tmp()
+                let has_ch = next_tmp()
+                ir_s("  "); ir_s(slen); ir_s(" = call i64 @grace_str_len(ptr "); ir_s(lp); ir_ln(")")
+                ir_s("  "); ir_s(has_ch); ir_s(" = icmp sgt i64 "); ir_s(slen); ir_ln(", 0")
+                ir_s("  br i1 "); ir_s(has_ch); ir_s(", label %"); ir_s(ok_l); ir_s(", label %"); ir_ln(fb_l)
+            } else {
+                let nz = next_tmp()
+                ir_s("  "); ir_s(nz); ir_s(" = icmp ne i64 "); ir_s(lv); ir_ln(", 0")
+                ir_s("  br i1 "); ir_s(nz); ir_s(", label %"); ir_s(ok_l); ir_s(", label %"); ir_ln(fb_l)
+            }
+            ir_s(ok_l); ir_ln(":")
+            ir_s("  store i64 "); ir_s(lv); ir_s(", ptr "); ir_ln(slot)
+            ir_s("  br label %"); ir_ln(end_l)
+            ir_s(fb_l); ir_ln(":")
+            g_terminated = 0
+            let rv = emit_expr(rhs)
+            if g_terminated == 0 {
+                ir_s("  store i64 "); ir_s(rv); ir_s(", ptr "); ir_ln(slot)
+                ir_s("  br label %"); ir_ln(end_l)
+            }
+            g_terminated = 0
+            ir_s(end_l); ir_ln(":")
+            let out = next_tmp()
+            ir_s("  "); ir_s(out); ir_s(" = load i64, ptr "); ir_ln(slot)
+            return out
+        }
         // Short-circuit `&&` and `||`
         if op == BOP_AND || op == BOP_OR {
             let l = emit_expr(lhs)
@@ -1996,10 +2593,63 @@ fn emit_expr(e: i64) -> str {
             return out
         }
 
+        let lk = infer_expr_kind(lhs)
+        let l_owned = g_infer_owned
+        let rk = infer_expr_kind(rhs)
+        let r_owned = g_infer_owned
         let l = emit_expr(lhs)
         if g_terminated != 0 { return "0" }
         let r = emit_expr(rhs)
         if g_terminated != 0 { return "0" }
+
+        // Native `str` operators (`+`, `==`, `!=`, `<`, `<=`, `>`, `>=`)
+        if lk_is_str(lk) && lk_is_str(rk) {
+            let lp = to_ptr(l)
+            let rp = to_ptr(r)
+            var res_reg: str = "0"
+            if op == BOP_ADD {
+                let sp = next_tmp()
+                let si = next_tmp()
+                ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_str_concat(ptr "); ir_s(lp); ir_s(", ptr "); ir_s(rp); ir_ln(")")
+                ir_s("  "); ir_s(si); ir_s(" = ptrtoint ptr "); ir_s(sp); ir_ln(" to i64")
+                res_reg = si
+            } else if op == BOP_EQ {
+                let eq = next_tmp()
+                ir_s("  "); ir_s(eq); ir_s(" = call i64 @grace_str_eq(ptr "); ir_s(lp); ir_s(", ptr "); ir_s(rp); ir_ln(")")
+                res_reg = eq
+            } else if op == BOP_NE {
+                let eq = next_tmp()
+                let ne = next_tmp()
+                ir_s("  "); ir_s(eq); ir_s(" = call i64 @grace_str_eq(ptr "); ir_s(lp); ir_s(", ptr "); ir_s(rp); ir_ln(")")
+                ir_s("  "); ir_s(ne); ir_s(" = xor i64 "); ir_s(eq); ir_ln(", 1")
+                res_reg = ne
+            } else if op >= BOP_LT && op <= BOP_GE {
+                let c = next_tmp()
+                let b = next_tmp()
+                let z = next_tmp()
+                var pred: str = "slt"
+                if op == BOP_LE { pred = "sle" }
+                else if op == BOP_GT { pred = "sgt" }
+                else if op == BOP_GE { pred = "sge" }
+                ir_s("  "); ir_s(c); ir_s(" = call i64 @grace_str_cmp(ptr "); ir_s(lp); ir_s(", ptr "); ir_s(rp); ir_ln(")")
+                ir_s("  "); ir_s(b); ir_s(" = icmp "); ir_s(pred); ir_s(" i64 "); ir_s(c); ir_ln(", 0")
+                ir_s("  "); ir_s(z); ir_s(" = zext i1 "); ir_s(b); ir_ln(" to i64")
+                res_reg = z
+            }
+            if l_owned != 0 && lk == LK_OWNED_STR { ir_s("  call void @grace_str_free(ptr "); ir_s(lp); ir_ln(")") }
+            if r_owned != 0 && rk == LK_OWNED_STR { ir_s("  call void @grace_str_free(ptr "); ir_s(rp); ir_ln(")") }
+            return res_reg
+        }
+
+        // First-class `f64` arithmetic & comparisons
+        if lk == LK_FLOAT || rk == LK_FLOAT {
+            if op == BOP_ADD || op == BOP_SUB || op == BOP_MUL || op == BOP_DIV {
+                return emit_float_arith(op, l, lk, r, rk)
+            }
+            if op >= BOP_EQ && op <= BOP_GE {
+                return emit_float_cmp(op, l, lk, r, rk)
+            }
+        }
 
         if op == BOP_ADD || op == BOP_SUB || op == BOP_MUL { return emit_arith_op(op, l, r) }
         if op == BOP_DIV || op == BOP_MOD { return emit_div_or_mod(op, l, r, ast_span_key(e)) }
@@ -2030,6 +2680,8 @@ fn emit_expr(e: i64) -> str {
         let aop: i64 = g_n_i0[e]
         let tgt: i64 = g_n_i1[e]
         let val: i64 = g_n_i2[e]
+        let tgt_k = infer_expr_kind(tgt)
+        let val_k = infer_expr_kind(val)
         let rv = emit_expr(val)
         if g_terminated != 0 { return "0" }
         let tk: i64 = g_n_kind[tgt]
@@ -2044,7 +2696,23 @@ fn emit_expr(e: i64) -> str {
                 if aop != AOP_ASSIGN {
                     let cur = next_tmp()
                     ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(ptr_sym)
-                    fv = emit_compound_op(aop, cur, rv, ast_span_key(e))
+                    if aop == AOP_ADD && lk_is_str(tgt_k) && lk_is_str(val_k) {
+                        let cp = to_ptr(cur)
+                        let rp = to_ptr(rv)
+                        let sp = next_tmp()
+                        let si = next_tmp()
+                        ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_str_concat(ptr "); ir_s(cp); ir_s(", ptr "); ir_s(rp); ir_ln(")")
+                        ir_s("  "); ir_s(si); ir_s(" = ptrtoint ptr "); ir_s(sp); ir_ln(" to i64")
+                        fv = si
+                    } else if (tgt_k == LK_FLOAT || val_k == LK_FLOAT) && (aop == AOP_ADD || aop == AOP_SUB || aop == AOP_MUL || aop == AOP_DIV) {
+                        var bop = BOP_ADD
+                        if aop == AOP_SUB { bop = BOP_SUB }
+                        else if aop == AOP_MUL { bop = BOP_MUL }
+                        else if aop == AOP_DIV { bop = BOP_DIV }
+                        fv = emit_float_arith(bop, cur, tgt_k, rv, val_k)
+                    } else {
+                        fv = emit_compound_op(aop, cur, rv, ast_span_key(e))
+                    }
                 }
                 ir_s("  store i64 "); ir_s(fv); ir_s(", ptr "); ir_ln(ptr_sym)
             }
@@ -2106,13 +2774,15 @@ fn emit_expr(e: i64) -> str {
         let nargs = ast_clen(e)
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
             let cname = g_n_s0.get(cal)
-            // Builtin `println` / `print`
-            if str_eq(cname, "println") || str_eq(cname, "print") {
-                let is_ln = str_eq(cname, "println")
+            // Builtin `println` / `print` / `eprintln` / `eprint`
+            if str_eq(cname, "println") || str_eq(cname, "print") || str_eq(cname, "eprintln") || str_eq(cname, "eprint") {
+                let is_ln = str_eq(cname, "println") || str_eq(cname, "eprintln")
+                let is_err = str_eq(cname, "eprintln") || str_eq(cname, "eprint")
                 if nargs == 0 {
                     if is_ln {
                         let emp = intern_cstr("")
-                        ir_s("  call void @grace_println_str(ptr "); ir_s(emp); ir_ln(")")
+                        if is_err { ir_s("  call void @grace_io_eprintln(ptr "); ir_s(emp); ir_ln(")") }
+                        else { ir_s("  call void @grace_println_str(ptr "); ir_s(emp); ir_ln(")") }
                     }
                     return "0"
                 }
@@ -2123,7 +2793,9 @@ fn emit_expr(e: i64) -> str {
                 if g_terminated != 0 { return "0" }
                 if lk_is_str(ak) {
                     let vp = to_ptr(av)
-                    if is_ln { ir_s("  call void @grace_println_str(ptr "); ir_s(vp); ir_ln(")") }
+                    if is_err && is_ln { ir_s("  call void @grace_io_eprintln(ptr "); ir_s(vp); ir_ln(")") }
+                    else if is_err { ir_s("  call void @grace_io_eprint(ptr "); ir_s(vp); ir_ln(")") }
+                    else if is_ln { ir_s("  call void @grace_println_str(ptr "); ir_s(vp); ir_ln(")") }
                     else { ir_s("  call void @grace_print_str(ptr "); ir_s(vp); ir_ln(")") }
                     if owned != 0 && ak == LK_OWNED_STR {
                         ir_s("  call void @grace_str_free(ptr "); ir_s(vp); ir_ln(")")
@@ -2134,16 +2806,20 @@ fn emit_expr(e: i64) -> str {
                     let b = to_i1(av)
                     let sp = next_tmp()
                     ir_s("  "); ir_s(sp); ir_s(" = select i1 "); ir_s(b); ir_s(", ptr "); ir_s(ts); ir_s(", ptr "); ir_ln(fs)
-                    if is_ln { ir_s("  call void @grace_println_str(ptr "); ir_s(sp); ir_ln(")") }
+                    if is_err && is_ln { ir_s("  call void @grace_io_eprintln(ptr "); ir_s(sp); ir_ln(")") }
+                    else if is_err { ir_s("  call void @grace_io_eprint(ptr "); ir_s(sp); ir_ln(")") }
+                    else if is_ln { ir_s("  call void @grace_println_str(ptr "); ir_s(sp); ir_ln(")") }
                     else { ir_s("  call void @grace_print_str(ptr "); ir_s(sp); ir_ln(")") }
+                } else if ak == LK_FLOAT {
+                    if is_err && is_ln { ir_s("  call void @grace_eprintln_f64(i64 "); ir_s(av); ir_ln(")") }
+                    else if is_err { ir_s("  call void @grace_eprint_f64(i64 "); ir_s(av); ir_ln(")") }
+                    else if is_ln { ir_s("  call void @grace_println_f64(i64 "); ir_s(av); ir_ln(")") }
+                    else { ir_s("  call void @grace_print_f64(i64 "); ir_s(av); ir_ln(")") }
                 } else {
-                    if is_ln { ir_s("  call void @grace_println_i64(i64 "); ir_s(av); ir_ln(")") }
-                    else {
-                        let sp = next_tmp()
-                        ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_str_from_i64(i64 "); ir_s(av); ir_ln(")")
-                        ir_s("  call void @grace_print_str(ptr "); ir_s(sp); ir_ln(")")
-                        ir_s("  call void @grace_str_free(ptr "); ir_s(sp); ir_ln(")")
-                    }
+                    if is_err && is_ln { ir_s("  call void @grace_eprintln_i64(i64 "); ir_s(av); ir_ln(")") }
+                    else if is_err { ir_s("  call void @grace_eprint_i64(i64 "); ir_s(av); ir_ln(")") }
+                    else if is_ln { ir_s("  call void @grace_println_i64(i64 "); ir_s(av); ir_ln(")") }
+                    else { ir_s("  call void @grace_print_i64(i64 "); ir_s(av); ir_ln(")") }
                 }
                 return "0"
             }
@@ -2152,7 +2828,31 @@ fn emit_expr(e: i64) -> str {
                 let eidx = g_var_enum.get_or(cname, 0)
                 return emit_enum_construct(g_enum_names.get(eidx), g_var_tag.get_or(cname, 0), e)
             }
-            // User function call `@grace_fn_<name>`
+            // Indirect function pointer call when `cname` is a local variable / parameter / static
+            if cg_loc_find(cname) >= 0 || g_static_kind.contains(cname) {
+                let fn_v = emit_expr(cal)
+                if g_terminated != 0 { return "0" }
+                var vals = StrVec.with_capacity(nargs)
+                var i: i64 = 0
+                while i < nargs {
+                    vals.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                    if g_terminated != 0 { return "0" }
+                    i += 1
+                }
+                var p_sb = StringBuilder.with_capacity(64)
+                i = 0
+                while i < nargs {
+                    if i > 0 { p_sb.push_str(", ") }
+                    p_sb.push_str("i64 ")
+                    p_sb.push_str(vals.get(i))
+                    i += 1
+                }
+                let fp = to_ptr(fn_v)
+                let r = next_tmp()
+                ir_s("  "); ir_s(r); ir_s(" = call i64 "); ir_s(fp); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
+                return r
+            }
+            // Direct user function call `@grace_fn_<name>`
             var vals = StrVec.with_capacity(nargs)
             var i: i64 = 0
             while i < nargs {
@@ -2182,7 +2882,8 @@ fn emit_expr(e: i64) -> str {
                 let er_l = next_lbl("call.err")
                 ir_s("  br i1 "); ir_s(is_err); ir_s(", label %"); ir_s(er_l); ir_s(", label %"); ir_s(ok_l); ir_ln(", !prof !0")
                 ir_s(er_l); ir_ln(":")
-                emit_drops_from(0, "")
+                emit_defers_from(g_defer_base, true)
+                emit_drops_from(g_drop_base, "")
                 emit_ret_err(val)
                 g_terminated = 0
                 ir_s(ok_l); ir_ln(":")
@@ -2192,7 +2893,28 @@ fn emit_expr(e: i64) -> str {
             ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(cc); ir_s("i64 @grace_fn_"); ir_s(cname); ir_s("("); ir_s(plist); ir_ln(")")
             return r
         }
-        return "0"
+        // Indirect call on arbitrary expression callee `(make_fn())(x)` or `fns[i](x)`
+        let fn_v = emit_expr(cal)
+        if g_terminated != 0 { return "0" }
+        var vals = StrVec.with_capacity(nargs)
+        var i: i64 = 0
+        while i < nargs {
+            vals.push(emit_expr(g_n_i0[ast_child(e, i)]))
+            if g_terminated != 0 { return "0" }
+            i += 1
+        }
+        var p_sb = StringBuilder.with_capacity(64)
+        i = 0
+        while i < nargs {
+            if i > 0 { p_sb.push_str(", ") }
+            p_sb.push_str("i64 ")
+            p_sb.push_str(vals.get(i))
+            i += 1
+        }
+        let fp = to_ptr(fn_v)
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = call i64 "); ir_s(fp); ir_s("("); ir_s(p_sb.finish()); ir_ln(")")
+        return r
     }
 
     if k == NK_METHOD_CALL {
@@ -2249,10 +2971,17 @@ fn emit_expr(e: i64) -> str {
         let rk = infer_expr_kind(recv)
         let rv = emit_expr(recv)
         if g_terminated != 0 { return "0" }
+        let is_http_route = rk == LK_HTTP && (
+            str_eq(mth, "get") || str_eq(mth, "post") || str_eq(mth, "put") ||
+            str_eq(mth, "patch") || str_eq(mth, "delete") || str_eq(mth, "any") || str_eq(mth, "route")
+        )
         var av = StrVec.with_capacity(nargs)
         var i: i64 = 0
         while i < nargs {
+            let saved_hint = g_closure_hint_p0
+            if is_http_route && i == nargs - 1 { g_closure_hint_p0 = LK_HTTP_REQ }
             av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+            g_closure_hint_p0 = saved_hint
             if g_terminated != 0 { return "0" }
             i += 1
         }
@@ -2345,10 +3074,12 @@ fn emit_expr(e: i64) -> str {
         g_loop_cont.push(hdr)
         g_loop_exit.push(don)
         g_loop_dmark.push(g_drop_kind.len())
+        g_loop_defmark.push(g_defer_expr.len())
         let _ = emit_block(g_n_i1[e])
         let _ = g_loop_cont.pop()
         let _ = g_loop_exit.pop()
         let _ = g_loop_dmark.pop()
+        let _ = g_loop_defmark.pop()
         if g_terminated == 0 { ir_s("  br label %"); ir_ln(hdr) }
         g_terminated = 0
         ir_s(don); ir_ln(":")
@@ -2363,10 +3094,12 @@ fn emit_expr(e: i64) -> str {
         g_loop_cont.push(bod)
         g_loop_exit.push(don)
         g_loop_dmark.push(g_drop_kind.len())
+        g_loop_defmark.push(g_defer_expr.len())
         let _ = emit_block(g_n_i0[e])
         let _ = g_loop_cont.pop()
         let _ = g_loop_exit.pop()
         let _ = g_loop_dmark.pop()
+        let _ = g_loop_defmark.pop()
         if g_terminated == 0 { ir_s("  br label %"); ir_ln(bod) }
         g_terminated = 0
         ir_s(don); ir_ln(":")
@@ -2403,10 +3136,12 @@ fn emit_expr(e: i64) -> str {
             g_loop_cont.push(step)
             g_loop_exit.push(don)
             g_loop_dmark.push(g_drop_kind.len())
+            g_loop_defmark.push(g_defer_expr.len())
             let _ = emit_block(g_n_i1[e])
             let _ = g_loop_cont.pop()
             let _ = g_loop_exit.pop()
             let _ = g_loop_dmark.pop()
+            let _ = g_loop_defmark.pop()
             if g_terminated == 0 { ir_s("  br label %"); ir_ln(step) }
             g_terminated = 0
             ir_s(step); ir_ln(":")
@@ -2418,7 +3153,121 @@ fn emit_expr(e: i64) -> str {
             ir_s("  br label %"); ir_ln(hdr)
             ir_s(don); ir_ln(":")
             cg_loc_truncate(lmark)
+            return "0"
         }
+        // Collection iteration: `for item in vec / strvec / bytes / str`
+        let ik = infer_expr_kind(iter)
+        let iowned = g_infer_owned
+        let col_v = emit_expr(iter)
+        if g_terminated != 0 { return "0" }
+        let col_slot = alloc_i64_slot()
+        ir_s("  store i64 "); ir_s(col_v); ir_s(", ptr "); ir_ln(col_slot)
+        let cp = to_ptr(col_v)
+        var len_v: str = "0"
+        var mode: i64 = 1
+        var elem_k: i64 = LK_SCALAR
+        if ik == LK_STRVEC {
+            mode = 2
+            elem_k = LK_STR
+            len_v = next_tmp()
+            ir_s("  "); ir_s(len_v); ir_s(" = call i64 @grace_strvec_len(ptr "); ir_s(cp); ir_ln(")")
+        } else if lk_is_bytes(ik) {
+            mode = 3
+            let lp = next_tmp()
+            len_v = next_tmp()
+            ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(cp); ir_ln(", i64 1")
+            ir_s("  "); ir_s(len_v); ir_s(" = load i64, ptr "); ir_ln(lp)
+        } else if lk_is_str(ik) {
+            mode = 4
+            len_v = next_tmp()
+            ir_s("  "); ir_s(len_v); ir_s(" = call i64 @grace_str_len(ptr "); ir_s(cp); ir_ln(")")
+        } else {
+            mode = 1
+            let lp = next_tmp()
+            len_v = next_tmp()
+            ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(cp); ir_ln(", i64 1")
+            ir_s("  "); ir_s(len_v); ir_s(" = load i64, ptr "); ir_ln(lp)
+        }
+        let lmark = g_cg_loc_kind.len()
+        let dmark = g_drop_kind.len()
+        if iowned != 0 && str_len(lk_drop_fn(ik)) > 0 {
+            cg_drop_push("", ik, col_slot)
+        }
+        let idx_slot = alloc_i64_slot()
+        let item_slot = alloc_i64_slot()
+        ir_s("  store i64 0, ptr "); ir_ln(idx_slot)
+        let hdr = next_lbl("forc.hdr")
+        let bod = next_lbl("forc.body")
+        let step = next_lbl("forc.step")
+        let don = next_lbl("forc.done")
+        ir_s("  br label %"); ir_ln(hdr)
+        ir_s(hdr); ir_ln(":")
+        let cur = next_tmp()
+        let cmp = next_tmp()
+        ir_s("  "); ir_s(cur); ir_s(" = load i64, ptr "); ir_ln(idx_slot)
+        ir_s("  "); ir_s(cmp); ir_s(" = icmp slt i64 "); ir_s(cur); ir_s(", "); ir_ln(len_v)
+        ir_s("  br i1 "); ir_s(cmp); ir_s(", label %"); ir_s(bod); ir_s(", label %"); ir_ln(don)
+        ir_s(bod); ir_ln(":")
+        if mode == 2 {
+            let sp = next_tmp()
+            let si = next_tmp()
+            ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_strvec_get(ptr "); ir_s(cp); ir_s(", i64 "); ir_s(cur); ir_ln(")")
+            ir_s("  "); ir_s(si); ir_s(" = ptrtoint ptr "); ir_s(sp); ir_ln(" to i64")
+            ir_s("  store i64 "); ir_s(si); ir_s(", ptr "); ir_ln(item_slot)
+        } else if mode == 3 {
+            let dp = next_tmp()
+            let ep = next_tmp()
+            let bv = next_tmp()
+            let iv = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(cp)
+            ir_s("  "); ir_s(ep); ir_s(" = getelementptr i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(cur)
+            ir_s("  "); ir_s(bv); ir_s(" = load i8, ptr "); ir_ln(ep)
+            ir_s("  "); ir_s(iv); ir_s(" = zext i8 "); ir_s(bv); ir_ln(" to i64")
+            ir_s("  store i64 "); ir_s(iv); ir_s(", ptr "); ir_ln(item_slot)
+        } else if mode == 4 {
+            let ch = next_tmp()
+            ir_s("  "); ir_s(ch); ir_s(" = call i64 @grace_str_byte_at(ptr "); ir_s(cp); ir_s(", i64 "); ir_s(cur); ir_ln(")")
+            ir_s("  store i64 "); ir_s(ch); ir_s(", ptr "); ir_ln(item_slot)
+        } else {
+            let dp = next_tmp()
+            let ep = next_tmp()
+            let iv = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(cp)
+            ir_s("  "); ir_s(ep); ir_s(" = getelementptr i64, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(cur)
+            ir_s("  "); ir_s(iv); ir_s(" = load i64, ptr "); ir_ln(ep)
+            ir_s("  store i64 "); ir_s(iv); ir_s(", ptr "); ir_ln(item_slot)
+        }
+        cg_loc_push(vname, item_slot, elem_k, "")
+        let iter_dmark = g_drop_kind.len()
+        if mode == 2 && !g_ret_vars.contains(vname) {
+            cg_drop_push(vname, LK_OWNED_STR, item_slot)
+        }
+        g_loop_cont.push(step)
+        g_loop_exit.push(don)
+        g_loop_dmark.push(iter_dmark)
+        g_loop_defmark.push(g_defer_expr.len())
+        let _ = emit_block(g_n_i1[e])
+        let _ = g_loop_cont.pop()
+        let _ = g_loop_exit.pop()
+        let _ = g_loop_dmark.pop()
+        let _ = g_loop_defmark.pop()
+        if g_terminated == 0 {
+            emit_drops_from(iter_dmark, "")
+            ir_s("  br label %"); ir_ln(step)
+        }
+        cg_drop_truncate(iter_dmark)
+        g_terminated = 0
+        ir_s(step); ir_ln(":")
+        let c2 = next_tmp()
+        let nx = next_tmp()
+        ir_s("  "); ir_s(c2); ir_s(" = load i64, ptr "); ir_ln(idx_slot)
+        ir_s("  "); ir_s(nx); ir_s(" = add i64 "); ir_s(c2); ir_ln(", 1")
+        ir_s("  store i64 "); ir_s(nx); ir_s(", ptr "); ir_ln(idx_slot)
+        ir_s("  br label %"); ir_ln(hdr)
+        ir_s(don); ir_ln(":")
+        emit_drops_from(dmark, "")
+        cg_drop_truncate(dmark)
+        cg_loc_truncate(lmark)
         return "0"
     }
 
@@ -2426,6 +3275,8 @@ fn emit_expr(e: i64) -> str {
         if g_loop_exit.len() > 0 {
             let ex = g_loop_exit.get(g_loop_exit.len() - 1)
             let dm: i64 = g_loop_dmark[g_loop_dmark.len() - 1]
+            let dfm: i64 = g_loop_defmark[g_loop_defmark.len() - 1]
+            emit_defers_from(dfm, false)
             emit_drops_from(dm, "")
             ir_s("  br label %"); ir_ln(ex)
             g_terminated = 1
@@ -2437,6 +3288,8 @@ fn emit_expr(e: i64) -> str {
         if g_loop_cont.len() > 0 {
             let ct = g_loop_cont.get(g_loop_cont.len() - 1)
             let dm: i64 = g_loop_dmark[g_loop_dmark.len() - 1]
+            let dfm: i64 = g_loop_defmark[g_loop_defmark.len() - 1]
+            emit_defers_from(dfm, false)
             emit_drops_from(dm, "")
             ir_s("  br label %"); ir_ln(ct)
             g_terminated = 1
@@ -2453,7 +3306,8 @@ fn emit_expr(e: i64) -> str {
             rv = emit_expr(rv_e)
             if g_terminated != 0 { return "0" }
         }
-        emit_drops_from(0, skip)
+        emit_defers_from(g_defer_base, false)
+        emit_drops_from(g_drop_base, skip)
         var ai: i64 = 0
         while ai < g_arena_depth { ir_ln("  call void @grace_arena_pop()"); ai += 1 }
         emit_ret_ok(rv)
@@ -2463,7 +3317,8 @@ fn emit_expr(e: i64) -> str {
     if k == NK_THROW {
         let ev = emit_expr(g_n_i0[e])
         if g_terminated != 0 { return "0" }
-        emit_drops_from(0, "")
+        emit_defers_from(g_defer_base, true)
+        emit_drops_from(g_drop_base, "")
         var ai: i64 = 0
         while ai < g_arena_depth { ir_ln("  call void @grace_arena_pop()"); ai += 1 }
         emit_ret_err(ev)
@@ -2539,7 +3394,54 @@ fn emit_expr(e: i64) -> str {
         return res
     }
 
-    if k == NK_CAST || k == NK_TRY || k == NK_COMPTIME || k == NK_HANDLE {
+    if k == NK_CAST {
+        let src_e: i64 = g_n_i0[e]
+        let dst_ty: i64 = g_n_i1[e]
+        let sk = infer_expr_kind(src_e)
+        let dk = infer_type_node_kind(dst_ty)
+        let v = emit_expr(src_e)
+        if g_terminated != 0 { return "0" }
+        if sk != LK_FLOAT && dk == LK_FLOAT {
+            let d = next_tmp()
+            let out = next_tmp()
+            ir_s("  "); ir_s(d); ir_s(" = sitofp i64 "); ir_s(v); ir_ln(" to double")
+            ir_s("  "); ir_s(out); ir_s(" = bitcast double "); ir_s(d); ir_ln(" to i64")
+            return out
+        }
+        if sk == LK_FLOAT && dk != LK_FLOAT {
+            let d = next_tmp()
+            let out = next_tmp()
+            ir_s("  "); ir_s(d); ir_s(" = bitcast i64 "); ir_s(v); ir_ln(" to double")
+            ir_s("  "); ir_s(out); ir_s(" = fptosi double "); ir_s(d); ir_ln(" to i64")
+            return out
+        }
+        return v
+    }
+
+    if k == NK_IS {
+        let scr: i64 = g_n_i0[e]
+        let pat: i64 = g_n_i1[e]
+        let sv_kind = infer_expr_kind(scr)
+        let sv = emit_expr(scr)
+        if g_terminated != 0 { return "0" }
+        let slot = alloc_i64_slot()
+        let hit_l = next_lbl("is.hit")
+        let mis_l = next_lbl("is.mis")
+        let end_l = next_lbl("is.end")
+        emit_match_pat_test(pat, sv, sv_kind, hit_l, mis_l)
+        ir_s(hit_l); ir_ln(":")
+        ir_s("  store i64 1, ptr "); ir_ln(slot)
+        ir_s("  br label %"); ir_ln(end_l)
+        ir_s(mis_l); ir_ln(":")
+        ir_s("  store i64 0, ptr "); ir_ln(slot)
+        ir_s("  br label %"); ir_ln(end_l)
+        ir_s(end_l); ir_ln(":")
+        let out = next_tmp()
+        ir_s("  "); ir_s(out); ir_s(" = load i64, ptr "); ir_ln(slot)
+        return out
+    }
+
+    if k == NK_TRY || k == NK_COMPTIME || k == NK_HANDLE {
         return emit_expr(g_n_i0[e])
     }
 
@@ -2602,6 +3504,90 @@ fn emit_expr(e: i64) -> str {
     }
 
     "0"
+}
+
+fn emit_closure_helper(expr: i64, hint_p0: i64) -> str {
+    let hid = g_helper_id
+    g_helper_id += 1
+    let fname = str_concat("grace_closure_", i64_to_str(hid))
+    let body: i64 = g_n_i0[expr]
+    let nparams = ast_clen(expr)
+
+    let saved_ir = g_ir.finish()
+    let saved_al = g_fn_allocas.finish()
+    let saved_throws = g_cur_fn_throws
+    let saved_fastcc = g_cur_fn_fastcc
+    let saved_term = g_terminated
+    let saved_arena = g_arena_depth
+    let saved_lbase = g_cg_loc_base
+    let saved_dbase = g_drop_base
+    let saved_dfbase = g_defer_base
+    let saved_hint = g_closure_hint_p0
+    let lmark = g_cg_loc_kind.len()
+    let dmark = g_drop_kind.len()
+    let dfmark = g_defer_expr.len()
+
+    g_ir.clear()
+    g_fn_allocas.clear()
+    g_cur_fn_throws = 0
+    g_cur_fn_fastcc = 0
+    g_terminated = 0
+    g_arena_depth = 0
+    g_cg_loc_base = lmark
+    g_drop_base = dmark
+    g_defer_base = dfmark
+    g_closure_hint_p0 = 0
+
+    var params_sb = StringBuilder.with_capacity(64)
+    var i: i64 = 0
+    while i < nparams {
+        let p = ast_child(expr, i)
+        if i > 0 { params_sb.push_str(", ") }
+        params_sb.push_str("i64 %arg.")
+        params_sb.push_i64(i)
+        let pname = g_n_s0.get(p)
+        let pty: i64 = g_n_i1[p]
+        var pkind = infer_type_node_kind(pty)
+        if i == 0 && pty < 0 && hint_p0 != 0 { pkind = hint_p0 }
+        let pstype = infer_type_node_struct(pty)
+        let slot = alloc_i64_slot()
+        ir_s("  store i64 %arg."); ir_i(i); ir_s(", ptr "); ir_ln(slot)
+        cg_loc_push(pname, slot, pkind, pstype)
+        i += 1
+    }
+
+    let rv = emit_expr(body)
+    if g_terminated == 0 {
+        emit_defers_from(dfmark, false)
+        emit_drops_from(dmark, "")
+        ir_s("  ret i64 "); ir_ln(rv)
+    }
+
+    g_help.push_str("define i64 @")
+    g_help.push_str(fname)
+    g_help.push_byte(40)
+    g_help.push_str(params_sb.finish())
+    g_help.push_str(") {\nentry:\n")
+    g_help.push_str(g_fn_allocas.finish())
+    g_help.push_str(g_ir.finish())
+    g_help.push_str("}\n\n")
+
+    g_ir.clear()
+    g_ir.push_str(saved_ir)
+    g_fn_allocas.clear()
+    g_fn_allocas.push_str(saved_al)
+    g_cur_fn_throws = saved_throws
+    g_cur_fn_fastcc = saved_fastcc
+    g_terminated = saved_term
+    g_arena_depth = saved_arena
+    g_cg_loc_base = saved_lbase
+    g_drop_base = saved_dbase
+    g_defer_base = saved_dfbase
+    g_closure_hint_p0 = saved_hint
+    cg_loc_truncate(lmark)
+    cg_drop_truncate(dmark)
+    cg_defer_truncate(dfmark)
+    fname
 }
 
 fn emit_fiber_helper(expr: i64) -> str {
@@ -2669,9 +3655,16 @@ fn emit_fn_item(f: i64, owner: str) {
     g_drop_name.clear()
     g_drop_kind.clear()
     g_drop_slot.clear()
+    g_defer_expr.clear()
+    g_defer_is_err.clear()
     g_loop_cont.clear()
     g_loop_exit.clear()
     g_loop_dmark.clear()
+    g_loop_defmark.clear()
+    g_cg_loc_base = 0
+    g_drop_base = 0
+    g_defer_base = 0
+    g_closure_hint_p0 = 0
     g_ret_vars.clear()
     g_fn_allocas.clear()
     g_ir.clear()
@@ -2929,6 +3922,16 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
         g_drop_name.clear()
         g_drop_kind.clear()
         g_drop_slot.clear()
+        g_defer_expr.clear()
+        g_defer_is_err.clear()
+        g_loop_cont.clear()
+        g_loop_exit.clear()
+        g_loop_dmark.clear()
+        g_loop_defmark.clear()
+        g_cg_loc_base = 0
+        g_drop_base = 0
+        g_defer_base = 0
+        g_closure_hint_p0 = 0
         g_ret_vars.clear()
         g_fn_allocas.clear()
         g_ir.clear()

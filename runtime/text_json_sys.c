@@ -198,6 +198,13 @@ static void grace_sb_reserve(GraceStrBuilder *sb, int64_t extra) {
     sb->cap = ncap;
 }
 
+static void grace_sb_push_mem(GraceStrBuilder *sb, const char *p, size_t n) {
+    if (!sb || !p || n == 0) return;
+    grace_sb_reserve(sb, (int64_t)n);
+    memcpy(sb->data + sb->len, p, n);
+    sb->len += (int64_t)n;
+}
+
 void grace_sb_push_str(GraceStrBuilder *sb, const char *s) {
     if (!sb || !s) return;
     int64_t n = (int64_t)strlen(s);
@@ -218,6 +225,15 @@ void grace_sb_push_i64(GraceStrBuilder *sb, int64_t v) {
     grace_sb_reserve(sb, (int64_t)n);
     memcpy(sb->data + sb->len, buf, n);
     sb->len += (int64_t)n;
+}
+
+void grace_sb_push_f64(GraceStrBuilder *sb, int64_t f64_bits) {
+    if (!sb) return;
+    double d = 0.0;
+    memcpy(&d, &f64_bits, sizeof(double));
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%.15g", d);
+    if (n > 0) grace_sb_push_mem(sb, buf, (size_t)n);
 }
 
 int64_t grace_sb_len(GraceStrBuilder *sb) { return sb ? sb->len : 0; }
@@ -579,15 +595,153 @@ int64_t grace_json_get_bool(GraceJsonDoc *doc, const char *key) {
     return (int64_t)(doc->tape[idx] & 1ULL);
 }
 
+static char *grace_json_unescape_slice(const char *src, uint32_t len) {
+    if (!src || len == 0) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
+    if (!memchr(src, '\\', len)) {
+        char *out = (char *)malloc((size_t)len + 1);
+        memcpy(out, src, len);
+        out[len] = '\0';
+        return out;
+    }
+    char *out = (char *)malloc((size_t)len + 1);
+    size_t o = 0;
+    for (uint32_t i = 0; i < len; i++) {
+        if (src[i] == '\\' && i + 1 < len) {
+            char e = src[++i];
+            switch (e) {
+                case '"':  out[o++] = '"';  break;
+                case '\\': out[o++] = '\\'; break;
+                case '/':  out[o++] = '/';  break;
+                case 'b':  out[o++] = '\b'; break;
+                case 'f':  out[o++] = '\f'; break;
+                case 'n':  out[o++] = '\n'; break;
+                case 'r':  out[o++] = '\r'; break;
+                case 't':  out[o++] = '\t'; break;
+                case 'u':
+                    if (i + 4 < len) {
+                        int h0 = hex_nibble((uint8_t)src[i + 1]);
+                        int h1 = hex_nibble((uint8_t)src[i + 2]);
+                        int h2 = hex_nibble((uint8_t)src[i + 3]);
+                        int h3 = hex_nibble((uint8_t)src[i + 4]);
+                        if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+                            uint32_t cp = (uint32_t)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+                            i += 4;
+                            if (cp < 0x80) {
+                                out[o++] = (char)cp;
+                            } else if (cp < 0x800) {
+                                out[o++] = (char)(0xC0 | (cp >> 6));
+                                out[o++] = (char)(0x80 | (cp & 0x3F));
+                            } else {
+                                out[o++] = (char)(0xE0 | (cp >> 12));
+                                out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                                out[o++] = (char)(0x80 | (cp & 0x3F));
+                            }
+                            break;
+                        }
+                    }
+                    out[o++] = 'u';
+                    break;
+                default: out[o++] = e; break;
+            }
+        } else {
+            out[o++] = src[i];
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
+
+int64_t grace_json_has_key(GraceJsonDoc *doc, const char *key) {
+    return grace_json_find_key_idx(doc, key) >= 0 ? 1 : 0;
+}
+
 char *grace_json_get_str(GraceJsonDoc *doc, const char *key) {
     int32_t idx = grace_json_find_key_idx(doc, key);
     if (idx < 0 || jt_kind(doc->tape[idx]) != J_STR) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
     uint64_t t = doc->tape[idx];
-    uint32_t len = jt_str_len(t);
-    char *out = (char *)malloc((size_t)len + 1);
-    memcpy(out, doc->src + jt_str_off(t), len);
-    out[len] = '\0';
-    return out;
+    return grace_json_unescape_slice(doc->src + jt_str_off(t), jt_str_len(t));
+}
+
+static int32_t grace_json_path_idx(GraceJsonDoc *doc, const char *dot_path) {
+    if (!doc || !doc->valid || doc->count == 0 || !dot_path || !dot_path[0]) return -1;
+    uint32_t cur = 0;
+    const char *p = dot_path;
+    while (*p) {
+        const char *dot = strchr(p, '.');
+        size_t slen = dot ? (size_t)(dot - p) : strlen(p);
+        uint32_t kind = jt_kind(doc->tape[cur]);
+        if (kind == J_OBJECT) {
+            uint32_t i = cur + 1;
+            uint32_t end = jt_cont_next(doc->tape[cur]);
+            int found = 0;
+            while (i < end) {
+                uint64_t kt = doc->tape[i];
+                uint32_t val_idx = i + 1;
+                if (jt_str_len(kt) == (uint32_t)slen && memcmp(doc->src + jt_str_off(kt), p, slen) == 0) {
+                    cur = val_idx;
+                    found = 1;
+                    break;
+                }
+                i = jt_next_of(doc->tape, val_idx);
+            }
+            if (!found) return -1;
+        } else if (kind == J_ARRAY) {
+            int64_t target = 0;
+            for (size_t k = 0; k < slen; k++) {
+                if (p[k] < '0' || p[k] > '9') return -1;
+                target = target * 10 + (p[k] - '0');
+            }
+            uint32_t i = cur + 1;
+            uint32_t end = jt_cont_next(doc->tape[cur]);
+            int64_t idx = 0;
+            int found = 0;
+            while (i < end) {
+                if (idx == target) { cur = i; found = 1; break; }
+                i = jt_next_of(doc->tape, i);
+                idx++;
+            }
+            if (!found) return -1;
+        } else {
+            return -1;
+        }
+        if (!dot) break;
+        p = dot + 1;
+    }
+    return (int32_t)cur;
+}
+
+char *grace_json_get_path(GraceJsonDoc *doc, const char *dot_path) {
+    int32_t idx = grace_json_path_idx(doc, dot_path);
+    if (idx < 0) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
+    uint64_t t = doc->tape[idx];
+    uint32_t k = jt_kind(t);
+    if (k == J_STR) return grace_json_unescape_slice(doc->src + jt_str_off(t), jt_str_len(t));
+    if (k == J_INT) return grace_str_from_i64(jt_int_val(t));
+    if (k == J_BOOL) {
+        const char *b = (t & 1ULL) ? "true" : "false";
+        size_t n = strlen(b);
+        char *out = (char *)malloc(n + 1);
+        memcpy(out, b, n + 1);
+        return out;
+    }
+    if (k == J_NULL) {
+        char *out = (char *)malloc(5);
+        memcpy(out, "null", 5);
+        return out;
+    }
+    char *z = (char *)malloc(1);
+    z[0] = '\0';
+    return z;
+}
+
+int64_t grace_json_get_path_i64(GraceJsonDoc *doc, const char *dot_path) {
+    int32_t idx = grace_json_path_idx(doc, dot_path);
+    if (idx < 0) return 0;
+    uint64_t t = doc->tape[idx];
+    uint32_t k = jt_kind(t);
+    if (k == J_INT) return jt_int_val(t);
+    if (k == J_BOOL) return (int64_t)(t & 1ULL);
+    return 0;
 }
 
 static int32_t grace_json_arr_elem_idx(GraceJsonDoc *doc, int64_t target) {
@@ -613,11 +767,7 @@ char *grace_json_at_str(GraceJsonDoc *doc, int64_t idx) {
     int32_t n = grace_json_arr_elem_idx(doc, idx);
     if (n < 0 || jt_kind(doc->tape[n]) != J_STR) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
     uint64_t t = doc->tape[n];
-    uint32_t len = jt_str_len(t);
-    char *out = (char *)malloc((size_t)len + 1);
-    memcpy(out, doc->src + jt_str_off(t), len);
-    out[len] = '\0';
-    return out;
+    return grace_json_unescape_slice(doc->src + jt_str_off(t), jt_str_len(t));
 }
 
 void grace_json_free(GraceJsonDoc *doc) {
@@ -669,6 +819,197 @@ char *grace_json_stringify_i64_vec(GraceVec *v) {
     char *res = grace_sb_finish(sb);
     grace_sb_free(sb);
     return res;
+}
+
+/* ---------- Ergonomic RFC 8259 JsonBuilder (`std.json`) ---------- */
+
+typedef struct {
+    GraceStrBuilder *sb;
+    uint8_t need_comma[64];
+    int depth;
+    int expect_val;
+} GraceJsonBuilder;
+
+static void grace_jb_write_str_escaped(GraceStrBuilder *sb, const char *s) {
+    grace_sb_push_byte(sb, '"');
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            unsigned char c = *p;
+            switch (c) {
+                case '"':  grace_sb_push_mem(sb, "\\\"", 2); break;
+                case '\\': grace_sb_push_mem(sb, "\\\\", 2); break;
+                case '\b': grace_sb_push_mem(sb, "\\b", 2); break;
+                case '\f': grace_sb_push_mem(sb, "\\f", 2); break;
+                case '\n': grace_sb_push_mem(sb, "\\n", 2); break;
+                case '\r': grace_sb_push_mem(sb, "\\r", 2); break;
+                case '\t': grace_sb_push_mem(sb, "\\t", 2); break;
+                default:
+                    if (c < 0x20) {
+                        char esc[7];
+                        snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
+                        grace_sb_push_mem(sb, esc, 6);
+                    } else {
+                        grace_sb_push_byte(sb, (int64_t)c);
+                    }
+                    break;
+            }
+        }
+    }
+    grace_sb_push_byte(sb, '"');
+}
+
+static void grace_jb_before_val(GraceJsonBuilder *jb) {
+    if (jb->expect_val) {
+        jb->expect_val = 0;
+        return;
+    }
+    if (jb->depth > 0) {
+        if (jb->need_comma[jb->depth - 1]) grace_sb_push_byte(jb->sb, ',');
+        jb->need_comma[jb->depth - 1] = 1;
+    }
+}
+
+GraceJsonBuilder *grace_jb_with_capacity(int64_t cap) {
+    GraceJsonBuilder *jb = (GraceJsonBuilder *)calloc(1, sizeof(GraceJsonBuilder));
+    if (!jb) grace_trap("oom", "failed to allocate JsonBuilder");
+    jb->sb = grace_sb_with_capacity(cap > 16 ? cap : 64);
+    return jb;
+}
+
+GraceJsonBuilder *grace_jb_new(void) { return grace_jb_with_capacity(128); }
+
+void grace_jb_begin_obj(GraceJsonBuilder *jb) {
+    if (!jb) return;
+    grace_jb_before_val(jb);
+    grace_sb_push_byte(jb->sb, '{');
+    if (jb->depth < 64) { jb->need_comma[jb->depth++] = 0; }
+}
+
+void grace_jb_end_obj(GraceJsonBuilder *jb) {
+    if (!jb) return;
+    grace_sb_push_byte(jb->sb, '}');
+    if (jb->depth > 0) jb->depth--;
+    jb->expect_val = 0;
+}
+
+void grace_jb_begin_arr(GraceJsonBuilder *jb) {
+    if (!jb) return;
+    grace_jb_before_val(jb);
+    grace_sb_push_byte(jb->sb, '[');
+    if (jb->depth < 64) { jb->need_comma[jb->depth++] = 0; }
+}
+
+void grace_jb_end_arr(GraceJsonBuilder *jb) {
+    if (!jb) return;
+    grace_sb_push_byte(jb->sb, ']');
+    if (jb->depth > 0) jb->depth--;
+    jb->expect_val = 0;
+}
+
+void grace_jb_key(GraceJsonBuilder *jb, const char *k) {
+    if (!jb) return;
+    if (jb->depth > 0) {
+        if (jb->need_comma[jb->depth - 1]) grace_sb_push_byte(jb->sb, ',');
+        jb->need_comma[jb->depth - 1] = 1;
+    }
+    grace_jb_write_str_escaped(jb->sb, k ? k : "");
+    grace_sb_push_byte(jb->sb, ':');
+    jb->expect_val = 1;
+}
+
+void grace_jb_kv_str(GraceJsonBuilder *jb, const char *k, const char *v) {
+    if (!jb) return;
+    grace_jb_key(jb, k);
+    jb->expect_val = 0;
+    grace_jb_write_str_escaped(jb->sb, v ? v : "");
+}
+
+void grace_jb_kv_i64(GraceJsonBuilder *jb, const char *k, int64_t v) {
+    if (!jb) return;
+    grace_jb_key(jb, k);
+    jb->expect_val = 0;
+    grace_sb_push_i64(jb->sb, v);
+}
+
+void grace_jb_kv_f64(GraceJsonBuilder *jb, const char *k, int64_t f64_bits) {
+    if (!jb) return;
+    grace_jb_key(jb, k);
+    jb->expect_val = 0;
+    char *s = grace_str_from_f64(f64_bits, -1);
+    grace_sb_push_str(jb->sb, s);
+    free(s);
+}
+
+void grace_jb_kv_bool(GraceJsonBuilder *jb, const char *k, int64_t v) {
+    if (!jb) return;
+    grace_jb_key(jb, k);
+    jb->expect_val = 0;
+    if (v) grace_sb_push_mem(jb->sb, "true", 4);
+    else grace_sb_push_mem(jb->sb, "false", 5);
+}
+
+void grace_jb_kv_null(GraceJsonBuilder *jb, const char *k) {
+    if (!jb) return;
+    grace_jb_key(jb, k);
+    jb->expect_val = 0;
+    grace_sb_push_mem(jb->sb, "null", 4);
+}
+
+void grace_jb_kv_raw(GraceJsonBuilder *jb, const char *k, const char *raw) {
+    if (!jb) return;
+    grace_jb_key(jb, k);
+    jb->expect_val = 0;
+    grace_sb_push_str(jb->sb, (raw && raw[0]) ? raw : "null");
+}
+
+void grace_jb_push_str(GraceJsonBuilder *jb, const char *v) {
+    if (!jb) return;
+    grace_jb_before_val(jb);
+    grace_jb_write_str_escaped(jb->sb, v ? v : "");
+}
+
+void grace_jb_push_i64(GraceJsonBuilder *jb, int64_t v) {
+    if (!jb) return;
+    grace_jb_before_val(jb);
+    grace_sb_push_i64(jb->sb, v);
+}
+
+void grace_jb_push_f64(GraceJsonBuilder *jb, int64_t f64_bits) {
+    if (!jb) return;
+    grace_jb_before_val(jb);
+    char *s = grace_str_from_f64(f64_bits, -1);
+    grace_sb_push_str(jb->sb, s);
+    free(s);
+}
+
+void grace_jb_push_bool(GraceJsonBuilder *jb, int64_t v) {
+    if (!jb) return;
+    grace_jb_before_val(jb);
+    if (v) grace_sb_push_mem(jb->sb, "true", 4);
+    else grace_sb_push_mem(jb->sb, "false", 5);
+}
+
+void grace_jb_push_null(GraceJsonBuilder *jb) {
+    if (!jb) return;
+    grace_jb_before_val(jb);
+    grace_sb_push_mem(jb->sb, "null", 4);
+}
+
+void grace_jb_push_raw(GraceJsonBuilder *jb, const char *raw) {
+    if (!jb) return;
+    grace_jb_before_val(jb);
+    grace_sb_push_str(jb->sb, (raw && raw[0]) ? raw : "null");
+}
+
+char *grace_jb_finish(GraceJsonBuilder *jb) {
+    if (!jb || !jb->sb) { char *z = (char *)malloc(1); z[0] = '\0'; return z; }
+    return grace_sb_finish(jb->sb);
+}
+
+void grace_jb_free(GraceJsonBuilder *jb) {
+    if (!jb) return;
+    grace_sb_free(jb->sb);
+    free(jb);
 }
 
 /* ---------- OS I/O, Filesystem, Monotonic Time ---------- */
@@ -759,4 +1100,60 @@ int64_t grace_time_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+int64_t grace_time_unix_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec;
+}
+
+int64_t grace_time_unix_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+char *grace_time_format_iso8601(int64_t unix_sec) {
+    time_t t = (time_t)unix_sec;
+    struct tm tm_utc;
+    gmtime_r(&t, &tm_utc);
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                     tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday,
+                     tm_utc.tm_hour, tm_utc.tm_min, tm_utc.tm_sec);
+    if (n < 0) n = 0;
+    char *out = (char *)malloc((size_t)n + 1);
+    memcpy(out, buf, (size_t)n);
+    out[n] = '\0';
+    return out;
+}
+
+char *grace_time_format_http_date(int64_t unix_sec) {
+    static const char *DAYS[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *MONS[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    time_t t = (time_t)unix_sec;
+    struct tm tm_utc;
+    gmtime_r(&t, &tm_utc);
+    char buf[64];
+    int d = (tm_utc.tm_wday >= 0 && tm_utc.tm_wday < 7) ? tm_utc.tm_wday : 0;
+    int m = (tm_utc.tm_mon >= 0 && tm_utc.tm_mon < 12) ? tm_utc.tm_mon : 0;
+    int n = snprintf(buf, sizeof(buf), "%s, %02d %s %04d %02d:%02d:%02d GMT",
+                     DAYS[d], tm_utc.tm_mday, MONS[m], tm_utc.tm_year + 1900,
+                     tm_utc.tm_hour, tm_utc.tm_min, tm_utc.tm_sec);
+    if (n < 0) n = 0;
+    char *out = (char *)malloc((size_t)n + 1);
+    memcpy(out, buf, (size_t)n);
+    out[n] = '\0';
+    return out;
+}
+
+void grace_time_sleep_ms(int64_t ms) {
+    if (ms <= 0) return;
+    struct timespec req, rem;
+    req.tv_sec = (time_t)(ms / 1000);
+    req.tv_nsec = (long)((ms % 1000) * 1000000LL);
+    while (nanosleep(&req, &rem) == -1 && errno == EINTR) {
+        req = rem;
+    }
 }

@@ -6,9 +6,9 @@ Grace is a compiled, zero-GC, capability-tracked systems and web programming lan
 
 - **Live Website:** [grace.egoist.dev](https://grace.egoist.dev)
 - **Specification & Full EBNF Grammar:** [GRACE.md](GRACE.md)
-- **Standard Library Reference (22 modules):** [STDLIB.md](STDLIB.md)
+- **Standard Library Reference (24 modules):** [STDLIB.md](STDLIB.md)
 - **Architectural Comparison (Blood vs. Rust vs. Grace):** [DESIGN.md](DESIGN.md)
-- **Runnable Examples:** [`examples/`](examples/)
+- **Runnable Examples:** [`examples/`](examples/) (`web_api_server.grace`, `cli_grep_tool.grace`, `ui_and_web_dsl.grace`, ...)
 
 ---
 
@@ -20,8 +20,9 @@ Grace is a compiled, zero-GC, capability-tracked systems and web programming lan
 4. **Octagon/DBM Static Relational Verifier:** Statically proves slice/Vec bounds, non-zero divisors, preconditions, and refined types in microseconds without an SMT solver — and elides proved runtime checks directly in LLVM IR.
 5. **Guaranteed Constant-Stack Tail Calls (`become`):** Lowers to `musttail call fastcc` on LLVM for unbounded state machines in O(1) stack.
 6. **Unified Compile-Time View DSL (`html { ... }` & `ui { ... }`):** Pure-static `html { ... }` folds to zero-alloc `.rodata`; dynamic HTML auto-XSS escapes and desugars `island` tags into `<grace-island>` Wasm32 hydration mounts; `ui { ... }` builds retained diffable native widget trees.
-7. **30×–825× Faster Native Builds:** Precompiled `-O3` runtime cache, `llc -O0` + shared runtime fast dev path (~14 ms cold), standalone `-O3` release (~28 ms cold), content-addressed IR-hash binary cache (~0.7 ms warm), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
-8. **100% Self-Hosted, Zero-Rust Bootstrap:** Reproducibly bootstraps from portable target-independent LLVM IR (`bootstrap/grace_stage0.ll.gz`) + `clang` to a bit-for-bit identical Stage-1 == Stage-2 fixed point.
+7. **Day-to-Day Batteries Included:** Native `str` operators (`==`, `!=`, `<`, `+`, `+=`) & rich `.split/.lines/.contains/.replace/.trim/.slice` methods, first-class `f64` math, `for item in collection` (in regular code & View DSL), real LIFO `defer`/`errdefer`, function pointers & inline closures (`|req| ...`, `{ x => ... }`), coalesce (`??`), string/OR/range `match`, POSIX HTTP/1.1 dynamic server + client (`std.http`), RFC 8259 `JsonBuilder`, `Dict`, POSIX `Regex`, and declarative `Cli` + ANSI styling (`std.cli`).
+8. **30×–825× Faster Native Builds:** Precompiled `-O3` runtime cache, `llc -O0` + shared runtime fast dev path (~15 ms cold), standalone `-O3` release (~35 ms cold), content-addressed IR-hash binary cache (~0.8 ms warm), and direct zero-clang WebAssembly 1.0 emission (~0.3 ms).
+9. **100% Self-Hosted, Zero-Rust Bootstrap:** Reproducibly bootstraps from portable target-independent LLVM IR (`bootstrap/grace_stage0.ll.gz`) + `clang` to a bit-for-bit identical Stage-1 == Stage-2 fixed point.
 
 ---
 
@@ -46,12 +47,20 @@ grace check src/main.grace
 grace run src/main.grace
 grace build src/main.grace --release -o hello
 
-# Run the full Grace-native test suite
+# Run the full Grace-native test suite (29 tests)
 GRACE_TEST_BIN="$PWD/build/grace" grace test tests/compiler_tests.grace
 grace test tests/stdlib_tests.grace
 grace test tests/view_dsl_tests.grace
+GRACE_TEST_BIN="$PWD/build/grace" grace test tests/day_to_day_tests.grace
 
-# Build the Grace website + 5 Wasm32 browser islands (~4 ms warm, zero Node/wasm-ld)
+# Run a real REST JSON + SSR web server (or its built-in live TCP self-test)
+grace run examples/web_api_server.grace -- --self-test
+grace run examples/web_api_server.grace -- --port 8080
+
+# Run a native POSIX regex CLI search tool (file walk or piped stdin)
+grace run examples/cli_grep_tool.grace -- -g "*.grace" -n "pub fn" std
+
+# Build the Grace website + 5 Wasm32 browser islands (~4.3 ms warm, zero Node/wasm-ld)
 grace web build site -o site/dist
 
 # Emit standalone WebAssembly directly (0.3 ms, zero wasm-ld)
@@ -73,7 +82,7 @@ grace build examples/wasm_math.grace --target wasm32 -o math.wasm
 | `compiler/build_pipe.grace` | Precompiled runtime cache, `llc -O0` fast dev linker, `-O3` release pipeline, content-addressed binary cache |
 | `compiler/wasm_codegen.grace` | Direct pure-Grace WebAssembly 1.0 binary emitter (`--target wasm32` & browser islands) |
 | `compiler/fmt_lint_lsp.grace`, `compiler/main.grace` | CLI driver (`new`, `check`, `test`, `run`, `build`, `web`, `fmt`, `lint`, `audit`, `repl`, `lsp`) |
-| `compiler/embedded.grace` | Compile-time `include_str` embedding of all 22 `std/*.grace` modules & 6 `runtime/*.c` kernels |
-| `std/*.grace` | 22-module Grace standard library |
+| `compiler/embedded.grace` | Compile-time `include_str` embedding of all 24 `std/*.grace` modules & 6 `runtime/*.c` kernels |
+| `std/*.grace` | 24-module Grace standard library (collections, SIMD crypto/enc/hash/sort, flat-tape JSON & builder, HTTP/1.1 server & client, Regex, CLI & ANSI, Web/UI) |
 | `runtime/*.c` | SIMD-accelerated C runtime (SwissTable, AVX2 Base64/UTF-8, SHA-NI/SHA-256, Flat-Tape JSON, Arena, Fibers, Web/UI/HTTP, POSIX CLI) |
 | `bootstrap/` | Portable `grace_stage0.ll.gz` seed & zero-Rust `build.sh` fixed-point bootstrap script |

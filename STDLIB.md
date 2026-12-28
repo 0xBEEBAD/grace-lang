@@ -1,13 +1,13 @@
 # Grace Standard Library (`std`)
 
-Grace ships a cohesive, zero-hidden-copy, capability-safe standard library embedded directly in the compiler (`use std.<module>`) with full parity across both the **Bytecode VM** and the **Native LLVM x86_64** backend.
+Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**24 embedded modules**) compiled directly into the self-hosted `grace` binary (`use std.<module>`) — zero external package manager or C dependencies required.
 
 ## Design Principles
 
 1. **Zero Hidden Allocation & Deterministic RAII**:
    - Non-escaping `Vec` and `Bytes` headers are stack-unboxed (`alloca %GraceVec`), eliminating heap header indirection.
-   - All owned containers (`Vec`, `Bytes`, `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `BitSet`, `Deque`, `BinaryHeap`, `StringBuilder`, `JsonDoc`, `Rng`, `AtomicI64`) and heap-allocated strings (`OwnedStr`) are deterministically freed via **non-lexical last-use drops (NLL drops)** right after their final reference, minimizing Peak RSS without a garbage collector.
-   - Unused stdlib kernels are dead-stripped via `-ffunction-sections -fdata-sections -Wl,--gc-sections`.
+   - All owned containers (`Vec`, `Bytes`, `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict`, `BitSet`, `Deque`, `BinaryHeap`, `StringBuilder`, `StrVec`, `JsonDoc`, `JsonBuilder`, `Regex`, `Cli`, `HttpServer`, `Response`, `HttpResp`, `Rng`, `AtomicI64`) and heap-allocated strings (`OwnedStr`) are deterministically freed via **non-lexical last-use drops (NLL drops)** right after their final reference, minimizing Peak RSS without a garbage collector.
+   - Unused stdlib kernels are dead-stripped via `-ffunction-sections -fdata-sections -Wl,--gc-sections` (`-Wl,-dead_strip` on macOS).
 2. **Explicit Capabilities & Effects**:
    - Pure computation (`math`, `bits`, `bytes`, `str`, `collections`, `sort`, `hash`, `crypto`, `enc`, `json`) has zero ambient authority.
    - Effectful modules (`io`, `fs`, `time`, `rand`, `sync`) declare algebraic capabilities (`io.Stdout`, `fs.Read`, `fs.Write`, `time.Clock`, `rand.Entropy`) enforced statically by Grace's effect checker.
@@ -22,7 +22,7 @@ Grace ships a cohesive, zero-hidden-copy, capability-safe standard library embed
 
 ---
 
-## Module Catalog (21 Modules)
+## Module Catalog (24 Embedded Modules)
 
 | Module | File | Key Types & APIs | Notes |
 |---|---|---|---|
@@ -32,21 +32,24 @@ Grace ships a cohesive, zero-hidden-copy, capability-safe standard library embed
 | `std.math` | [std/math.grace](std/math.grace) | `abs`, `min`, `max`, `clamp`, `gcd`, `lcm`, `isqrt`, `pow_i64`, `popcnt`, `clz`, `ctz`, `rotl`, `rotr`, `saturating_add/sub` | Hardware bit intrinsics + DBM preconditions |
 | `std.bits` | [std/bits.grace](std/bits.grace) | `BitSet`, `zigzag_encode/decode`, `varint_len`, `bswap32/64` | 64-bit word `BitSet` with `ctz`/`popcnt` |
 | `std.bytes` | [std/bytes.grace](std/bytes.grace) | `Bytes` (`with_capacity`, `zeroed`, `push_u32/u64_le/be`, `read_u32/u64_le/be`), `find_byte`, `count_byte`, `bytes_eq`, `bytes_fill` | Compact 1-byte buffer + SIMD scans |
-| `std.str` | [std/str.grace](std/str.grace) | `StringBuilder`, `str_len/eq/cmp/find/contains/starts_with/ends_with/trim`, `to_ascii_lower/upper`, `is_valid_utf8`, `parse_i64_or`, `i64_to_str` | UTF-8 validator + zero-churn builder |
-| `std.collections` | [std/collections.grace](std/collections.grace) | `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Deque`, `BinaryHeap`, `Vec` helpers (`vec_sum/min/max/reverse`) | AoS fastrange SwissTable, 4-ary max-heap, pow2 ring deque |
+| `std.str` | [std/str.grace](std/str.grace) | `StringBuilder`, `StrVec`, native `str` ops (`==`, `!=`, `<`, `+`, `+=`) & methods (`.split`, `.lines`, `.contains`, `.replace`, `.to_lower/upper`, `.slice`, `.strip_prefix/suffix`, `.repeat`, `.find/rfind`, `.parse_i64/f64`), `f64_to_str`, `parse_f64_or`, `str_pad_left/right` | UTF-8 validator + zero-churn builder |
+| `std.collections` | [std/collections.grace](std/collections.grace) | `Vec`, `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict` (`str -> str`), `Deque`, `BinaryHeap`, `vec_sum/min/max/reverse` | AoS fastrange SwissTable, 4-ary max-heap, pow2 ring deque, string KV `Dict` |
 | `std.sort` | [std/sort.grace](std/sort.grace) | `sort_i64`, `sort_i64_desc`, `nth_element_i64`, `is_sorted_i64`, `binary_search_i64`, `lower_bound_i64`, `upper_bound_i64` | Hybrid IPS4o+LSD Radix & Block-pdqsort |
 | `std.hash` | [std/hash.grace](std/hash.grace) | `wyhash_u64/bytes/str`, `crc32c_bytes/str`, `siphash13_bytes`, `fnv1a_bytes` | SSE4.2 hardware CRC-32C + DoS-safe SipHash-1-3 |
 | `std.crypto` | [std/crypto.grace](std/crypto.grace) | `sha256_str/bytes/raw`, `hmac_sha256_str`, `chacha20_xor`, `ct_eq_bytes/str` | NIST FIPS 180-4 / RFC 4231 / RFC 8439 verified |
 | `std.enc` | [std/enc.grace](std/enc.grace) | `hex_encode/decode`, `base64_encode_bytes/str`, `base64url_encode_bytes`, `base64_decode` | Muła-Lemire AVX2 24↔32B codecs |
-| `std.json` | [std/json.grace](std/json.grace) | `JsonDoc` (`parse`, `is_valid`, `root_kind`, `len`, `count_nodes`, `get_i64/bool/str`, `at_i64/str`), `json_validate`, `json_minify`, `json_stringify_i64_vec` | 8B flat-tape iterative SSE2 RFC 8259 parser |
-| `std.io` | [std/io.grace](std/io.grace) | `io_print`, `io_println`, `io_eprintln`, `io_flush` | Capability-checked stdio |
-| `std.fs` | [std/fs.grace](std/fs.grace) | `fs_read_text/bytes`, `fs_write_text/bytes`, `fs_exists`, `fs_file_size`, `fs_remove` | Direct POSIX `open`/`fstat`/`read` |
-| `std.time` | [std/time.grace](std/time.grace) | `now_ns`, `elapsed_ns`, `ns_to_ms`, `ms_to_ns` | `CLOCK_MONOTONIC` nanosecond timer |
+| `std.json` | [std/json.grace](std/json.grace) | `JsonDoc` (`parse`, `is_valid`, `has_key`, `get_i64/bool/str`, `get_path`, `get_path_i64`, `at_i64/str`), `JsonBuilder` (`begin_obj/arr`, `kv_str/i64/f64/bool/null/raw`, `push_*`, `finish`), `json_validate`, `json_minify` | 8B flat-tape iterative SSE2 RFC 8259 parser + streaming escaped builder |
+| `std.io` | [std/io.grace](std/io.grace) | `io_print`, `io_println`, `io_eprint`, `io_eprintln`, `io_flush` + built-in `print`/`println`/`eprint`/`eprintln` | Capability-checked stdio |
+| `std.fs` | [std/fs.grace](std/fs.grace) | `fs_read_text/bytes/lines`, `fs_write_text/bytes`, `fs_append_text`, `fs_walk_dir`, `fs_list_dir`, `fs_glob_match`, `fs_abs_path`, `fs_mkdir_all`, `fs_copy_file`, `fs_rename`, `fs_remove_all`, `path_join/parent/stem/ext` | Direct POSIX FS + recursive walker & glob matcher |
+| `std.sys` | [std/sys.grace](std/sys.grace) | `sys_argc/arg`, `sys_env/has_env/set_env/unset_env`, `sys_cwd/chdir/home_dir/temp_dir`, `sys_find_in_path`, `sys_exec_argv/capture/capture_stdin`, `sys_read_stdin_line/bytes/all`, `sys_pid/arch/os/exit` | Full POSIX OS, process capture, and stdio |
+| `std.time` | [std/time.grace](std/time.grace) | `monotonic_now_ns`, `unix_now_sec`, `unix_now_ms`, `format_iso8601_utc`, `format_http_date`, `sleep_ms` | Monotonic + UTC wall-clock + ISO-8601 & RFC 7231 |
 | `std.rand` | [std/rand.grace](std/rand.grace) | `Rng.seeded`, `next_i64`, `range`, `fill_bytes`, `splitmix64` | Xoshiro256++ deterministic PRNG |
 | `std.sync` | [std/sync.grace](std/sync.grace) | `AtomicI64` (`new`, `load`, `store`, `fetch_add`, `fetch_sub`, `cas`) | Lock-free `stdatomic` sequentially consistent atomics |
 | `std.test` | [std/test.grace](std/test.grace) | `assert_eq_i64`, `assert_ne_i64`, `assert_true`, `assert_false`, `assert_ge_i64`, `assert_le_i64` | Zero-dependency assertion helpers |
-| `std.web` | [std/web.grace](std/web.grace) | `Html` builder (`open`, `elem`, `link`, `code_grace`, `island`), `web_escape_html`, `web_minify_css`, `web_highlight_grace`, `web_markdown_to_html`, `web_document`, `web_islands_runtime_js` | Zero-Node SSR + auto-XSS + pure-Rust Wasm32 islands |
-| `std.http` | [std/http.grace](std/http.grace) | `HttpServer` (`get_html`, `get_json`, `get_text`, `static_dir`, `listen`), `http_serve_dir` | Native POSIX HTTP/1.1 multi-route & static server |
+| `std.web` | [std/web.grace](std/web.grace) | `Html` builder, `UiNode`, `web_escape_html`, `web_minify_css`, `web_highlight_grace`, `web_markdown_to_html`, `web_document`, `web_islands_runtime_js` | Zero-Node SSR + auto-XSS + pure-Grace Wasm32 islands |
+| `std.http` | [std/http.grace](std/http.grace) | `HttpServer` (`.get/post/put/patch/delete/any/route`, `:param`, `*wild`, `.cors`, `.logger`, `.static_dir`, `.listen_host`, `.start_bg`, `.stop`), `Request`, `Response`, `HttpResp`, `http_get/post/post_json/request`, `url_encode/decode` | Zero-dependency concurrent POSIX HTTP/1.1 server & client |
+| `std.cli` | [std/cli.grace](std/cli.grace) | `Cli` (`.flag`, `.opt`, `.parse`, `.parse_args`, `.has`, `.get`, `.get_i64`, `.subcommand`, `.pos`, `.help_text`), `term_is_tty/width/color_enabled`, `ansi_bold/dim/red/green/yellow/blue/cyan/gray/strip`, `cli_prompt/confirm` | Declarative CLI parser + TTY/NO_COLOR-aware ANSI styling |
+| `std.regex` | [std/regex.grace](std/regex.grace) | `Regex.compile`, `.is_valid/is_match/find/find_start/find_end/group/find_all/replace_all`, `regex_is_match/find/replace_all` | Zero-dependency POSIX ERE engine with RAII `regfree` |
 
 ---
 
@@ -73,7 +76,6 @@ Measured on **AMD Ryzen 7 9700X (Linux x86_64)** using `bench/run_stdlib.py`:
 ### Reproduce Benchmarks
 
 ```bash
-cargo build --release
-cargo test --release
+sh bootstrap/build.sh --verify
 python3 bench/run_stdlib.py
 ```
