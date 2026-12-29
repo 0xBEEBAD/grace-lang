@@ -1055,7 +1055,7 @@ static void grace_sha512_core(const uint8_t *data, size_t len, uint8_t *out, int
     if (rem > 0) memcpy(tail, data + (full << 7), rem);
     tail[rem] = 0x80u;
     size_t tblocks = (rem >= 112) ? 2 : 1;
-    uint64_t hi = __builtin_bswap64((uint64_t)(len >> 61));
+    uint64_t hi = __builtin_bswap64(((uint64_t)len) >> 61);
     uint64_t lo = __builtin_bswap64((uint64_t)len << 3);
     memcpy(tail + tblocks * 128 - 16, &hi, 8);
     memcpy(tail + tblocks * 128 - 8, &lo, 8);

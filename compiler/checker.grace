@@ -202,20 +202,21 @@ fn chk_is_prim_type_name(nm: str) -> bool {
 }
 
 fn chk_is_simd_type_name(nm: str) -> bool {
-    str.eq(nm, "u8x16") || str.eq(nm, "u8x32") || str.eq(nm, "i32x4") || str.eq(nm, "i32x8") ||
-        str.eq(nm, "i64x2") || str.eq(nm, "i64x4") || str.eq(nm, "f32x4") || str.eq(nm, "f32x8") ||
+    str.eq(nm, "u8x16") || str.eq(nm, "u8x32") || str.eq(nm, "i32x4") || str.eq(nm, "i32x8") || str.eq(nm, "i32x16") ||
+        str.eq(nm, "i64x2") || str.eq(nm, "i64x4") || str.eq(nm, "f32x4") || str.eq(nm, "f32x8") || str.eq(nm, "f32x16") ||
         str.eq(nm, "f64x2") || str.eq(nm, "f64x4") || str.eq(nm, "m8x16") || str.eq(nm, "m8x32") ||
-        str.eq(nm, "m32x4") || str.eq(nm, "m32x8") || str.eq(nm, "m64x2") || str.eq(nm, "m64x4")
+        str.eq(nm, "m32x4") || str.eq(nm, "m32x8") || str.eq(nm, "m32x16") || str.eq(nm, "m64x2") || str.eq(nm, "m64x4")
 }
 
 fn chk_simd_byte_width(nm: str) -> i64 {
     if str.eq(nm, "u8x16") || str.eq(nm, "i32x4") || str.eq(nm, "i64x2") || str.eq(nm, "f32x4") || str.eq(nm, "f64x2") { return 16 }
     if str.eq(nm, "u8x32") || str.eq(nm, "i32x8") || str.eq(nm, "i64x4") || str.eq(nm, "f32x8") || str.eq(nm, "f64x4") { return 32 }
+    if str.eq(nm, "i32x16") || str.eq(nm, "f32x16") { return 64 }
     0
 }
 
 fn chk_simd_lanes(nm: str) -> i64 {
-    if str.eq(nm, "u8x16") { return 16 }
+    if str.eq(nm, "u8x16") || str.eq(nm, "i32x16") || str.eq(nm, "f32x16") { return 16 }
     if str.eq(nm, "u8x32") { return 32 }
     if str.eq(nm, "i32x4") || str.eq(nm, "f32x4") || str.eq(nm, "i64x4") || str.eq(nm, "f64x4") { return 4 }
     if str.eq(nm, "i32x8") || str.eq(nm, "f32x8") { return 8 }
@@ -257,7 +258,10 @@ fn chk_is_module_owned_rt_type(name: str) -> bool {
     str.eq(name, "HashMap") || str.eq(name, "SecureMap") || str.eq(name, "HashSet") ||
         str.eq(name, "StrMap") || str.eq(name, "Dict") || str.eq(name, "Deque") ||
         str.eq(name, "BinaryHeap") || str.eq(name, "BitSet") || str.eq(name, "Html") ||
-        str.eq(name, "UiNode") || str.eq(name, "HttpServer") || str.eq(name, "Request") ||
+        str.eq(name, "UiNode") || str.eq(name, "App") || str.eq(name, "Window") ||
+        str.eq(name, "Signal") || str.eq(name, "StrSignal") || str.eq(name, "UiCanvas") ||
+        str.eq(name, "UiEvent") || str.eq(name, "Color") || str.eq(name, "Style") ||
+        str.eq(name, "HttpServer") || str.eq(name, "Request") ||
         str.eq(name, "Response") || str.eq(name, "HttpResp") || str.eq(name, "JsonDoc") ||
         str.eq(name, "JsonBuilder") || str.eq(name, "TomlDoc") || str.eq(name, "TomlBuilder") ||
         str.eq(name, "YamlDoc") || str.eq(name, "YamlBuilder") || str.eq(name, "Regex") || str.eq(name, "Cli") ||
@@ -379,6 +383,16 @@ fn chk_infer_expr_tname(e: i64) -> str {
         if idx >= 0 { return g_loc_tname.get(idx) }
         return ""
     }
+    if k == NK_IF {
+        let tb: i64 = g_n_i1[e]
+        if tb >= 0 && g_n_i0[tb] >= 0 { return chk_infer_expr_tname(g_n_i0[tb]) }
+        return ""
+    }
+    if k == NK_BLOCK {
+        let t: i64 = g_n_i0[e]
+        if t >= 0 { return chk_infer_expr_tname(t) }
+        return ""
+    }
     if k == NK_UNARY && (g_n_i0[e] == UOP_MUT || g_n_i0[e] == UOP_TAKE) {
         return chk_infer_expr_tname(g_n_i1[e])
     }
@@ -401,12 +415,22 @@ fn chk_infer_expr_tname(e: i64) -> str {
         }
         return ""
     }
+    if k == NK_BINARY {
+        let lt = chk_infer_expr_tname(g_n_i1[e])
+        if chk_is_simd_type_name(lt) { return lt }
+        return chk_infer_expr_tname(g_n_i2[e])
+    }
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[e]
         let mth = g_n_s0.get(e)
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let rn = g_n_s0.get(r)
             if chk_is_simd_type_name(rn) { return rn }
+            if str.eq(rn, "App") || str.eq(rn, "Signal") || str.eq(rn, "StrSignal") ||
+                str.eq(rn, "Color") || str.eq(rn, "Style")
+            {
+                return rn
+            }
             if loc_find(rn) < 0 {
                 let tmod = mod_resolve_alias(g_cur_mod, rn)
                 if tmod >= 0 {
@@ -415,6 +439,29 @@ fn chk_infer_expr_tname(e: i64) -> str {
                         return chk_tname_from_type_node(g_n_i1[sym])
                     }
                 }
+            }
+        }
+        let rt_rec = chk_infer_expr_tname(r)
+        if str.eq(mth, "window") && str.eq(rt_rec, "App") { return "Window" }
+        if str.eq(rt_rec, "Style") || str.eq(rt_rec, "Color") { return rt_rec }
+        if chk_is_simd_type_name(rt_rec) {
+            if str.eq(mth, "to_f32x8") { return "f32x8" }
+            if str.eq(mth, "to_f32x16") { return "f32x16" }
+            if str.eq(mth, "to_i32x8") { return "i32x8" }
+            if str.eq(mth, "to_i32x16") { return "i32x16" }
+            if str.eq(mth, "as_f32x8") { return "f32x8" }
+            if str.eq(mth, "as_f32x16") { return "f32x16" }
+            if str.eq(mth, "concat") {
+                if str.eq(rt_rec, "u8x16") { return "u8x32" }
+                if str.eq(rt_rec, "f32x8") { return "f32x16" }
+            }
+            if !str.eq(mth, "store") && !str.eq(mth, "store_vec") && !str.eq(mth, "reduce_add") &&
+               !str.eq(mth, "reduce_min") && !str.eq(mth, "reduce_max") && !str.eq(mth, "lane") &&
+               !str.eq(mth, "dot_i8") && !str.eq(mth, "dot_u8_i8") && !str.eq(mth, "sum_i8") &&
+               !str.eq(mth, "dot_i8_vec") && !str.eq(mth, "dot_u8_i8_vec") &&
+               !str.eq(mth, "dot_i8_vec16") && !str.eq(mth, "dot_u8_i8_vec16")
+            {
+                return rt_rec
             }
         }
         return ""
@@ -498,7 +545,9 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         let mth = g_n_s0.get(e)
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let rn = g_n_s0.get(r)
-            if chk_is_simd_type_name(rn) && (str.eq(mth, "splat") || str.eq(mth, "zero") || str.eq(mth, "load") || str.eq(mth, "load_vec") || str.eq(mth, "load_str")) {
+            if chk_is_simd_type_name(rn) && (str.eq(mth, "splat") || str.eq(mth, "zero") || str.eq(mth, "load") || str.eq(mth, "load_vec") || str.eq(mth, "load_str") ||
+                str.eq(mth, "load_i8") || str.eq(mth, "load_u8") || str.eq(mth, "load_i16") || str.eq(mth, "load_u16") || str.eq(mth, "pack_i32x8"))
+            {
                 return TY_SIMD
             }
             if loc_find(rn) < 0 {
@@ -514,7 +563,7 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         let rt = chk_infer_expr_ty(r)
         if rt == TY_SIMD {
             if str.eq(mth, "any") || str.eq(mth, "all") || str.eq(mth, "none") { return TY_BOOL }
-            if str.eq(mth, "bitmask") || str.eq(mth, "movemask") || str.eq(mth, "count_ones") || str.eq(mth, "first_set") { return TY_INT }
+            if str.eq(mth, "bitmask") || str.eq(mth, "movemask") || str.eq(mth, "count_ones") || str.eq(mth, "first_set") || str.eq(mth, "dot_i8") || str.eq(mth, "dot_u8_i8") || str.eq(mth, "sum_i8") { return TY_INT }
             if str.eq(mth, "reduce_add") || str.eq(mth, "reduce_min") || str.eq(mth, "reduce_max") || str.eq(mth, "lane") { return TY_ANY }
             if str.eq(mth, "store") || str.eq(mth, "store_vec") { return TY_ANY }
             return TY_SIMD
@@ -544,7 +593,7 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         {
             return TY_STR
         }
-        if str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or") { return TY_FLOAT }
+        if str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or") || str.eq(mth, "read_f32_le") || str.eq(mth, "read_f64_le") { return TY_FLOAT }
         return TY_ANY
     }
     if k == NK_IF {
@@ -613,7 +662,7 @@ fn is_mutating_method(m: str) -> bool {
         str.eq(m, "post") || str.eq(m, "put") || str.eq(m, "patch") || str.eq(m, "delete") ||
         str.eq(m, "push_zeroed") || str.eq(m, "resize_zeroed") || str.eq(m, "set_len") ||
         str.eq(m, "write_u16_le") || str.eq(m, "write_u32_le") || str.eq(m, "write_u64_le") ||
-        str.eq(m, "copy_from")
+        str.eq(m, "write_f32_le") || str.eq(m, "write_f64_le") || str.eq(m, "copy_from")
 }
 
 // ---------------------------------------------------------------------------
@@ -978,16 +1027,43 @@ fn is_length_shrinking_method(m: str) -> bool {
         str.eq(m, "resize") || str.eq(m, "drain") || str.eq(m, "set_len")
 }
 
+fn dbm_name_has(list: str, name: str) -> bool {
+    if str.len(list) == 0 || str.len(name) == 0 { return false }
+    if str.eq(list, name) { return true }
+    if str.find(list, "|") < 0 { return false }
+    let hay = str.concat("|", str.concat(list, "|"))
+    let ned = str.concat("|", str.concat(name, "|"))
+    str.find(hay, ned) >= 0
+}
+
+fn dbm_name_add(list: str, name: str) -> str {
+    if str.len(name) == 0 { return list }
+    if str.len(list) == 0 { return name }
+    if dbm_name_has(list, name) { return list }
+    str.concat(list, str.concat("|", name))
+}
+
+fn dbm_record_lt_len(lidx: i64, vname: str, span_w: i64) {
+    let cur = g_loc_lt_len.get(lidx)
+    if str.len(cur) == 0 || str.eq(cur, vname) {
+        g_loc_lt_len.set(lidx, vname)
+        if span_w > g_loc_headroom[lidx] { g_loc_headroom[lidx] = span_w }
+    } else {
+        g_loc_lt_len.set(lidx, dbm_name_add(cur, vname))
+        if span_w < g_loc_headroom[lidx] { g_loc_headroom[lidx] = span_w }
+    }
+}
+
 fn dbm_invalidate_vec_len(vname: str) {
     if str.len(vname) == 0 { return }
     var i: i64 = 0
     let n = g_loc_flags.len()
     while i < n {
-        if str.eq(g_loc_lt_len.get(i), vname) {
+        if dbm_name_has(g_loc_lt_len.get(i), vname) {
             g_loc_lt_len.set(i, "")
             g_loc_headroom[i] = 0
         }
-        if str.eq(g_loc_len_of.get(i), vname) { g_loc_len_of.set(i, "") }
+        if dbm_name_has(g_loc_len_of.get(i), vname) { g_loc_len_of.set(i, "") }
         i += 1
     }
 }
@@ -997,7 +1073,7 @@ fn dbm_invalidate_vec_len_eq(vname: str) {
     var i: i64 = 0
     let n = g_loc_flags.len()
     while i < n {
-        if str.eq(g_loc_len_of.get(i), vname) { g_loc_len_of.set(i, "") }
+        if dbm_name_has(g_loc_len_of.get(i), vname) { g_loc_len_of.set(i, "") }
         i += 1
     }
 }
@@ -1061,6 +1137,9 @@ fn dbm_prescan_loop_mutations(node: i64, limit: i64) {
                 g_loc_lt_len.set(idx, "")
                 g_loc_headroom[idx] = 0
                 g_loc_len_of.set(idx, "")
+            } else if g_n_kind[target] == NK_INDEX {
+                // Element write `arr[i] = v` never alters `arr.len()`
+                dbm_invalidate_borrowed_targets(idx)
             } else {
                 dbm_invalidate_var_slot(idx)
                 dbm_invalidate_borrowed_targets(idx)
@@ -1081,12 +1160,13 @@ fn dbm_prescan_loop_mutations(node: i64, limit: i64) {
             }
         }
         dbm_prescan_loop_mutations(recv, limit)
+        let is_simd_inplace_store = (str.eq(mname, "store") || str.eq(mname, "store_vec")) && chk_is_simd_type_name(chk_infer_expr_tname(recv))
         let n = ast_clen(node)
         var i: i64 = 0
         while i < n {
             let arg = ast_child(node, i)
             let av: i64 = g_n_i0[arg]
-            if g_n_i1[arg] == PM_MUT {
+            if g_n_i1[arg] == PM_MUT && !is_simd_inplace_store {
                 let arn = root_place_name(av)
                 let aidx = loc_find(arn)
                 if aidx >= 0 && aidx < limit {
@@ -1280,15 +1360,18 @@ fn apply_dbm_guard(cond: i64) {
     }
     if lhs < 0 || rhs < 0 { return }
 
-    // `i < v.len()` or `i < n` where `n == v.len()`
-    if op == BOP_LT && g_n_kind[lhs] == NK_PATH {
+    // `i < v.len()` or `i < n` where `n <= v.len()`; `end <= v.len()` records upper-bound alias!
+    if (op == BOP_LT || op == BOP_LE) && g_n_kind[lhs] == NK_PATH {
         let lname = g_n_s0.get(lhs)
         let lidx = loc_find(lname)
         if lidx >= 0 {
             let vname = expr_len_of_vec(rhs)
             if str.len(vname) > 0 {
-                g_loc_lt_len.set(lidx, vname)
-                if g_loc_headroom[lidx] < 1 { g_loc_headroom[lidx] = 1 }
+                if op == BOP_LT {
+                    dbm_record_lt_len(lidx, vname, 1)
+                } else {
+                    g_loc_len_of.set(lidx, dbm_name_add(g_loc_len_of.get(lidx), vname))
+                }
             }
         }
     }
@@ -1303,9 +1386,7 @@ fn apply_dbm_guard(cond: i64) {
                 let lidx = loc_find(g_n_s0.get(bl))
                 let vname = expr_len_of_vec(rhs)
                 if lidx >= 0 && str.len(vname) > 0 {
-                    g_loc_lt_len.set(lidx, vname)
-                    let cur_hr: i64 = g_loc_headroom[lidx]
-                    if span_w > cur_hr { g_loc_headroom[lidx] = span_w }
+                    dbm_record_lt_len(lidx, vname, span_w)
                 }
             }
         }
@@ -1369,13 +1450,16 @@ fn apply_dbm_neg_guard(cond: i64) {
         return
     }
     if lhs < 0 || rhs < 0 { return }
-    // `!(i >= n)` => `i < n`
-    if op == BOP_GE && g_n_kind[lhs] == NK_PATH {
+    // `!(i >= n)` => `i < n`; `!(end > n)` => `end <= n`
+    if (op == BOP_GE || op == BOP_GT) && g_n_kind[lhs] == NK_PATH {
         let lidx = loc_find(g_n_s0.get(lhs))
         let vname = expr_len_of_vec(rhs)
         if lidx >= 0 && str.len(vname) > 0 {
-            g_loc_lt_len.set(lidx, vname)
-            if g_loc_headroom[lidx] < 1 { g_loc_headroom[lidx] = 1 }
+            if op == BOP_GE {
+                dbm_record_lt_len(lidx, vname, 1)
+            } else {
+                g_loc_len_of.set(lidx, dbm_name_add(g_loc_len_of.get(lidx), vname))
+            }
         }
     }
     // `!(i + K > n)` => `i + K <= n`; `!(i + K >= n)` => `i + K < n`
@@ -1389,9 +1473,7 @@ fn apply_dbm_neg_guard(cond: i64) {
                 let lidx = loc_find(g_n_s0.get(bl))
                 let vname = expr_len_of_vec(rhs)
                 if lidx >= 0 && str.len(vname) > 0 {
-                    g_loc_lt_len.set(lidx, vname)
-                    let cur_hr: i64 = g_loc_headroom[lidx]
-                    if span_w > cur_hr { g_loc_headroom[lidx] = span_w }
+                    dbm_record_lt_len(lidx, vname, span_w)
                 }
             }
         }
@@ -1459,13 +1541,15 @@ fn is_expr_nonzero(e: i64) -> bool {
 // Check if span `[index .. index + width)` on `base` is DBM-proved in bounds!
 fn try_prove_span(id: i64, base: i64, index: i64, width: i64) {
     if base < 0 || index < 0 || width <= 0 { return }
-    if g_n_kind[base] != NK_PATH { return }
-    let vname = g_n_s0.get(base)
+    var b: i64 = base
+    if g_n_kind[b] == NK_UNARY && g_n_i0[b] == UOP_MUT { b = g_n_i1[b] }
+    if b < 0 || g_n_kind[b] != NK_PATH { return }
+    let vname = g_n_s0.get(b)
     if g_n_kind[index] == NK_PATH {
         let idx = loc_find(g_n_s0.get(index))
         if idx >= 0 {
             let fl: i64 = g_loc_flags[idx]
-            if (fl & LF_NONNEG) != 0 && str.eq(g_loc_lt_len.get(idx), vname) && g_loc_headroom[idx] >= width {
+            if (fl & LF_NONNEG) != 0 && dbm_name_has(g_loc_lt_len.get(idx), vname) && g_loc_headroom[idx] >= width {
                 g_proved_bounds.insert(ast_span_key(id))
             }
         }
@@ -1480,7 +1564,7 @@ fn try_prove_span(id: i64, base: i64, index: i64, width: i64) {
             let idx = loc_find(g_n_s0.get(il))
             if idx >= 0 {
                 let fl: i64 = g_loc_flags[idx]
-                if (fl & LF_NONNEG) != 0 && str.eq(g_loc_lt_len.get(idx), vname) && g_loc_headroom[idx] >= need {
+                if (fl & LF_NONNEG) != 0 && dbm_name_has(g_loc_lt_len.get(idx), vname) && g_loc_headroom[idx] >= need {
                     g_proved_bounds.insert(ast_span_key(id))
                 }
             }
@@ -2149,14 +2233,20 @@ fn check_expr(e: i64, discarded: bool) {
             } else if str.eq(mname, "load_vec") {
                 let ln = chk_simd_lanes(rn)
                 if ln > 0 { try_prove_span(e, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)], ln) }
+            } else if str.eq(mname, "load_i8") || str.eq(mname, "load_u8") {
+                let ln = chk_simd_lanes(rn)
+                if ln > 0 { try_prove_span(e, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)], ln) }
+            } else if str.eq(mname, "load_i16") || str.eq(mname, "load_u16") {
+                let ln = chk_simd_lanes(rn)
+                if ln > 0 { try_prove_span(e, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)], ln * 2) }
             }
         }
         if nargs >= 1 {
             if str.eq(mname, "read_u16_le") || str.eq(mname, "read_u16_be") || str.eq(mname, "write_u16_le") {
                 try_prove_span(e, recv, g_n_i0[ast_child(e, 0)], 2)
-            } else if str.eq(mname, "read_u32_le") || str.eq(mname, "read_u32_be") || str.eq(mname, "read_i32_le") || str.eq(mname, "write_u32_le") {
+            } else if str.eq(mname, "read_u32_le") || str.eq(mname, "read_u32_be") || str.eq(mname, "read_i32_le") || str.eq(mname, "read_f32_le") || str.eq(mname, "write_u32_le") || str.eq(mname, "write_f32_le") {
                 try_prove_span(e, recv, g_n_i0[ast_child(e, 0)], 4)
-            } else if str.eq(mname, "read_u64_le") || str.eq(mname, "read_u64_be") || str.eq(mname, "read_i64_le") || str.eq(mname, "write_u64_le") {
+            } else if str.eq(mname, "read_u64_le") || str.eq(mname, "read_u64_be") || str.eq(mname, "read_i64_le") || str.eq(mname, "read_f64_le") || str.eq(mname, "write_u64_le") || str.eq(mname, "write_f64_le") {
                 try_prove_span(e, recv, g_n_i0[ast_child(e, 0)], 8)
             }
         }
@@ -2171,8 +2261,15 @@ fn check_expr(e: i64, discarded: bool) {
             }
         }
         var is_user_mut_self = false
+        var is_ui_handle = false
         if !is_mod_call {
             let r_tn = chk_infer_expr_tname(recv)
+            if str.eq(r_tn, "Signal") || str.eq(r_tn, "StrSignal") || str.eq(r_tn, "App") ||
+                str.eq(r_tn, "Window") || str.eq(r_tn, "UiCanvas") || str.eq(r_tn, "UiEvent") ||
+                str.eq(r_tn, "Color") || str.eq(r_tn, "Style")
+            {
+                is_ui_handle = true
+            }
             if str.len(r_tn) > 0 {
                 let imk = mod_key_of(g_cur_mod, str.concat(r_tn, str.concat(".", mname)))
                 let imf = g_impl_fn.get_or(imk, -1)
@@ -2183,7 +2280,10 @@ fn check_expr(e: i64, discarded: bool) {
             }
         }
         let recv_ty = chk_infer_expr_ty(recv)
-        if !is_mod_call && recv_ty != TY_SIMD && (is_mutating_method(mname) || is_user_mut_self) {
+        let is_readonly_overload = (str.eq(mname, "key") && nargs == 0) ||
+            (str.eq(mname, "text") && nargs == 0) ||
+            (str.eq(mname, "clear") && nargs == 1)
+        if !is_mod_call && !is_ui_handle && !is_readonly_overload && recv_ty != TY_SIMD && (is_mutating_method(mname) || is_user_mut_self) {
             check_place_mutable(recv, g_n_start[recv], g_n_end[recv])
             check_active_borrows(recv, false, g_n_start[recv], g_n_end[recv])
             let rroot = root_place_name(recv)
@@ -2250,7 +2350,9 @@ fn check_expr(e: i64, discarded: bool) {
             } else if amode == PM_MUT {
                 check_place_mutable(aval, g_n_start[aval], g_n_end[aval])
                 check_active_borrows(aval, false, g_n_start[aval], g_n_end[aval])
-                dbm_invalidate_var(root_place_name(aval))
+                if !(recv_ty == TY_SIMD && (str.eq(mname, "store") || str.eq(mname, "store_vec"))) {
+                    dbm_invalidate_var(root_place_name(aval))
+                }
             }
             i += 1
         }

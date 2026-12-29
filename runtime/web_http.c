@@ -145,6 +145,12 @@ typedef struct GraceUiProp {
     char *val;
 } GraceUiProp;
 
+typedef struct GraceUiFnProp {
+    char *key;
+    GraceClosure *closure;
+    int64_t arity;
+} GraceUiFnProp;
+
 typedef struct GraceUiNode {
     int64_t rc;
     char *tag;
@@ -154,6 +160,10 @@ typedef struct GraceUiNode {
     GraceUiProp *props;
     int64_t prop_len;
     int64_t prop_cap;
+    GraceUiFnProp *fn_props;
+    int64_t fn_prop_len;
+    int64_t fn_prop_cap;
+    void *style;
     struct GraceUiNode **children;
     int64_t child_len;
     int64_t child_cap;
@@ -205,6 +215,10 @@ void grace_ui_free(GraceUiNode *n) {
         free(n->props[i].val);
     }
     free(n->props);
+    for (int64_t i = 0; i < n->fn_prop_len; i++) {
+        free(n->fn_props[i].key);
+    }
+    free(n->fn_props);
     for (int64_t i = 0; i < n->child_len; i++) {
         grace_ui_free(n->children[i]);
     }
@@ -259,6 +273,58 @@ void grace_ui_set_prop_i64(GraceUiNode *n, const char *key, int64_t val) {
 
 void grace_ui_set_prop_bool(GraceUiNode *n, const char *key, int64_t val) {
     if (val) grace_ui_set_prop_str(n, key, "true");
+}
+
+void grace_ui_set_prop_f64(GraceUiNode *n, const char *key, int64_t f64_bits) {
+    double d = 0.0;
+    memcpy(&d, &f64_bits, sizeof(double));
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.6g", d);
+    grace_ui_set_prop_str(n, key, buf);
+}
+
+void grace_ui_set_prop_fn(GraceUiNode *n, const char *key, int64_t closure_i64, int64_t arity) {
+    if (!n || !key || !closure_i64) return;
+    GraceClosure *cl = (GraceClosure *)(uintptr_t)closure_i64;
+    for (int64_t i = 0; i < n->fn_prop_len; i++) {
+        if (strcmp(n->fn_props[i].key, key) == 0) {
+            n->fn_props[i].closure = cl;
+            n->fn_props[i].arity = arity;
+            return;
+        }
+    }
+    if (n->fn_prop_len >= n->fn_prop_cap) {
+        n->fn_prop_cap = n->fn_prop_cap ? n->fn_prop_cap * 2 : 4;
+        n->fn_props = (GraceUiFnProp *)realloc(
+            n->fn_props, (size_t)n->fn_prop_cap * sizeof(GraceUiFnProp)
+        );
+    }
+    n->fn_props[n->fn_prop_len].key = grace_ui_strdup(key);
+    n->fn_props[n->fn_prop_len].closure = cl;
+    n->fn_props[n->fn_prop_len].arity = arity;
+    n->fn_prop_len++;
+}
+
+int64_t grace_ui_prop_f64(GraceUiNode *n, const char *key, int64_t def_bits) {
+    double d = 0.0;
+    memcpy(&d, &def_bits, sizeof(double));
+    if (n && key) {
+        for (int64_t i = 0; i < n->prop_len; i++) {
+            if (strcmp(n->props[i].key, key) == 0 && n->props[i].val) {
+                char *end = NULL;
+                double parsed = strtod(n->props[i].val, &end);
+                if (end != n->props[i].val) d = parsed;
+                break;
+            }
+        }
+    }
+    int64_t out = 0;
+    memcpy(&out, &d, sizeof(double));
+    return out;
+}
+
+void grace_ui_set_style(GraceUiNode *n, void *style) {
+    if (n) n->style = style;
 }
 
 void grace_ui_append_child(GraceUiNode *parent, GraceUiNode *child) {
@@ -1450,9 +1516,11 @@ char *grace_http_req_body(GraceHttpReq *r)        { return grace_http_dup_n(r ? 
 char *grace_http_req_remote_addr(GraceHttpReq *r) {
     if (!r) return grace_http_dup_n("", 0);
     if (r->remote_addr) return grace_http_dup(r->remote_addr);
-    char buf[48];
-    struct in_addr ina; ina.s_addr = r->remote_ipv4;
-    if (!inet_ntop(AF_INET, &ina, buf, sizeof(buf))) return grace_http_dup("127.0.0.1");
+    if (r->remote_ipv4 == 0) return grace_http_dup("127.0.0.1");
+    uint8_t b[4];
+    memcpy(b, &r->remote_ipv4, 4);
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (unsigned)b[0], (unsigned)b[1], (unsigned)b[2], (unsigned)b[3]);
     return grace_http_dup(buf);
 }
 
@@ -1724,7 +1792,11 @@ static void grace_http_send_all(grace_sock_t fd, const void *buf, size_t len) {
     const uint8_t *p = (const uint8_t *)buf;
     size_t off = 0;
     while (off < len) {
-#ifdef _WIN32
+#ifdef __wasm__
+    (void)fd; (void)p; (void)len;
+    off = len;
+    (void)off;
+#elif defined(_WIN32)
         int chunk = (len - off > 65536u) ? 65536 : (int)(len - off);
         int n = send(fd, (const char *)(p + off), chunk, 0);
         if (n <= 0) break;
@@ -1815,7 +1887,9 @@ typedef struct GraceHttpServer {
     int n_workers;
     struct GraceHttpWorker *workers;
     struct GraceStreamPool *stream_pool;
-#ifdef _WIN32
+#ifdef __wasm__
+    int bg_thread;
+#elif defined(_WIN32)
     HANDLE bg_thread;
 #else
     pthread_t bg_thread;
@@ -2046,6 +2120,55 @@ static void grace_http_parse_headers_text(const char *headers_raw, GraceHttpReq 
     }
 }
 
+#ifdef __wasm__
+GraceHttpResp *grace_http_eval_raw(
+    GraceHttpServer *s, const char *method, const char *raw_target,
+    const char *raw_hdrs, GraceBytes *body, const char *remote_ip
+) {
+    (void)s; (void)method; (void)raw_target; (void)raw_hdrs; (void)body; (void)remote_ip;
+    return grace_http_resp_new(501, "text/plain", "not supported in wasm");
+}
+int64_t grace_http_resp_get_status(GraceHttpResp *r) { return r ? r->status : 500; }
+char *grace_http_resp_get_ctype(GraceHttpResp *r) { return grace_http_dup((r && r->ctype) ? r->ctype : ""); }
+GraceBytes *grace_http_resp_get_body_bytes(GraceHttpResp *r) {
+    if (!r || !r->body || r->body_len == 0) return grace_bytes_new();
+    GraceBytes *b = grace_bytes_with_capacity((int64_t)r->body_len);
+    memcpy(b->data, r->body, r->body_len);
+    b->len = (int64_t)r->body_len;
+    return b;
+}
+char *grace_http_resp_get_extra_headers(GraceHttpResp *r) { (void)r; return grace_http_dup_n("", 0); }
+int64_t grace_http_eval_h1_wire(GraceHttpServer *s, GraceBytes *rx, const char *remote_ip, GraceBytes *out_wire) {
+    (void)s; (void)rx; (void)remote_ip; (void)out_wire; return -1;
+}
+int64_t grace_http_listen_host(GraceHttpServer *s, const char *host, int64_t port) { (void)s; (void)host; (void)port; return 1; }
+int64_t grace_http_listen(GraceHttpServer *s, int64_t port) { (void)s; (void)port; return 1; }
+int64_t grace_http_start_bg(GraceHttpServer *s, int64_t port) { (void)s; (void)port; return -1; }
+int64_t grace_http_bound_port(GraceHttpServer *s) { return s ? s->bound_port : 0; }
+void grace_http_stop(GraceHttpServer *s) { if (s) atomic_store(&s->stop_flag, 1); }
+void grace_http_free(GraceHttpServer *s) {
+    if (!s) return;
+    for (size_t i = 0; i < s->rlen; i++) {
+        free(s->routes[i].method); free(s->routes[i].pattern);
+        free(s->routes[i].ctype);  free(s->routes[i].body);
+    }
+    free(s->routes); free(s->static_dir); free(s->cors_origin); free(s);
+}
+int64_t grace_http_serve_dir(int64_t port, const char *root_dir) { (void)port; (void)root_dir; return 1; }
+typedef struct {
+    int64_t status;
+    char *body;
+    size_t body_len;
+    GraceHttpKV *headers;
+    size_t hlen, hcap;
+} GraceHttpClientResp;
+GraceHttpClientResp *grace_http_client_request(const char *m, const char *u, const char *b, const char *c, const char *e) {
+    (void)m; (void)u; (void)b; (void)c; (void)e;
+    GraceHttpClientResp *res = (GraceHttpClientResp *)calloc(1, sizeof(GraceHttpClientResp));
+    res->body = grace_http_dup_n("", 0);
+    return res;
+}
+#else
 static void grace_http_init_req_target(GraceHttpReq *req, const char *method, const char *raw_target, const char *remote_ip) {
     memset(req, 0, sizeof(*req));
     const char *ms = (method && method[0]) ? method : "GET";
@@ -4349,6 +4472,7 @@ GraceHttpClientResp *grace_http_client_request(
     free(data);
     return res;
 }
+#endif
 
 int64_t grace_http_cresp_status(GraceHttpClientResp *r) { return r ? r->status : 0; }
 int64_t grace_http_cresp_ok(GraceHttpClientResp *r)     { return (r && r->status >= 200 && r->status < 300) ? 1 : 0; }

@@ -1,4 +1,4 @@
-// compiler/embedded.grace — Self-contained embedded stdlib (33 modules) & native C runtime (8 files).
+// compiler/embedded.grace — Self-contained embedded stdlib (36 modules) & native C runtime (12 files).
 //
 // Embedded at compile time via `include_str(...)` directly into `.rodata`, so the
 // self-hosted `grace` binary runs standalone from any directory with zero external files.
@@ -32,6 +32,7 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "sync")        { return include_str("std/sync.grace") }
     if str.eq(name, "test")        { return include_str("std/test.grace") }
     if str.eq(name, "web")         { return include_str("std/web.grace") }
+    if str.eq(name, "ui")          { return include_str("std/ui.grace") }
     if str.eq(name, "http")        { return include_str("std/http.grace") }
     if str.eq(name, "net")         { return include_str("std/net.grace") }
     if str.eq(name, "tls")         { return include_str("std/tls.grace") }
@@ -41,6 +42,8 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "sys")         { return include_str("std/sys.grace") }
     if str.eq(name, "cli")         { return include_str("std/cli.grace") }
     if str.eq(name, "regex")       { return include_str("std/regex.grace") }
+    if str.eq(name, "ann")         { return include_str("std/ann.grace") }
+    if str.eq(name, "gguf")        { return include_str("std/gguf.grace") }
     ""
 }
 
@@ -49,7 +52,7 @@ pub fn embedded_has_std(name: str) -> bool {
 }
 
 pub fn embedded_full_runtime_c() -> str {
-    var sb = StringBuilder.with_capacity(240000)
+    var sb = StringBuilder.with_capacity(512000)
     sb.push_str(include_str("runtime/core.c"))
     sb.push_byte(10)
     sb.push_str(include_str("runtime/swisstable.c"))
@@ -66,5 +69,17 @@ pub fn embedded_full_runtime_c() -> str {
     sb.push_byte(10)
     sb.push_str(include_str("runtime/toml_yaml.c"))
     sb.push_byte(10)
+    sb.push_str(include_str("runtime/ui_core.c"))
+    sb.push_byte(10)
+    sb.push_str(include_str("runtime/ui_gtk4.c"))
+    sb.push_byte(10)
+    sb.push_str(include_str("runtime/ui_appkit.c"))
+    sb.push_byte(10)
+    sb.push_str(include_str("runtime/ui_web.c"))
+    sb.push_byte(10)
     sb.finish()
+}
+
+pub fn embedded_ui_web_host_js() -> str {
+    include_str("runtime/ui_web_host.js")
 }

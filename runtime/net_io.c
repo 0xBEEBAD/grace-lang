@@ -12,6 +12,55 @@
 
 #include <ctype.h>
 #include <errno.h>
+
+#if defined(__wasm__)
+typedef int grace_sock_t;
+#define GRACE_INVALID_SOCK (-1)
+static inline int grace_sock_valid(grace_sock_t s) { return s >= 0; }
+static inline void grace_sock_close(grace_sock_t s) { (void)s; }
+static inline void grace_sock_shutdown(grace_sock_t s) { (void)s; }
+static inline void grace_net_init(void) {}
+static inline void grace_sock_set_timeout_ms(grace_sock_t s, int ms) { (void)s; (void)ms; }
+static inline void grace_sock_set_timeout_sec(grace_sock_t s, int sec) { (void)s; (void)sec; }
+static inline int grace_sock_set_nonblocking_raw(grace_sock_t s, int nb) { (void)s; (void)nb; return -1; }
+static inline void grace_sock_set_nodelay_raw(grace_sock_t s, int on) { (void)s; (void)on; }
+static inline int grace_sock_would_block(void) { return 0; }
+
+#define GRACE_NET_READABLE   1
+#define GRACE_NET_WRITABLE   2
+#define GRACE_NET_HUP        4
+#define GRACE_NET_ERROR      8
+#define GRACE_NET_URING_SEND 16
+#define GRACE_NET_URING_RECV 32
+
+typedef struct GraceEventLoop { int unused; } GraceEventLoop;
+GraceEventLoop *grace_evloop_with_backend(const char *backend) {
+    (void)backend;
+    return (GraceEventLoop *)calloc(1, sizeof(GraceEventLoop));
+}
+GraceEventLoop *grace_evloop_new(void) { return grace_evloop_with_backend("wasm"); }
+char *grace_evloop_backend(GraceEventLoop *el) { (void)el; return grace_str_dup("wasm"); }
+int64_t grace_evloop_add(GraceEventLoop *el, int64_t fd, int64_t ev, int64_t tok) { (void)el; (void)fd; (void)ev; (void)tok; return 0; }
+int64_t grace_evloop_mod(GraceEventLoop *el, int64_t fd, int64_t ev, int64_t tok) { (void)el; (void)fd; (void)ev; (void)tok; return 0; }
+int64_t grace_evloop_del(GraceEventLoop *el, int64_t fd) { (void)el; (void)fd; return 0; }
+void grace_evloop_wake(GraceEventLoop *el) { (void)el; }
+int64_t grace_evloop_poll(GraceEventLoop *el, GraceVec *toks, GraceVec *evs, int64_t max_ev, int64_t timeout_ms) {
+    (void)el; (void)toks; (void)evs; (void)max_ev; (void)timeout_ms; return 0;
+}
+void grace_evloop_free(GraceEventLoop *el) { free(el); }
+int64_t grace_net_tcp_connect_raw(const char *host, int64_t port, int64_t timeout_ms) { (void)host; (void)port; (void)timeout_ms; return -1; }
+int64_t grace_net_tcp_listen_raw(const char *host, int64_t port, int64_t reuseport) { (void)host; (void)port; (void)reuseport; return -1; }
+int64_t grace_net_sock_bound_port(int64_t fd) { (void)fd; return 0; }
+int64_t grace_net_tcp_accept_raw(int64_t lfd, int64_t nb) { (void)lfd; (void)nb; return -1; }
+int64_t grace_net_fd_set_nonblocking(int64_t fd, int64_t nb) { (void)fd; (void)nb; return 0; }
+void grace_net_fd_set_nodelay(int64_t fd, int64_t on) { (void)fd; (void)on; }
+void grace_net_fd_set_timeout_ms(int64_t fd, int64_t ms) { (void)fd; (void)ms; }
+void grace_net_fd_close(int64_t fd) { (void)fd; }
+int64_t grace_net_fd_read_into(int64_t fd, GraceBytes *buf, int64_t max_bytes) { (void)fd; (void)buf; (void)max_bytes; return -1; }
+int64_t grace_net_fd_write_slice(int64_t fd, GraceBytes *buf, int64_t off, int64_t len) { (void)fd; (void)buf; (void)off; (void)len; return -1; }
+int64_t grace_net_fd_write_all(int64_t fd, GraceBytes *buf, int64_t off, int64_t len) { (void)fd; (void)buf; (void)off; (void)len; return -1; }
+char *grace_net_system_ca_pem(void) { return grace_str_dup(""); }
+#else
 #include <signal.h>
 
 #ifndef _WIN32
@@ -1365,3 +1414,4 @@ char *grace_net_system_ca_pem(void) {
     return grace_str_dup("");
 #endif
 }
+#endif /* !__wasm__ */

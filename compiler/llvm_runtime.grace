@@ -54,18 +54,31 @@ pub const LK_U8X16: i64            = 40
 pub const LK_U8X32: i64            = 41
 pub const LK_I32X4: i64            = 42
 pub const LK_I32X8: i64            = 43
-pub const LK_I64X2: i64            = 44
-pub const LK_I64X4: i64            = 45
-pub const LK_F32X4: i64            = 46
-pub const LK_F32X8: i64            = 47
-pub const LK_F64X2: i64            = 48
-pub const LK_F64X4: i64            = 49
-pub const LK_M8X16: i64            = 50
-pub const LK_M8X32: i64            = 51
-pub const LK_M32X4: i64            = 52
-pub const LK_M32X8: i64            = 53
-pub const LK_M64X2: i64            = 54
-pub const LK_M64X4: i64            = 55
+pub const LK_I32X16: i64           = 44
+pub const LK_I64X2: i64            = 45
+pub const LK_I64X4: i64            = 46
+pub const LK_F32X4: i64            = 47
+pub const LK_F32X8: i64            = 48
+pub const LK_F32X16: i64           = 49
+pub const LK_F64X2: i64            = 50
+pub const LK_F64X4: i64            = 51
+pub const LK_M8X16: i64            = 52
+pub const LK_M8X32: i64            = 53
+pub const LK_M32X4: i64            = 54
+pub const LK_M32X8: i64            = 55
+pub const LK_M32X16: i64           = 56
+pub const LK_M64X2: i64            = 57
+pub const LK_M64X4: i64            = 58
+
+// Native Cross-Platform UI Runtime (`std.ui`) LocalKinds
+pub const LK_UI_APP: i64           = 60
+pub const LK_UI_WINDOW: i64        = 61
+pub const LK_UI_SIGNAL: i64        = 62
+pub const LK_UI_STR_SIGNAL: i64    = 63
+pub const LK_UI_CANVAS: i64        = 64
+pub const LK_UI_EVENT: i64         = 65
+pub const LK_UI_COLOR: i64         = 66
+pub const LK_UI_STYLE: i64         = 67
 
 pub fn lk_is_bytes(k: i64) -> bool { k == LK_BYTES || k == LK_STACK_BYTES }
 pub fn lk_is_vec(k: i64) -> bool { k == LK_VEC || k == LK_STACK_VEC }
@@ -83,6 +96,7 @@ pub fn lk_simd_lanes(k: i64) -> i64 {
     if k == LK_U8X32 || k == LK_M8X32 { return 32 }
     if k == LK_I32X4 || k == LK_F32X4 || k == LK_M32X4 { return 4 }
     if k == LK_I32X8 || k == LK_F32X8 || k == LK_M32X8 { return 8 }
+    if k == LK_I32X16 || k == LK_F32X16 || k == LK_M32X16 { return 16 }
     if k == LK_I64X2 || k == LK_F64X2 || k == LK_M64X2 { return 2 }
     if k == LK_I64X4 || k == LK_F64X4 || k == LK_M64X4 { return 4 }
     0
@@ -90,7 +104,7 @@ pub fn lk_simd_lanes(k: i64) -> i64 {
 
 pub fn lk_simd_elem_bytes(k: i64) -> i64 {
     if k == LK_U8X16 || k == LK_U8X32 { return 1 }
-    if k == LK_I32X4 || k == LK_I32X8 || k == LK_F32X4 || k == LK_F32X8 { return 4 }
+    if k == LK_I32X4 || k == LK_I32X8 || k == LK_I32X16 || k == LK_F32X4 || k == LK_F32X8 || k == LK_F32X16 { return 4 }
     if k == LK_I64X2 || k == LK_I64X4 || k == LK_F64X2 || k == LK_F64X4 { return 8 }
     0
 }
@@ -101,9 +115,9 @@ pub fn lk_simd_byte_width(k: i64) -> i64 {
 
 pub fn lk_simd_elem_ty(k: i64) -> str {
     if k == LK_U8X16 || k == LK_U8X32 { return "i8" }
-    if k == LK_I32X4 || k == LK_I32X8 { return "i32" }
+    if k == LK_I32X4 || k == LK_I32X8 || k == LK_I32X16 { return "i32" }
     if k == LK_I64X2 || k == LK_I64X4 { return "i64" }
-    if k == LK_F32X4 || k == LK_F32X8 { return "float" }
+    if k == LK_F32X4 || k == LK_F32X8 || k == LK_F32X16 { return "float" }
     if k == LK_F64X2 || k == LK_F64X4 { return "double" }
     if lk_is_simd_mask(k) { return "i1" }
     "i64"
@@ -114,6 +128,7 @@ pub fn lk_simd_mask_of(k: i64) -> i64 {
     if k == LK_U8X32 { return LK_M8X32 }
     if k == LK_I32X4 || k == LK_F32X4 { return LK_M32X4 }
     if k == LK_I32X8 || k == LK_F32X8 { return LK_M32X8 }
+    if k == LK_I32X16 || k == LK_F32X16 { return LK_M32X16 }
     if k == LK_I64X2 || k == LK_F64X2 { return LK_M64X2 }
     if k == LK_I64X4 || k == LK_F64X4 { return LK_M64X4 }
     LK_BOOL
@@ -124,16 +139,19 @@ pub fn lk_llvm_ty(k: i64) -> str {
     if k == LK_U8X32 { return "<32 x i8>" }
     if k == LK_I32X4 { return "<4 x i32>" }
     if k == LK_I32X8 { return "<8 x i32>" }
+    if k == LK_I32X16 { return "<16 x i32>" }
     if k == LK_I64X2 { return "<2 x i64>" }
     if k == LK_I64X4 { return "<4 x i64>" }
     if k == LK_F32X4 { return "<4 x float>" }
     if k == LK_F32X8 { return "<8 x float>" }
+    if k == LK_F32X16 { return "<16 x float>" }
     if k == LK_F64X2 { return "<2 x double>" }
     if k == LK_F64X4 { return "<4 x double>" }
     if k == LK_M8X16 { return "<16 x i1>" }
     if k == LK_M8X32 { return "<32 x i1>" }
     if k == LK_M32X4 { return "<4 x i1>" }
     if k == LK_M32X8 { return "<8 x i1>" }
+    if k == LK_M32X16 { return "<16 x i1>" }
     if k == LK_M64X2 { return "<2 x i1>" }
     if k == LK_M64X4 { return "<4 x i1>" }
     "i64"
@@ -144,16 +162,19 @@ pub fn lk_simd_from_name(name: str) -> i64 {
     if str.eq(name, "u8x32") { return LK_U8X32 }
     if str.eq(name, "i32x4") { return LK_I32X4 }
     if str.eq(name, "i32x8") { return LK_I32X8 }
+    if str.eq(name, "i32x16") { return LK_I32X16 }
     if str.eq(name, "i64x2") { return LK_I64X2 }
     if str.eq(name, "i64x4") { return LK_I64X4 }
     if str.eq(name, "f32x4") { return LK_F32X4 }
     if str.eq(name, "f32x8") { return LK_F32X8 }
+    if str.eq(name, "f32x16") { return LK_F32X16 }
     if str.eq(name, "f64x2") { return LK_F64X2 }
     if str.eq(name, "f64x4") { return LK_F64X4 }
     if str.eq(name, "m8x16") { return LK_M8X16 }
     if str.eq(name, "m8x32") { return LK_M8X32 }
     if str.eq(name, "m32x4") { return LK_M32X4 }
     if str.eq(name, "m32x8") { return LK_M32X8 }
+    if str.eq(name, "m32x16") { return LK_M32X16 }
     if str.eq(name, "m64x2") { return LK_M64X2 }
     if str.eq(name, "m64x4") { return LK_M64X4 }
     0
@@ -164,13 +185,15 @@ pub fn lk_simd_reduce_suffix(k: i64) -> str {
     if k == LK_U8X32 { return "v32i8" }
     if k == LK_I32X4 { return "v4i32" }
     if k == LK_I32X8 { return "v8i32" }
+    if k == LK_I32X16 { return "v16i32" }
     if k == LK_I64X2 { return "v2i64" }
     if k == LK_I64X4 { return "v4i64" }
     if k == LK_F32X4 { return "v4f32" }
     if k == LK_F32X8 { return "v8f32" }
+    if k == LK_F32X16 { return "v16f32" }
     if k == LK_F64X2 { return "v2f64" }
     if k == LK_F64X4 { return "v4f64" }
-    if k == LK_M8X16 { return "v16i1" }
+    if k == LK_M8X16 || k == LK_M32X16 { return "v16i1" }
     if k == LK_M8X32 { return "v32i1" }
     if k == LK_M32X4 || k == LK_M64X4 { return "v4i1" }
     if k == LK_M32X8 { return "v8i1" }
@@ -232,6 +255,14 @@ pub fn lk_from_type_name(name: str) -> i64 {
     if str.eq(name, "StrVec")      { return LK_STRVEC }
     if str.eq(name, "Html")        { return LK_HTML }
     if str.eq(name, "UiNode")      { return LK_UINODE }
+    if str.eq(name, "App")         { return LK_UI_APP }
+    if str.eq(name, "Window")      { return LK_UI_WINDOW }
+    if str.eq(name, "Signal")      { return LK_UI_SIGNAL }
+    if str.eq(name, "StrSignal")   { return LK_UI_STR_SIGNAL }
+    if str.eq(name, "UiCanvas")    { return LK_UI_CANVAS }
+    if str.eq(name, "UiEvent")     { return LK_UI_EVENT }
+    if str.eq(name, "Color")       { return LK_UI_COLOR }
+    if str.eq(name, "Style")       { return LK_UI_STYLE }
     if str.eq(name, "HttpServer")  { return LK_HTTP }
     if str.eq(name, "JsonDoc")     { return LK_JSON }
     if str.eq(name, "TomlDoc")     { return LK_TOML }
@@ -257,7 +288,11 @@ pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
     if str.eq(tname, "Vec") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) { return LK_VEC }
     if str.eq(tname, "Bytes") && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed") || str.eq(mth, "from_str")) { return LK_BYTES }
     let sk = lk_simd_from_name(tname)
-    if sk != 0 && (str.eq(mth, "splat") || str.eq(mth, "zero") || str.eq(mth, "load") || str.eq(mth, "load_vec") || str.eq(mth, "load_str")) { return sk }
+    if sk != 0 && (str.eq(mth, "splat") || str.eq(mth, "zero") || str.eq(mth, "load") || str.eq(mth, "load_vec") || str.eq(mth, "load_str") ||
+        str.eq(mth, "load_i8") || str.eq(mth, "load_u8") || str.eq(mth, "load_i16") || str.eq(mth, "load_u16") || str.eq(mth, "pack_i32x8"))
+    {
+        return sk
+    }
     if str.eq(tname, "Arena") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_ARENA }
     if (str.eq(tname, "HashMap") || str.eq(tname, "SecureMap")) && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_HASHMAP }
     if str.eq(tname, "HashSet") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_HASHSET }
@@ -282,6 +317,11 @@ pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
     if str.eq(tname, "Rng") && str.eq(mth, "seeded") { return LK_RNG }
     if str.eq(tname, "AtomicI64") && str.eq(mth, "new") { return LK_ATOMIC }
     if str.eq(tname, "EventLoop") && (str.eq(mth, "new") || str.eq(mth, "with_backend")) { return LK_EVENT_LOOP }
+    if str.eq(tname, "App") && str.eq(mth, "new") { return LK_UI_APP }
+    if str.eq(tname, "Signal") && (str.eq(mth, "new") || str.eq(mth, "from_f64") || str.eq(mth, "from_bool")) { return LK_UI_SIGNAL }
+    if str.eq(tname, "StrSignal") && str.eq(mth, "new") { return LK_UI_STR_SIGNAL }
+    if str.eq(tname, "Style") && str.eq(mth, "new") { return LK_UI_STYLE }
+    if str.eq(tname, "Color") && (str.eq(mth, "hex") || str.eq(mth, "hexa") || str.eq(mth, "rgb") || str.eq(mth, "rgba") || str.eq(mth, "parse") || str.eq(mth, "white") || str.eq(mth, "black") || str.eq(mth, "transparent")) { return LK_UI_COLOR }
     LK_SCALAR
 }
 
@@ -929,6 +969,10 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare void @grace_ui_set_prop_str(ptr, ptr, ptr)\n")
     h.push_str("declare void @grace_ui_set_prop_i64(ptr, ptr, i64)\n")
     h.push_str("declare void @grace_ui_set_prop_bool(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_ui_set_prop_f64(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_ui_set_prop_fn(ptr, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_ui_set_style(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_ui_prop_f64(ptr, ptr, i64)\n")
     h.push_str("declare void @grace_ui_append_child(ptr, ptr)\n")
     h.push_str("declare void @grace_ui_append_text(ptr, ptr)\n")
     h.push_str("declare void @grace_ui_append_i64(ptr, i64)\n")
@@ -945,6 +989,200 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare ptr @grace_ui_to_json(ptr)\n")
     h.push_str("declare ptr @grace_ui_to_html(ptr)\n")
     h.push_str("declare i64 @grace_ui_diff_count(ptr, ptr)\n")
+    // Native Cross-Platform UI Runtime (`std.ui` — GDK4/GTK4 + macOS AppKit + Headless)
+    h.push_str("declare ptr @grace_nui_default_backend()\n")
+    h.push_str("declare void @grace_nui_batch(i64)\n")
+    h.push_str("declare i64 @grace_nui_color_hex(i64)\n")
+    h.push_str("declare i64 @grace_nui_color_hexa(i64)\n")
+    h.push_str("declare i64 @grace_nui_color_rgb(i64, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_color_rgba(i64, i64, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_color_parse(ptr)\n")
+    h.push_str("declare i64 @grace_nui_color_alpha(i64, i64)\n")
+    h.push_str("declare noalias ptr @grace_nui_style_new()\n")
+    h.push_str("declare ptr @grace_nui_style_merge(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_w(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_h(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_size(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_w_pct(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_h_pct(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_w_full(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_h_full(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_fill(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_min_w(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_max_w(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_min_h(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_max_h(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_p(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_px(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_py(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pt(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pr(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pb(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pl(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_m(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_mx(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_my(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_mt(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_mr(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_mb(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_ml(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_gap(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_gap_xy(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_flex(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_grow(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_shrink(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_dir(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_wrap(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_justify(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_items(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_align_self(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_center(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_pos(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_top(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_right(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_bottom(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_left(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_inset(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_z_index(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_hidden(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_overflow(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_cursor_pointer(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_pointer_none(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_bg(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_bg_gradient(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_color(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_radius(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_radius_full(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_border(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_border_side(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_border_color(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_shadow(ptr, i64, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_shadow_preset(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_font_size(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_font_weight(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_font_mono(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_text_align(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_truncate(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_opacity(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_scale(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_translate(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_rotate(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_transition(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_spring(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_state(ptr, i64, ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_app_new(ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_app_window(ptr, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_app_set_theme(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_is_dark(ptr)\n")
+    h.push_str("declare ptr @grace_nui_app_clipboard_get(ptr)\n")
+    h.push_str("declare void @grace_nui_app_clipboard_set(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_open_url(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_app_backend(ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_is_webview_available(ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_on_interval(ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_app_after(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_app_cancel_timer(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_app_run(ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_run_frames(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_app_quit(ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_title(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_size(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_min_size(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_max_size(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_set_resizable(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_set_decorated(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_set_titlebar_style(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_width(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_height(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_scale(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_is_dark(ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_theme(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_render(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_invalidate(ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_focus(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_scroll_to(ptr, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_webview_load_url(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_load_html(ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_eval_js(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_go_back(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_go_forward(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_reload(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_open_file_dialog(ptr, ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_save_file_dialog(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_on_key(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_on_close(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_win_screenshot(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_close(ptr)\n")
+    h.push_str("declare void @grace_nui_win_mount_headless(ptr)\n")
+    h.push_str("declare void @grace_nui_win_step(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_win_click_id(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_click_at(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_hover_at(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_scroll_at(ptr, i64, i64, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_win_type_into(ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_submit_id(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_send_webview_msg(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_press_key(ptr, ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_win_box_x(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_box_y(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_box_w(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_box_h(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_node_text(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_node_prop(ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_node_count(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_render_count(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_active_animations(ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_layout_json(ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_sig_new(i64)\n")
+    h.push_str("declare i64 @grace_nui_sig_get(ptr)\n")
+    h.push_str("declare i64 @grace_nui_sig_get_bool(ptr)\n")
+    h.push_str("declare void @grace_nui_sig_set(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_sig_add(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_sig_toggle(ptr)\n")
+    h.push_str("declare i64 @grace_nui_sig_peek(ptr)\n")
+    h.push_str("declare void @grace_nui_sig_on_change(ptr, i64)\n")
+    h.push_str("declare noalias ptr @grace_nui_strsig_new(ptr)\n")
+    h.push_str("declare ptr @grace_nui_strsig_get(ptr)\n")
+    h.push_str("declare void @grace_nui_strsig_set(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_strsig_peek(ptr)\n")
+    h.push_str("declare i64 @grace_nui_strsig_len(ptr)\n")
+    h.push_str("declare void @grace_nui_strsig_on_change(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_canvas_width(ptr)\n")
+    h.push_str("declare i64 @grace_nui_canvas_height(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_clear(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_rect(ptr, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_stroke_rect(ptr, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_rrect(ptr, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_stroke_rrect(ptr, i64, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_circle(ptr, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_stroke_circle(ptr, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_line(ptr, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_grad_rect(ptr, i64, i64, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_text(ptr, i64, i64, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_begin_path(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_move_to(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_line_to(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_close_path(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_path(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_stroke_path(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_save(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_restore(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_translate(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_scale(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_rotate(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_ev_kind(ptr)\n")
+    h.push_str("declare ptr @grace_nui_ev_target_id(ptr)\n")
+    h.push_str("declare ptr @grace_nui_ev_key(ptr)\n")
+    h.push_str("declare ptr @grace_nui_ev_text(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_x(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_y(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_dx(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_dy(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_mods(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_ctrl(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_shift(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_alt(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_meta(ptr)\n")
     h.push_str("declare ptr @grace_web_escape_html(ptr)\n")
     h.push_str("declare ptr @grace_web_escape_attr(ptr)\n")
     h.push_str("declare ptr @grace_web_slugify(ptr)\n")
@@ -1056,7 +1294,7 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare void @grace_task_sleep_ns(i64)\n")
     h.push_str("declare i64 @grace_sim_race2(ptr, ptr)\n")
     h.push_str("declare i64 @grace_opt_affine_pow(i64, i64, i64, i64, i64)\n")
-    h.push_str("declare noalias ptr @malloc(i64)\n")
+    h.push_str("declare noalias ptr @grace_alloc(i64)\n")
     // Portable LLVM hardware bit-ops, branch hints, memory, and SIMD intrinsics
     h.push_str("declare i64 @llvm.cttz.i64(i64, i1 immarg)\n")
     h.push_str("declare i64 @llvm.ctlz.i64(i64, i1 immarg)\n")
@@ -1093,6 +1331,7 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @llvm.vector.reduce.add.v4i64(<4 x i64>)\n")
     h.push_str("declare float @llvm.vector.reduce.fadd.v4f32(float, <4 x float>)\n")
     h.push_str("declare float @llvm.vector.reduce.fadd.v8f32(float, <8 x float>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fadd.v16f32(float, <16 x float>)\n")
     h.push_str("declare double @llvm.vector.reduce.fadd.v2f64(double, <2 x double>)\n")
     h.push_str("declare double @llvm.vector.reduce.fadd.v4f64(double, <4 x double>)\n")
     h.push_str("declare i8 @llvm.vector.reduce.umin.v16i8(<16 x i8>)\n")
@@ -1101,16 +1340,20 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i8 @llvm.vector.reduce.umax.v32i8(<32 x i8>)\n")
     h.push_str("declare i32 @llvm.vector.reduce.smin.v4i32(<4 x i32>)\n")
     h.push_str("declare i32 @llvm.vector.reduce.smin.v8i32(<8 x i32>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.smin.v16i32(<16 x i32>)\n")
     h.push_str("declare i32 @llvm.vector.reduce.smax.v4i32(<4 x i32>)\n")
     h.push_str("declare i32 @llvm.vector.reduce.smax.v8i32(<8 x i32>)\n")
+    h.push_str("declare i32 @llvm.vector.reduce.smax.v16i32(<16 x i32>)\n")
     h.push_str("declare i64 @llvm.vector.reduce.smin.v2i64(<2 x i64>)\n")
     h.push_str("declare i64 @llvm.vector.reduce.smin.v4i64(<4 x i64>)\n")
     h.push_str("declare i64 @llvm.vector.reduce.smax.v2i64(<2 x i64>)\n")
     h.push_str("declare i64 @llvm.vector.reduce.smax.v4i64(<4 x i64>)\n")
     h.push_str("declare float @llvm.vector.reduce.fmin.v4f32(<4 x float>)\n")
     h.push_str("declare float @llvm.vector.reduce.fmin.v8f32(<8 x float>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fmin.v16f32(<16 x float>)\n")
     h.push_str("declare float @llvm.vector.reduce.fmax.v4f32(<4 x float>)\n")
     h.push_str("declare float @llvm.vector.reduce.fmax.v8f32(<8 x float>)\n")
+    h.push_str("declare float @llvm.vector.reduce.fmax.v16f32(<16 x float>)\n")
     h.push_str("declare double @llvm.vector.reduce.fmin.v2f64(<2 x double>)\n")
     h.push_str("declare double @llvm.vector.reduce.fmin.v4f64(<4 x double>)\n")
     h.push_str("declare double @llvm.vector.reduce.fmax.v2f64(<2 x double>)\n")
@@ -1125,20 +1368,44 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare <32 x i8> @llvm.usub.sat.v32i8(<32 x i8>, <32 x i8>)\n")
     h.push_str("declare <4 x i32> @llvm.smin.v4i32(<4 x i32>, <4 x i32>)\n")
     h.push_str("declare <8 x i32> @llvm.smin.v8i32(<8 x i32>, <8 x i32>)\n")
+    h.push_str("declare <16 x i32> @llvm.smin.v16i32(<16 x i32>, <16 x i32>)\n")
     h.push_str("declare <4 x i32> @llvm.smax.v4i32(<4 x i32>, <4 x i32>)\n")
     h.push_str("declare <8 x i32> @llvm.smax.v8i32(<8 x i32>, <8 x i32>)\n")
+    h.push_str("declare <16 x i32> @llvm.smax.v16i32(<16 x i32>, <16 x i32>)\n")
     h.push_str("declare <2 x i64> @llvm.smin.v2i64(<2 x i64>, <2 x i64>)\n")
     h.push_str("declare <4 x i64> @llvm.smin.v4i64(<4 x i64>, <4 x i64>)\n")
     h.push_str("declare <2 x i64> @llvm.smax.v2i64(<2 x i64>, <2 x i64>)\n")
     h.push_str("declare <4 x i64> @llvm.smax.v4i64(<4 x i64>, <4 x i64>)\n")
     h.push_str("declare <4 x float> @llvm.minnum.v4f32(<4 x float>, <4 x float>)\n")
     h.push_str("declare <8 x float> @llvm.minnum.v8f32(<8 x float>, <8 x float>)\n")
+    h.push_str("declare <16 x float> @llvm.minnum.v16f32(<16 x float>, <16 x float>)\n")
     h.push_str("declare <4 x float> @llvm.maxnum.v4f32(<4 x float>, <4 x float>)\n")
     h.push_str("declare <8 x float> @llvm.maxnum.v8f32(<8 x float>, <8 x float>)\n")
+    h.push_str("declare <16 x float> @llvm.maxnum.v16f32(<16 x float>, <16 x float>)\n")
     h.push_str("declare <2 x double> @llvm.minnum.v2f64(<2 x double>, <2 x double>)\n")
     h.push_str("declare <4 x double> @llvm.minnum.v4f64(<4 x double>, <4 x double>)\n")
     h.push_str("declare <2 x double> @llvm.maxnum.v2f64(<2 x double>, <2 x double>)\n")
     h.push_str("declare <4 x double> @llvm.maxnum.v4f64(<4 x double>, <4 x double>)\n")
+    h.push_str("declare <4 x float> @llvm.fmuladd.v4f32(<4 x float>, <4 x float>, <4 x float>)\n")
+    h.push_str("declare <8 x float> @llvm.fmuladd.v8f32(<8 x float>, <8 x float>, <8 x float>)\n")
+    h.push_str("declare <16 x float> @llvm.fmuladd.v16f32(<16 x float>, <16 x float>, <16 x float>)\n")
+    h.push_str("declare <2 x double> @llvm.fmuladd.v2f64(<2 x double>, <2 x double>, <2 x double>)\n")
+    h.push_str("declare <4 x double> @llvm.fmuladd.v4f64(<4 x double>, <4 x double>, <4 x double>)\n")
+    h.push_str("declare <4 x float> @llvm.sqrt.v4f32(<4 x float>)\n")
+    h.push_str("declare <8 x float> @llvm.sqrt.v8f32(<8 x float>)\n")
+    h.push_str("declare <16 x float> @llvm.sqrt.v16f32(<16 x float>)\n")
+    h.push_str("declare <2 x double> @llvm.sqrt.v2f64(<2 x double>)\n")
+    h.push_str("declare <4 x double> @llvm.sqrt.v4f64(<4 x double>)\n")
+    h.push_str("declare <4 x float> @llvm.fabs.v4f32(<4 x float>)\n")
+    h.push_str("declare <8 x float> @llvm.fabs.v8f32(<8 x float>)\n")
+    h.push_str("declare <16 x float> @llvm.fabs.v16f32(<16 x float>)\n")
+    h.push_str("declare <2 x double> @llvm.fabs.v2f64(<2 x double>)\n")
+    h.push_str("declare <4 x double> @llvm.fabs.v4f64(<4 x double>)\n")
+    h.push_str("declare double @llvm.sqrt.f64(double)\n")
+    h.push_str("declare double @llvm.fabs.f64(double)\n")
+    h.push_str("declare double @llvm.fmuladd.f64(double, double, double)\n")
+    h.push_str("declare double @llvm.minnum.f64(double, double)\n")
+    h.push_str("declare double @llvm.maxnum.f64(double, double)\n")
     if checked_arith {
         h.push_str("declare %OverflowI64 @llvm.sadd.with.overflow.i64(i64, i64)\n")
         h.push_str("declare %OverflowI64 @llvm.ssub.with.overflow.i64(i64, i64)\n")
@@ -1255,6 +1522,34 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
     } else if str.eq(m, "EventLoop") {
         if str.eq(method, "new") { return emit_rt_call("@grace_evloop_new", 2, "", av) }
         if str.eq(method, "with_backend") { return emit_rt_call("@grace_evloop_with_backend", 2, "p", av) }
+    } else if str.eq(m, "App") {
+        if str.eq(method, "new") { return emit_rt_call("@grace_nui_app_new", 2, "p", av) }
+    } else if str.eq(m, "Signal") {
+        if str.eq(method, "new") || str.eq(method, "from_f64") || str.eq(method, "from_bool") {
+            return emit_rt_call("@grace_nui_sig_new", 2, "i", av)
+        }
+    } else if str.eq(m, "StrSignal") {
+        if str.eq(method, "new") { return emit_rt_call("@grace_nui_strsig_new", 2, "p", av) }
+    } else if str.eq(m, "Style") {
+        if str.eq(method, "new") { return emit_rt_call("@grace_nui_style_new", 2, "", av) }
+    } else if str.eq(m, "Color") {
+        if str.eq(method, "hex") { return emit_rt_call("@grace_nui_color_hex", 1, "i", av) }
+        if str.eq(method, "hexa") { return emit_rt_call("@grace_nui_color_hexa", 1, "i", av) }
+        if str.eq(method, "rgb") { return emit_rt_call("@grace_nui_color_rgb", 1, "iii", av) }
+        if str.eq(method, "rgba") { return emit_rt_call("@grace_nui_color_rgba", 1, "iiii", av) }
+        if str.eq(method, "parse") { return emit_rt_call("@grace_nui_color_parse", 1, "p", av) }
+        if str.eq(method, "white") {
+            var c = StrVec.with_capacity(1); c.push("16777215")
+            return emit_rt_call("@grace_nui_color_hex", 1, "i", c)
+        }
+        if str.eq(method, "black") {
+            var c = StrVec.with_capacity(1); c.push("0")
+            return emit_rt_call("@grace_nui_color_hex", 1, "i", c)
+        }
+        if str.eq(method, "transparent") {
+            var c = StrVec.with_capacity(1); c.push("0")
+            return emit_rt_call("@grace_nui_color_hexa", 1, "i", c)
+        }
     } else if str.eq(m, "JsonBuilder") {
         if str.eq(method, "new") { return emit_rt_call("@grace_jb_new", 2, "", av) }
         if str.eq(method, "with_capacity") { return emit_rt_call("@grace_jb_with_capacity", 2, "i", av) }
@@ -1347,6 +1642,79 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "math_saturating_sub") {
             let r = next_tmp()
             ir_s("  "); ir_s(r); ir_s(" = call i64 @llvm.ssub.sat.i64(i64 "); ir_s(av.get(0)); ir_s(", i64 "); ir_s(av.get(1)); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "math_sqrt_f64") || str.eq(method, "math_fabs_f64") {
+            var intr: str = "@llvm.sqrt.f64"
+            if str.eq(method, "math_fabs_f64") { intr = "@llvm.fabs.f64" }
+            let d = next_tmp()
+            let res = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(d); ir_s(" = bitcast i64 "); ir_s(av.get(0)); ir_ln(" to double")
+            ir_s("  "); ir_s(res); ir_s(" = call double "); ir_s(intr); ir_s("(double "); ir_s(d); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = bitcast double "); ir_s(res); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "math_fmin_f64") || str.eq(method, "math_fmax_f64") {
+            var intr: str = "@llvm.minnum.f64"
+            if str.eq(method, "math_fmax_f64") { intr = "@llvm.maxnum.f64" }
+            let d0 = next_tmp()
+            let d1 = next_tmp()
+            let res = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(d0); ir_s(" = bitcast i64 "); ir_s(av.get(0)); ir_ln(" to double")
+            ir_s("  "); ir_s(d1); ir_s(" = bitcast i64 "); ir_s(av.get(1)); ir_ln(" to double")
+            ir_s("  "); ir_s(res); ir_s(" = call double "); ir_s(intr); ir_s("(double "); ir_s(d0); ir_s(", double "); ir_s(d1); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = bitcast double "); ir_s(res); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "math_fma_f64") {
+            let d0 = next_tmp()
+            let d1 = next_tmp()
+            let d2 = next_tmp()
+            let res = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(d0); ir_s(" = bitcast i64 "); ir_s(av.get(0)); ir_ln(" to double")
+            ir_s("  "); ir_s(d1); ir_s(" = bitcast i64 "); ir_s(av.get(1)); ir_ln(" to double")
+            ir_s("  "); ir_s(d2); ir_s(" = bitcast i64 "); ir_s(av.get(2)); ir_ln(" to double")
+            ir_s("  "); ir_s(res); ir_s(" = call double @llvm.fmuladd.f64(double "); ir_s(d0); ir_s(", double "); ir_s(d1); ir_s(", double "); ir_s(d2); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = bitcast double "); ir_s(res); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "math_f64_to_bits") || str.eq(method, "math_f64_from_bits") {
+            return av.get(0)
+        }
+        if str.eq(method, "math_f32_to_bits") {
+            let d = next_tmp()
+            let f = next_tmp()
+            let i32v = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(d); ir_s(" = bitcast i64 "); ir_s(av.get(0)); ir_ln(" to double")
+            ir_s("  "); ir_s(f); ir_s(" = fptrunc double "); ir_s(d); ir_ln(" to float")
+            ir_s("  "); ir_s(i32v); ir_s(" = bitcast float "); ir_s(f); ir_ln(" to i32")
+            ir_s("  "); ir_s(r); ir_s(" = zext i32 "); ir_s(i32v); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "math_f32_from_bits") {
+            let i32v = next_tmp()
+            let f = next_tmp()
+            let d = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(i32v); ir_s(" = trunc i64 "); ir_s(av.get(0)); ir_ln(" to i32")
+            ir_s("  "); ir_s(f); ir_s(" = bitcast i32 "); ir_s(i32v); ir_ln(" to float")
+            ir_s("  "); ir_s(d); ir_s(" = fpext float "); ir_s(f); ir_ln(" to double")
+            ir_s("  "); ir_s(r); ir_s(" = bitcast double "); ir_s(d); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "math_f16_to_f32") {
+            let i16v = next_tmp()
+            let h = next_tmp()
+            let d = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(i16v); ir_s(" = trunc i64 "); ir_s(av.get(0)); ir_ln(" to i16")
+            ir_s("  "); ir_s(h); ir_s(" = bitcast i16 "); ir_s(i16v); ir_ln(" to half")
+            ir_s("  "); ir_s(d); ir_s(" = fpext half "); ir_s(h); ir_ln(" to double")
+            ir_s("  "); ir_s(r); ir_s(" = bitcast double "); ir_s(d); ir_ln(" to i64")
             return r
         }
         if str.eq(method, "bits_zigzag_decode") { return emit_rt_call("@grace_bits_zigzag_decode", 1, "i", av) }
@@ -1486,6 +1854,24 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
             ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
             ir_s("  "); ir_s(ep); ir_s(" = getelementptr i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(av.get(1))
             ir_s("  call void @llvm.prefetch.p0(ptr "); ir_s(ep); ir_ln(", i32 1, i32 3, i32 1)")
+            return "0"
+        }
+        if str.eq(method, "hint_prefetch_vec_f32") || str.eq(method, "hint_prefetch_vec_u32") {
+            let vp = to_ptr(av.get(0))
+            let dp = next_tmp()
+            let ep = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+            ir_s("  "); ir_s(ep); ir_s(" = getelementptr float, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(av.get(1))
+            ir_s("  call void @llvm.prefetch.p0(ptr "); ir_s(ep); ir_ln(", i32 0, i32 3, i32 1)")
+            return "0"
+        }
+        if str.eq(method, "hint_prefetch_vec_i64") {
+            let vp = to_ptr(av.get(0))
+            let dp = next_tmp()
+            let ep = next_tmp()
+            ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+            ir_s("  "); ir_s(ep); ir_s(" = getelementptr i64, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(av.get(1))
+            ir_s("  call void @llvm.prefetch.p0(ptr "); ir_s(ep); ir_ln(", i32 0, i32 3, i32 1)")
             return "0"
         }
         if str.eq(method, "hint_spin_loop") { return "0" }
@@ -1694,6 +2080,8 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "regex_find") { return emit_rt_call("@grace_re_find", 2, "pp", av) }
         if str.eq(method, "regex_replace_all") { return emit_rt_call("@grace_re_replace_all", 2, "ppp", av) }
         if str.eq(method, "rand_splitmix64") { return emit_rt_call("@grace_rand_splitmix64", 1, "i", av) }
+        if str.eq(method, "nui_default_backend") { return emit_rt_call("@grace_nui_default_backend", 2, "", av) }
+        if str.eq(method, "nui_batch") { return emit_rt_call("@grace_nui_batch", 0, "i", av) }
     } else if str.eq(m, "Clock") {
         if str.eq(method, "now") { return emit_rt_call("@grace_clock_now_ns", 1, "", av) }
     } else if str.eq(m, "task") {
@@ -1735,7 +2123,8 @@ pub fn rt_return_kind(method: str) -> i64 {
         str.eq(method, "web_highlight_grace") || str.eq(method, "web_markdown_to_html") ||
         str.eq(method, "web_document") || str.eq(method, "web_islands_runtime_js") ||
         str.eq(method, "web_island_tag") || str.eq(method, "net_system_ca_pem") ||
-        str.eq(method, "http_resp_get_ctype") || str.eq(method, "http_resp_get_extra_headers")
+        str.eq(method, "http_resp_get_ctype") || str.eq(method, "http_resp_get_extra_headers") ||
+        str.eq(method, "nui_default_backend")
     {
         return LK_OWNED_STR
     }
@@ -1762,7 +2151,14 @@ pub fn rt_return_kind(method: str) -> i64 {
     if str.eq(method, "yaml_parse") { return LK_YAML }
     if str.eq(method, "http_request") || str.eq(method, "http_cresp_from_parts") { return LK_HTTP_CLIENT_RESP }
     if str.eq(method, "http_eval_raw") { return LK_HTTP_RESP }
-    if str.eq(method, "str_parse_f64_or") { return LK_FLOAT }
+    if str.eq(method, "str_parse_f64_or") ||
+        str.eq(method, "math_sqrt_f64") || str.eq(method, "math_fabs_f64") ||
+        str.eq(method, "math_floor_f64") || str.eq(method, "math_ceil_f64") || str.eq(method, "math_round_f64") ||
+        str.eq(method, "math_fma_f64") || str.eq(method, "math_fmin_f64") || str.eq(method, "math_fmax_f64") ||
+        str.eq(method, "math_f64_from_bits") || str.eq(method, "math_f32_from_bits") || str.eq(method, "math_f16_to_f32")
+    {
+        return LK_FLOAT
+    }
     if str.eq(method, "str_eq") || str.eq(method, "str_starts_with") || str.eq(method, "str_ends_with") ||
         str.eq(method, "str_is_valid_utf8") || str.eq(method, "bytes_eq") || str.eq(method, "json_validate") ||
         str.eq(method, "toml_validate") || str.eq(method, "yaml_validate") ||
@@ -2074,6 +2470,7 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "class") { return emit_rt_call("@grace_ui_class", 2, "p", all) }
         if str.eq(method, "text") { return emit_rt_call("@grace_ui_text", 2, "p", all) }
         if str.eq(method, "prop") { return emit_rt_call("@grace_ui_prop", 2, "pp", all) }
+        if str.eq(method, "prop_f64") { return emit_rt_call("@grace_ui_prop_f64", 1, "ppi", all) }
         if str.eq(method, "has_prop") { return emit_rt_call("@grace_ui_has_prop", 1, "pp", all) }
         if str.eq(method, "child_count") { return emit_rt_call("@grace_ui_child_count", 1, "p", all) }
         if str.eq(method, "child") { return emit_rt_call("@grace_ui_child", 2, "pi", all) }
@@ -2081,6 +2478,242 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "to_json") { return emit_rt_call("@grace_ui_to_json", 2, "p", all) }
         if str.eq(method, "to_html") { return emit_rt_call("@grace_ui_to_html", 2, "p", all) }
         if str.eq(method, "diff_count") { return emit_rt_call("@grace_ui_diff_count", 1, "pp", all) }
+    } else if rk == LK_UI_APP {
+        if str.eq(method, "window") { return emit_rt_call("@grace_nui_app_window", 2, "ppii", all) }
+        if str.eq(method, "set_theme") { return emit_rt_call("@grace_nui_app_set_theme", 0, "pp", all) }
+        if str.eq(method, "is_dark") { return emit_rt_call("@grace_nui_app_is_dark", 1, "p", all) }
+        if str.eq(method, "clipboard_get") { return emit_rt_call("@grace_nui_app_clipboard_get", 2, "p", all) }
+        if str.eq(method, "clipboard_set") { return emit_rt_call("@grace_nui_app_clipboard_set", 0, "pp", all) }
+        if str.eq(method, "open_url") { return emit_rt_call("@grace_nui_app_open_url", 1, "pp", all) }
+        if str.eq(method, "backend") { return emit_rt_call("@grace_nui_app_backend", 2, "p", all) }
+        if str.eq(method, "is_webview_available") { return emit_rt_call("@grace_nui_app_is_webview_available", 1, "p", all) }
+        if str.eq(method, "on_interval") { return emit_rt_call("@grace_nui_app_on_interval", 1, "pii", all) }
+        if str.eq(method, "after") { return emit_rt_call("@grace_nui_app_after", 1, "pii", all) }
+        if str.eq(method, "cancel_timer") { return emit_rt_call("@grace_nui_app_cancel_timer", 0, "pi", all) }
+        if str.eq(method, "run") { return emit_rt_call("@grace_nui_app_run", 1, "p", all) }
+        if str.eq(method, "run_frames") { return emit_rt_call("@grace_nui_app_run_frames", 1, "pii", all) }
+        if str.eq(method, "quit") { return emit_rt_call("@grace_nui_app_quit", 0, "p", all) }
+    } else if rk == LK_UI_WINDOW {
+        if str.eq(method, "set_title") { return emit_rt_call("@grace_nui_win_set_title", 0, "pp", all) }
+        if str.eq(method, "set_size") { return emit_rt_call("@grace_nui_win_set_size", 0, "pii", all) }
+        if str.eq(method, "min_size") { return emit_rt_call("@grace_nui_win_min_size", 0, "pii", all) }
+        if str.eq(method, "max_size") { return emit_rt_call("@grace_nui_win_max_size", 0, "pii", all) }
+        if str.eq(method, "set_resizable") { return emit_rt_call("@grace_nui_win_set_resizable", 0, "pi", all) }
+        if str.eq(method, "set_decorated") { return emit_rt_call("@grace_nui_win_set_decorated", 0, "pi", all) }
+        if str.eq(method, "set_titlebar_style") { return emit_rt_call("@grace_nui_win_set_titlebar_style", 0, "pp", all) }
+        if str.eq(method, "width") { return emit_rt_call("@grace_nui_win_width", 1, "p", all) }
+        if str.eq(method, "height") { return emit_rt_call("@grace_nui_win_height", 1, "p", all) }
+        if str.eq(method, "scale") { return emit_rt_call("@grace_nui_win_scale", 1, "p", all) }
+        if str.eq(method, "is_dark") { return emit_rt_call("@grace_nui_win_is_dark", 1, "p", all) }
+        if str.eq(method, "set_theme") { return emit_rt_call("@grace_nui_win_set_theme", 0, "pp", all) }
+        if str.eq(method, "render") { return emit_rt_call("@grace_nui_win_render", 0, "pi", all) }
+        if str.eq(method, "invalidate") { return emit_rt_call("@grace_nui_win_invalidate", 0, "p", all) }
+        if str.eq(method, "set_focus") { return emit_rt_call("@grace_nui_win_set_focus", 0, "pp", all) }
+        if str.eq(method, "scroll_to") { return emit_rt_call("@grace_nui_win_scroll_to", 0, "ppii", all) }
+        if str.eq(method, "webview_load_url") { return emit_rt_call("@grace_nui_win_webview_load_url", 0, "ppp", all) }
+        if str.eq(method, "webview_load_html") { return emit_rt_call("@grace_nui_win_webview_load_html", 0, "pppp", all) }
+        if str.eq(method, "webview_eval_js") { return emit_rt_call("@grace_nui_win_webview_eval_js", 0, "ppp", all) }
+        if str.eq(method, "webview_go_back") { return emit_rt_call("@grace_nui_win_webview_go_back", 0, "pp", all) }
+        if str.eq(method, "webview_go_forward") { return emit_rt_call("@grace_nui_win_webview_go_forward", 0, "pp", all) }
+        if str.eq(method, "webview_reload") { return emit_rt_call("@grace_nui_win_webview_reload", 0, "pp", all) }
+        if str.eq(method, "open_file_dialog") { return emit_rt_call("@grace_nui_win_open_file_dialog", 2, "ppp", all) }
+        if str.eq(method, "save_file_dialog") { return emit_rt_call("@grace_nui_win_save_file_dialog", 2, "ppp", all) }
+        if str.eq(method, "on_key") { return emit_rt_call("@grace_nui_win_on_key", 0, "pi", all) }
+        if str.eq(method, "on_close") { return emit_rt_call("@grace_nui_win_on_close", 0, "pi", all) }
+        if str.eq(method, "screenshot") { return emit_rt_call("@grace_nui_win_screenshot", 1, "pp", all) }
+        if str.eq(method, "close") { return emit_rt_call("@grace_nui_win_close", 0, "p", all) }
+        if str.eq(method, "mount_headless") { return emit_rt_call("@grace_nui_win_mount_headless", 0, "p", all) }
+        if str.eq(method, "step") { return emit_rt_call("@grace_nui_win_step", 0, "pi", all) }
+        if str.eq(method, "click_id") { return emit_rt_call("@grace_nui_win_click_id", 1, "pp", all) }
+        if str.eq(method, "click_at") { return emit_rt_call("@grace_nui_win_click_at", 1, "pii", all) }
+        if str.eq(method, "hover_at") { return emit_rt_call("@grace_nui_win_hover_at", 0, "pii", all) }
+        if str.eq(method, "scroll_at") { return emit_rt_call("@grace_nui_win_scroll_at", 0, "piiii", all) }
+        if str.eq(method, "type_into") { return emit_rt_call("@grace_nui_win_type_into", 1, "ppp", all) }
+        if str.eq(method, "submit_id") { return emit_rt_call("@grace_nui_win_submit_id", 1, "pp", all) }
+        if str.eq(method, "send_webview_msg") { return emit_rt_call("@grace_nui_win_send_webview_msg", 1, "ppp", all) }
+        if str.eq(method, "press_key") { return emit_rt_call("@grace_nui_win_press_key", 0, "ppi", all) }
+        if str.eq(method, "box_x") { return emit_rt_call("@grace_nui_win_box_x", 1, "pp", all) }
+        if str.eq(method, "box_y") { return emit_rt_call("@grace_nui_win_box_y", 1, "pp", all) }
+        if str.eq(method, "box_w") { return emit_rt_call("@grace_nui_win_box_w", 1, "pp", all) }
+        if str.eq(method, "box_h") { return emit_rt_call("@grace_nui_win_box_h", 1, "pp", all) }
+        if str.eq(method, "node_text") { return emit_rt_call("@grace_nui_win_node_text", 2, "pp", all) }
+        if str.eq(method, "node_prop") { return emit_rt_call("@grace_nui_win_node_prop", 2, "ppp", all) }
+        if str.eq(method, "node_count") { return emit_rt_call("@grace_nui_win_node_count", 1, "p", all) }
+        if str.eq(method, "render_count") { return emit_rt_call("@grace_nui_win_render_count", 1, "p", all) }
+        if str.eq(method, "active_animations") { return emit_rt_call("@grace_nui_win_active_animations", 1, "p", all) }
+        if str.eq(method, "layout_json") { return emit_rt_call("@grace_nui_win_layout_json", 2, "p", all) }
+    } else if rk == LK_UI_SIGNAL {
+        if str.eq(method, "get") || str.eq(method, "get_f64") { return emit_rt_call("@grace_nui_sig_get", 1, "p", all) }
+        if str.eq(method, "get_bool") { return emit_rt_call("@grace_nui_sig_get_bool", 1, "p", all) }
+        if str.eq(method, "set") || str.eq(method, "set_f64") || str.eq(method, "set_bool") {
+            return emit_rt_call("@grace_nui_sig_set", 0, "pi", all)
+        }
+        if str.eq(method, "add") { return emit_rt_call("@grace_nui_sig_add", 1, "pi", all) }
+        if str.eq(method, "toggle") { return emit_rt_call("@grace_nui_sig_toggle", 1, "p", all) }
+        if str.eq(method, "peek") { return emit_rt_call("@grace_nui_sig_peek", 1, "p", all) }
+        if str.eq(method, "on_change") { return emit_rt_call("@grace_nui_sig_on_change", 0, "pi", all) }
+    } else if rk == LK_UI_STR_SIGNAL {
+        if str.eq(method, "get") { return emit_rt_call("@grace_nui_strsig_get", 2, "p", all) }
+        if str.eq(method, "set") { return emit_rt_call("@grace_nui_strsig_set", 0, "pp", all) }
+        if str.eq(method, "peek") { return emit_rt_call("@grace_nui_strsig_peek", 2, "p", all) }
+        if str.eq(method, "len") { return emit_rt_call("@grace_nui_strsig_len", 1, "p", all) }
+        if str.eq(method, "on_change") { return emit_rt_call("@grace_nui_strsig_on_change", 0, "pi", all) }
+    } else if rk == LK_UI_CANVAS {
+        if str.eq(method, "width") { return emit_rt_call("@grace_nui_canvas_width", 1, "p", all) }
+        if str.eq(method, "height") { return emit_rt_call("@grace_nui_canvas_height", 1, "p", all) }
+        if str.eq(method, "clear") { return emit_rt_call("@grace_nui_canvas_clear", 0, "pi", all) }
+        if str.eq(method, "fill_rect") { return emit_rt_call("@grace_nui_canvas_fill_rect", 0, "piiiii", all) }
+        if str.eq(method, "stroke_rect") { return emit_rt_call("@grace_nui_canvas_stroke_rect", 0, "piiiiii", all) }
+        if str.eq(method, "fill_rounded_rect") { return emit_rt_call("@grace_nui_canvas_fill_rrect", 0, "piiiiii", all) }
+        if str.eq(method, "stroke_rounded_rect") { return emit_rt_call("@grace_nui_canvas_stroke_rrect", 0, "piiiiiii", all) }
+        if str.eq(method, "fill_circle") { return emit_rt_call("@grace_nui_canvas_fill_circle", 0, "piiii", all) }
+        if str.eq(method, "stroke_circle") { return emit_rt_call("@grace_nui_canvas_stroke_circle", 0, "piiiii", all) }
+        if str.eq(method, "line") { return emit_rt_call("@grace_nui_canvas_line", 0, "piiiiii", all) }
+        if str.eq(method, "fill_gradient_rect") { return emit_rt_call("@grace_nui_canvas_fill_grad_rect", 0, "piiiiiiii", all) }
+        if str.eq(method, "fill_text") { return emit_rt_call("@grace_nui_canvas_fill_text", 0, "piipii", all) }
+        if str.eq(method, "begin_path") { return emit_rt_call("@grace_nui_canvas_begin_path", 0, "p", all) }
+        if str.eq(method, "move_to") { return emit_rt_call("@grace_nui_canvas_move_to", 0, "pii", all) }
+        if str.eq(method, "line_to") { return emit_rt_call("@grace_nui_canvas_line_to", 0, "pii", all) }
+        if str.eq(method, "close_path") { return emit_rt_call("@grace_nui_canvas_close_path", 0, "p", all) }
+        if str.eq(method, "fill_path") { return emit_rt_call("@grace_nui_canvas_fill_path", 0, "pi", all) }
+        if str.eq(method, "stroke_path") { return emit_rt_call("@grace_nui_canvas_stroke_path", 0, "pii", all) }
+        if str.eq(method, "save") { return emit_rt_call("@grace_nui_canvas_save", 0, "p", all) }
+        if str.eq(method, "restore") { return emit_rt_call("@grace_nui_canvas_restore", 0, "p", all) }
+        if str.eq(method, "translate") { return emit_rt_call("@grace_nui_canvas_translate", 0, "pii", all) }
+        if str.eq(method, "scale") { return emit_rt_call("@grace_nui_canvas_scale", 0, "pii", all) }
+        if str.eq(method, "rotate") { return emit_rt_call("@grace_nui_canvas_rotate", 0, "pi", all) }
+    } else if rk == LK_UI_EVENT {
+        if str.eq(method, "kind") { return emit_rt_call("@grace_nui_ev_kind", 2, "p", all) }
+        if str.eq(method, "target_id") { return emit_rt_call("@grace_nui_ev_target_id", 2, "p", all) }
+        if str.eq(method, "key") { return emit_rt_call("@grace_nui_ev_key", 2, "p", all) }
+        if str.eq(method, "text") { return emit_rt_call("@grace_nui_ev_text", 2, "p", all) }
+        if str.eq(method, "x") { return emit_rt_call("@grace_nui_ev_x", 1, "p", all) }
+        if str.eq(method, "y") { return emit_rt_call("@grace_nui_ev_y", 1, "p", all) }
+        if str.eq(method, "dx") { return emit_rt_call("@grace_nui_ev_dx", 1, "p", all) }
+        if str.eq(method, "dy") { return emit_rt_call("@grace_nui_ev_dy", 1, "p", all) }
+        if str.eq(method, "mods") { return emit_rt_call("@grace_nui_ev_mods", 1, "p", all) }
+        if str.eq(method, "ctrl") { return emit_rt_call("@grace_nui_ev_ctrl", 1, "p", all) }
+        if str.eq(method, "shift") { return emit_rt_call("@grace_nui_ev_shift", 1, "p", all) }
+        if str.eq(method, "alt") { return emit_rt_call("@grace_nui_ev_alt", 1, "p", all) }
+        if str.eq(method, "meta") { return emit_rt_call("@grace_nui_ev_meta", 1, "p", all) }
+    } else if rk == LK_UI_COLOR {
+        if str.eq(method, "alpha") { return emit_rt_call("@grace_nui_color_alpha", 1, "ii", all) }
+    } else if rk == LK_UI_STYLE {
+        if str.eq(method, "merge") { return emit_rt_call("@grace_nui_style_merge", 2, "pp", all) }
+        if str.eq(method, "w") { return emit_rt_call("@grace_nui_style_w", 2, "pi", all) }
+        if str.eq(method, "h") { return emit_rt_call("@grace_nui_style_h", 2, "pi", all) }
+        if str.eq(method, "size") { return emit_rt_call("@grace_nui_style_size", 2, "pii", all) }
+        if str.eq(method, "w_pct") { return emit_rt_call("@grace_nui_style_w_pct", 2, "pi", all) }
+        if str.eq(method, "h_pct") { return emit_rt_call("@grace_nui_style_h_pct", 2, "pi", all) }
+        if str.eq(method, "w_full") { return emit_rt_call("@grace_nui_style_w_full", 2, "p", all) }
+        if str.eq(method, "h_full") { return emit_rt_call("@grace_nui_style_h_full", 2, "p", all) }
+        if str.eq(method, "fill") { return emit_rt_call("@grace_nui_style_fill", 2, "p", all) }
+        if str.eq(method, "min_w") { return emit_rt_call("@grace_nui_style_min_w", 2, "pi", all) }
+        if str.eq(method, "max_w") { return emit_rt_call("@grace_nui_style_max_w", 2, "pi", all) }
+        if str.eq(method, "min_h") { return emit_rt_call("@grace_nui_style_min_h", 2, "pi", all) }
+        if str.eq(method, "max_h") { return emit_rt_call("@grace_nui_style_max_h", 2, "pi", all) }
+        if str.eq(method, "p") { return emit_rt_call("@grace_nui_style_p", 2, "pi", all) }
+        if str.eq(method, "px") { return emit_rt_call("@grace_nui_style_px", 2, "pi", all) }
+        if str.eq(method, "py") { return emit_rt_call("@grace_nui_style_py", 2, "pi", all) }
+        if str.eq(method, "pt") { return emit_rt_call("@grace_nui_style_pt", 2, "pi", all) }
+        if str.eq(method, "pr") { return emit_rt_call("@grace_nui_style_pr", 2, "pi", all) }
+        if str.eq(method, "pb") { return emit_rt_call("@grace_nui_style_pb", 2, "pi", all) }
+        if str.eq(method, "pl") { return emit_rt_call("@grace_nui_style_pl", 2, "pi", all) }
+        if str.eq(method, "m") { return emit_rt_call("@grace_nui_style_m", 2, "pi", all) }
+        if str.eq(method, "mx") { return emit_rt_call("@grace_nui_style_mx", 2, "pi", all) }
+        if str.eq(method, "my") { return emit_rt_call("@grace_nui_style_my", 2, "pi", all) }
+        if str.eq(method, "mt") { return emit_rt_call("@grace_nui_style_mt", 2, "pi", all) }
+        if str.eq(method, "mr") { return emit_rt_call("@grace_nui_style_mr", 2, "pi", all) }
+        if str.eq(method, "mb") { return emit_rt_call("@grace_nui_style_mb", 2, "pi", all) }
+        if str.eq(method, "ml") { return emit_rt_call("@grace_nui_style_ml", 2, "pi", all) }
+        if str.eq(method, "gap") { return emit_rt_call("@grace_nui_style_gap", 2, "pi", all) }
+        if str.eq(method, "gap_xy") { return emit_rt_call("@grace_nui_style_gap_xy", 2, "pii", all) }
+        if str.eq(method, "flex") { return emit_rt_call("@grace_nui_style_flex", 2, "pi", all) }
+        if str.eq(method, "grow") { return emit_rt_call("@grace_nui_style_grow", 2, "pi", all) }
+        if str.eq(method, "shrink") { return emit_rt_call("@grace_nui_style_shrink", 2, "pi", all) }
+        if str.eq(method, "col") { all.push("0"); return emit_rt_call("@grace_nui_style_dir", 2, "pi", all) }
+        if str.eq(method, "row") { all.push("1"); return emit_rt_call("@grace_nui_style_dir", 2, "pi", all) }
+        if str.eq(method, "wrap") { return emit_rt_call("@grace_nui_style_wrap", 2, "p", all) }
+        if str.eq(method, "justify") { return emit_rt_call("@grace_nui_style_justify", 2, "pp", all) }
+        if str.eq(method, "items") { return emit_rt_call("@grace_nui_style_items", 2, "pp", all) }
+        if str.eq(method, "align_self") { return emit_rt_call("@grace_nui_style_align_self", 2, "pp", all) }
+        if str.eq(method, "center") { return emit_rt_call("@grace_nui_style_center", 2, "p", all) }
+        if str.eq(method, "relative") { all.push("0"); return emit_rt_call("@grace_nui_style_pos", 2, "pi", all) }
+        if str.eq(method, "absolute") { all.push("1"); return emit_rt_call("@grace_nui_style_pos", 2, "pi", all) }
+        if str.eq(method, "top") { return emit_rt_call("@grace_nui_style_top", 2, "pi", all) }
+        if str.eq(method, "right") { return emit_rt_call("@grace_nui_style_right", 2, "pi", all) }
+        if str.eq(method, "bottom") { return emit_rt_call("@grace_nui_style_bottom", 2, "pi", all) }
+        if str.eq(method, "left") { return emit_rt_call("@grace_nui_style_left", 2, "pi", all) }
+        if str.eq(method, "inset") { return emit_rt_call("@grace_nui_style_inset", 2, "pi", all) }
+        if str.eq(method, "z_index") { return emit_rt_call("@grace_nui_style_z_index", 2, "pi", all) }
+        if str.eq(method, "hidden") { return emit_rt_call("@grace_nui_style_hidden", 2, "pi", all) }
+        if str.eq(method, "overflow_hidden") { all.push("1"); return emit_rt_call("@grace_nui_style_overflow", 2, "pi", all) }
+        if str.eq(method, "overflow_scroll") { all.push("2"); return emit_rt_call("@grace_nui_style_overflow", 2, "pi", all) }
+        if str.eq(method, "cursor_pointer") { return emit_rt_call("@grace_nui_style_cursor_pointer", 2, "p", all) }
+        if str.eq(method, "pointer_none") { return emit_rt_call("@grace_nui_style_pointer_none", 2, "p", all) }
+        if str.eq(method, "bg") { return emit_rt_call("@grace_nui_style_bg", 2, "pi", all) }
+        if str.eq(method, "bg_gradient") { return emit_rt_call("@grace_nui_style_bg_gradient", 2, "piii", all) }
+        if str.eq(method, "color") { return emit_rt_call("@grace_nui_style_color", 2, "pi", all) }
+        if str.eq(method, "radius") { return emit_rt_call("@grace_nui_style_radius", 2, "pi", all) }
+        if str.eq(method, "radius_full") { return emit_rt_call("@grace_nui_style_radius_full", 2, "p", all) }
+        if str.eq(method, "border") { return emit_rt_call("@grace_nui_style_border", 2, "pii", all) }
+        if str.eq(method, "border_t") {
+            var a = StrVec.with_capacity(4); a.push(rv); a.push("0"); a.push(av.get(0)); a.push(av.get(1))
+            return emit_rt_call("@grace_nui_style_border_side", 2, "piii", a)
+        }
+        if str.eq(method, "border_r") {
+            var a = StrVec.with_capacity(4); a.push(rv); a.push("1"); a.push(av.get(0)); a.push(av.get(1))
+            return emit_rt_call("@grace_nui_style_border_side", 2, "piii", a)
+        }
+        if str.eq(method, "border_b") {
+            var a = StrVec.with_capacity(4); a.push(rv); a.push("2"); a.push(av.get(0)); a.push(av.get(1))
+            return emit_rt_call("@grace_nui_style_border_side", 2, "piii", a)
+        }
+        if str.eq(method, "border_l") {
+            var a = StrVec.with_capacity(4); a.push(rv); a.push("3"); a.push(av.get(0)); a.push(av.get(1))
+            return emit_rt_call("@grace_nui_style_border_side", 2, "piii", a)
+        }
+        if str.eq(method, "border_color") { return emit_rt_call("@grace_nui_style_border_color", 2, "pi", all) }
+        if str.eq(method, "shadow") { return emit_rt_call("@grace_nui_style_shadow", 2, "piiii", all) }
+        if str.eq(method, "shadow_none") { all.push("0"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
+        if str.eq(method, "shadow_sm") { all.push("1"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
+        if str.eq(method, "shadow_md") { all.push("2"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
+        if str.eq(method, "shadow_lg") { all.push("3"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
+        if str.eq(method, "font_size") { return emit_rt_call("@grace_nui_style_font_size", 2, "pi", all) }
+        if str.eq(method, "font_weight") { return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "bold") { all.push("700"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "semibold") { all.push("600"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "medium") { all.push("500"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "mono") { all.push("1"); return emit_rt_call("@grace_nui_style_font_mono", 2, "pi", all) }
+        if str.eq(method, "sans") { all.push("0"); return emit_rt_call("@grace_nui_style_font_mono", 2, "pi", all) }
+        if str.eq(method, "text_align") { return emit_rt_call("@grace_nui_style_text_align", 2, "pp", all) }
+        if str.eq(method, "truncate") { return emit_rt_call("@grace_nui_style_truncate", 2, "p", all) }
+        if str.eq(method, "opacity") { return emit_rt_call("@grace_nui_style_opacity", 2, "pi", all) }
+        if str.eq(method, "scale") { return emit_rt_call("@grace_nui_style_scale", 2, "pi", all) }
+        if str.eq(method, "translate") { return emit_rt_call("@grace_nui_style_translate", 2, "pii", all) }
+        if str.eq(method, "rotate") { return emit_rt_call("@grace_nui_style_rotate", 2, "pi", all) }
+        if str.eq(method, "transition") { return emit_rt_call("@grace_nui_style_transition", 2, "pi", all) }
+        if str.eq(method, "spring") { return emit_rt_call("@grace_nui_style_spring", 2, "pii", all) }
+        if str.eq(method, "hover") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("0"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
+        if str.eq(method, "active") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("1"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
+        if str.eq(method, "focus") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("2"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
+        if str.eq(method, "dark") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("3"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
+        if str.eq(method, "light") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("4"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
     } else if rk == LK_HTTP {
         if str.eq(method, "route") { return emit_rt_call("@grace_http_route", 0, "pppi", all) }
         if str.eq(method, "get") || str.eq(method, "post") || str.eq(method, "put") ||
@@ -2473,6 +3106,58 @@ pub fn emit_bytes_wide_store(rv: str, off: str, val: str, width: i64, is_be: boo
     "0"
 }
 
+pub fn emit_bytes_float_load(rv: str, off: str, is_f64: bool, proved: bool) -> str {
+    let vp = to_ptr(rv)
+    var width: i64 = 4
+    if is_f64 { width = 8 }
+    if !proved {
+        emit_span_bounds_check(vp, off, width, "Bytes float read out of bounds")
+    } else {
+        ir_ln("  ; [PROVED BY DBM] float load bounds check elided")
+    }
+    let dp = next_tmp()
+    let ep = next_tmp()
+    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+    ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off)
+    if is_f64 {
+        let r = next_tmp()
+        ir_s("  "); ir_s(r); ir_s(" = load i64, ptr "); ir_s(ep); ir_ln(", align 1")
+        return r
+    }
+    let f = next_tmp()
+    let d = next_tmp()
+    let r = next_tmp()
+    ir_s("  "); ir_s(f); ir_s(" = load float, ptr "); ir_s(ep); ir_ln(", align 1")
+    ir_s("  "); ir_s(d); ir_s(" = fpext float "); ir_s(f); ir_ln(" to double")
+    ir_s("  "); ir_s(r); ir_s(" = bitcast double "); ir_s(d); ir_ln(" to i64")
+    r
+}
+
+pub fn emit_bytes_float_store(rv: str, off: str, val: str, is_f64: bool, proved: bool) -> str {
+    let vp = to_ptr(rv)
+    var width: i64 = 4
+    if is_f64 { width = 8 }
+    if !proved {
+        emit_span_bounds_check(vp, off, width, "Bytes float write out of bounds")
+    } else {
+        ir_ln("  ; [PROVED BY DBM] float store bounds check elided")
+    }
+    let dp = next_tmp()
+    let ep = next_tmp()
+    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+    ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off)
+    if is_f64 {
+        ir_s("  store i64 "); ir_s(val); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+        return "0"
+    }
+    let d = next_tmp()
+    let f = next_tmp()
+    ir_s("  "); ir_s(d); ir_s(" = bitcast i64 "); ir_s(val); ir_ln(" to double")
+    ir_s("  "); ir_s(f); ir_s(" = fptrunc double "); ir_s(d); ir_ln(" to float")
+    ir_s("  store float "); ir_s(f); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+    "0"
+}
+
 // ---------------------------------------------------------------------------
 // Portable First-Class Hardware SIMD IR Emitters (AVX2 / SSE2 / ARM64 NEON)
 // ---------------------------------------------------------------------------
@@ -2570,6 +3255,58 @@ pub fn emit_simd_load_str(sk: i64, str_reg: str, off_reg: str) -> str {
     let r = next_tmp()
     ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(sp); ir_s(", i64 "); ir_ln(off_reg)
     ir_s("  "); ir_s(r); ir_s(" = load "); ir_s(vty); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+    r
+}
+
+pub fn emit_simd_load_widen(sk: i64, buf_reg: str, off_reg: str, elem_bytes: i64, is_signed: bool, proved: bool) -> str {
+    let vp = to_ptr(buf_reg)
+    let lanes = lk_simd_lanes(sk)
+    let vty = lk_llvm_ty(sk)
+    let need = lanes * elem_bytes
+    if !proved {
+        emit_span_bounds_check(vp, off_reg, need, "SIMD widening load out of bounds")
+    } else {
+        ir_ln("  ; [PROVED BY DBM] SIMD widening load bounds check elided")
+    }
+    let dp = next_tmp()
+    let ep = next_tmp()
+    let raw = next_tmp()
+    let r = next_tmp()
+    var nty: str = "<8 x i8>"
+    if lanes == 4 && elem_bytes == 1 { nty = "<4 x i8>" }
+    else if lanes == 4 && elem_bytes == 2 { nty = "<4 x i16>" }
+    else if lanes == 8 && elem_bytes == 2 { nty = "<8 x i16>" }
+    else if lanes == 16 && elem_bytes == 1 { nty = "<16 x i8>" }
+    else if lanes == 16 && elem_bytes == 2 { nty = "<16 x i16>" }
+    ir_s("  "); ir_s(dp); ir_s(" = load ptr, ptr "); ir_ln(vp)
+    ir_s("  "); ir_s(ep); ir_s(" = getelementptr inbounds i8, ptr "); ir_s(dp); ir_s(", i64 "); ir_ln(off_reg)
+    ir_s("  "); ir_s(raw); ir_s(" = load "); ir_s(nty); ir_s(", ptr "); ir_s(ep); ir_ln(", align 1")
+    if is_signed {
+        ir_s("  "); ir_s(r); ir_s(" = sext "); ir_s(nty); ir_s(" "); ir_s(raw); ir_s(" to "); ir_ln(vty)
+    } else {
+        ir_s("  "); ir_s(r); ir_s(" = zext "); ir_s(nty); ir_s(" "); ir_s(raw); ir_s(" to "); ir_ln(vty)
+    }
+    r
+}
+
+pub fn emit_simd_pack_i32x8(a: str, b: str, c: str, d: str) -> str {
+    let t0 = next_tmp()
+    let t1 = next_tmp()
+    let t2 = next_tmp()
+    let t3 = next_tmp()
+    let lo = next_tmp()
+    let hi = next_tmp()
+    let r = next_tmp()
+    ir_s("  "); ir_s(t0); ir_s(" = trunc <8 x i32> "); ir_s(a); ir_ln(" to <8 x i8>")
+    ir_s("  "); ir_s(t1); ir_s(" = trunc <8 x i32> "); ir_s(b); ir_ln(" to <8 x i8>")
+    ir_s("  "); ir_s(t2); ir_s(" = trunc <8 x i32> "); ir_s(c); ir_ln(" to <8 x i8>")
+    ir_s("  "); ir_s(t3); ir_s(" = trunc <8 x i32> "); ir_s(d); ir_ln(" to <8 x i8>")
+    ir_s("  "); ir_s(lo); ir_s(" = shufflevector <8 x i8> "); ir_s(t0); ir_s(", <8 x i8> "); ir_s(t1)
+    ir_ln(", <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>")
+    ir_s("  "); ir_s(hi); ir_s(" = shufflevector <8 x i8> "); ir_s(t2); ir_s(", <8 x i8> "); ir_s(t3)
+    ir_ln(", <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>")
+    ir_s("  "); ir_s(r); ir_s(" = shufflevector <16 x i8> "); ir_s(lo); ir_s(", <16 x i8> "); ir_s(hi)
+    ir_ln(", <32 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15, i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23, i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>")
     r
 }
 
@@ -2738,10 +3475,21 @@ pub fn simd_method_ret_kind(rk: i64, method: str, a0k: i64) -> i64 {
         if str.eq(method, "add") || str.eq(method, "sub") || str.eq(method, "mul") || str.eq(method, "div") ||
             str.eq(method, "and") || str.eq(method, "or") || str.eq(method, "xor") || str.eq(method, "not") ||
             str.eq(method, "shl") || str.eq(method, "shr") || str.eq(method, "min") || str.eq(method, "max") ||
-            str.eq(method, "sat_add") || str.eq(method, "sat_sub") || str.eq(method, "select") || str.eq(method, "with_lane")
+            str.eq(method, "sat_add") || str.eq(method, "sat_sub") || str.eq(method, "select") || str.eq(method, "with_lane") ||
+            str.eq(method, "fma") || str.eq(method, "sqrt") || str.eq(method, "abs")
         {
             return rk
         }
+        if str.eq(method, "to_f32x16") || str.eq(method, "as_f32x16") { return LK_F32X16 }
+        if str.eq(method, "to_i32x16") { return LK_I32X16 }
+        if str.eq(method, "to_f32x8") { return LK_F32X8 }
+        if str.eq(method, "to_i32x8") { return LK_I32X8 }
+        if str.eq(method, "to_f32x4") { return LK_F32X4 }
+        if str.eq(method, "to_i32x4") { return LK_I32X4 }
+        if str.eq(method, "concat") && rk == LK_U8X16 { return LK_U8X32 }
+        if str.eq(method, "concat") && rk == LK_F32X8 { return LK_F32X16 }
+        if (str.eq(method, "dot_i8_vec") || str.eq(method, "dot_u8_i8_vec")) && rk == LK_U8X32 { return LK_I32X8 }
+        if (str.eq(method, "dot_i8_vec16") || str.eq(method, "dot_u8_i8_vec16")) && rk == LK_U8X32 { return LK_I32X16 }
         if lk_is_simd_float(rk) && (str.eq(method, "reduce_add") || str.eq(method, "reduce_min") || str.eq(method, "reduce_max") || str.eq(method, "lane")) {
             return LK_FLOAT
         }
@@ -2831,6 +3579,194 @@ pub fn emit_simd_instance_method(rk: i64, rv: str, method: str, av: StrVec, ak: 
             return emit_simd_binary_op(rk, method, rv, rhs)
         }
         if str.eq(method, "not") { return emit_simd_unary_not(rk, rv) }
+        if str.eq(method, "fma") && lk_is_simd_float(rk) && av.len() >= 2 {
+            var b: str = av.get(0)
+            var c: str = av.get(1)
+            if ak.len() > 0 && !lk_is_simd(ak[0]) { b = emit_simd_splat(rk, b) }
+            if ak.len() > 1 && !lk_is_simd(ak[1]) { c = emit_simd_splat(rk, c) }
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(vty); ir_s(" @llvm.fmuladd."); ir_s(sfx); ir_s("("); ir_s(vty); ir_s(" "); ir_s(rv); ir_s(", "); ir_s(vty); ir_s(" "); ir_s(b); ir_s(", "); ir_s(vty); ir_s(" "); ir_s(c); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "sqrt") && lk_is_simd_float(rk) {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(vty); ir_s(" @llvm.sqrt."); ir_s(sfx); ir_s("("); ir_s(vty); ir_s(" "); ir_s(rv); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "abs") && lk_is_simd_float(rk) {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = call "); ir_s(vty); ir_s(" @llvm.fabs."); ir_s(sfx); ir_s("("); ir_s(vty); ir_s(" "); ir_s(rv); ir_ln(")")
+            return r
+        }
+        if str.eq(method, "as_f32x16") && rk == LK_I32X16 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = bitcast <16 x i32> "); ir_s(rv); ir_ln(" to <16 x float>")
+            return r
+        }
+        if str.eq(method, "to_f32x16") && rk == LK_I32X16 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = sitofp <16 x i32> "); ir_s(rv); ir_ln(" to <16 x float>")
+            return r
+        }
+        if str.eq(method, "to_i32x16") && rk == LK_F32X16 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = fptosi <16 x float> "); ir_s(rv); ir_ln(" to <16 x i32>")
+            return r
+        }
+        if str.eq(method, "to_f32x8") && rk == LK_I32X8 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = sitofp <8 x i32> "); ir_s(rv); ir_ln(" to <8 x float>")
+            return r
+        }
+        if str.eq(method, "to_i32x8") && rk == LK_F32X8 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = fptosi <8 x float> "); ir_s(rv); ir_ln(" to <8 x i32>")
+            return r
+        }
+        if str.eq(method, "to_f32x4") && rk == LK_I32X4 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = sitofp <4 x i32> "); ir_s(rv); ir_ln(" to <4 x float>")
+            return r
+        }
+        if str.eq(method, "to_i32x4") && rk == LK_F32X4 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = fptosi <4 x float> "); ir_s(rv); ir_ln(" to <4 x i32>")
+            return r
+        }
+        if str.eq(method, "concat") && rk == LK_U8X16 && av.len() >= 1 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = shufflevector <16 x i8> "); ir_s(rv); ir_s(", <16 x i8> "); ir_s(av.get(0))
+            ir_ln(", <32 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15, i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23, i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>")
+            return r
+        }
+        if str.eq(method, "concat") && rk == LK_F32X8 && av.len() >= 1 {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = shufflevector <8 x float> "); ir_s(rv); ir_s(", <8 x float> "); ir_s(av.get(0))
+            ir_ln(", <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>")
+            return r
+        }
+        if str.eq(method, "sum_i8") && rk == LK_U8X32 {
+            let w = next_tmp()
+            let s32 = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(w); ir_s(" = sext <32 x i8> "); ir_s(rv); ir_ln(" to <32 x i32>")
+            ir_s("  "); ir_s(s32); ir_s(" = call i32 @llvm.vector.reduce.add.v32i32(<32 x i32> "); ir_s(w); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = sext i32 "); ir_s(s32); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "dot_u8_i8") && rk == LK_U8X32 && av.len() >= 1 {
+            // Portable unsigned x signed 32-lane dot product -> AVX-512/AVX VNNI `vpdpbusd`, AVX2 `vpmaddwd`, NEON `usdot`!
+            let aw = next_tmp()
+            let bw = next_tmp()
+            let p = next_tmp()
+            let s32 = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(aw); ir_s(" = zext <32 x i8> "); ir_s(rv); ir_ln(" to <32 x i32>")
+            ir_s("  "); ir_s(bw); ir_s(" = sext <32 x i8> "); ir_s(av.get(0)); ir_ln(" to <32 x i32>")
+            ir_s("  "); ir_s(p); ir_s(" = mul nsw <32 x i32> "); ir_s(aw); ir_s(", "); ir_ln(bw)
+            ir_s("  "); ir_s(s32); ir_s(" = call i32 @llvm.vector.reduce.add.v32i32(<32 x i32> "); ir_s(p); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = sext i32 "); ir_s(s32); ir_ln(" to i64")
+            return r
+        }
+        if (str.eq(method, "dot_i8_vec") || str.eq(method, "dot_u8_i8_vec")) && rk == LK_U8X32 && av.len() >= 1 {
+            // Zero-hsum 32-lane dot product -> <8 x i32> partial sums (2-step i8->i16->i32 widen for clean vpmaddwd CSE)!
+            let is_u = str.eq(method, "dot_u8_i8_vec")
+            let a0 = next_tmp()
+            let a1 = next_tmp()
+            let b0 = next_tmp()
+            let b1 = next_tmp()
+            let a0s = next_tmp()
+            let a1s = next_tmp()
+            let b0s = next_tmp()
+            let b1s = next_tmp()
+            let a0w = next_tmp()
+            let a1w = next_tmp()
+            let b0w = next_tmp()
+            let b1w = next_tmp()
+            let p0 = next_tmp()
+            let p1 = next_tmp()
+            let e0 = next_tmp()
+            let o0 = next_tmp()
+            let s0 = next_tmp()
+            let e1 = next_tmp()
+            let o1 = next_tmp()
+            let s1 = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(a0); ir_s(" = shufflevector <32 x i8> "); ir_s(rv); ir_ln(", <32 x i8> poison, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>")
+            ir_s("  "); ir_s(a1); ir_s(" = shufflevector <32 x i8> "); ir_s(rv); ir_ln(", <32 x i8> poison, <16 x i32> <i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23, i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>")
+            ir_s("  "); ir_s(b0); ir_s(" = shufflevector <32 x i8> "); ir_s(av.get(0)); ir_ln(", <32 x i8> poison, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>")
+            ir_s("  "); ir_s(b1); ir_s(" = shufflevector <32 x i8> "); ir_s(av.get(0)); ir_ln(", <32 x i8> poison, <16 x i32> <i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23, i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>")
+            var ext_a: str = "sext"
+            if is_u { ext_a = "zext" }
+            ir_s("  "); ir_s(a0s); ir_s(" = "); ir_s(ext_a); ir_s(" <16 x i8> "); ir_s(a0); ir_ln(" to <16 x i16>")
+            ir_s("  "); ir_s(a0w); ir_s(" = "); ir_s(ext_a); ir_s(" <16 x i16> "); ir_s(a0s); ir_ln(" to <16 x i32>")
+            ir_s("  "); ir_s(b0s); ir_s(" = sext <16 x i8> "); ir_s(b0); ir_ln(" to <16 x i16>")
+            ir_s("  "); ir_s(b0w); ir_s(" = sext <16 x i16> "); ir_s(b0s); ir_ln(" to <16 x i32>")
+            ir_s("  "); ir_s(p0); ir_s(" = mul nsw <16 x i32> "); ir_s(a0w); ir_s(", "); ir_ln(b0w)
+            ir_s("  "); ir_s(e0); ir_s(" = shufflevector <16 x i32> "); ir_s(p0); ir_ln(", <16 x i32> poison, <8 x i32> <i32 0, i32 2, i32 4, i32 6, i32 8, i32 10, i32 12, i32 14>")
+            ir_s("  "); ir_s(o0); ir_s(" = shufflevector <16 x i32> "); ir_s(p0); ir_ln(", <16 x i32> poison, <8 x i32> <i32 1, i32 3, i32 5, i32 7, i32 9, i32 11, i32 13, i32 15>")
+            ir_s("  "); ir_s(s0); ir_s(" = add nsw <8 x i32> "); ir_s(e0); ir_s(", "); ir_ln(o0)
+            ir_s("  "); ir_s(a1s); ir_s(" = "); ir_s(ext_a); ir_s(" <16 x i8> "); ir_s(a1); ir_ln(" to <16 x i16>")
+            ir_s("  "); ir_s(a1w); ir_s(" = "); ir_s(ext_a); ir_s(" <16 x i16> "); ir_s(a1s); ir_ln(" to <16 x i32>")
+            ir_s("  "); ir_s(b1s); ir_s(" = sext <16 x i8> "); ir_s(b1); ir_ln(" to <16 x i16>")
+            ir_s("  "); ir_s(b1w); ir_s(" = sext <16 x i16> "); ir_s(b1s); ir_ln(" to <16 x i32>")
+            ir_s("  "); ir_s(p1); ir_s(" = mul nsw <16 x i32> "); ir_s(a1w); ir_s(", "); ir_ln(b1w)
+            ir_s("  "); ir_s(e1); ir_s(" = shufflevector <16 x i32> "); ir_s(p1); ir_ln(", <16 x i32> poison, <8 x i32> <i32 0, i32 2, i32 4, i32 6, i32 8, i32 10, i32 12, i32 14>")
+            ir_s("  "); ir_s(o1); ir_s(" = shufflevector <16 x i32> "); ir_s(p1); ir_ln(", <16 x i32> poison, <8 x i32> <i32 1, i32 3, i32 5, i32 7, i32 9, i32 11, i32 13, i32 15>")
+            ir_s("  "); ir_s(s1); ir_s(" = add nsw <8 x i32> "); ir_s(e1); ir_s(", "); ir_ln(o1)
+            ir_s("  "); ir_s(r); ir_s(" = add nsw <8 x i32> "); ir_s(s0); ir_s(", "); ir_ln(s1)
+            return r
+        }
+        if (str.eq(method, "dot_i8_vec16") || str.eq(method, "dot_u8_i8_vec16")) && rk == LK_U8X32 && av.len() >= 1 {
+            // Zero-hsum 32-lane pairwise dot product -> <16 x i32> (2-step i8->i16->i32 widen -> pure shared vpmovsxbw+vpmaddwd zmm)!
+            let is_u = str.eq(method, "dot_u8_i8_vec16")
+            let as16 = next_tmp()
+            let bs16 = next_tmp()
+            let aw = next_tmp()
+            let bw = next_tmp()
+            let p = next_tmp()
+            let e = next_tmp()
+            let o = next_tmp()
+            let r = next_tmp()
+            var ext_a: str = "sext"
+            if is_u { ext_a = "zext" }
+            ir_s("  "); ir_s(as16); ir_s(" = "); ir_s(ext_a); ir_s(" <32 x i8> "); ir_s(rv); ir_ln(" to <32 x i16>")
+            ir_s("  "); ir_s(aw); ir_s(" = "); ir_s(ext_a); ir_s(" <32 x i16> "); ir_s(as16); ir_ln(" to <32 x i32>")
+            ir_s("  "); ir_s(bs16); ir_s(" = sext <32 x i8> "); ir_s(av.get(0)); ir_ln(" to <32 x i16>")
+            ir_s("  "); ir_s(bw); ir_s(" = sext <32 x i16> "); ir_s(bs16); ir_ln(" to <32 x i32>")
+            ir_s("  "); ir_s(p); ir_s(" = mul nsw <32 x i32> "); ir_s(aw); ir_s(", "); ir_ln(bw)
+            ir_s("  "); ir_s(e); ir_s(" = shufflevector <32 x i32> "); ir_s(p); ir_ln(", <32 x i32> poison, <16 x i32> <i32 0, i32 2, i32 4, i32 6, i32 8, i32 10, i32 12, i32 14, i32 16, i32 18, i32 20, i32 22, i32 24, i32 26, i32 28, i32 30>")
+            ir_s("  "); ir_s(o); ir_s(" = shufflevector <32 x i32> "); ir_s(p); ir_ln(", <32 x i32> poison, <16 x i32> <i32 1, i32 3, i32 5, i32 7, i32 9, i32 11, i32 13, i32 15, i32 17, i32 19, i32 21, i32 23, i32 25, i32 27, i32 29, i32 31>")
+            ir_s("  "); ir_s(r); ir_s(" = add nsw <16 x i32> "); ir_s(e); ir_s(", "); ir_ln(o)
+            return r
+        }
+        if str.eq(method, "dot_i8") && (rk == LK_U8X16 || rk == LK_U8X32) && av.len() >= 1 {
+            if rk == LK_U8X32 {
+                // Full <32 x i8> signed dot product -> AVX-512 single `vpmovsxbw zmm + vpmaddwd zmm`, AVX2 2x `vpmaddwd ymm`, NEON `sdot`!
+                let aw = next_tmp()
+                let bw = next_tmp()
+                let p = next_tmp()
+                let s32 = next_tmp()
+                let r = next_tmp()
+                ir_s("  "); ir_s(aw); ir_s(" = sext <32 x i8> "); ir_s(rv); ir_ln(" to <32 x i32>")
+                ir_s("  "); ir_s(bw); ir_s(" = sext <32 x i8> "); ir_s(av.get(0)); ir_ln(" to <32 x i32>")
+                ir_s("  "); ir_s(p); ir_s(" = mul nsw <32 x i32> "); ir_s(aw); ir_s(", "); ir_ln(bw)
+                ir_s("  "); ir_s(s32); ir_s(" = call i32 @llvm.vector.reduce.add.v32i32(<32 x i32> "); ir_s(p); ir_ln(")")
+                ir_s("  "); ir_s(r); ir_s(" = sext i32 "); ir_s(s32); ir_ln(" to i64")
+                return r
+            }
+            let a32 = next_tmp()
+            let b32 = next_tmp()
+            let p32 = next_tmp()
+            let s32 = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(a32); ir_s(" = sext <16 x i8> "); ir_s(rv); ir_ln(" to <16 x i32>")
+            ir_s("  "); ir_s(b32); ir_s(" = sext <16 x i8> "); ir_s(av.get(0)); ir_ln(" to <16 x i32>")
+            ir_s("  "); ir_s(p32); ir_s(" = mul nsw <16 x i32> "); ir_s(a32); ir_s(", "); ir_ln(b32)
+            ir_s("  "); ir_s(s32); ir_s(" = call i32 @llvm.vector.reduce.add.v16i32(<16 x i32> "); ir_s(p32); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = sext i32 "); ir_s(s32); ir_ln(" to i64")
+            return r
+        }
         if str.eq(method, "movemask") || str.eq(method, "bitmask") {
             if rk == LK_U8X16 || rk == LK_U8X32 {
                 let mk = lk_simd_mask_of(rk)

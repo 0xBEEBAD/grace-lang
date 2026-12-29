@@ -1066,6 +1066,29 @@ fn emit_flat_vec_method(rv: str, ve: str, method: str, call_e: i64) -> str {
         ir_s("  store i64 0, ptr "); ir_ln(lp)
         return "0"
     }
+    if str.eq(method, "set_len") && nargs >= 1 {
+        let nl = emit_expr(g_n_i0[ast_child(call_e, 0)])
+        if g_terminated != 0 { return "0" }
+        let cp = next_tmp()
+        let cv = next_tmp()
+        let ok = next_tmp()
+        let ok_l = next_lbl("fsetlen.ok")
+        let oob_l = next_lbl("fsetlen.oob")
+        ir_s("  "); ir_s(cp); ir_s(" = getelementptr i64, ptr "); ir_s(vp); ir_ln(", i64 2")
+        ir_s("  "); ir_s(cv); ir_s(" = load i64, ptr "); ir_ln(cp)
+        ir_s("  "); ir_s(ok); ir_s(" = icmp ule i64 "); ir_s(nl); ir_s(", "); ir_ln(cv)
+        ir_s("  br i1 "); ir_s(ok); ir_s(", label %"); ir_s(ok_l); ir_s(", label %"); ir_s(oob_l); ir_ln(", !prof !1")
+        ir_s(oob_l); ir_ln(":")
+        let tk = intern_cstr("bounds_check")
+        let tm = intern_cstr("Vec.set_len exceeds capacity")
+        ir_s("  call void @grace_trap(ptr "); ir_s(tk); ir_s(", ptr "); ir_s(tm); ir_ln(")")
+        ir_ln("  unreachable")
+        ir_s(ok_l); ir_ln(":")
+        let lp = next_tmp()
+        ir_s("  "); ir_s(lp); ir_s(" = getelementptr i64, ptr "); ir_s(vp); ir_ln(", i64 1")
+        ir_s("  store i64 "); ir_s(nl); ir_s(", ptr "); ir_ln(lp)
+        return "0"
+    }
     if str.eq(method, "reserve") && nargs >= 1 {
         let ex = emit_expr(g_n_i0[ast_child(call_e, 0)])
         if g_terminated != 0 { return "0" }
@@ -1621,6 +1644,7 @@ fn infer_expr_kind(e: i64) -> i64 {
         if lk_is_bytes(rk) {
             if str.eq(mth, "slice_str") { g_infer_owned = 1; return LK_OWNED_STR }
             if str.eq(mth, "slice_copy") { g_infer_owned = 1; return LK_BYTES }
+            if str.eq(mth, "read_f32_le") || str.eq(mth, "read_f64_le") { g_infer_owned = 0; return LK_FLOAT }
             if str.eq(mth, "slice_eq") || str.eq(mth, "slice_eq_str") || str.eq(mth, "eq") || str.eq(mth, "is_empty") {
                 g_infer_owned = 0; return LK_BOOL
             }
@@ -1645,10 +1669,38 @@ fn infer_expr_kind(e: i64) -> i64 {
         {
             g_infer_owned = 1; return LK_STRVEC
         }
+        if rk == LK_UI_APP && str.eq(mth, "window") {
+            g_infer_owned = 0; return LK_UI_WINDOW
+        }
+        if rk == LK_UI_COLOR {
+            g_infer_owned = 0; return LK_UI_COLOR
+        }
+        if rk == LK_UI_STYLE {
+            g_infer_owned = 0; return LK_UI_STYLE
+        }
         if (lk_is_str(rk) && (str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or"))) ||
-            ((rk == LK_TOML || rk == LK_YAML) && (str.eq(mth, "get_f64") || str.eq(mth, "get_path_f64")))
+            ((rk == LK_TOML || rk == LK_YAML) && (str.eq(mth, "get_f64") || str.eq(mth, "get_path_f64"))) ||
+            (rk == LK_UINODE && str.eq(mth, "prop_f64")) ||
+            (rk == LK_UI_SIGNAL && str.eq(mth, "get_f64")) ||
+            (rk == LK_UI_WINDOW && (str.eq(mth, "scale") || str.eq(mth, "box_x") || str.eq(mth, "box_y") || str.eq(mth, "box_w") || str.eq(mth, "box_h"))) ||
+            (rk == LK_UI_CANVAS && (str.eq(mth, "width") || str.eq(mth, "height"))) ||
+            (rk == LK_UI_EVENT && (str.eq(mth, "x") || str.eq(mth, "y") || str.eq(mth, "dx") || str.eq(mth, "dy")))
         {
             g_infer_owned = 0; return LK_FLOAT
+        }
+        if (rk == LK_UI_STR_SIGNAL && (str.eq(mth, "get") || str.eq(mth, "peek"))) ||
+            (rk == LK_UI_APP && (str.eq(mth, "clipboard_get") || str.eq(mth, "backend"))) ||
+            (rk == LK_UI_WINDOW && (str.eq(mth, "open_file_dialog") || str.eq(mth, "save_file_dialog") || str.eq(mth, "node_text") || str.eq(mth, "node_prop") || str.eq(mth, "layout_json"))) ||
+            (rk == LK_UI_EVENT && (str.eq(mth, "kind") || str.eq(mth, "target_id") || str.eq(mth, "key") || str.eq(mth, "text")))
+        {
+            g_infer_owned = 1; return LK_OWNED_STR
+        }
+        if (rk == LK_UI_APP && (str.eq(mth, "is_dark") || str.eq(mth, "open_url") || str.eq(mth, "is_webview_available"))) ||
+            (rk == LK_UI_WINDOW && (str.eq(mth, "is_dark") || str.eq(mth, "screenshot") || str.eq(mth, "click_id") || str.eq(mth, "click_at") || str.eq(mth, "type_into") || str.eq(mth, "submit_id") || str.eq(mth, "send_webview_msg"))) ||
+            (rk == LK_UI_SIGNAL && (str.eq(mth, "get_bool") || str.eq(mth, "toggle"))) ||
+            (rk == LK_UI_EVENT && (str.eq(mth, "ctrl") || str.eq(mth, "shift") || str.eq(mth, "alt") || str.eq(mth, "meta")))
+        {
+            g_infer_owned = 0; return LK_BOOL
         }
         if str.eq(mth, "finish") || str.eq(mth, "get_str") || str.eq(mth, "at_str") ||
             str.eq(mth, "get_path") || str.eq(mth, "to_str") || str.eq(mth, "trim") ||
@@ -3359,7 +3411,25 @@ fn emit_ui_node_into(parent: str, vn: i64) {
             } else {
                 let ak = infer_expr_kind(av)
                 let owned = g_infer_owned
+                let saved_hint = g_closure_hint_p0
+                if ak == LK_FN {
+                    if str.eq(an, "on_change") || str.eq(an, "on_input") || str.eq(an, "on_submit") ||
+                        str.eq(an, "on_message") || str.eq(an, "on_navigate") || str.eq(an, "on_url") ||
+                        str.eq(an, "on_select")
+                    {
+                        g_closure_hint_p0 = LK_STR
+                    } else if str.eq(an, "on_draw") {
+                        g_closure_hint_p0 = LK_UI_CANVAS
+                    } else if str.eq(an, "on_toggle") || str.eq(an, "on_hover") {
+                        g_closure_hint_p0 = LK_BOOL
+                    } else if str.eq(an, "on_slide") || str.eq(an, "on_scroll") {
+                        g_closure_hint_p0 = LK_FLOAT
+                    } else {
+                        g_closure_hint_p0 = LK_UI_EVENT
+                    }
+                }
                 let val = emit_expr(av)
+                g_closure_hint_p0 = saved_hint
                 if lk_is_str(ak) {
                     let vp = to_ptr(val)
                     ir_s("  call void @grace_ui_set_prop_str(ptr "); ir_s(el); ir_s(", ptr "); ir_s(asym); ir_s(", ptr "); ir_s(vp); ir_ln(")")
@@ -3368,6 +3438,21 @@ fn emit_ui_node_into(parent: str, vn: i64) {
                     }
                 } else if ak == LK_BOOL {
                     ir_s("  call void @grace_ui_set_prop_bool(ptr "); ir_s(el); ir_s(", ptr "); ir_s(asym); ir_s(", i64 "); ir_s(val); ir_ln(")")
+                } else if ak == LK_FLOAT {
+                    ir_s("  call void @grace_ui_set_prop_f64(ptr "); ir_s(el); ir_s(", ptr "); ir_s(asym); ir_s(", i64 "); ir_s(val); ir_ln(")")
+                } else if ak == LK_UI_STYLE {
+                    let sp = to_ptr(val)
+                    ir_s("  call void @grace_ui_set_style(ptr "); ir_s(el); ir_s(", ptr "); ir_s(sp); ir_ln(")")
+                } else if ak == LK_FN {
+                    var arity: i64 = 0
+                    if g_n_kind[av] == NK_CLOSURE { arity = ast_clen(av) }
+                    else if g_n_kind[av] == NK_PATH {
+                        let nid = mod_resolve_local(g_cur_cg_mod, g_n_s0.get(av))
+                        if nid >= 0 && g_n_kind[nid] == NK_FN {
+                            arity = g_fn_param_count.get_or(mod_mangle(g_res_mod, g_res_name), 0)
+                        }
+                    }
+                    ir_s("  call void @grace_ui_set_prop_fn(ptr "); ir_s(el); ir_s(", ptr "); ir_s(asym); ir_s(", i64 "); ir_s(val); ir_s(", i64 "); ir_i(arity); ir_ln(")")
                 } else {
                     ir_s("  call void @grace_ui_set_prop_i64(ptr "); ir_s(el); ir_s(", ptr "); ir_s(asym); ir_s(", i64 "); ir_s(val); ir_ln(")")
                 }
@@ -5471,6 +5556,26 @@ fn emit_expr(e: i64) -> str {
                         if proved { g_elided_bounds += 1 }
                         return emit_simd_load(ssk, bv, ov, str.eq(mth, "load_vec"), proved)
                     }
+                    if (str.eq(mth, "load_i8") || str.eq(mth, "load_u8") || str.eq(mth, "load_i16") || str.eq(mth, "load_u16")) && nargs >= 2 {
+                        let bv = emit_expr(g_n_i0[ast_child(e, 0)])
+                        if g_terminated != 0 { return "zeroinitializer" }
+                        let ov = emit_expr(g_n_i0[ast_child(e, 1)])
+                        if g_terminated != 0 { return "zeroinitializer" }
+                        let proved = g_proved_bounds.contains(ast_span_key(e))
+                        if proved { g_elided_bounds += 1 }
+                        var eb: i64 = 1
+                        if str.eq(mth, "load_i16") || str.eq(mth, "load_u16") { eb = 2 }
+                        let is_s = str.eq(mth, "load_i8") || str.eq(mth, "load_i16")
+                        return emit_simd_load_widen(ssk, bv, ov, eb, is_s, proved)
+                    }
+                    if str.eq(mth, "pack_i32x8") && ssk == LK_U8X32 && nargs >= 4 {
+                        let v0 = emit_expr(g_n_i0[ast_child(e, 0)])
+                        let v1 = emit_expr(g_n_i0[ast_child(e, 1)])
+                        let v2 = emit_expr(g_n_i0[ast_child(e, 2)])
+                        let v3 = emit_expr(g_n_i0[ast_child(e, 3)])
+                        if g_terminated != 0 { return "zeroinitializer" }
+                        return emit_simd_pack_i32x8(v0, v1, v2, v3)
+                    }
                     if str.eq(mth, "load_str") && nargs >= 2 {
                         let sv = emit_expr(g_n_i0[ast_child(e, 0)])
                         if g_terminated != 0 { return "zeroinitializer" }
@@ -5550,15 +5655,27 @@ fn emit_expr(e: i64) -> str {
                     let free_tmp_strs = !str.eq(static_rt_name, "__rt")
                     var i: i64 = 0
                     while i < nargs {
-                        let ae: i64 = g_n_i0[ast_child(e, i)]
-                        let ak = infer_expr_kind(ae)
+                        let ax: i64 = g_n_i0[ast_child(e, i)]
+                        let ak = infer_expr_kind(ax)
                         let aown = g_infer_owned
-                        let v = emit_expr(ae)
-                        av.push(v)
-                        if free_tmp_strs && aown != 0 && ak == LK_OWNED_STR {
-                            tmp_strs.push(v)
+                        let need_f64 = (str.eq(static_rt_name, "Color") && str.eq(mth, "rgba") && i == 3) ||
+                            (str.eq(static_rt_name, "Signal") && str.eq(mth, "from_f64") && i == 0)
+                        if need_f64 && ak != LK_FLOAT {
+                            let iv = emit_expr(ax)
+                            if g_terminated != 0 { return "0" }
+                            let ft = next_tmp()
+                            ir_s("  "); ir_s(ft); ir_s(" = sitofp i64 "); ir_s(iv); ir_ln(" to double")
+                            let bt = next_tmp()
+                            ir_s("  "); ir_s(bt); ir_s(" = bitcast double "); ir_s(ft); ir_ln(" to i64")
+                            av.push(bt)
+                        } else {
+                            let v = emit_expr(ax)
+                            av.push(v)
+                            if free_tmp_strs && aown != 0 && ak == LK_OWNED_STR {
+                                tmp_strs.push(v)
+                            }
+                            if g_terminated != 0 { return "0" }
                         }
-                        if g_terminated != 0 { return "0" }
                         i += 1
                     }
                     let st_res = cg_emit_static_stdlib(static_rt_name, mth, av)
@@ -5605,9 +5722,11 @@ fn emit_expr(e: i64) -> str {
             str.eq(mth, "read_u16_le") || str.eq(mth, "read_u16_be") ||
             str.eq(mth, "read_u32_le") || str.eq(mth, "read_u32_be") || str.eq(mth, "read_i32_le") ||
             str.eq(mth, "read_u64_le") || str.eq(mth, "read_u64_be") || str.eq(mth, "read_i64_le") ||
+            str.eq(mth, "read_f32_le") || str.eq(mth, "read_f64_le") ||
             str.eq(mth, "write_u16_le") || str.eq(mth, "write_u16_be") ||
             str.eq(mth, "write_u32_le") || str.eq(mth, "write_u32_be") ||
-            str.eq(mth, "write_u64_le") || str.eq(mth, "write_u64_be")
+            str.eq(mth, "write_u64_le") || str.eq(mth, "write_u64_be") ||
+            str.eq(mth, "write_f32_le") || str.eq(mth, "write_f64_le")
         ) {
             let proved = g_proved_bounds.contains(ast_span_key(e))
             if proved { g_elided_bounds += 1 }
@@ -5621,6 +5740,8 @@ fn emit_expr(e: i64) -> str {
             if str.eq(mth, "read_u64_le") { return emit_bytes_wide_load(rv, off, 8, false, false, proved) }
             if str.eq(mth, "read_u64_be") { return emit_bytes_wide_load(rv, off, 8, true, false, proved) }
             if str.eq(mth, "read_i64_le") { return emit_bytes_wide_load(rv, off, 8, false, true, proved) }
+            if str.eq(mth, "read_f32_le") { return emit_bytes_float_load(rv, off, false, proved) }
+            if str.eq(mth, "read_f64_le") { return emit_bytes_float_load(rv, off, true, proved) }
             let wv = emit_expr(g_n_i0[ast_child(e, 1)])
             if g_terminated != 0 { return "0" }
             if str.eq(mth, "write_u16_le") { return emit_bytes_wide_store(rv, off, wv, 2, false, proved) }
@@ -5628,7 +5749,9 @@ fn emit_expr(e: i64) -> str {
             if str.eq(mth, "write_u32_le") { return emit_bytes_wide_store(rv, off, wv, 4, false, proved) }
             if str.eq(mth, "write_u32_be") { return emit_bytes_wide_store(rv, off, wv, 4, true, proved) }
             if str.eq(mth, "write_u64_le") { return emit_bytes_wide_store(rv, off, wv, 8, false, proved) }
-            return emit_bytes_wide_store(rv, off, wv, 8, true, proved)
+            if str.eq(mth, "write_u64_be") { return emit_bytes_wide_store(rv, off, wv, 8, true, proved) }
+            if str.eq(mth, "write_f32_le") { return emit_bytes_float_store(rv, off, wv, false, proved) }
+            return emit_bytes_float_store(rv, off, wv, true, proved)
         }
         let is_http_route = rk == LK_HTTP && (
             str.eq(mth, "get") || str.eq(mth, "post") || str.eq(mth, "put") ||
@@ -5639,25 +5762,74 @@ fn emit_expr(e: i64) -> str {
         var av = StrVec.with_capacity(nargs)
         var i: i64 = 0
         while i < nargs {
+            let ax: i64 = g_n_i0[ast_child(e, i)]
             let saved_hint = g_closure_hint_p0
             let saved_hint1 = g_closure_hint_p1
             let saved_s1 = g_closure_hint_s1
             if is_http_route && i == nargs - 1 { g_closure_hint_p0 = LK_HTTP_REQ }
-            if is_http_ws && i == nargs - 1 {
+            else if is_http_ws && i == nargs - 1 {
                 g_closure_hint_p0 = LK_HTTP_REQ
                 g_closure_hint_p1 = LK_SCALAR
                 g_closure_hint_s1 = "gm_std_ws__WsConn"
             }
-            if is_http_sse && i == nargs - 1 {
+            else if is_http_sse && i == nargs - 1 {
                 g_closure_hint_p0 = LK_HTTP_REQ
                 g_closure_hint_p1 = LK_SCALAR
                 g_closure_hint_s1 = "gm_std_sse__SseWriter"
             }
-            av.push(emit_expr(g_n_i0[ast_child(e, i)]))
-            g_closure_hint_p0 = saved_hint
-            g_closure_hint_p1 = saved_hint1
-            g_closure_hint_s1 = saved_s1
-            if g_terminated != 0 { return "0" }
+            else if rk == LK_UI_WINDOW && str.eq(mth, "on_key") && i == 0 { g_closure_hint_p0 = LK_UI_EVENT }
+            else if rk == LK_UI_STR_SIGNAL && str.eq(mth, "on_change") && i == 0 { g_closure_hint_p0 = LK_STR }
+            let want_f64 = (rk == LK_UI_COLOR && str.eq(mth, "alpha") && i == 0) ||
+                (rk == LK_UI_STYLE && (
+                    (i == 0 && (str.eq(mth, "w") || str.eq(mth, "h") || str.eq(mth, "size") || str.eq(mth, "w_pct") ||
+                        str.eq(mth, "h_pct") || str.eq(mth, "min_w") || str.eq(mth, "max_w") || str.eq(mth, "min_h") ||
+                        str.eq(mth, "max_h") || str.eq(mth, "p") || str.eq(mth, "px") || str.eq(mth, "py") ||
+                        str.eq(mth, "pt") || str.eq(mth, "pr") || str.eq(mth, "pb") || str.eq(mth, "pl") ||
+                        str.eq(mth, "m") || str.eq(mth, "mx") || str.eq(mth, "my") || str.eq(mth, "mt") ||
+                        str.eq(mth, "mr") || str.eq(mth, "mb") || str.eq(mth, "ml") || str.eq(mth, "gap") ||
+                        str.eq(mth, "gap_xy") || str.eq(mth, "flex") || str.eq(mth, "grow") || str.eq(mth, "shrink") ||
+                        str.eq(mth, "top") || str.eq(mth, "right") || str.eq(mth, "bottom") || str.eq(mth, "left") ||
+                        str.eq(mth, "inset") || str.eq(mth, "bg_gradient") || str.eq(mth, "radius") ||
+                        str.eq(mth, "border") || str.eq(mth, "border_t") || str.eq(mth, "border_r") ||
+                        str.eq(mth, "border_b") || str.eq(mth, "border_l") || str.eq(mth, "shadow") ||
+                        str.eq(mth, "font_size") || str.eq(mth, "opacity") || str.eq(mth, "scale") ||
+                        str.eq(mth, "translate") || str.eq(mth, "rotate") || str.eq(mth, "transition") ||
+                        str.eq(mth, "spring"))) ||
+                    (i == 1 && (str.eq(mth, "size") || str.eq(mth, "gap_xy") || str.eq(mth, "shadow") ||
+                        str.eq(mth, "translate") || str.eq(mth, "spring"))) ||
+                    (i == 2 && str.eq(mth, "shadow"))
+                )) ||
+                (rk == LK_UI_CANVAS && (
+                    ((str.eq(mth, "fill_rect") || str.eq(mth, "stroke_rect") || str.eq(mth, "fill_rounded_rect") ||
+                      str.eq(mth, "stroke_rounded_rect") || str.eq(mth, "line") || str.eq(mth, "fill_gradient_rect")) && i < 4) ||
+                    ((str.eq(mth, "stroke_rect") || str.eq(mth, "fill_rounded_rect") || str.eq(mth, "stroke_rounded_rect") ||
+                      str.eq(mth, "line") || str.eq(mth, "fill_gradient_rect")) && i == 4) ||
+                    (str.eq(mth, "stroke_rounded_rect") && i == 5) ||
+                    (str.eq(mth, "fill_gradient_rect") && i == 7) ||
+                    ((str.eq(mth, "fill_circle") || str.eq(mth, "stroke_circle")) && i < 3) ||
+                    (str.eq(mth, "stroke_circle") && i == 3) ||
+                    (str.eq(mth, "fill_text") && (i == 0 || i == 1 || i == 3)) ||
+                    ((str.eq(mth, "move_to") || str.eq(mth, "line_to") || str.eq(mth, "translate") || str.eq(mth, "scale")) && i < 2) ||
+                    ((str.eq(mth, "stroke_path") || str.eq(mth, "rotate")) && i == 0)
+                ))
+            if want_f64 && infer_expr_kind(ax) != LK_FLOAT {
+                let iv = emit_expr(ax)
+                g_closure_hint_p0 = saved_hint
+                g_closure_hint_p1 = saved_hint1
+                g_closure_hint_s1 = saved_s1
+                if g_terminated != 0 { return "0" }
+                let ft = next_tmp()
+                ir_s("  "); ir_s(ft); ir_s(" = sitofp i64 "); ir_s(iv); ir_ln(" to double")
+                let bt = next_tmp()
+                ir_s("  "); ir_s(bt); ir_s(" = bitcast double "); ir_s(ft); ir_ln(" to i64")
+                av.push(bt)
+            } else {
+                av.push(emit_expr(ax))
+                g_closure_hint_p0 = saved_hint
+                g_closure_hint_p1 = saved_hint1
+                g_closure_hint_s1 = saved_s1
+                if g_terminated != 0 { return "0" }
+            }
             i += 1
         }
         let inst_res = cg_emit_instance_stdlib(rk, rv, mth, av)
@@ -6507,6 +6679,16 @@ fn try_emit_std_inline_intrinsic(tmod: i64, fn_name: str, av: StrVec) -> str {
         if str.eq(fn_name, "rotr") { return cg_emit_static_stdlib("__rt", "math_rotr", av) }
         if str.eq(fn_name, "saturating_add") { return cg_emit_static_stdlib("__rt", "math_saturating_add", av) }
         if str.eq(fn_name, "saturating_sub") { return cg_emit_static_stdlib("__rt", "math_saturating_sub", av) }
+        if str.eq(fn_name, "sqrt") { return cg_emit_static_stdlib("__rt", "math_sqrt_f64", av) }
+        if str.eq(fn_name, "fabs") { return cg_emit_static_stdlib("__rt", "math_fabs_f64", av) }
+        if str.eq(fn_name, "fma") { return cg_emit_static_stdlib("__rt", "math_fma_f64", av) }
+        if str.eq(fn_name, "fmin") { return cg_emit_static_stdlib("__rt", "math_fmin_f64", av) }
+        if str.eq(fn_name, "fmax") { return cg_emit_static_stdlib("__rt", "math_fmax_f64", av) }
+        if str.eq(fn_name, "f64_to_bits") { return cg_emit_static_stdlib("__rt", "math_f64_to_bits", av) }
+        if str.eq(fn_name, "f64_from_bits") { return cg_emit_static_stdlib("__rt", "math_f64_from_bits", av) }
+        if str.eq(fn_name, "f32_to_bits") { return cg_emit_static_stdlib("__rt", "math_f32_to_bits", av) }
+        if str.eq(fn_name, "f32_from_bits") { return cg_emit_static_stdlib("__rt", "math_f32_from_bits", av) }
+        if str.eq(fn_name, "f16_to_f32") { return cg_emit_static_stdlib("__rt", "math_f16_to_f32", av) }
     } else if str.eq(mk, "std.hint") {
         if str.eq(fn_name, "likely") { return cg_emit_static_stdlib("__rt", "hint_likely", av) }
         if str.eq(fn_name, "unlikely") { return cg_emit_static_stdlib("__rt", "hint_unlikely", av) }
@@ -6514,6 +6696,9 @@ fn try_emit_std_inline_intrinsic(tmod: i64, fn_name: str, av: StrVec) -> str {
         if str.eq(fn_name, "black_box") { return cg_emit_static_stdlib("__rt", "hint_black_box", av) }
         if str.eq(fn_name, "prefetch_read") { return cg_emit_static_stdlib("__rt", "hint_prefetch_read", av) }
         if str.eq(fn_name, "prefetch_write") { return cg_emit_static_stdlib("__rt", "hint_prefetch_write", av) }
+        if str.eq(fn_name, "prefetch_vec_f32") { return cg_emit_static_stdlib("__rt", "hint_prefetch_vec_f32", av) }
+        if str.eq(fn_name, "prefetch_vec_u32") { return cg_emit_static_stdlib("__rt", "hint_prefetch_vec_u32", av) }
+        if str.eq(fn_name, "prefetch_vec_i64") { return cg_emit_static_stdlib("__rt", "hint_prefetch_vec_i64", av) }
         if str.eq(fn_name, "spin_loop") { return "0" }
     } else if str.eq(mk, "std.str") {
         if str.eq(fn_name, "byte_at") { return emit_inline_str_byte_at(av.get(0), av.get(1), false) }
@@ -6925,7 +7110,7 @@ fn emit_closure_val(expr: i64, hint_p0: i64, hint_p1: i64) -> str {
     let buf = next_tmp()
     let env_slot = next_tmp()
     let env_ptr = next_tmp()
-    ir_s("  "); ir_s(buf); ir_s(" = call ptr @malloc(i64 "); ir_i((2 + ncap) * 8); ir_ln(")")
+    ir_s("  "); ir_s(buf); ir_s(" = call ptr @grace_alloc(i64 "); ir_i((2 + ncap) * 8); ir_ln(")")
     ir_s("  store ptr @"); ir_s(fname); ir_s(", ptr "); ir_ln(buf)
     ir_s("  "); ir_s(env_slot); ir_s(" = getelementptr ptr, ptr "); ir_s(buf); ir_ln(", i64 1")
     ir_s("  "); ir_s(env_ptr); ir_s(" = getelementptr i64, ptr "); ir_s(buf); ir_ln(", i64 2")

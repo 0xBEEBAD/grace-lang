@@ -1,6 +1,6 @@
 # Grace Standard Library (`std`)
 
-Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**33 embedded modules**) compiled directly into the self-hosted `grace` binary — zero external package manager or C dependencies required (zero OpenSSL, zero libcurl, zero liburing).
+Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**36 embedded modules**) compiled directly into the self-hosted `grace` binary — zero external package manager or C dependencies required (zero OpenSSL, zero libcurl, zero liburing).
 
 Modules are real isolated namespaces with strict `pub` visibility:
 
@@ -34,17 +34,19 @@ use std.cli.*                   // glob import (only public items)
 
 ---
 
-## Module Catalog (33 Embedded Modules)
+## Module Catalog (36 Embedded Modules)
 
 | Module | File | Key Types & APIs | Notes |
 |---|---|---|---|
 | `std.prelude` | [std/prelude.grace](std/prelude.grace) | Core traits (`Eq`, `Ord`, `Hash`, `Close`, `Display`), `Option`, `Result` | Auto-available core abstractions |
 | `std.effects` | [std/effects.grace](std/effects.grace) | `io`, `fs`, `time`, `rand`, `env`, `task` capability signatures | Algebraic effect definitions |
 | `std.mem` | [std/mem.grace](std/mem.grace) | `mem.align_up`, `mem.is_aligned`, `mem.is_power_of_two`, `mem.next_power_of_two` | DBM-proved alignment contracts |
-| `std.math` | [std/math.grace](std/math.grace) | `math.abs`, `math.min`, `math.max`, `math.clamp`, `math.gcd`, `math.lcm`, `math.isqrt`, `math.pow`, `math.popcnt`, `math.clz`, `math.ctz`, `math.rotl`, `math.rotr`, `math.saturating_add/sub` | Hardware bit intrinsics + DBM preconditions |
+| `std.math` | [std/math.grace](std/math.grace) | `math.abs/min/max/clamp/gcd/lcm/isqrt/pow`, bit ops, hardware `sqrt`/`fabs`/`fma`/`f16_to_f32`/`f32_to_f16`, zero-libm `exp`/`log`/`sin`/`cos`/`tanh`/`powf`/`sigmoid`/`silu`/`gelu` | Hardware bit/F16C/FMA intrinsics + pure IEEE-754 transcendentals |
 | `std.bits` | [std/bits.grace](std/bits.grace) | `BitSet`, `bits.ctz`, `bits.clz`, `bits.popcnt`, `bits.rotl`, `bits.rotr`, `bits.blsr`, `bits.blsi`, `bits.bswap16/32/64`, `bits.zigzag_encode/decode`, `bits.varint_len` | Single-instruction LLVM bit intrinsics + 64-bit `BitSet` |
-| `std.simd` | [std/simd.grace](std/simd.grace) | `u8x16`, `u8x32`, `i32x4`, `i32x8`, `i64x2`, `i64x4`, `f32x4`, `f32x8`, `f64x2`, `f64x4`, hardware masks (`m8x16`..`m64x4`), `.splat/.load/.load_vec/.store/.eq/.bitmask/.first_set/.select/.reduce_add/.sat_add` | Portable AVX2 / SSE2 / ARM64 NEON vectors with DBM span proofs |
-| `std.hint` | [std/hint.grace](std/hint.grace) | `hint.likely`, `hint.unlikely`, `hint.assume`, `hint.black_box`, `hint.prefetch_read`, `hint.prefetch_write`, `hint.spin_loop` | Zero-cost `@llvm.expect`, `!prof`, `@llvm.assume` & prefetch hints |
+| `std.simd` | [std/simd.grace](std/simd.grace) | `u8x16`, `u8x32`, `i32x4`, `i32x8`, `i32x16`, `i64x2`, `i64x4`, `f32x4`, `f32x8`, `f32x16`, `f64x2`, `f64x4`, hardware masks (`m8x16`..`m32x16`), `.fma/.sqrt/.abs/.load_i8/.to_f32x8/.to_f32x16/.concat/.dot_i8/.dot_i8_vec/.dot_u8_i8_vec/.dot_i8_vec16/.dot_u8_i8_vec16/.reduce_add` | Portable AVX-512 / AVX2+FMA / SSE2 / ARM64 NEON vectors with DBM span proofs |
+| `std.hint` | [std/hint.grace](std/hint.grace) | `hint.likely`, `hint.unlikely`, `hint.assume`, `hint.black_box`, `hint.prefetch_read/write`, `hint.prefetch_vec_f32/u32/i64`, `hint.spin_loop` | Zero-cost `@llvm.expect`, `!prof`, `@llvm.assume` & prefetch hints |
+| `std.ann` | [std/ann.grace](std/ann.grace) | `HnswIndex`, `IvfPqIndex`, `@packed SearchHit` (8B), `HnswNodeMeta` (16B), `ann.dot_f32`, `l2_sq_f32`, `cosine_dist_f32`, `quantize_sq8`/`dot_sq8`, `binarize_f32`/`hamming_u64`, `.gann` binary I/O | 100% pure-Grace AVX-512/AVX2/NEON HNSW & 32x-compressed IVF-PQ vector search (zero C) |
+| `std.gguf` | [std/gguf.grace](std/gguf.grace) | `GgufFile`, `GgufWriter`, `Qwen35Model`, `BpeTokenizer`, `@packed BlockQ4_0` (18B) & `BlockQ8_0` (34B), `quantize_row_q4_0/q8_0`, `matvec_q4_0/q8_0/f32`, `rmsnorm`, `rmsnorm_heads`, `rope_apply_partial` (IMRoPE), `embed_tokens` | 100% pure-Grace GGUF v3 parser/writer & quantized **Qwen3.5** hybrid inference (3:1 Gated DeltaNet + Gated Full Attention, QK-RMSNorm, partial IMRoPE, SwiGLU; zero C/C++) |
 | `std.bytes` | [std/bytes.grace](std/bytes.grace) | `Bytes` (`with_capacity`, `zeroed`, `from_str`, `reserve`, `set_len`, `cap`, `copy_from`, inline `push`, inline `read_u16/32/64_le/be`, `write_u16/32/64_le`, zero-copy `slice_eq/slice_eq_str/slice_str/slice_hash/slice_parse_i64`), `bytes.find_byte`, `bytes.count_byte`, `bytes.eq`, `bytes.fill` | Compact 1-byte buffer + inline wide codecs + SIMD scans |
 | `std.str` | [std/str.grace](std/str.grace) | `StringBuilder`, `StrVec`, native `str` ops (`==`, `!=`, `<`, `+`, `+=`) & methods (`.split`, `.lines`, `.contains`, `.replace`, `.to_lower/upper`, `.slice`, `.strip_prefix/suffix`, `.repeat`, `.find/rfind`, `.parse_i64/f64`), `str.from_i64/f64`, `str.parse_i64_or/f64_or`, `str.pad_left/right` | UTF-8 validator + zero-churn builder |
 | `std.collections` | [std/collections.grace](std/collections.grace) | `Vec`, `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict` (`str -> str`), `Deque`, `BinaryHeap`, `collections.sum_i64/min_i64/max_i64/reverse` | AoS fastrange SwissTable, 4-ary max-heap, pow2 ring deque, smart `[]` indexing |
@@ -63,6 +65,7 @@ use std.cli.*                   // glob import (only public items)
 | `std.sync` | [std/sync.grace](std/sync.grace) | `AtomicI64` (`new`, `load`, `store`, `fetch_add`, `fetch_sub`, `cas`), `sync.atomic_inc/dec` | Lock-free `stdatomic` sequentially consistent atomics |
 | `std.test` | [std/test.grace](std/test.grace) | `test.assert_eq`, `test.assert_ne`, `test.assert_lt`, `test.assert_le`, `test.assert_true`, `test.assert_false` | Zero-dependency assertion helpers |
 | `std.web` | [std/web.grace](std/web.grace) | `Html` builder, `UiNode`, `web.escape_html`, `web.minify_css`, `web.highlight_grace`, `web.markdown_to_html`, `web.document`, `web.islands_runtime_js` | Zero-Node SSR + auto-XSS + pure-Grace Wasm32 islands |
+| `std.ui` | [std/ui.grace](std/ui.grace) | `App`, `Window`, `Signal`, `StrSignal`, `Style`, `Color`, `Canvas`, `Event` | Reactive native cross-platform UI (GTK4/GDK4, macOS AppKit, Web WASM/DOM) |
 | `std.net` | [std/net.grace](std/net.grace) | `EventLoop` (`.with_backend`, `.backend`, `.add`, `.mod_fd`, `.del`, `.poll`), `TcpListener`, `TcpStream`, `net.system_ca_pem` | Zero-dependency raw-syscall Linux `io_uring`, `epoll`, macOS/BSD `kqueue`, Windows `WSAPoll` + OS Root CA loader |
 | `std.tls` | [std/tls.grace](std/tls.grace) | `TlsConfig`, `TlsServerConfig`, `TlsStream` (`.connect`, `.connect_config`, `.accept`, `.alpn`, `.cipher_name`, `.peer_cn`, `.read_into`, `.write_all`), `X509Cert`, `tls.parse_x509_pem`, `tls.verify_pem_chain`, `tls.verify_hostname` | 100% pure-Grace RFC 8446 TLS 1.3 client & server (X25519, P-256 HRR, AES-128/256-GCM, ChaCha20-Poly1305, ALPN, X.509) |
 | `std.ws` | [std/ws.grace](std/ws.grace) | `WsConn` (`.send_text`, `.send_binary`, `.send_ping`, `.recv`, `.close`), `WsMessage`, `ws.connect`, `ws.connect_with_headers`, `ws.accept_tcp/tls`, `ws.mask_bytes` | Pure-Grace RFC 6455 WebSockets (`ws://` & `wss://`) with 256-bit `u8x32` hardware SIMD frame masking |
@@ -136,9 +139,29 @@ Measured on **AMD Ryzen 7 9700X (Zen 5, Linux x86_64)** using a neutral C/OpenSS
 | **Release Binary Size (HTTP+TLS)** | **0.30 MiB** (`318,640 B`) | 1.77 MiB | 3.30 MiB | 8.95 MiB |
 | **Static `linux-x64-musl` HTTPS/H2/SSE/WSS** | **`not a dynamic executable`**, 0 OpenSSL/libcurl deps | — | — | — |
 
+### Pure-Grace SIMD Vector Search & Local GGUF AI Engine (`std.ann` + `std.gguf`)
+
+[examples/local_ai_engine.grace](examples/local_ai_engine.grace) compiles the entire HNSW + 32×-compressed IVF-PQ vector engine, GGUF v3 parser/writer, SentencePiece BPE tokenizer, and `Q4_0`/`Q8_0` quantized **Qwen3.5** hybrid runtime (`general.architecture == "qwen35"` — 3:1 Gated DeltaNet recurrent linear attention with tap-major SIMD Conv1D + L2-norm + single-pass register-resident recurrence + gated RMSNorm, interleaved with Gated Full Attention with QK-RMSNorm + partial IMRoPE + sigmoid output gate, SwiGLU FFN, and 4-row cache-line repacked GEMV) into a **266.4 KB stripped standalone native binary** (linked only to `libc.so.6` — zero Python, zero C++ runtime, zero libm, zero custom C, 511 DBM-elided bounds checks).
+
+#### Head-to-Head vs Industry Leaders (`bench/run_ai_bench.py`, Ryzen 7 9700X, 1 thread, ABBA 5× median, `wait4()` RSS)
+
+End-to-end benchmarks compile Grace with `--release --cpu=native` for fair AVX-512 ISA parity with FAISS (`AVX512_VPOPCNT`), `hnswlib` (`AVX-512`), USearch (`genoa`), and `llama.cpp` (`AVX512_VNNI + REPACK`). Raw SIMD kernel benchmarks compile **both** Grace and hand-tuned C with identical `-march=x86-64-v3` (portable AVX2+FMA+F16C).
+
+| Workload | Pure Grace 0.2.12 | Industry Alternative | Speedup | Grace Peak RSS | Alt Peak RSS |
+|---|---:|---:|---:|---:|---:|
+| **HNSW L2** (20k×128D, M=16, ef=64) | **69,874 QPS** (99.70% R@10, **353.5 ms** build) | FAISS 1.16.1: 53,798 QPS (99.64%, 538.9 ms) | **1.30× QPS / 1.52× build** | **26.70 MiB** | 68.03 MiB (**2.55×↓**) |
+| **HNSW L2** (vs `hnswlib` / USearch) | **69,874 QPS** (99.70% R@10, **353.5 ms** build) | hnswlib 54,720 (487.5 ms) / USearch 34,693 (752.4 ms) | **1.28×–2.01× QPS / 1.38×–2.13× build** | **26.70 MiB** | 56.6 / 65.5 MiB (**2.1–2.5×↓**) |
+| **IVF-PQ 32×** (20k×128D, PQ16×6b) | **55,746 QPS** (34.20% R@10, **81.1 ms** build) | FAISS 1.16.1: 15,467 QPS (32.24%, 125.1 ms) | **3.60× QPS / 1.54× build** | **21.11 MiB** | 68.63 MiB (**3.25×↓**) |
+| **GGUF Qwen3.5 Q4_0** (8L Hybrid/512D, 64 tok) | **2,172 tok/s** (**4.56 ms** load, **37.0 ms** wall) | llama.cpp 0.3.38: 1,650 tok/s (7.93 ms, 116.1 ms) | **1.32× decode / 3.14× wall** | **37.87 MiB** | 80.02 MiB (**2.11×↓**) |
+| **GGUF Qwen3.5 Q8_0** (8L Hybrid/512D, 64 tok) | **1,582 tok/s** (9.61 ms load, **54.2 ms** wall) | llama.cpp 0.3.38: 1,095 tok/s (4.32 ms, 136.3 ms) | **1.45× decode / 2.52× wall** | **67.06 MiB** | 80.34 MiB (**1.20×↓**) |
+| **`dot_f32` / `l2_sq_f32`** (1024D, `x86-64-v3`) | **70.55 / 106.15 GFLOP/s** | Hand-tuned AVX2 C `-O3`: 69.66 / 106.12 | **1.01× faster than C** | **12.89 MiB** | 5.05 MiB |
+| **`Q4_0` / `Q8_0` GEMV** (2048×1024, `x86-64-v3`) | **74.61 / 74.45 GOP/s** | Hand-tuned AVX2+F16C C `-O3`: 57.51 / 61.47 | **1.30× / 1.21× faster than C** | **12.89 MiB** | 5.05 MiB |
+| **Standalone Footprint** | **266.4 KB** (`libc` only) | FAISS + llama.cpp + NumPy: 92.4 MB + Py | **355× smaller** | — | — |
+
 ### Reproduce Benchmarks
 
 ```bash
 sh bootstrap/build.sh --verify
 python3 bench/run_stdlib.py
+python3 bench/run_ai_bench.py
 ```
