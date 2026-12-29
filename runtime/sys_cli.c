@@ -153,6 +153,19 @@ char *grace_str_concat(const char *a, const char *b) {
     return out;
 }
 
+char *grace_str_concat3(const char *a, const char *b, const char *c) {
+    if (!a) a = "";
+    if (!b) b = "";
+    if (!c) c = "";
+    size_t la = strlen(a), lb = strlen(b), lc = strlen(c);
+    char *out = (char *)malloc(la + lb + lc + 1);
+    if (!out) grace_trap("oom", "failed to allocate concat3");
+    memcpy(out, a, la);
+    memcpy(out + la, b, lb);
+    memcpy(out + la + lb, c, lc + 1);
+    return out;
+}
+
 char *grace_str_from_byte(int64_t b) {
     char *out = (char *)malloc(2);
     out[0] = (char)(b & 0xFF);

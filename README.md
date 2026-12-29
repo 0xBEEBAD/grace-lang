@@ -6,11 +6,11 @@ Grace is a compiled, zero-GC, capability-tracked systems and web programming lan
 
 - **Live Website:** [grace.egoist.dev](https://grace.egoist.dev)
 - **User Documentation & Language Tour:** [grace.egoist.dev/docs](https://grace.egoist.dev/docs/) ([`docs/`](docs/))
-- **Searchable Stdlib API Reference (26 modules):** [grace.egoist.dev/std](https://grace.egoist.dev/std/)
+- **Searchable Stdlib API Reference (36 modules):** [grace.egoist.dev/std](https://grace.egoist.dev/std/)
 - **Specification & Full EBNF Grammar:** [GRACE.md](GRACE.md) ([grace.egoist.dev/grammar.html](https://grace.egoist.dev/grammar.html))
 - **Standard Library Reference & Benchmarks:** [STDLIB.md](STDLIB.md)
 - **Architectural Comparison (Blood vs. Rust vs. Grace):** [DESIGN.md](DESIGN.md)
-- **Runnable Examples:** [`examples/`](examples/) (`native_ui_studio.grace`, `web_api_server.grace`, `cli_grep_tool.grace`, `ui_and_web_dsl.grace`, `deterministic_sim.grace`, `tailcall_vm.grace`, `wasm_math.grace`)
+- **Runnable Examples:** [`examples/`](examples/) (`https_ai_stream_and_ws.grace`, `local_ai_engine.grace`, `native_ui_studio.grace`, `web_api_server.grace`, `simd_toml_parser.grace`, `cli_grep_tool.grace`, `ui_and_web_dsl.grace`, `deterministic_sim.grace`, `tailcall_vm.grace`, `wasm_math.grace`)
 
 ---
 
@@ -27,7 +27,7 @@ Grace is a compiled, zero-GC, capability-tracked systems and web programming lan
 | **Tail Calls (`become`), Traits, C FFI (`extern`) & Standalone Wasm32** | [docs/systems.md](docs/systems.md) |
 | **Packages & Third-Party Dependencies (`package.grace` + `grace.lock`)** | [docs/guide-packages.md](docs/guide-packages.md) |
 | **Data Formats (`std.json`, `std.toml`, `std.yaml`) & SIMD Stdlib** | [docs/guide-data.md](docs/guide-data.md) |
-| **Native CLI Tools, HTTP/1.1 Servers, `html`/`ui` DSL, Desktop UI & Builds** | [guide-cli.md](docs/guide-cli.md) · [guide-http.md](docs/guide-http.md) · [guide-web-ui.md](docs/guide-web-ui.md) · [guide-native-ui.md](docs/guide-native-ui.md) · [guide-testing.md](docs/guide-testing.md) · [guide-build.md](docs/guide-build.md) |
+| **Native CLI Tools, Async HTTPS/HTTP2/WS/SSE Servers, Desktop/Web UI & Builds** | [guide-cli.md](docs/guide-cli.md) · [guide-http.md](docs/guide-http.md) · [guide-web-ui.md](docs/guide-web-ui.md) · [guide-native-ui.md](docs/guide-native-ui.md) · [guide-testing.md](docs/guide-testing.md) · [guide-build.md](docs/guide-build.md) |
 
 ---
 
@@ -41,7 +41,7 @@ Grace is a compiled, zero-GC, capability-tracked systems and web programming lan
 6. **Effect-Verified Supercompiler (`--supercompile`, [docs/guide-build.md](docs/guide-build.md)):** When Grace's effect checker proves a program is pure and closed, `compiler/elf_direct.grace` emits a **142 B+ zero-libc static x86-64 ELF** directly from pure Grace (impure programs safely fall back to native LLVM `-O3`).
 7. **Guaranteed Constant-Stack Tail Calls (`become`, [docs/systems.md](docs/systems.md)):** Lowers to `musttail call fastcc` on LLVM for unbounded VMs/state machines in O(1) stack, plus general O(log N) affine recurrence lowering.
 8. **Unified Compile-Time View DSL (`html { ... }` & `ui { ... }`, [docs/guide-web-ui.md](docs/guide-web-ui.md)):** Pure-static `html { ... }` folds to zero-alloc `.rodata`; dynamic HTML auto-XSS escapes and desugars `island` tags into `<grace-island>` Wasm32 hydration mounts; `ui { ... }` builds retained diffable native widget trees.
-9. **26-Module SIMD Standard Library (`x86_64` + `ARM64`, [docs/guide-data.md](docs/guide-data.md)):** Zero-copy 16B flat-node SIMD `std.toml` (1.55 GB/s) & `std.yaml` (1.21 GB/s), 8B flat-tape `std.json`, runtime-dispatched 4-way CRC-32C / SHA-256 / AVX2+NEON Base64 / SwissTable / IPS4o+LSD Sort / Floyd `BinaryHeap`, POSIX+Winsock2 HTTP/1.1 server & client (`std.http`), POSIX `Regex`, and declarative `Cli` + ANSI styling (`std.cli`).
+9. **36-Module Zero-Dependency SIMD, AI, UI & Networking Standard Library (`x86_64` + `ARM64`, [STDLIB.md](STDLIB.md)):** 100% pure-Grace **TLS 1.3 + X.509** (`std.tls`, zero OpenSSL/libcurl, works in static musl & all 8 cross-targets), multiplexed **HTTP/2 + HPACK/Huffman** (`std.h2`), **SIMD-masked WebSockets** (`std.ws`), streaming **SSE** (`std.sse`), raw-syscall **`io_uring`/`epoll`/`kqueue`/`WSAPoll`** (`std.net`) powering a multi-worker 56 B-slot slab `HttpServer` (**2.19M req/s** static, **1.95M req/s** dynamic, **1.44M req/s** TLS 1.3 HTTPS, **220 B/conn** / **6.96 MiB** across 20k live sockets), hardware AVX-512 `VAES+VPCLMULQDQ` AES-GCM & `AVX-512-IFMA` Poly1305/X25519/Ed25519, pure-Grace vector search (`std.ann`) & Qwen3.5 GGUF AI inference (`std.gguf`), native cross-platform UI (`std.ui`), zero-copy SIMD `std.toml`/`std.yaml`/`std.json`, SwissTable, `Regex`, and `Cli`.
 10. **Parallel `.gmeta` + `.o` Caching, 8-Target Cross-Compilation & Direct Wasm32 ([docs/guide-build.md](docs/guide-build.md)):** Per-module separate compilation with transitive early-cutoff ABI hashing, multi-core parallel builds, first-class cross-compilation (`--target windows-x64|windows-arm64|linux-arm64|linux-x64-musl|linux-arm64-musl|macos-arm64|macos-x64|wasm32|<triple>`), direct zero-clang WebAssembly 1.0 emission (~0.3 ms), and 100% self-hosted zero-Rust Stage-1 == Stage-2 fixed-point bootstrap.
 
 ---
@@ -117,7 +117,7 @@ grace build examples/wasm_math.grace --target wasm32 -o math.wasm
 | `compiler/docgen.grace` | Built-in `grace doc` API documentation generator (`//!` & `///` extractor, HTML/Markdown/JSON renderer, instant search index, effect pills) |
 | `compiler/pkg.grace` | Declarative `package.grace` manifest, `grace.lock` lockfile, local & Git/GitHub dependency manager (`new`, `add`, `install`, `remove`, `pkg`) |
 | `compiler/fmt_lint_lsp.grace`, `compiler/main.grace` | CLI driver (`new`, `add`, `install`, `remove`, `pkg`, `check`, `test`, `run`, `build`, `web`, `doc`, `fmt`, `lint`, `audit`, `repl`, `lsp`) |
-| `compiler/embedded.grace` | Compile-time `include_str` embedding of all 26 `std/*.grace` modules & 7 `runtime/*.c` kernels |
-| `std/*.grace` | 26-module Grace standard library (collections, SIMD crypto/enc/hash/sort, flat-tape JSON/TOML/YAML, HTTP/1.1 server & client, Regex, CLI & ANSI, Web/UI) |
-| `runtime/*.c` | SIMD-accelerated C runtime (x86_64 + ARM64 SwissTable, Base64/UTF-8, SHA-256, 4-way CRC-32C, Flat-Tape JSON/TOML/YAML, Arena, Fibers, Web/UI/HTTP, POSIX/Win32 CLI) |
+| `compiler/embedded.grace` | Compile-time `include_str` embedding of all 36 `std/*.grace` modules & 12 `runtime/*.c` kernels |
+| `std/*.grace` | 36-module zero-dependency Grace standard library (pure-Grace TLS 1.3/X.509, HTTP/2, WebSockets, SSE, async `io_uring`/`epoll`/`kqueue`, HTTPS/HTTP server & client, HNSW/IVF-PQ vector search, Qwen3.5 GGUF inference, native UI, SIMD crypto/enc/hash/sort, flat-tape JSON/TOML/YAML, Regex, CLI & ANSI, Web) |
+| `runtime/*.c` | SIMD-accelerated C runtime (x86_64 + ARM64 SwissTable, Base64/UTF-8, SHA-256/384/512, AVX-512 `VAES+VPCLMULQDQ` / AES-NI GCM, AVX-512/AVX2 ChaCha20 & `AVX-512-IFMA` Poly1305/X25519/Ed25519, 4-way CRC-32C, Flat-Tape JSON/TOML/YAML, raw-syscall single-batch `io_uring`/`epoll`/`kqueue`/`WSAPoll`, 56 B-slot multi-worker slab HTTP server, native GTK4/AppKit/Web UI, Arena, Fibers, POSIX/Win32 CLI) |
 | `bootstrap/` | Portable `grace_stage0.ll.gz` seed & zero-Rust `build.sh` fixed-point bootstrap script |

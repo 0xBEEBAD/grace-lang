@@ -1,6 +1,6 @@
 # Grace Standard Library (`std`)
 
-Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**30 embedded modules**) compiled directly into the self-hosted `grace` binary — zero external package manager or C dependencies required.
+Grace ships a cohesive, zero-hidden-copy, capability-safe standard library (**36 embedded modules**) compiled directly into the self-hosted `grace` binary — zero external package manager or C dependencies required (zero OpenSSL, zero libcurl, zero liburing).
 
 Modules are real isolated namespaces with strict `pub` visibility:
 
@@ -23,7 +23,8 @@ use std.cli.*                   // glob import (only public items)
 3. **Hardware-Accelerated Systems Kernels**:
    - **SSE2 SwissTable** (`HashMap`, `SecureMap`, `HashSet`, `StrMap`) with single-cache-line AoS `GraceMapEntry` layout and Lemire `fastrange` exact multiple-of-16 capacity sizing (35% lower memory than power-of-2 tables, fitting 1M entries inside L3).
    - **Hybrid IPS4o + L2-Hot Multi-Pass LSD Radix Sort** (`std.sort`) with O(n) presorted/constant-high-byte detection and Branchless Block-pdqsort fallback (`<= 512 KiB` bounded scratch).
-   - **SHA-NI** runtime-dispatched SHA-256 & HMAC-SHA256 (`std.crypto`) + RFC 8439 ChaCha20 + constant-time equality.
+   - **SHA-NI, `VAES+VPCLMULQDQ` & `AVX-512-IFMA` Cryptography (`std.crypto`)**: Runtime-dispatched hardware-accelerated SHA-256/384/512, HMAC, HKDF, 16-block AVX-512 `VAES+VPCLMULQDQ` / 8-block AES-NI AES-128/256-GCM (`10.67 GB/s`), 16-block AVX-512 / 8-block AVX2 ChaCha20 + 8-lane IFMA Poly1305 (`3.20 GB/s`), 4-way IFMA X25519 & comb-accelerated Ed25519 (with portable constant-time fallback on all targets), OS CSPRNG, plus pure-Grace NIST P-256/P-384 ECDHE/ECDSA and RSA-2048/4096 PKCS#1 v1.5 & RSA-PSS.
+   - **Zero-Dependency Pure-Grace TLS 1.3, Async `io_uring`/`epoll`/`kqueue` Networking, HTTP/2, WebSockets & SSE (`std.net`, `std.tls`, `std.ws`, `std.sse`, `std.h2`, `std.http`)**: Raw-syscall Linux `io_uring` (`SINGLE_ISSUER | DEFER_TASKRUN`, multishot idle poll + single-syscall batched `SEND`/`RECV`, auto-fallback `epoll`), macOS/BSD `kqueue`, Windows `WSAPoll`, full RFC 8446 TLS 1.3 + X.509 verifier with OS Root CAs (`1.44M req/s` HTTPS keep-alive, `12.8k hs/s` handshakes), RFC 9113 HTTP/2 + RFC 7541 HPACK & canonical Huffman, RFC 6455 WebSockets with `u8x32` SIMD masking, WHATWG streaming SSE, and a multi-worker 56 B-slot slab async `HttpServer` (`2.19M req/s` static, `1.95M req/s` dynamic, `220 B/conn` / `6.96 MiB` VmRSS across 20k live keep-alive sockets).
    - **SSE4.2** hardware CRC-32C (`_mm_crc32_u64`), WyHash, SipHash-1-3, and FNV-1a (`std.hash`).
    - **Muła & Lemire AVX2** Base64 encoder & decoder (`std.enc`).
    - **8-byte Compact Flat-Tape Iterative SSE2/NEON RFC 8259 JSON Parser** (`std.json`) with register-cached tape state and zero source copying.
@@ -33,7 +34,7 @@ use std.cli.*                   // glob import (only public items)
 
 ---
 
-## Module Catalog (30 Embedded Modules)
+## Module Catalog (36 Embedded Modules)
 
 | Module | File | Key Types & APIs | Notes |
 |---|---|---|---|
@@ -51,7 +52,7 @@ use std.cli.*                   // glob import (only public items)
 | `std.collections` | [std/collections.grace](std/collections.grace) | `Vec`, `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict` (`str -> str`), `Deque`, `BinaryHeap`, `collections.sum_i64/min_i64/max_i64/reverse` | AoS fastrange SwissTable, 4-ary max-heap, pow2 ring deque, smart `[]` indexing |
 | `std.sort` | [std/sort.grace](std/sort.grace) | `sort.asc`, `sort.desc`, `sort.nth_element`, `sort.is_sorted`, `sort.binary_search`, `sort.lower_bound`, `sort.upper_bound` | Hybrid IPS4o+LSD Radix & Block-pdqsort |
 | `std.hash` | [std/hash.grace](std/hash.grace) | `hash.wyhash_u64/bytes/str`, `hash.crc32c_bytes/str`, `hash.siphash13_bytes`, `hash.fnv1a_bytes` | SSE4.2 hardware CRC-32C + DoS-safe SipHash-1-3 |
-| `std.crypto` | [std/crypto.grace](std/crypto.grace) | `crypto.sha256_str/bytes/raw`, `crypto.hmac_sha256_str`, `crypto.chacha20_xor`, `crypto.ct_eq_bytes/str` | NIST FIPS 180-4 / RFC 4231 / RFC 8439 verified |
+| `std.crypto` | [std/crypto.grace](std/crypto.grace) | `crypto.random_bytes`, `sha256/384/512/sha1_raw`, `hmac_sha256/384/512_raw`, `hkdf_extract/expand/expand_label`, `aes_gcm_seal/open_into`, `chacha20_poly1305_seal/open_into`, `poly1305`, `x25519`, `ed25519_sign/verify`, `p256_ecdhe/ecdsa_sign_der/verify`, `p384_ecdsa_verify`, `rsa_verify_pkcs1/pss`, `ct_eq_bytes/str` | Runtime-dispatched SHA-NI/`VAES+VPCLMULQDQ`/`AVX-512-IFMA`/AES-NI/AVX2 + portable constant-time ECC/RSA/AEAD verified against RFC/NIST/OpenSSL |
 | `std.enc` | [std/enc.grace](std/enc.grace) | `enc.hex_encode_bytes/str`, `enc.hex_decode`, `enc.base64_encode_bytes/str`, `enc.base64url_encode_bytes`, `enc.base64_decode` | Muła-Lemire AVX2 24↔32B codecs |
 | `std.json` | [std/json.grace](std/json.grace) | `JsonDoc` (`parse`, `is_valid`, `has_key`, `get_i64/bool/str`, `get_path`, `get_path_i64`, `at_i64/str`), `JsonBuilder` (`begin_obj/arr`, `kv_str/i64/f64/bool/null/raw`, `push_*`, `finish`), `json.parse`, `json.validate`, `json.minify`, `json.builder` | 8B flat-tape iterative SSE2/NEON RFC 8259 parser + streaming escaped builder |
 | `std.toml` | [std/toml.grace](std/toml.grace) | `TomlDoc` (`parse`, `is_valid`, `has_key`, `get_str/i64/f64/bool`, `get_path*`, `path_len/kind`, `keys`, `to_json`), `TomlBuilder` (`table`, `array_table`, `kv_*`, `comment`, `finish`), `toml.parse`, `toml.validate`, `toml.to_json`, `toml.builder` | 16B flat-node zero-copy SIMD TOML v1.0.0 parser (`1.55 GB/s`, `2.49×` RSS) + streaming builder |
@@ -64,7 +65,13 @@ use std.cli.*                   // glob import (only public items)
 | `std.sync` | [std/sync.grace](std/sync.grace) | `AtomicI64` (`new`, `load`, `store`, `fetch_add`, `fetch_sub`, `cas`), `sync.atomic_inc/dec` | Lock-free `stdatomic` sequentially consistent atomics |
 | `std.test` | [std/test.grace](std/test.grace) | `test.assert_eq`, `test.assert_ne`, `test.assert_lt`, `test.assert_le`, `test.assert_true`, `test.assert_false` | Zero-dependency assertion helpers |
 | `std.web` | [std/web.grace](std/web.grace) | `Html` builder, `UiNode`, `web.escape_html`, `web.minify_css`, `web.highlight_grace`, `web.markdown_to_html`, `web.document`, `web.islands_runtime_js` | Zero-Node SSR + auto-XSS + pure-Grace Wasm32 islands |
-| `std.http` | [std/http.grace](std/http.grace) | `HttpServer` (`.get/post/put/patch/delete/any/route`, `:param`, `*wild`, `.cors`, `.logger`, `.static_dir`, `.listen_host`, `.start_bg`, `.stop`), `Request`, `Response`, `HttpResp`, `http.get/post/post_json/request`, `http.url_encode/decode` | Zero-dependency concurrent POSIX HTTP/1.1 server & client with capturing closures |
+| `std.ui` | [std/ui.grace](std/ui.grace) | `App`, `Window`, `Signal`, `StrSignal`, `Style`, `Color`, `Canvas`, `Event` | Reactive native cross-platform UI (GTK4/GDK4, macOS AppKit, Web WASM/DOM) |
+| `std.net` | [std/net.grace](std/net.grace) | `EventLoop` (`.with_backend`, `.backend`, `.add`, `.mod_fd`, `.del`, `.poll`), `TcpListener`, `TcpStream`, `net.system_ca_pem` | Zero-dependency raw-syscall Linux `io_uring`, `epoll`, macOS/BSD `kqueue`, Windows `WSAPoll` + OS Root CA loader |
+| `std.tls` | [std/tls.grace](std/tls.grace) | `TlsConfig`, `TlsServerConfig`, `TlsStream` (`.connect`, `.connect_config`, `.accept`, `.alpn`, `.cipher_name`, `.peer_cn`, `.read_into`, `.write_all`), `X509Cert`, `tls.parse_x509_pem`, `tls.verify_pem_chain`, `tls.verify_hostname` | 100% pure-Grace RFC 8446 TLS 1.3 client & server (X25519, P-256 HRR, AES-128/256-GCM, ChaCha20-Poly1305, ALPN, X.509) |
+| `std.ws` | [std/ws.grace](std/ws.grace) | `WsConn` (`.send_text`, `.send_binary`, `.send_ping`, `.recv`, `.close`), `WsMessage`, `ws.connect`, `ws.connect_with_headers`, `ws.accept_tcp/tls`, `ws.mask_bytes` | Pure-Grace RFC 6455 WebSockets (`ws://` & `wss://`) with 256-bit `u8x32` hardware SIMD frame masking |
+| `std.sse` | [std/sse.grace](std/sse.grace) | `SseStream` (`.next`, `.status`, `.last_event_id`, `.close`), `SseEvent` (`.is_valid`, `.is_done`), `SseParser`, `SseWriter`, `sse.connect`, `sse.post_json`, `sse.request` | Incremental WHATWG Server-Sent Events client & server (zero-latency LLM token streaming over HTTP/HTTPS) |
+| `std.h2` | [std/h2.grace](std/h2.grace) | `H2Client` (`.connect`, `.connect_h2c`, `.send_request`, `.recv_response`, `.request`), `H2ServerConn`, `H2Response`, `HpackCtx`, `h2.huffman_encode/decode_into` | Pure-Grace RFC 9113 multiplexed HTTP/2 + RFC 7541 HPACK dynamic table & Appendix B canonical Huffman codec |
+| `std.http` | [std/http.grace](std/http.grace) | `HttpServer` (`.get/post/.../route`, `.ws`, `.sse`, `.tls`, `.tls_pem`, `.listen_tls`, `.workers`, `.cors`, `.static_dir`, `.start_bg`, `.stop`), `HttpClient` (`.with_bearer`, `.with_header`, `.with_ca_pem`, `.with_http2`, `.with_redirects`, `.get/post_json/get_sse/post_sse/ws/open_h2`), `Request`, `Response`, `HttpResp`, `http.get/post/post_json/request/get_sse/post_sse/ws_connect` | Multi-worker `io_uring`/`epoll`/`kqueue` 56 B-slot slab server (`2.19M req/s`, `1.44M req/s` HTTPS, `220 B/conn`) + zero-dependency TLS 1.3/HTTP2 client |
 | `std.cli` | [std/cli.grace](std/cli.grace) | `Cli` (`.flag`, `.opt`, `.parse`, `.parse_args`, `.has`, `.get`, `.get_i64`, `.subcommand`, `.pos`, `.help_text`), `cli.is_tty/term_width/color_enabled`, `cli.bold/dim/red/green/yellow/blue/cyan/gray/strip_ansi`, `cli.prompt/confirm` | Declarative CLI parser + TTY/NO_COLOR-aware ANSI styling |
 | `std.regex` | [std/regex.grace](std/regex.grace) | `Regex.compile`, `.is_valid/is_match/find/find_start/find_end/group/find_all/replace_all`, `regex.compile/is_match/find/replace_all` | Zero-dependency POSIX ERE engine with RAII `regfree` |
 
@@ -113,6 +120,24 @@ Measured on **AMD Ryzen 7 9700X (Linux x86_64)** using `bench/run_stdlib.py`:
 |---|---:|---:|---:|---:|
 | **Pure Grace (`examples/simd_toml_parser.grace`, zero C)** | **4.88 ms** | **1.273 GB/s** | **6.94 ms** | **16.03 MiB** |
 | Hand-tuned C (`runtime/toml_yaml.c`, `clang -O3 -march=x86-64-v3`) | 4.98 ms | 1.247 GB/s | 6.85 ms | 15.78 MiB |
+
+### Zero-Dependency Async `HttpServer`, TLS 1.3 & Crypto Benchmarks (4-Way Comparison)
+
+Measured on **AMD Ryzen 7 9700X (Zen 5, Linux x86_64)** using a neutral C/OpenSSL 4.1 load generator (4 workers across all 4 languages; Grace uses `std.http` with 56 B slab slots & single-syscall `io_uring` + pure-Grace `std.tls`, zero OpenSSL/libcurl):
+
+| Benchmark | **Grace `0.2.12`** | Blood `0.0.26` | Rust `1.100.1` (`tokio`+`hyper`+`rustls`+`ring`) | Go `1.27.1` (`net/http`+`crypto/tls`) |
+|---|---:|---:|---:|---:|
+| **HTTP/1.1 Static JSON `/ping`** (4w, 128c, `p=1`) | **2,187,781 req/s** (`61.8 / 93.9 µs`) | 1,887,081 req/s (`62.1 / 144.3 µs`) | 1,348,125 req/s (`92.1 / 188.8 µs`) | 691,892 req/s (`141.6 / 894.3 µs`) |
+| **HTTP/1.1 Dynamic `:id`** (4w, 128c, `p=1`) | **1,947,132 req/s** (`60.4 / 166.7 µs`) | 1,882,148 req/s (`61.8 / 165.0 µs`) | 1,338,545 req/s (`93.1 / 188.9 µs`) | 649,447 req/s (`150.1 / 963.5 µs`) |
+| **TLS 1.3 HTTPS Keep-Alive** (16 OpenSSL clients) | **1,443,945 req/s** | 176,829 req/s | 950,480 req/s | 614,195 req/s |
+| **TLS 1.3 Full Handshakes/s** (4 thr, Ed25519) | **12,796 hs/s** | 12,161 hs/s | 2,829 hs/s | 6,906 hs/s |
+| **20,000 Live Keep-Alive Conns (`VmRSS`)** | **6.96 MiB** (`220.4 B/conn`) | 10.13 MiB (`374.6 B/conn`) | 215.89 MiB (`11,130 B/conn`) | 393.95 MiB (`20,264 B/conn`) |
+| **AES-128-GCM 64 MiB (Seal+Open)** | **6 ms** (`10.67 GB/s`) | 18 ms | 9 ms | 14 ms |
+| **ChaCha20-Poly1305 64 MiB (Seal+Open)** | **20 ms** (`3.20 GB/s`) | 33 ms | 37 ms | 37 ms |
+| **X25519 (2,000 scalar mults)** | **26 ms** (`13.0 µs/op`) | 33 ms | 39 ms | 92 ms |
+| **Ed25519 (1,000 sign + verify)** | **19 ms** (`19.0 µs/pair`) | 28 ms | 35 ms | 38 ms |
+| **Release Binary Size (HTTP+TLS)** | **0.30 MiB** (`318,640 B`) | 1.77 MiB | 3.30 MiB | 8.95 MiB |
+| **Static `linux-x64-musl` HTTPS/H2/SSE/WSS** | **`not a dynamic executable`**, 0 OpenSSL/libcurl deps | — | — | — |
 
 ### Pure-Grace SIMD Vector Search & Local GGUF AI Engine (`std.ann` + `std.gguf`)
 

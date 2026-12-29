@@ -36,7 +36,7 @@ OS="$(uname -s)"
 ARCH="$(uname -m)"
 mkdir -p build
 
-RT_FILES="runtime/core.c runtime/swisstable.c runtime/sort_crypto_enc.c runtime/text_json_sys.c runtime/web_http.c runtime/sys_cli.c runtime/toml_yaml.c runtime/ui_core.c runtime/ui_gtk4.c runtime/ui_appkit.c runtime/ui_web.c"
+RT_FILES="runtime/core.c runtime/swisstable.c runtime/sort_crypto_enc.c runtime/text_json_sys.c runtime/net_io.c runtime/web_http.c runtime/sys_cli.c runtime/toml_yaml.c runtime/ui_core.c runtime/ui_gtk4.c runtime/ui_appkit.c runtime/ui_web.c"
 
 RT_ARCH_FLAGS=""
 if [ "$ARCH" = "x86_64" ] && [ "$CROSS_MACOS_X64" = "0" ]; then
@@ -130,6 +130,7 @@ if [ "$VERIFY" = "1" ]; then
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/day_to_day_tests.grace
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/toml_yaml_tests.grace
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/systems_core_tests.grace
+    GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/tls_net_tests.grace
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/native_ui_tests.grace
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/ann_tests.grace
     GRACE_TEST_BIN="$ROOT/build/grace" ./build/grace test tests/gguf_tests.grace
@@ -139,19 +140,20 @@ if [ "$VERIFY" = "1" ]; then
     ./build/grace test examples/tailcall_vm.grace
     ./build/grace test bench/grace/det_race_1000.grace
 
-    echo "==> Verifying live web API server, CLI grep tool, SIMD TOML parser & local AI engine..."
+    echo "==> Verifying live web API server, TLS 1.3/H2/WS/SSE showcase, CLI grep tool, SIMD TOML parser & local AI engine..."
     ./build/grace run examples/web_api_server.grace -- --self-test
+    ./build/grace run examples/https_ai_stream_and_ws.grace -- --self-test
     ./build/grace run examples/deterministic_sim.grace >/dev/null
     ./build/grace run examples/tailcall_vm.grace >/dev/null
     ./build/grace run examples/simd_toml_parser.grace >/dev/null
     ./build/grace run examples/local_ai_engine.grace >/dev/null
     printf "alpha\ngrace-fast\nbeta\n" | ./build/grace run examples/cli_grep_tool.grace -- -n "grace-[a-z]+" | grep -q "2:grace-fast"
 
-    echo "==> Verifying all 9 examples & all 31 stdlib modules..."
+    echo "==> Verifying all 10 examples & all 36 stdlib modules..."
     for f in examples/*.grace std/*.grace; do
         ./build/grace check "$f" >/dev/null
     done
-    echo "  ALL TESTS, EXAMPLES (9/9), AND STDLIB MODULES (31/31) PASSED!"
+    echo "  ALL TESTS, EXAMPLES (10/10), AND STDLIB MODULES (36/36) PASSED!"
 fi
 
 echo "done: build/grace"

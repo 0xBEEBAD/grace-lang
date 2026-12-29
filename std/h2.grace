@@ -1,0 +1,1374 @@
+//! Pure-Grace HTTP/2 (`std.h2`) — RFC 9113 Binary Framing + RFC 7541 HPACK & Huffman.
+//!
+//! Zero external dependencies. Works over pure-Grace TLS 1.3 ALPN `"h2"` (`TlsStream`)
+//! and cleartext HTTP/2 prior-knowledge `h2c` (`TcpStream`), for both clients and servers:
+//! - Complete RFC 7541 HPACK: all 61 static table entries, dynamic table eviction,
+//!   prefix varint codec, and mathematically verified Appendix B canonical Huffman codec
+//! - Complete RFC 9113 framing: `DATA`, `HEADERS`, `PRIORITY`, `RST_STREAM`, `SETTINGS` (+ACK),
+//!   `PING` (+ACK), `GOAWAY`, `WINDOW_UPDATE`, `CONTINUATION`, `PADDED` stripping
+//! - Automatic connection & stream flow-control `WINDOW_UPDATE`
+//! - True multiplexed `H2Client` (`send_request` / `recv_response` / `request`)
+//! - Multiplexed `H2ServerConn` (`accept_tls` / `accept_tcp` / `read_request` / `send_response`)
+
+use std.str
+use std.bits
+use std.enc
+use std.net.{TcpStream}
+use std.tls.{TlsConfig, TlsStream}
+
+pub const H2_DATA: i64          = 0
+pub const H2_HEADERS: i64       = 1
+pub const H2_PRIORITY: i64      = 2
+pub const H2_RST_STREAM: i64    = 3
+pub const H2_SETTINGS: i64      = 4
+pub const H2_PUSH_PROMISE: i64  = 5
+pub const H2_PING: i64          = 6
+pub const H2_GOAWAY: i64        = 7
+pub const H2_WINDOW_UPDATE: i64 = 8
+pub const H2_CONTINUATION: i64  = 9
+
+pub const H2_FLAG_END_STREAM: i64  = 0x01
+pub const H2_FLAG_ACK: i64         = 0x01
+pub const H2_FLAG_END_HEADERS: i64 = 0x04
+pub const H2_FLAG_PADDED: i64      = 0x08
+pub const H2_FLAG_PRIORITY: i64    = 0x20
+
+const H2_PREFACE: str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// ===========================================================================
+// 1. RFC 7541 Appendix B Canonical Huffman Codec (All 256 Bytes + EOS)
+// ===========================================================================
+
+// Exact 257 canonical bit-lengths (symbols 0..255 + EOS=256) from RFC 7541 Appendix B.
+// Kraft sum == 2^30; uniquely defines every code bit-for-bit.
+const HUFF_LENS_HEX: str = "0d171c1c1c1c1c1c1c181e1c1c1e1c1c1c1c1c1c1c1c1e1c1c1c1c1c1c1c1c1c060a0a0c0d06080b0a0a080b080606060505050606060606060607080f060c0a0d06070707070707070707070707070707070707070707070807080d130d0e060f05060506050606060507070606060506070605050607070707070f0b0e0d1c141614141616161716171717171718171818161718171717171516171617171816151416161717151716161815161717151516151716171714161616171616171a1a1413161716191a1a1a1b1b1a181913151a1b1b1a1b1815151a1a1c1b1b1b14181415161515171616191918181a171a1b1a1a1b1b1b1b1b1c1b1b1b1b1b1a1e"
+
+static mut g_huff_ready: i64 = 0
+static mut g_huff_code: Vec = 0
+static mut g_huff_len: Vec = 0
+static mut g_huff_left: Vec = 0
+static mut g_huff_right: Vec = 0
+static mut g_huff_sym: Vec = 0
+
+fn huff_ensure_init() {
+    if g_huff_ready != 0 { return }
+    let lens = enc.hex_decode(HUFF_LENS_HEX)
+    g_huff_code = Vec.zeroed(257)
+    g_huff_len = Vec.zeroed(257)
+    g_huff_left = Vec.with_capacity(520)
+    g_huff_right = Vec.with_capacity(520)
+    g_huff_sym = Vec.with_capacity(520)
+    // Root node 0
+    g_huff_left.push(-1); g_huff_right.push(-1); g_huff_sym.push(-1)
+
+    var code: i64 = 0
+    var prev_l: i64 = 0
+    var bit_len: i64 = 5
+    while bit_len <= 30 {
+        var any = false
+        var s: i64 = 0
+        while s < 257 {
+            if lens[s] == bit_len { any = true; break }
+            s += 1
+        }
+        if any {
+            code = code << (bit_len - prev_l)
+            prev_l = bit_len
+            s = 0
+            while s < 257 {
+                if lens[s] == bit_len {
+                    g_huff_code[s] = code
+                    g_huff_len[s] = bit_len
+                    // Insert symbol into binary decoding trie
+                    var node: i64 = 0
+                    var b: i64 = bit_len - 1
+                    while b >= 0 {
+                        let bit = (code >> b) & 1
+                        var nxt = if bit == 0 { g_huff_left[node] } else { g_huff_right[node] }
+                        if nxt < 0 {
+                            nxt = g_huff_sym.len()
+                            g_huff_left.push(-1); g_huff_right.push(-1); g_huff_sym.push(-1)
+                            if bit == 0 { g_huff_left[node] = nxt } else { g_huff_right[node] = nxt }
+                        }
+                        node = nxt
+                        b -= 1
+                    }
+                    g_huff_sym[node] = s
+                    code += 1
+                }
+                s += 1
+            }
+        }
+        bit_len += 1
+    }
+    g_huff_ready = 1
+}
+
+/// Encodes raw bytes with RFC 7541 Appendix B canonical Huffman coding.
+pub fn huffman_encode(data: Bytes) -> Bytes {
+    huff_ensure_init()
+    let n = data.len()
+    var out = Bytes.with_capacity(n + 4)
+    var acc: i64 = 0
+    var nbits: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        let sym = data[i]
+        let c = g_huff_code[sym]
+        let l = g_huff_len[sym]
+        acc = (acc << l) | c
+        nbits += l
+        while nbits >= 8 {
+            nbits -= 8
+            out.push(bits.lshr(acc, nbits) & 255)
+        }
+        i += 1
+    }
+    if nbits > 0 {
+        let pad = (1 << (8 - nbits)) - 1
+        out.push(((acc << (8 - nbits)) | pad) & 255)
+    }
+    out
+}
+
+/// Decodes RFC 7541 Appendix B Huffman-coded bytes into `out`. Returns `false` on invalid EOS/padding.
+pub fn huffman_decode_into(src: Bytes, off: i64, len: i64, mut out: Bytes) -> bool {
+    huff_ensure_init()
+    if off < 0 || len < 0 || off + len > src.len() { return false }
+    var node: i64 = 0
+    var depth: i64 = 0
+    var ones_only = true
+    var i: i64 = 0
+    while i < len {
+        let byte = src[off + i]
+        var bit_i: i64 = 7
+        while bit_i >= 0 {
+            let bit = (byte >> bit_i) & 1
+            if bit == 0 { ones_only = false }
+            let nxt = if bit == 0 { g_huff_left[node] } else { g_huff_right[node] }
+            if nxt < 0 { return false }
+            node = nxt
+            depth += 1
+            let sym = g_huff_sym[node]
+            if sym >= 0 {
+                if sym == 256 { return false } // EOS must never appear in stream
+                out.push(sym)
+                node = 0
+                depth = 0
+                ones_only = true
+            }
+            bit_i -= 1
+        }
+        i += 1
+    }
+    // RFC 7541 §5.2: trailing padding must be <= 7 bits and all 1s (prefix of EOS)
+    if depth > 7 || !ones_only { return false }
+    true
+}
+
+// ===========================================================================
+// 2. RFC 7541 HPACK Static & Dynamic Table Codec
+// ===========================================================================
+
+static mut g_static_ready: i64 = 0
+static mut g_static_k: StrVec = 0
+static mut g_static_v: StrVec = 0
+
+fn hpack_add_static(k: str, v: str) {
+    g_static_k.push(k); g_static_v.push(v)
+}
+
+fn hpack_ensure_static() {
+    if g_static_ready != 0 { return }
+    g_static_k = StrVec.with_capacity(62)
+    g_static_v = StrVec.with_capacity(62)
+    hpack_add_static("", "") // index 0 unused (1-based indexing)
+    hpack_add_static(":authority", "")                   // 1
+    hpack_add_static(":method", "GET")                   // 2
+    hpack_add_static(":method", "POST")                  // 3
+    hpack_add_static(":path", "/")                       // 4
+    hpack_add_static(":path", "/index.html")             // 5
+    hpack_add_static(":scheme", "http")                  // 6
+    hpack_add_static(":scheme", "https")                 // 7
+    hpack_add_static(":status", "200")                   // 8
+    hpack_add_static(":status", "204")                   // 9
+    hpack_add_static(":status", "206")                   // 10
+    hpack_add_static(":status", "304")                   // 11
+    hpack_add_static(":status", "400")                   // 12
+    hpack_add_static(":status", "404")                   // 13
+    hpack_add_static(":status", "500")                   // 14
+    hpack_add_static("accept-charset", "")               // 15
+    hpack_add_static("accept-encoding", "gzip, deflate") // 16
+    hpack_add_static("accept-language", "")              // 17
+    hpack_add_static("accept-ranges", "")                // 18
+    hpack_add_static("accept", "")                       // 19
+    hpack_add_static("access-control-allow-origin", "")  // 20
+    hpack_add_static("age", "")                          // 21
+    hpack_add_static("allow", "")                        // 22
+    hpack_add_static("authorization", "")                // 23
+    hpack_add_static("cache-control", "")                // 24
+    hpack_add_static("content-disposition", "")          // 25
+    hpack_add_static("content-encoding", "")             // 26
+    hpack_add_static("content-language", "")             // 27
+    hpack_add_static("content-length", "")               // 28
+    hpack_add_static("content-location", "")             // 29
+    hpack_add_static("content-range", "")                // 30
+    hpack_add_static("content-type", "")                 // 31
+    hpack_add_static("cookie", "")                       // 32
+    hpack_add_static("date", "")                         // 33
+    hpack_add_static("etag", "")                         // 34
+    hpack_add_static("expect", "")                       // 35
+    hpack_add_static("expires", "")                      // 36
+    hpack_add_static("from", "")                         // 37
+    hpack_add_static("host", "")                         // 38
+    hpack_add_static("if-match", "")                     // 39
+    hpack_add_static("if-modified-since", "")            // 40
+    hpack_add_static("if-none-match", "")                // 41
+    hpack_add_static("if-range", "")                     // 42
+    hpack_add_static("if-unmodified-since", "")          // 43
+    hpack_add_static("last-modified", "")                // 44
+    hpack_add_static("link", "")                         // 45
+    hpack_add_static("location", "")                     // 46
+    hpack_add_static("max-forwards", "")                 // 47
+    hpack_add_static("proxy-authenticate", "")           // 48
+    hpack_add_static("proxy-authorization", "")          // 49
+    hpack_add_static("range", "")                        // 50
+    hpack_add_static("referer", "")                      // 51
+    hpack_add_static("refresh", "")                      // 52
+    hpack_add_static("retry-after", "")                  // 53
+    hpack_add_static("server", "")                       // 54
+    hpack_add_static("set-cookie", "")                   // 55
+    hpack_add_static("strict-transport-security", "")    // 56
+    hpack_add_static("transfer-encoding", "")            // 57
+    hpack_add_static("user-agent", "")                   // 58
+    hpack_add_static("vary", "")                         // 59
+    hpack_add_static("via", "")                          // 60
+    hpack_add_static("www-authenticate", "")             // 61
+    g_static_ready = 1
+}
+
+/// Pre-initializes RFC 7541 HPACK static and Huffman lookup tables (safe to call before spawning threads).
+pub fn warmup() {
+    huff_ensure_init()
+    hpack_ensure_static()
+}
+
+/// Stateful RFC 7541 HPACK encoder/decoder context with dynamic table.
+pub struct HpackCtx {
+    pub dyn_k: StrVec,   // stored oldest..newest (index 62 is dyn_k.len() - 1)
+    pub dyn_v: StrVec,
+    pub dyn_size: i64,
+    pub max_size: i64,
+}
+
+impl HpackCtx {
+    pub fn new(max_table_size: i64) -> HpackCtx {
+        hpack_ensure_static()
+        HpackCtx {
+            dyn_k: StrVec.with_capacity(32),
+            dyn_v: StrVec.with_capacity(32),
+            dyn_size: 0,
+            max_size: max_table_size,
+        }
+    }
+
+    fn evict_to(mut self, limit: i64) {
+        if self.dyn_size <= limit { return }
+        var drop_n: i64 = 0
+        let total = self.dyn_k.len()
+        while drop_n < total && self.dyn_size > limit {
+            let esz = str.len(self.dyn_k.get(drop_n)) + str.len(self.dyn_v.get(drop_n)) + 32
+            self.dyn_size -= esz
+            drop_n += 1
+        }
+        if drop_n > 0 {
+            var nk = StrVec.with_capacity(total - drop_n + 8)
+            var nv = StrVec.with_capacity(total - drop_n + 8)
+            var i = drop_n
+            while i < total {
+                nk.push(self.dyn_k.get(i))
+                nv.push(self.dyn_v.get(i))
+                i += 1
+            }
+            self.dyn_k = nk
+            self.dyn_v = nv
+        }
+    }
+
+    pub fn set_max_size(mut self, new_max: i64) {
+        self.max_size = new_max
+        self.evict_to(new_max)
+    }
+
+    pub fn insert_dynamic(mut self, k: str, v: str) {
+        let esz = str.len(k) + str.len(v) + 32
+        if esz > self.max_size {
+            self.dyn_k.clear()
+            self.dyn_v.clear()
+            self.dyn_size = 0
+            return
+        }
+        self.evict_to(self.max_size - esz)
+        self.dyn_k.push(k)
+        self.dyn_v.push(v)
+        self.dyn_size += esz
+    }
+
+    fn get_name(self, idx: i64) -> str {
+        if idx >= 1 && idx <= 61 { return g_static_k.get(idx) }
+        let di = self.dyn_k.len() - 1 - (idx - 62)
+        if di >= 0 && di < self.dyn_k.len() { return self.dyn_k.get(di) }
+        ""
+    }
+
+    fn get_val(self, idx: i64) -> str {
+        if idx >= 1 && idx <= 61 { return g_static_v.get(idx) }
+        let di = self.dyn_v.len() - 1 - (idx - 62)
+        if di >= 0 && di < self.dyn_v.len() { return self.dyn_v.get(di) }
+        ""
+    }
+
+    fn has_index(self, idx: i64) -> bool {
+        if idx >= 1 && idx <= 61 { return true }
+        let di = idx - 62
+        di >= 0 && di < self.dyn_k.len()
+    }
+}
+
+fn hpack_encode_int(mut out: Bytes, prefix_bits: i64, first_mask: i64, val: i64) {
+    let max_p = (1 << prefix_bits) - 1
+    if val < max_p {
+        out.push(first_mask | val)
+        return
+    }
+    out.push(first_mask | max_p)
+    var rem = val - max_p
+    while rem >= 128 {
+        out.push((rem & 127) | 128)
+        rem = rem >> 7
+    }
+    out.push(rem)
+}
+
+// Decodes HPACK prefix integer at `src[pos]`. Writes `[val, next_pos]` into `res`.
+fn hpack_decode_int(src: Bytes, pos: i64, end: i64, prefix_bits: i64, mut res: Vec) -> bool {
+    if pos >= end { return false }
+    let max_p = (1 << prefix_bits) - 1
+    var val = src[pos] & max_p
+    var p = pos + 1
+    if val < max_p {
+        res[0] = val; res[1] = p
+        return true
+    }
+    var m: i64 = 0
+    while p < end {
+        let b = src[p]; p += 1
+        if m > 49 { return false } // guard integer overflow
+        val += (b & 127) << m
+        m += 7
+        if (b & 128) == 0 {
+            res[0] = val; res[1] = p
+            return true
+        }
+    }
+    false
+}
+
+fn hpack_encode_str(mut out: Bytes, s: str, use_huffman: bool) {
+    let raw = Bytes.from_str(s)
+    if use_huffman && raw.len() >= 2 {
+        let huf = huffman_encode(raw)
+        if huf.len() < raw.len() {
+            hpack_encode_int(mut out, 7, 0x80, huf.len())
+            out.push_bytes(huf)
+            return
+        }
+    }
+    hpack_encode_int(mut out, 7, 0x00, raw.len())
+    out.push_bytes(raw)
+}
+
+// Decodes HPACK string literal at `src[pos]`. Returns next pos, or -1 on error.
+fn hpack_decode_str(src: Bytes, pos: i64, end: i64, mut str_out: Bytes) -> i64 {
+    if pos >= end { return -1 }
+    let is_huf = (src[pos] & 0x80) != 0
+    var r = Vec.zeroed(2)
+    if !hpack_decode_int(src, pos, end, 7, mut r) { return -1 }
+    let slen = r[0]
+    let p = r[1]
+    if slen < 0 || p + slen > end { return -1 }
+    str_out.clear()
+    if is_huf {
+        if !huffman_decode_into(src, p, slen, mut str_out) { return -1 }
+    } else if slen > 0 {
+        str_out.push_bytes_slice(src, p, slen)
+    }
+    p + slen
+}
+
+/// Encodes a single header `(name, value)` into `out` using static + dynamic table + Huffman.
+pub fn hpack_encode_header(mut ctx: HpackCtx, mut out: Bytes, name: str, val: str, index: bool) {
+    hpack_ensure_static()
+    var name_idx: i64 = 0
+    // 1. Check static table for exact match or name match
+    var i: i64 = 1
+    while i <= 61 {
+        if str.eq(g_static_k.get(i), name) {
+            if str.eq(g_static_v.get(i), val) {
+                hpack_encode_int(mut out, 7, 0x80, i)
+                return
+            }
+            if name_idx == 0 { name_idx = i }
+        }
+        i += 1
+    }
+    // 2. Check dynamic table for exact match or name match
+    let dlen = ctx.dyn_k.len()
+    var di: i64 = dlen - 1
+    while di >= 0 {
+        let hidx = 62 + (dlen - 1 - di)
+        if str.eq(ctx.dyn_k.get(di), name) {
+            if str.eq(ctx.dyn_v.get(di), val) {
+                hpack_encode_int(mut out, 7, 0x80, hidx)
+                return
+            }
+            if name_idx == 0 { name_idx = hidx }
+        }
+        di -= 1
+    }
+    // 3. Literal header field (with or without incremental indexing)
+    if index {
+        hpack_encode_int(mut out, 6, 0x40, name_idx)
+        if name_idx == 0 { hpack_encode_str(mut out, name, true) }
+        hpack_encode_str(mut out, val, true)
+        ctx.insert_dynamic(name, val)
+    } else {
+        hpack_encode_int(mut out, 4, 0x00, name_idx)
+        if name_idx == 0 { hpack_encode_str(mut out, name, true) }
+        hpack_encode_str(mut out, val, true)
+    }
+}
+
+/// Decodes an HPACK header block fragment into parallel `keys_out` and `vals_out` `StrVec`s.
+pub fn hpack_decode_block(mut ctx: HpackCtx, block: Bytes, mut keys_out: StrVec, mut vals_out: StrVec) -> bool {
+    hpack_ensure_static()
+    let end = block.len()
+    var pos: i64 = 0
+    var r = Vec.zeroed(2)
+    var sbuf = Bytes.with_capacity(128)
+
+    while pos < end {
+        let b = block[pos]
+        if (b & 0x80) != 0 {
+            // Indexed Header Field (1xxxxxxx)
+            if !hpack_decode_int(block, pos, end, 7, mut r) { return false }
+            let idx = r[0]; pos = r[1]
+            if !ctx.has_index(idx) { return false }
+            keys_out.push(ctx.get_name(idx))
+            vals_out.push(ctx.get_val(idx))
+        } else if (b & 0xC0) == 0x40 {
+            // Literal Header Field with Incremental Indexing (01xxxxxx)
+            if !hpack_decode_int(block, pos, end, 6, mut r) { return false }
+            let idx = r[0]; pos = r[1]
+            var k: str = ""
+            if idx == 0 {
+                pos = hpack_decode_str(block, pos, end, mut sbuf)
+                if pos < 0 { return false }
+                k = sbuf.to_str()
+            } else {
+                if !ctx.has_index(idx) { return false }
+                k = ctx.get_name(idx)
+            }
+            pos = hpack_decode_str(block, pos, end, mut sbuf)
+            if pos < 0 { return false }
+            let v = sbuf.to_str()
+            ctx.insert_dynamic(k, v)
+            keys_out.push(k)
+            vals_out.push(v)
+        } else if (b & 0xE0) == 0x20 {
+            // Dynamic Table Size Update (001xxxxx)
+            if !hpack_decode_int(block, pos, end, 5, mut r) { return false }
+            pos = r[1]
+            ctx.set_max_size(r[0])
+        } else {
+            // Literal Without Indexing (0000xxxx) or Never Indexed (0001xxxx)
+            if !hpack_decode_int(block, pos, end, 4, mut r) { return false }
+            let idx = r[0]; pos = r[1]
+            var k: str = ""
+            if idx == 0 {
+                pos = hpack_decode_str(block, pos, end, mut sbuf)
+                if pos < 0 { return false }
+                k = sbuf.to_str()
+            } else {
+                if !ctx.has_index(idx) { return false }
+                k = ctx.get_name(idx)
+            }
+            pos = hpack_decode_str(block, pos, end, mut sbuf)
+            if pos < 0 { return false }
+            let v = sbuf.to_str()
+            keys_out.push(k)
+            vals_out.push(v)
+        }
+    }
+    true
+}
+
+// ===========================================================================
+// 3. Shared HTTP/2 Transport Framing Helpers
+// ===========================================================================
+
+fn h2_empty_tls() -> TlsStream {
+    TlsStream {
+        sock: TcpStream.from_fd(-1),
+        ok: false,
+        eof: true,
+        cipher: 0,
+        alpn_proto: "",
+        peer_cn: "",
+        err: "",
+        rx_wire: Bytes.new(),
+        rx_app: Bytes.new(),
+        hs_buf: Bytes.new(),
+        tx_inner: Bytes.new(),
+        tx_hdr: Bytes.new(),
+        tx_ct: Bytes.new(),
+        tx_wire: Bytes.new(),
+        rx_aad: Bytes.new(),
+        rx_ct: Bytes.new(),
+        rx_inner: Bytes.new(),
+        nonce_buf: Bytes.new(),
+        r_secret: Bytes.new(),
+        w_secret: Bytes.new(),
+        r_key: Bytes.new(),
+        r_iv: Bytes.new(),
+        w_key: Bytes.new(),
+        w_iv: Bytes.new(),
+        r_seq: 0,
+        w_seq: 0,
+        encrypted_r: false,
+        encrypted_w: false,
+    }
+}
+
+fn h2_append_frame(mut out: Bytes, ftype: i64, flags: i64, sid: i64, payload: Bytes, off: i64, plen: i64) {
+    out.push_u24_be(plen)
+    out.push(ftype & 255)
+    out.push(flags & 255)
+    out.push_u32_be(sid & 0x7fffffff)
+    if plen > 0 { out.push_bytes_slice(payload, off, plen) }
+}
+
+fn h2_build_window_update(sid: i64, inc: i64) -> Bytes {
+    var b = Bytes.with_capacity(13)
+    b.push_u24_be(4)
+    b.push(H2_WINDOW_UPDATE)
+    b.push(0)
+    b.push_u32_be(sid & 0x7fffffff)
+    b.push_u32_be(inc & 0x7fffffff)
+    b
+}
+
+fn h2_build_settings_ack() -> Bytes {
+    var b = Bytes.with_capacity(9)
+    b.push_u24_be(0)
+    b.push(H2_SETTINGS)
+    b.push(H2_FLAG_ACK)
+    b.push_u32_be(0)
+    b
+}
+
+// ===========================================================================
+// 4. Multiplexed HTTP/2 Client (`H2Client`)
+// ===========================================================================
+
+/// HTTP/2 response returned by `H2Client.request` or `H2Client.recv_response`.
+pub struct H2Response {
+    pub stream_id: i64,
+    pub status: i64,
+    pub headers_raw: str,
+    pub body: Bytes,
+    pub ok: bool,
+    pub err: str,
+}
+
+impl H2Response {
+    pub fn is_ok(self) -> bool { self.ok && self.status >= 200 && self.status < 300 }
+    pub fn body_str(self) -> str { self.body.to_str() }
+
+    /// Case-insensitive header lookup on the decoded HTTP/2 response headers.
+    pub fn header(self, name: str) -> str {
+        let target = str.to_lower(name)
+        let lines = str.split(self.headers_raw, "\n")
+        var i: i64 = 0
+        while i < lines.len() {
+            let ln = str.trim(lines.get(i))
+            let col = str.find(ln, ":")
+            if col > 0 {
+                let k = str.to_lower(str.trim(str.slice(ln, 0, col)))
+                if str.eq(k, target) {
+                    return str.trim(str.slice(ln, col + 1, str.len(ln)))
+                }
+            }
+            i += 1
+        }
+        ""
+    }
+}
+
+fn h2_resp_err(sid: i64, err: str) -> H2Response {
+    H2Response { stream_id: sid, status: 0, headers_raw: "", body: Bytes.new(), ok: false, err: str.concat(err, "") }
+}
+
+/// Multiplexed HTTP/2 client connection over TLS 1.3 ALPN `"h2"` or cleartext `h2c`.
+pub struct H2Client {
+    pub is_tls: bool,
+    pub tcp: TcpStream,
+    pub tls: TlsStream,
+    pub rx: Bytes,
+    pub enc_ctx: HpackCtx,
+    pub dec_ctx: HpackCtx,
+    pub next_stream_id: i64,
+    pub peer_max_frame: i64,
+    pub ok: bool,
+    pub closed: bool,
+    pub err: str,
+    // Multiplexed per-stream state tables (supports concurrent in-flight streams!)
+    pub st_ids: Vec,
+    pub st_status: Vec,
+    pub st_done: Vec,        // 0 = open, 1 = complete, 2 = reset
+    pub st_hdrs: StrVec,
+    pub st_body_off: Vec,    // unused; bodies stored as flat slice list
+    pub st_chunk_sid: Vec,
+    pub st_chunk_off: Vec,
+    pub st_chunk_len: Vec,
+    pub st_body_pool: Bytes,
+}
+
+fn h2_client_failed(err: str) -> H2Client {
+    H2Client {
+        is_tls: false,
+        tcp: TcpStream.from_fd(-1),
+        tls: h2_empty_tls(),
+        rx: Bytes.new(),
+        enc_ctx: HpackCtx.new(4096),
+        dec_ctx: HpackCtx.new(4096),
+        next_stream_id: 1,
+        peer_max_frame: 16384,
+        ok: false,
+        closed: true,
+        err: str.concat(err, ""),
+        st_ids: Vec.new(),
+        st_status: Vec.new(),
+        st_done: Vec.new(),
+        st_hdrs: StrVec.new(),
+        st_body_off: Vec.new(),
+        st_chunk_sid: Vec.new(),
+        st_chunk_off: Vec.new(),
+        st_chunk_len: Vec.new(),
+        st_body_pool: Bytes.new(),
+    }
+}
+
+fn h2c_write(mut c: H2Client, b: Bytes) -> bool {
+    if c.is_tls { return c.tls.write_all(b) }
+    c.tcp.write_all(b)
+}
+
+fn h2c_ensure_rx(mut c: H2Client, need: i64) -> bool {
+    while c.rx.len() < need {
+        let want = if need - c.rx.len() > 16384 { need - c.rx.len() } else { 16384 }
+        let n = if c.is_tls { c.tls.read_into(mut c.rx, want) } else { c.tcp.read_into(mut c.rx, want) }
+        if n <= 0 {
+            if n < 0 { c.err = "h2_read_error" }
+            c.closed = true
+            return false
+        }
+    }
+    true
+}
+
+fn h2c_stream_slot(mut c: H2Client, sid: i64) -> i64 {
+    var i: i64 = 0
+    while i < c.st_ids.len() {
+        if c.st_ids[i] == sid { return i }
+        i += 1
+    }
+    let idx = c.st_ids.len()
+    c.st_ids.push(sid)
+    c.st_status.push(0)
+    c.st_done.push(0)
+    c.st_hdrs.push("")
+    idx
+}
+
+fn h2c_send_preface(mut c: H2Client) -> bool {
+    var buf = Bytes.with_capacity(64)
+    buf.push_str(H2_PREFACE)
+    // Client SETTINGS: ENABLE_PUSH=0, INITIAL_WINDOW_SIZE=1MiB, MAX_FRAME_SIZE=16384
+    var sp = Bytes.with_capacity(18)
+    sp.push_u16_be(2); sp.push_u32_be(0)       // ENABLE_PUSH = 0
+    sp.push_u16_be(4); sp.push_u32_be(1048576) // INITIAL_WINDOW_SIZE = 1 MiB
+    sp.push_u16_be(5); sp.push_u32_be(16384)   // MAX_FRAME_SIZE = 16 KiB
+    h2_append_frame(mut buf, H2_SETTINGS, 0, 0, sp, 0, sp.len())
+    // Connection-level WINDOW_UPDATE (+983041 -> 1 MiB total receive window)
+    let wu = h2_build_window_update(0, 983041)
+    buf.push_bytes(wu)
+    h2c_write(mut c, buf)
+}
+
+// Reads and dispatches ONE incoming HTTP/2 frame (coalescing CONTINUATION if HEADERS).
+fn h2c_pump_one(mut c: H2Client) -> bool {
+    if !h2c_ensure_rx(mut c, 9) { return false }
+    let flen = (c.rx[0] << 16) | (c.rx[1] << 8) | c.rx[2]
+    let ftype = c.rx[3]
+    let flags = c.rx[4]
+    let sid = c.rx.read_u32_be(5) & 0x7fffffff
+    if flen > 16777215 { c.err = "h2_frame_too_large"; c.closed = true; return false }
+    if !h2c_ensure_rx(mut c, 9 + flen) { return false }
+
+    var payload = Bytes.with_capacity(flen)
+    if flen > 0 { payload.push_bytes_slice(c.rx, 9, flen) }
+    c.rx.shift_front(9 + flen)
+
+    if ftype == H2_SETTINGS {
+        if (flags & H2_FLAG_ACK) == 0 {
+            var p: i64 = 0
+            while p + 6 <= payload.len() {
+                let id = payload.read_u16_be(p)
+                let v = payload.read_u32_be(p + 2)
+                if id == 1 { c.enc_ctx.set_max_size(v) }
+                else if id == 5 && v >= 16384 && v <= 16777215 { c.peer_max_frame = v }
+                p += 6
+            }
+            let _ = h2c_write(mut c, h2_build_settings_ack())
+        }
+        return true
+    }
+    if ftype == H2_PING {
+        if (flags & H2_FLAG_ACK) == 0 && payload.len() == 8 {
+            var pong = Bytes.with_capacity(17)
+            h2_append_frame(mut pong, H2_PING, H2_FLAG_ACK, 0, payload, 0, 8)
+            let _ = h2c_write(mut c, pong)
+        }
+        return true
+    }
+    if ftype == H2_GOAWAY {
+        c.closed = true
+        return false
+    }
+    if ftype == H2_WINDOW_UPDATE || ftype == H2_PRIORITY {
+        return true
+    }
+    if ftype == H2_RST_STREAM && sid > 0 {
+        let slot = h2c_stream_slot(mut c, sid)
+        c.st_done[slot] = 2
+        return true
+    }
+    if ftype == H2_HEADERS && sid > 0 {
+        var hblock = Bytes.with_capacity(payload.len())
+        var off: i64 = 0
+        var pad_len: i64 = 0
+        if (flags & H2_FLAG_PADDED) != 0 && payload.len() >= 1 {
+            pad_len = payload[0]; off += 1
+        }
+        if (flags & H2_FLAG_PRIORITY) != 0 { off += 5 }
+        let usable = payload.len() - off - pad_len
+        if usable > 0 { hblock.push_bytes_slice(payload, off, usable) }
+
+        var end_hdrs = (flags & H2_FLAG_END_HEADERS) != 0
+        let end_stream = (flags & H2_FLAG_END_STREAM) != 0
+        while !end_hdrs {
+            if !h2c_ensure_rx(mut c, 9) { return false }
+            let clen = (c.rx[0] << 16) | (c.rx[1] << 8) | c.rx[2]
+            let ctype = c.rx[3]
+            let cflags = c.rx[4]
+            if ctype != H2_CONTINUATION || !h2c_ensure_rx(mut c, 9 + clen) { return false }
+            if clen > 0 { hblock.push_bytes_slice(c.rx, 9, clen) }
+            c.rx.shift_front(9 + clen)
+            end_hdrs = (cflags & H2_FLAG_END_HEADERS) != 0
+        }
+
+        var ks = StrVec.with_capacity(16)
+        var vs = StrVec.with_capacity(16)
+        if !hpack_decode_block(mut c.dec_ctx, hblock, mut ks, mut vs) {
+            c.err = "h2_hpack_decode_failed"
+            c.closed = true
+            return false
+        }
+        let slot = h2c_stream_slot(mut c, sid)
+        var sb = StringBuilder.with_capacity(256)
+        let prev = c.st_hdrs.get(slot)
+        if str.len(prev) > 0 { sb.push_str(prev) }
+        var i: i64 = 0
+        while i < ks.len() {
+            let k = ks.get(i)
+            let v = vs.get(i)
+            if str.eq(k, ":status") {
+                c.st_status[slot] = str.parse_i64_or(v, 0)
+            } else {
+                sb.push_str(k); sb.push_str(": "); sb.push_str(v); sb.push_str("\r\n")
+            }
+            i += 1
+        }
+        c.st_hdrs.set(slot, sb.finish())
+        if end_stream { c.st_done[slot] = 1 }
+        return true
+    }
+    if ftype == H2_DATA && sid > 0 {
+        var off: i64 = 0
+        var pad_len: i64 = 0
+        if (flags & H2_FLAG_PADDED) != 0 && payload.len() >= 1 {
+            pad_len = payload[0]; off += 1
+        }
+        let dlen = payload.len() - off - pad_len
+        let slot = h2c_stream_slot(mut c, sid)
+        if dlen > 0 {
+            let poff = c.st_body_pool.len()
+            c.st_body_pool.push_bytes_slice(payload, off, dlen)
+            c.st_chunk_sid.push(sid)
+            c.st_chunk_off.push(poff)
+            c.st_chunk_len.push(dlen)
+        }
+        // Replenish connection & stream flow control windows immediately
+        if flen > 0 {
+            var wu = Bytes.with_capacity(26)
+            wu.push_bytes(h2_build_window_update(0, flen))
+            if (flags & H2_FLAG_END_STREAM) == 0 {
+                wu.push_bytes(h2_build_window_update(sid, flen))
+            }
+            let _ = h2c_write(mut c, wu)
+        }
+        if (flags & H2_FLAG_END_STREAM) != 0 { c.st_done[slot] = 1 }
+        return true
+    }
+    true
+}
+
+impl H2Client {
+    /// Wraps an already-negotiated TLS 1.3 ALPN `"h2"` stream and sends the HTTP/2 preface.
+    pub fn from_tls(stream: TlsStream) -> H2Client {
+        if !stream.is_valid() { return h2_client_failed("h2_invalid_tls") }
+        var c = h2_client_failed("")
+        c.is_tls = true
+        c.tls = stream
+        c.ok = true
+        c.closed = false
+        if !h2c_send_preface(mut c) {
+            c.close()
+            return h2_client_failed("h2_preface_write_failed")
+        }
+        c
+    }
+
+    /// Wraps a plaintext `TcpStream` using HTTP/2 prior knowledge (`h2c`).
+    pub fn from_tcp(sock: TcpStream) -> H2Client {
+        if !sock.is_valid() { return h2_client_failed("h2_invalid_tcp") }
+        var c = h2_client_failed("")
+        c.is_tls = false
+        c.tcp = sock
+        c.ok = true
+        c.closed = false
+        if !h2c_send_preface(mut c) {
+            c.close()
+            return h2_client_failed("h2_preface_write_failed")
+        }
+        c
+    }
+
+    /// Connects to `host:port` over TLS 1.3 with ALPN `"h2"` and custom `TlsConfig`.
+    pub fn connect_config(host: str, port: i64, tls_cfg: TlsConfig) -> H2Client {
+        var cfg = tls_cfg
+        cfg.alpn_csv = "h2"
+        let ts = TlsStream.connect_config(host, port, cfg)
+        if !ts.is_valid() {
+            return h2_client_failed(str.concat("h2_tls_failed:", ts.last_error()))
+        }
+        if str.len(ts.alpn()) > 0 && !str.eq(ts.alpn(), "h2") {
+            var tmp = ts; tmp.close()
+            return h2_client_failed("h2_alpn_not_negotiated")
+        }
+        H2Client.from_tls(ts)
+    }
+
+    /// Connects to `host:port` over TLS 1.3 ALPN `"h2"` with default OS Root CAs.
+    pub fn connect(host: str, port: i64) -> H2Client {
+        H2Client.connect_config(host, port, TlsConfig.with_alpn("h2"))
+    }
+
+    /// Connects to `host:port` over cleartext HTTP/2 (`h2c`).
+    pub fn connect_h2c(host: str, port: i64) -> H2Client {
+        let sock = TcpStream.connect_timeout(host, port, 15000)
+        if !sock.is_valid() { return h2_client_failed("h2c_connect_failed") }
+        H2Client.from_tcp(sock)
+    }
+
+    pub fn is_valid(self) -> bool { self.ok && !self.closed }
+    pub fn last_error(self) -> str { self.err }
+
+    /// Sends a multiplexed HTTP/2 request without waiting for the response.
+    /// Returns the assigned odd `stream_id` (> 0), or `-1` on error.
+    pub fn send_request(mut self, method: str, path: str, authority: str, headers_raw: str, body: Bytes) -> i64 {
+        if !self.ok || self.closed { return -1 }
+        let sid = self.next_stream_id
+        self.next_stream_id += 2
+        let _ = h2c_stream_slot(mut self, sid)
+
+        var hblock = Bytes.with_capacity(256)
+        let scheme = if self.is_tls { "https" } else { "http" }
+        hpack_encode_header(mut self.enc_ctx, mut hblock, ":method", method, true)
+        hpack_encode_header(mut self.enc_ctx, mut hblock, ":scheme", scheme, true)
+        hpack_encode_header(mut self.enc_ctx, mut hblock, ":authority", authority, true)
+        hpack_encode_header(mut self.enc_ctx, mut hblock, ":path", path, true)
+        hpack_encode_header(mut self.enc_ctx, mut hblock, "user-agent", "Grace/0.2.12", true)
+
+        if str.len(headers_raw) > 0 {
+            let lines = str.split(headers_raw, "\n")
+            var li: i64 = 0
+            while li < lines.len() {
+                let ln = str.trim(lines.get(li))
+                let col = str.find(ln, ":")
+                if col > 0 {
+                    let k = str.to_lower(str.trim(str.slice(ln, 0, col)))
+                    let v = str.trim(str.slice(ln, col + 1, str.len(ln)))
+                    if str.len(k) > 0 && !str.eq(k, "host") && !str.eq(k, "connection") && !str.eq(k, "transfer-encoding") {
+                        let do_idx = !str.eq(k, "authorization") && !str.eq(k, "cookie")
+                        hpack_encode_header(mut self.enc_ctx, mut hblock, k, v, do_idx)
+                    }
+                }
+                li += 1
+            }
+        }
+
+        var wire = Bytes.with_capacity(9 + hblock.len() + 9 + body.len())
+        let hflags = H2_FLAG_END_HEADERS | (if body.len() == 0 { H2_FLAG_END_STREAM } else { 0 })
+        h2_append_frame(mut wire, H2_HEADERS, hflags, sid, hblock, 0, hblock.len())
+
+        if body.len() > 0 {
+            var off: i64 = 0
+            let maxf = self.peer_max_frame
+            while off < body.len() {
+                var chunk = body.len() - off
+                if chunk > maxf { chunk = maxf }
+                let dflags = if off + chunk >= body.len() { H2_FLAG_END_STREAM } else { 0 }
+                h2_append_frame(mut wire, H2_DATA, dflags, sid, body, off, chunk)
+                off += chunk
+            }
+        }
+        if !h2c_write(mut self, wire) {
+            self.err = "h2_send_request_failed"
+            self.closed = true
+            return -1
+        }
+        sid
+    }
+
+    /// Waits for and returns the complete response for multiplexed stream `sid`.
+    pub fn recv_response(mut self, sid: i64) -> H2Response {
+        let slot = h2c_stream_slot(mut self, sid)
+        while self.st_done[slot] == 0 {
+            if !h2c_pump_one(mut self) { break }
+        }
+        if self.st_done[slot] == 2 {
+            return h2_resp_err(sid, "h2_stream_reset")
+        }
+        if self.st_done[slot] == 0 {
+            let emsg = if str.len(self.err) > 0 { self.err } else { "h2_eof_before_end_stream" }
+            return h2_resp_err(sid, emsg)
+        }
+        // Reassemble this stream's body chunks in arrival order
+        var total: i64 = 0
+        var i: i64 = 0
+        while i < self.st_chunk_sid.len() {
+            if self.st_chunk_sid[i] == sid { total += self.st_chunk_len[i] }
+            i += 1
+        }
+        var body = Bytes.with_capacity(total)
+        i = 0
+        while i < self.st_chunk_sid.len() {
+            if self.st_chunk_sid[i] == sid {
+                body.push_bytes_slice(self.st_body_pool, self.st_chunk_off[i], self.st_chunk_len[i])
+                self.st_chunk_sid[i] = -1
+            }
+            i += 1
+        }
+        H2Response {
+            stream_id: sid,
+            status: self.st_status[slot],
+            headers_raw: str.concat(self.st_hdrs.get(slot), ""),
+            body: body,
+            ok: true,
+            err: "",
+        }
+    }
+
+    /// Convenience single-shot HTTP/2 request (`send_request` + `recv_response`).
+    pub fn request(mut self, method: str, path: str, authority: str, headers_raw: str, body: Bytes) -> H2Response {
+        let sid = self.send_request(method, path, authority, headers_raw, body)
+        if sid <= 0 { return h2_resp_err(0, self.err) }
+        self.recv_response(sid)
+    }
+
+    pub fn close(mut self) {
+        self.ok = false
+        self.closed = true
+        if self.is_tls { self.tls.close() } else { self.tcp.close() }
+    }
+}
+
+// ===========================================================================
+// 5. Multiplexed HTTP/2 Server Connection (`H2ServerConn`)
+// ===========================================================================
+
+/// A single decoded incoming HTTP/2 request on a server connection.
+pub struct H2ServerReq {
+    pub stream_id: i64,
+    pub method: str,
+    pub path: str,
+    pub authority: str,
+    pub headers_raw: str,
+    pub body: Bytes,
+    pub ok: bool,
+}
+
+fn h2_srv_req_eof() -> H2ServerReq {
+    H2ServerReq { stream_id: 0, method: "", path: "", authority: "", headers_raw: "", body: Bytes.new(), ok: false }
+}
+
+/// Server-side multiplexed HTTP/2 connection (over TLS 1.3 ALPN `"h2"` or cleartext `h2c`).
+pub struct H2ServerConn {
+    pub is_tls: bool,
+    pub tcp: TcpStream,
+    pub tls: TlsStream,
+    pub rx: Bytes,
+    pub enc_ctx: HpackCtx,
+    pub dec_ctx: HpackCtx,
+    pub peer_max_frame: i64,
+    pub ok: bool,
+    pub closed: bool,
+    pub err: str,
+    // Pending partial streams awaiting END_STREAM
+    pub st_ids: Vec,
+    pub st_done: Vec,
+    pub st_method: StrVec,
+    pub st_path: StrVec,
+    pub st_auth: StrVec,
+    pub st_hdrs: StrVec,
+    pub st_chunk_sid: Vec,
+    pub st_chunk_off: Vec,
+    pub st_chunk_len: Vec,
+    pub st_body_pool: Bytes,
+}
+
+fn h2_srv_failed(err: str) -> H2ServerConn {
+    H2ServerConn {
+        is_tls: false,
+        tcp: TcpStream.from_fd(-1),
+        tls: h2_empty_tls(),
+        rx: Bytes.new(),
+        enc_ctx: HpackCtx.new(4096),
+        dec_ctx: HpackCtx.new(4096),
+        peer_max_frame: 16384,
+        ok: false,
+        closed: true,
+        err: str.concat(err, ""),
+        st_ids: Vec.new(),
+        st_done: Vec.new(),
+        st_method: StrVec.new(),
+        st_path: StrVec.new(),
+        st_auth: StrVec.new(),
+        st_hdrs: StrVec.new(),
+        st_chunk_sid: Vec.new(),
+        st_chunk_off: Vec.new(),
+        st_chunk_len: Vec.new(),
+        st_body_pool: Bytes.new(),
+    }
+}
+
+fn h2s_write(mut s: H2ServerConn, b: Bytes) -> bool {
+    if s.is_tls { return s.tls.write_all(b) }
+    s.tcp.write_all(b)
+}
+
+fn h2s_ensure_rx(mut s: H2ServerConn, need: i64) -> bool {
+    while s.rx.len() < need {
+        let want = if need - s.rx.len() > 16384 { need - s.rx.len() } else { 16384 }
+        let n = if s.is_tls { s.tls.read_into(mut s.rx, want) } else { s.tcp.read_into(mut s.rx, want) }
+        if n <= 0 { s.closed = true; return false }
+    }
+    true
+}
+
+fn h2s_slot(mut s: H2ServerConn, sid: i64) -> i64 {
+    var i: i64 = 0
+    while i < s.st_ids.len() {
+        if s.st_ids[i] == sid { return i }
+        i += 1
+    }
+    let idx = s.st_ids.len()
+    s.st_ids.push(sid)
+    s.st_done.push(0)
+    s.st_method.push("GET")
+    s.st_path.push("/")
+    s.st_auth.push("")
+    s.st_hdrs.push("")
+    idx
+}
+
+fn h2s_handshake(mut s: H2ServerConn) -> bool {
+    if !h2s_ensure_rx(mut s, 24) { s.err = "h2s_preface_eof"; return false }
+    if !s.rx.slice_eq_str(0, 24, H2_PREFACE) {
+        s.err = "h2s_bad_client_preface"
+        return false
+    }
+    s.rx.shift_front(24)
+
+    // Send server SETTINGS + connection WINDOW_UPDATE
+    var out = Bytes.with_capacity(48)
+    var sp = Bytes.with_capacity(18)
+    sp.push_u16_be(3); sp.push_u32_be(128)     // MAX_CONCURRENT_STREAMS = 128
+    sp.push_u16_be(4); sp.push_u32_be(1048576) // INITIAL_WINDOW_SIZE = 1 MiB
+    sp.push_u16_be(5); sp.push_u32_be(16384)   // MAX_FRAME_SIZE = 16 KiB
+    h2_append_frame(mut out, H2_SETTINGS, 0, 0, sp, 0, sp.len())
+    out.push_bytes(h2_build_window_update(0, 983041))
+    h2s_write(mut s, out)
+}
+
+impl H2ServerConn {
+    /// Accepts an HTTP/2 server connection over a negotiated TLS 1.3 ALPN `"h2"` stream.
+    pub fn accept_tls(stream: TlsStream) -> H2ServerConn {
+        if !stream.is_valid() { return h2_srv_failed("h2s_invalid_tls") }
+        var s = h2_srv_failed("")
+        s.is_tls = true
+        s.tls = stream
+        s.ok = true
+        s.closed = false
+        if !h2s_handshake(mut s) {
+            s.close()
+            return h2_srv_failed(s.err)
+        }
+        s
+    }
+
+    /// Accepts an HTTP/2 cleartext (`h2c`) server connection with optional pre-read bytes.
+    pub fn accept_tcp(sock: TcpStream, initial_rx: Bytes) -> H2ServerConn {
+        if !sock.is_valid() { return h2_srv_failed("h2s_invalid_tcp") }
+        var s = h2_srv_failed("")
+        s.is_tls = false
+        s.tcp = sock
+        if initial_rx.len() > 0 { s.rx.push_bytes(initial_rx) }
+        s.ok = true
+        s.closed = false
+        if !h2s_handshake(mut s) {
+            s.close()
+            return h2_srv_failed(s.err)
+        }
+        s
+    }
+
+    pub fn is_valid(self) -> bool { self.ok && !self.closed }
+
+    /// Reads the next complete HTTP/2 request from any multiplexed stream.
+    /// Returns `!req.ok` on GOAWAY or clean connection close.
+    pub fn read_request(mut self) -> H2ServerReq {
+        if !self.ok || self.closed { return h2_srv_req_eof() }
+
+        while true {
+            // 1. Check if any previously buffered stream already completed
+            var si: i64 = 0
+            while si < self.st_ids.len() {
+                if self.st_done[si] == 1 {
+                    self.st_done[si] = 2
+                    let sid = self.st_ids[si]
+                    var total: i64 = 0
+                    var ci: i64 = 0
+                    while ci < self.st_chunk_sid.len() {
+                        if self.st_chunk_sid[ci] == sid { total += self.st_chunk_len[ci] }
+                        ci += 1
+                    }
+                    var body = Bytes.with_capacity(total)
+                    ci = 0
+                    while ci < self.st_chunk_sid.len() {
+                        if self.st_chunk_sid[ci] == sid {
+                            body.push_bytes_slice(self.st_body_pool, self.st_chunk_off[ci], self.st_chunk_len[ci])
+                            self.st_chunk_sid[ci] = -1
+                        }
+                        ci += 1
+                    }
+                    return H2ServerReq {
+                        stream_id: sid,
+                        method: str.concat(self.st_method.get(si), ""),
+                        path: str.concat(self.st_path.get(si), ""),
+                        authority: str.concat(self.st_auth.get(si), ""),
+                        headers_raw: str.concat(self.st_hdrs.get(si), ""),
+                        body: body,
+                        ok: true,
+                    }
+                }
+                si += 1
+            }
+
+            // 2. Read next frame
+            if !h2s_ensure_rx(mut self, 9) { return h2_srv_req_eof() }
+            let flen = (self.rx[0] << 16) | (self.rx[1] << 8) | self.rx[2]
+            let ftype = self.rx[3]
+            let flags = self.rx[4]
+            let sid = self.rx.read_u32_be(5) & 0x7fffffff
+            if flen > 16777215 || !h2s_ensure_rx(mut self, 9 + flen) { return h2_srv_req_eof() }
+
+            var payload = Bytes.with_capacity(flen)
+            if flen > 0 { payload.push_bytes_slice(self.rx, 9, flen) }
+            self.rx.shift_front(9 + flen)
+
+            if ftype == H2_SETTINGS {
+                if (flags & H2_FLAG_ACK) == 0 {
+                    var p: i64 = 0
+                    while p + 6 <= payload.len() {
+                        let id = payload.read_u16_be(p)
+                        let v = payload.read_u32_be(p + 2)
+                        if id == 1 { self.enc_ctx.set_max_size(v) }
+                        else if id == 5 && v >= 16384 && v <= 16777215 { self.peer_max_frame = v }
+                        p += 6
+                    }
+                    let _ = h2s_write(mut self, h2_build_settings_ack())
+                }
+            } else if ftype == H2_PING {
+                if (flags & H2_FLAG_ACK) == 0 && payload.len() == 8 {
+                    var pong = Bytes.with_capacity(17)
+                    h2_append_frame(mut pong, H2_PING, H2_FLAG_ACK, 0, payload, 0, 8)
+                    let _ = h2s_write(mut self, pong)
+                }
+            } else if ftype == H2_GOAWAY {
+                self.closed = true
+                return h2_srv_req_eof()
+            } else if ftype == H2_HEADERS && sid > 0 {
+                var hblock = Bytes.with_capacity(payload.len())
+                var off: i64 = 0
+                var pad_len: i64 = 0
+                if (flags & H2_FLAG_PADDED) != 0 && payload.len() >= 1 { pad_len = payload[0]; off += 1 }
+                if (flags & H2_FLAG_PRIORITY) != 0 { off += 5 }
+                let usable = payload.len() - off - pad_len
+                if usable > 0 { hblock.push_bytes_slice(payload, off, usable) }
+
+                var end_hdrs = (flags & H2_FLAG_END_HEADERS) != 0
+                while !end_hdrs {
+                    if !h2s_ensure_rx(mut self, 9) { return h2_srv_req_eof() }
+                    let clen = (self.rx[0] << 16) | (self.rx[1] << 8) | self.rx[2]
+                    let ctype = self.rx[3]
+                    let cflags = self.rx[4]
+                    if ctype != H2_CONTINUATION || !h2s_ensure_rx(mut self, 9 + clen) { return h2_srv_req_eof() }
+                    if clen > 0 { hblock.push_bytes_slice(self.rx, 9, clen) }
+                    self.rx.shift_front(9 + clen)
+                    end_hdrs = (cflags & H2_FLAG_END_HEADERS) != 0
+                }
+
+                var ks = StrVec.with_capacity(16)
+                var vs = StrVec.with_capacity(16)
+                if !hpack_decode_block(mut self.dec_ctx, hblock, mut ks, mut vs) {
+                    self.closed = true
+                    return h2_srv_req_eof()
+                }
+                let slot = h2s_slot(mut self, sid)
+                var sb = StringBuilder.with_capacity(256)
+                var i: i64 = 0
+                while i < ks.len() {
+                    let k = ks.get(i)
+                    let v = vs.get(i)
+                    if str.eq(k, ":method") { self.st_method.set(slot, v) }
+                    else if str.eq(k, ":path") { self.st_path.set(slot, v) }
+                    else if str.eq(k, ":authority") { self.st_auth.set(slot, v) }
+                    else if !str.starts_with(k, ":") {
+                        sb.push_str(k); sb.push_str(": "); sb.push_str(v); sb.push_str("\r\n")
+                    }
+                    i += 1
+                }
+                self.st_hdrs.set(slot, sb.finish())
+                if (flags & H2_FLAG_END_STREAM) != 0 { self.st_done[slot] = 1 }
+            } else if ftype == H2_DATA && sid > 0 {
+                var off: i64 = 0
+                var pad_len: i64 = 0
+                if (flags & H2_FLAG_PADDED) != 0 && payload.len() >= 1 { pad_len = payload[0]; off += 1 }
+                let dlen = payload.len() - off - pad_len
+                let slot = h2s_slot(mut self, sid)
+                if dlen > 0 {
+                    let poff = self.st_body_pool.len()
+                    self.st_body_pool.push_bytes_slice(payload, off, dlen)
+                    self.st_chunk_sid.push(sid)
+                    self.st_chunk_off.push(poff)
+                    self.st_chunk_len.push(dlen)
+                }
+                if flen > 0 {
+                    var wu = Bytes.with_capacity(26)
+                    wu.push_bytes(h2_build_window_update(0, flen))
+                    if (flags & H2_FLAG_END_STREAM) == 0 {
+                        wu.push_bytes(h2_build_window_update(sid, flen))
+                    }
+                    let _ = h2s_write(mut self, wu)
+                }
+                if (flags & H2_FLAG_END_STREAM) != 0 { self.st_done[slot] = 1 }
+            }
+        }
+        h2_srv_req_eof()
+    }
+
+    /// Sends an HTTP/2 response (HPACK `HEADERS` + chunked `DATA` frames) on `stream_id`.
+    pub fn send_response(mut self, stream_id: i64, status: i64, content_type: str, extra_headers: str, body: Bytes) -> bool {
+        if !self.ok || self.closed || stream_id <= 0 { return false }
+        var hblock = Bytes.with_capacity(256)
+        hpack_encode_header(mut self.enc_ctx, mut hblock, ":status", str.from_i64(status), true)
+        if str.len(content_type) > 0 {
+            hpack_encode_header(mut self.enc_ctx, mut hblock, "content-type", content_type, true)
+        }
+        hpack_encode_header(mut self.enc_ctx, mut hblock, "content-length", str.from_i64(body.len()), false)
+        hpack_encode_header(mut self.enc_ctx, mut hblock, "server", "Grace/0.2.12", true)
+
+        if str.len(extra_headers) > 0 {
+            let lines = str.split(extra_headers, "\n")
+            var li: i64 = 0
+            while li < lines.len() {
+                let ln = str.trim(lines.get(li))
+                let col = str.find(ln, ":")
+                if col > 0 {
+                    let k = str.to_lower(str.trim(str.slice(ln, 0, col)))
+                    let v = str.trim(str.slice(ln, col + 1, str.len(ln)))
+                    if str.len(k) > 0 && !str.eq(k, "connection") && !str.eq(k, "transfer-encoding") {
+                        hpack_encode_header(mut self.enc_ctx, mut hblock, k, v, false)
+                    }
+                }
+                li += 1
+            }
+        }
+
+        var wire = Bytes.with_capacity(9 + hblock.len() + 9 + body.len())
+        let hflags = H2_FLAG_END_HEADERS | (if body.len() == 0 { H2_FLAG_END_STREAM } else { 0 })
+        h2_append_frame(mut wire, H2_HEADERS, hflags, stream_id, hblock, 0, hblock.len())
+
+        if body.len() > 0 {
+            var off: i64 = 0
+            let maxf = self.peer_max_frame
+            while off < body.len() {
+                var chunk = body.len() - off
+                if chunk > maxf { chunk = maxf }
+                let dflags = if off + chunk >= body.len() { H2_FLAG_END_STREAM } else { 0 }
+                h2_append_frame(mut wire, H2_DATA, dflags, stream_id, body, off, chunk)
+                off += chunk
+            }
+        }
+        h2s_write(mut self, wire)
+    }
+
+    pub fn send_goaway(mut self, err_code: i64) {
+        if !self.ok || self.closed { return }
+        var p = Bytes.with_capacity(8)
+        p.push_u32_be(0)
+        p.push_u32_be(err_code)
+        var f = Bytes.with_capacity(17)
+        h2_append_frame(mut f, H2_GOAWAY, 0, 0, p, 0, 8)
+        let _ = h2s_write(mut self, f)
+    }
+
+    pub fn close(mut self) {
+        self.ok = false
+        self.closed = true
+        if self.is_tls { self.tls.close() } else { self.tcp.close() }
+    }
+}

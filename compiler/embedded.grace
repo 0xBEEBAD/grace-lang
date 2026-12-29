@@ -1,4 +1,4 @@
-// compiler/embedded.grace — Self-contained embedded stdlib (30 modules) & native C runtime (7 files).
+// compiler/embedded.grace — Self-contained embedded stdlib (36 modules) & native C runtime (12 files).
 //
 // Embedded at compile time via `include_str(...)` directly into `.rodata`, so the
 // self-hosted `grace` binary runs standalone from any directory with zero external files.
@@ -34,6 +34,11 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "web")         { return include_str("std/web.grace") }
     if str.eq(name, "ui")          { return include_str("std/ui.grace") }
     if str.eq(name, "http")        { return include_str("std/http.grace") }
+    if str.eq(name, "net")         { return include_str("std/net.grace") }
+    if str.eq(name, "tls")         { return include_str("std/tls.grace") }
+    if str.eq(name, "ws")          { return include_str("std/ws.grace") }
+    if str.eq(name, "sse")         { return include_str("std/sse.grace") }
+    if str.eq(name, "h2")          { return include_str("std/h2.grace") }
     if str.eq(name, "sys")         { return include_str("std/sys.grace") }
     if str.eq(name, "cli")         { return include_str("std/cli.grace") }
     if str.eq(name, "regex")       { return include_str("std/regex.grace") }
@@ -55,6 +60,8 @@ pub fn embedded_full_runtime_c() -> str {
     sb.push_str(include_str("runtime/sort_crypto_enc.c"))
     sb.push_byte(10)
     sb.push_str(include_str("runtime/text_json_sys.c"))
+    sb.push_byte(10)
+    sb.push_str(include_str("runtime/net_io.c"))
     sb.push_byte(10)
     sb.push_str(include_str("runtime/web_http.c"))
     sb.push_byte(10)

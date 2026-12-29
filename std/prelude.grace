@@ -43,6 +43,16 @@ impl Bytes {
     pub fn push_byte(mut self, b: i64)
     /// Appends all UTF-8 bytes of `s`.
     pub fn push_str(mut self, s: str)
+    /// Appends all bytes of `other`.
+    pub fn push_bytes(mut self, other: Bytes)
+    /// Appends `len` bytes starting at `off` from `src`.
+    pub fn push_bytes_slice(mut self, src: Bytes, off: i64, len: i64)
+    /// Appends a 16-bit little-endian integer.
+    pub fn push_u16_le(mut self, v: i64)
+    /// Appends a 16-bit big-endian integer.
+    pub fn push_u16_be(mut self, v: i64)
+    /// Appends a 24-bit big-endian integer.
+    pub fn push_u24_be(mut self, v: i64)
     /// Appends a 32-bit little-endian integer.
     pub fn push_u32_le(mut self, v: i64)
     /// Appends a 32-bit big-endian integer.
@@ -51,6 +61,10 @@ impl Bytes {
     pub fn push_u64_le(mut self, v: i64)
     /// Appends a 64-bit big-endian integer.
     pub fn push_u64_be(mut self, v: i64)
+    /// Reads a 16-bit little-endian unsigned integer at byte offset `off`.
+    pub fn read_u16_le(self, off: i64) -> i64
+    /// Reads a 16-bit big-endian unsigned integer at byte offset `off`.
+    pub fn read_u16_be(self, off: i64) -> i64
     /// Reads a 32-bit little-endian unsigned integer at byte offset `off`.
     pub fn read_u32_le(self, off: i64) -> i64
     /// Reads a 32-bit big-endian unsigned integer at byte offset `off`.
@@ -59,6 +73,24 @@ impl Bytes {
     pub fn read_u64_le(self, off: i64) -> i64
     /// Reads a 64-bit big-endian integer at byte offset `off`.
     pub fn read_u64_be(self, off: i64) -> i64
+    /// Writes a 16-bit little-endian integer at byte offset `off`.
+    pub fn write_u16_le(mut self, off: i64, v: i64)
+    /// Writes a 16-bit big-endian integer at byte offset `off`.
+    pub fn write_u16_be(mut self, off: i64, v: i64)
+    /// Writes a 32-bit little-endian integer at byte offset `off`.
+    pub fn write_u32_le(mut self, off: i64, v: i64)
+    /// Writes a 32-bit big-endian integer at byte offset `off`.
+    pub fn write_u32_be(mut self, off: i64, v: i64)
+    /// Writes a 64-bit little-endian integer at byte offset `off`.
+    pub fn write_u64_le(mut self, off: i64, v: i64)
+    /// Writes a 64-bit big-endian integer at byte offset `off`.
+    pub fn write_u64_be(mut self, off: i64, v: i64)
+    /// Removes the first `n` bytes in place, shifting remaining bytes to index 0.
+    pub fn shift_front(mut self, n: i64)
+    /// Truncates the buffer to at most `new_len` bytes.
+    pub fn truncate(mut self, new_len: i64)
+    /// Returns a newly owned `Bytes` copy of `[off..off+len]`.
+    pub fn slice_copy(self, off: i64, len: i64) -> Bytes
     /// Finds first index `>= from` equal to `byte`, or `-1`.
     pub fn find_byte(self, byte: i64, from: i64) -> i64
     /// Counts occurrences of `byte` using SIMD vector scans.
