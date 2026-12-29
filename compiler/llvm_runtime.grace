@@ -69,6 +69,16 @@ pub const LK_M32X16: i64           = 56
 pub const LK_M64X2: i64            = 57
 pub const LK_M64X4: i64            = 58
 
+// Native Cross-Platform UI Runtime (`std.ui`) LocalKinds
+pub const LK_UI_APP: i64           = 60
+pub const LK_UI_WINDOW: i64        = 61
+pub const LK_UI_SIGNAL: i64        = 62
+pub const LK_UI_STR_SIGNAL: i64    = 63
+pub const LK_UI_CANVAS: i64        = 64
+pub const LK_UI_EVENT: i64         = 65
+pub const LK_UI_COLOR: i64         = 66
+pub const LK_UI_STYLE: i64         = 67
+
 pub fn lk_is_bytes(k: i64) -> bool { k == LK_BYTES || k == LK_STACK_BYTES }
 pub fn lk_is_vec(k: i64) -> bool { k == LK_VEC || k == LK_STACK_VEC }
 pub fn lk_is_flat_vec(k: i64) -> bool { k == LK_FLAT_VEC || k == LK_STACK_FLAT_VEC }
@@ -243,6 +253,14 @@ pub fn lk_from_type_name(name: str) -> i64 {
     if str.eq(name, "StrVec")      { return LK_STRVEC }
     if str.eq(name, "Html")        { return LK_HTML }
     if str.eq(name, "UiNode")      { return LK_UINODE }
+    if str.eq(name, "App")         { return LK_UI_APP }
+    if str.eq(name, "Window")      { return LK_UI_WINDOW }
+    if str.eq(name, "Signal")      { return LK_UI_SIGNAL }
+    if str.eq(name, "StrSignal")   { return LK_UI_STR_SIGNAL }
+    if str.eq(name, "UiCanvas")    { return LK_UI_CANVAS }
+    if str.eq(name, "UiEvent")     { return LK_UI_EVENT }
+    if str.eq(name, "Color")       { return LK_UI_COLOR }
+    if str.eq(name, "Style")       { return LK_UI_STYLE }
     if str.eq(name, "HttpServer")  { return LK_HTTP }
     if str.eq(name, "JsonDoc")     { return LK_JSON }
     if str.eq(name, "TomlDoc")     { return LK_TOML }
@@ -295,6 +313,11 @@ pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
     if str.eq(tname, "Response") && (str.eq(mth, "new") || str.eq(mth, "html") || str.eq(mth, "json") || str.eq(mth, "text") || str.eq(mth, "empty") || str.eq(mth, "redirect")) { return LK_HTTP_RESP }
     if str.eq(tname, "Rng") && str.eq(mth, "seeded") { return LK_RNG }
     if str.eq(tname, "AtomicI64") && str.eq(mth, "new") { return LK_ATOMIC }
+    if str.eq(tname, "App") && str.eq(mth, "new") { return LK_UI_APP }
+    if str.eq(tname, "Signal") && (str.eq(mth, "new") || str.eq(mth, "from_f64") || str.eq(mth, "from_bool")) { return LK_UI_SIGNAL }
+    if str.eq(tname, "StrSignal") && str.eq(mth, "new") { return LK_UI_STR_SIGNAL }
+    if str.eq(tname, "Style") && str.eq(mth, "new") { return LK_UI_STYLE }
+    if str.eq(tname, "Color") && (str.eq(mth, "hex") || str.eq(mth, "hexa") || str.eq(mth, "rgb") || str.eq(mth, "rgba") || str.eq(mth, "parse") || str.eq(mth, "white") || str.eq(mth, "black") || str.eq(mth, "transparent")) { return LK_UI_COLOR }
     LK_SCALAR
 }
 
@@ -911,6 +934,10 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare void @grace_ui_set_prop_str(ptr, ptr, ptr)\n")
     h.push_str("declare void @grace_ui_set_prop_i64(ptr, ptr, i64)\n")
     h.push_str("declare void @grace_ui_set_prop_bool(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_ui_set_prop_f64(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_ui_set_prop_fn(ptr, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_ui_set_style(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_ui_prop_f64(ptr, ptr, i64)\n")
     h.push_str("declare void @grace_ui_append_child(ptr, ptr)\n")
     h.push_str("declare void @grace_ui_append_text(ptr, ptr)\n")
     h.push_str("declare void @grace_ui_append_i64(ptr, i64)\n")
@@ -927,6 +954,200 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare ptr @grace_ui_to_json(ptr)\n")
     h.push_str("declare ptr @grace_ui_to_html(ptr)\n")
     h.push_str("declare i64 @grace_ui_diff_count(ptr, ptr)\n")
+    // Native Cross-Platform UI Runtime (`std.ui` — GDK4/GTK4 + macOS AppKit + Headless)
+    h.push_str("declare ptr @grace_nui_default_backend()\n")
+    h.push_str("declare void @grace_nui_batch(i64)\n")
+    h.push_str("declare i64 @grace_nui_color_hex(i64)\n")
+    h.push_str("declare i64 @grace_nui_color_hexa(i64)\n")
+    h.push_str("declare i64 @grace_nui_color_rgb(i64, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_color_rgba(i64, i64, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_color_parse(ptr)\n")
+    h.push_str("declare i64 @grace_nui_color_alpha(i64, i64)\n")
+    h.push_str("declare noalias ptr @grace_nui_style_new()\n")
+    h.push_str("declare ptr @grace_nui_style_merge(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_w(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_h(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_size(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_w_pct(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_h_pct(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_w_full(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_h_full(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_fill(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_min_w(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_max_w(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_min_h(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_max_h(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_p(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_px(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_py(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pt(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pr(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pb(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pl(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_m(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_mx(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_my(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_mt(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_mr(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_mb(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_ml(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_gap(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_gap_xy(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_flex(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_grow(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_shrink(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_dir(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_wrap(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_justify(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_items(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_align_self(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_center(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_pos(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_top(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_right(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_bottom(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_left(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_inset(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_z_index(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_hidden(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_overflow(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_cursor_pointer(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_pointer_none(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_bg(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_bg_gradient(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_color(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_radius(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_radius_full(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_border(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_border_side(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_border_color(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_shadow(ptr, i64, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_shadow_preset(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_font_size(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_font_weight(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_font_mono(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_text_align(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_truncate(ptr)\n")
+    h.push_str("declare ptr @grace_nui_style_opacity(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_scale(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_translate(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_rotate(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_transition(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_spring(ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_state(ptr, i64, ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_app_new(ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_app_window(ptr, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_app_set_theme(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_is_dark(ptr)\n")
+    h.push_str("declare ptr @grace_nui_app_clipboard_get(ptr)\n")
+    h.push_str("declare void @grace_nui_app_clipboard_set(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_open_url(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_app_backend(ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_is_webview_available(ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_on_interval(ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_app_after(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_app_cancel_timer(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_app_run(ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_run_frames(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_app_quit(ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_title(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_size(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_min_size(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_max_size(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_set_resizable(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_set_decorated(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_set_titlebar_style(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_width(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_height(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_scale(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_is_dark(ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_theme(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_render(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_invalidate(ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_focus(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_scroll_to(ptr, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_webview_load_url(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_load_html(ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_eval_js(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_go_back(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_go_forward(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_webview_reload(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_open_file_dialog(ptr, ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_save_file_dialog(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_on_key(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_on_close(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_win_screenshot(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_close(ptr)\n")
+    h.push_str("declare void @grace_nui_win_mount_headless(ptr)\n")
+    h.push_str("declare void @grace_nui_win_step(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_win_click_id(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_click_at(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_hover_at(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_win_scroll_at(ptr, i64, i64, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_win_type_into(ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_submit_id(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_send_webview_msg(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_press_key(ptr, ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_win_box_x(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_box_y(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_box_w(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_box_h(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_node_text(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_node_prop(ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_node_count(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_render_count(ptr)\n")
+    h.push_str("declare i64 @grace_nui_win_active_animations(ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_layout_json(ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_sig_new(i64)\n")
+    h.push_str("declare i64 @grace_nui_sig_get(ptr)\n")
+    h.push_str("declare i64 @grace_nui_sig_get_bool(ptr)\n")
+    h.push_str("declare void @grace_nui_sig_set(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_sig_add(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_sig_toggle(ptr)\n")
+    h.push_str("declare i64 @grace_nui_sig_peek(ptr)\n")
+    h.push_str("declare void @grace_nui_sig_on_change(ptr, i64)\n")
+    h.push_str("declare noalias ptr @grace_nui_strsig_new(ptr)\n")
+    h.push_str("declare ptr @grace_nui_strsig_get(ptr)\n")
+    h.push_str("declare void @grace_nui_strsig_set(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_strsig_peek(ptr)\n")
+    h.push_str("declare i64 @grace_nui_strsig_len(ptr)\n")
+    h.push_str("declare void @grace_nui_strsig_on_change(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_canvas_width(ptr)\n")
+    h.push_str("declare i64 @grace_nui_canvas_height(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_clear(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_rect(ptr, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_stroke_rect(ptr, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_rrect(ptr, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_stroke_rrect(ptr, i64, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_circle(ptr, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_stroke_circle(ptr, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_line(ptr, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_grad_rect(ptr, i64, i64, i64, i64, i64, i64, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_text(ptr, i64, i64, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_begin_path(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_move_to(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_line_to(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_close_path(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_path(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_stroke_path(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_save(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_restore(ptr)\n")
+    h.push_str("declare void @grace_nui_canvas_translate(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_scale(ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_rotate(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_ev_kind(ptr)\n")
+    h.push_str("declare ptr @grace_nui_ev_target_id(ptr)\n")
+    h.push_str("declare ptr @grace_nui_ev_key(ptr)\n")
+    h.push_str("declare ptr @grace_nui_ev_text(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_x(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_y(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_dx(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_dy(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_mods(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_ctrl(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_shift(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_alt(ptr)\n")
+    h.push_str("declare i64 @grace_nui_ev_meta(ptr)\n")
     h.push_str("declare ptr @grace_web_escape_html(ptr)\n")
     h.push_str("declare ptr @grace_web_escape_attr(ptr)\n")
     h.push_str("declare ptr @grace_web_slugify(ptr)\n")
@@ -1000,7 +1221,7 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare void @grace_task_sleep_ns(i64)\n")
     h.push_str("declare i64 @grace_sim_race2(ptr, ptr)\n")
     h.push_str("declare i64 @grace_opt_affine_pow(i64, i64, i64, i64, i64)\n")
-    h.push_str("declare noalias ptr @malloc(i64)\n")
+    h.push_str("declare noalias ptr @grace_alloc(i64)\n")
     // Portable LLVM hardware bit-ops, branch hints, memory, and SIMD intrinsics
     h.push_str("declare i64 @llvm.cttz.i64(i64, i1 immarg)\n")
     h.push_str("declare i64 @llvm.ctlz.i64(i64, i1 immarg)\n")
@@ -1223,6 +1444,34 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "seeded") { return emit_rt_call("@grace_rng_seeded", 2, "i", av) }
     } else if str.eq(m, "AtomicI64") {
         if str.eq(method, "new") { return emit_rt_call("@grace_atomic_new", 2, "i", av) }
+    } else if str.eq(m, "App") {
+        if str.eq(method, "new") { return emit_rt_call("@grace_nui_app_new", 2, "p", av) }
+    } else if str.eq(m, "Signal") {
+        if str.eq(method, "new") || str.eq(method, "from_f64") || str.eq(method, "from_bool") {
+            return emit_rt_call("@grace_nui_sig_new", 2, "i", av)
+        }
+    } else if str.eq(m, "StrSignal") {
+        if str.eq(method, "new") { return emit_rt_call("@grace_nui_strsig_new", 2, "p", av) }
+    } else if str.eq(m, "Style") {
+        if str.eq(method, "new") { return emit_rt_call("@grace_nui_style_new", 2, "", av) }
+    } else if str.eq(m, "Color") {
+        if str.eq(method, "hex") { return emit_rt_call("@grace_nui_color_hex", 1, "i", av) }
+        if str.eq(method, "hexa") { return emit_rt_call("@grace_nui_color_hexa", 1, "i", av) }
+        if str.eq(method, "rgb") { return emit_rt_call("@grace_nui_color_rgb", 1, "iii", av) }
+        if str.eq(method, "rgba") { return emit_rt_call("@grace_nui_color_rgba", 1, "iiii", av) }
+        if str.eq(method, "parse") { return emit_rt_call("@grace_nui_color_parse", 1, "p", av) }
+        if str.eq(method, "white") {
+            var c = StrVec.with_capacity(1); c.push("16777215")
+            return emit_rt_call("@grace_nui_color_hex", 1, "i", c)
+        }
+        if str.eq(method, "black") {
+            var c = StrVec.with_capacity(1); c.push("0")
+            return emit_rt_call("@grace_nui_color_hex", 1, "i", c)
+        }
+        if str.eq(method, "transparent") {
+            var c = StrVec.with_capacity(1); c.push("0")
+            return emit_rt_call("@grace_nui_color_hexa", 1, "i", c)
+        }
     } else if str.eq(m, "JsonBuilder") {
         if str.eq(method, "new") { return emit_rt_call("@grace_jb_new", 2, "", av) }
         if str.eq(method, "with_capacity") { return emit_rt_call("@grace_jb_with_capacity", 2, "i", av) }
@@ -1636,6 +1885,8 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "regex_find") { return emit_rt_call("@grace_re_find", 2, "pp", av) }
         if str.eq(method, "regex_replace_all") { return emit_rt_call("@grace_re_replace_all", 2, "ppp", av) }
         if str.eq(method, "rand_splitmix64") { return emit_rt_call("@grace_rand_splitmix64", 1, "i", av) }
+        if str.eq(method, "nui_default_backend") { return emit_rt_call("@grace_nui_default_backend", 2, "", av) }
+        if str.eq(method, "nui_batch") { return emit_rt_call("@grace_nui_batch", 0, "i", av) }
     } else if str.eq(m, "Clock") {
         if str.eq(method, "now") { return emit_rt_call("@grace_clock_now_ns", 1, "", av) }
     } else if str.eq(m, "task") {
@@ -1675,7 +1926,8 @@ pub fn rt_return_kind(method: str) -> i64 {
         str.eq(method, "web_slugify") || str.eq(method, "web_minify_css") ||
         str.eq(method, "web_highlight_grace") || str.eq(method, "web_markdown_to_html") ||
         str.eq(method, "web_document") || str.eq(method, "web_islands_runtime_js") ||
-        str.eq(method, "web_island_tag")
+        str.eq(method, "web_island_tag") ||
+        str.eq(method, "nui_default_backend")
     {
         return LK_OWNED_STR
     }
@@ -1995,6 +2247,7 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "class") { return emit_rt_call("@grace_ui_class", 2, "p", all) }
         if str.eq(method, "text") { return emit_rt_call("@grace_ui_text", 2, "p", all) }
         if str.eq(method, "prop") { return emit_rt_call("@grace_ui_prop", 2, "pp", all) }
+        if str.eq(method, "prop_f64") { return emit_rt_call("@grace_ui_prop_f64", 1, "ppi", all) }
         if str.eq(method, "has_prop") { return emit_rt_call("@grace_ui_has_prop", 1, "pp", all) }
         if str.eq(method, "child_count") { return emit_rt_call("@grace_ui_child_count", 1, "p", all) }
         if str.eq(method, "child") { return emit_rt_call("@grace_ui_child", 2, "pi", all) }
@@ -2002,6 +2255,242 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "to_json") { return emit_rt_call("@grace_ui_to_json", 2, "p", all) }
         if str.eq(method, "to_html") { return emit_rt_call("@grace_ui_to_html", 2, "p", all) }
         if str.eq(method, "diff_count") { return emit_rt_call("@grace_ui_diff_count", 1, "pp", all) }
+    } else if rk == LK_UI_APP {
+        if str.eq(method, "window") { return emit_rt_call("@grace_nui_app_window", 2, "ppii", all) }
+        if str.eq(method, "set_theme") { return emit_rt_call("@grace_nui_app_set_theme", 0, "pp", all) }
+        if str.eq(method, "is_dark") { return emit_rt_call("@grace_nui_app_is_dark", 1, "p", all) }
+        if str.eq(method, "clipboard_get") { return emit_rt_call("@grace_nui_app_clipboard_get", 2, "p", all) }
+        if str.eq(method, "clipboard_set") { return emit_rt_call("@grace_nui_app_clipboard_set", 0, "pp", all) }
+        if str.eq(method, "open_url") { return emit_rt_call("@grace_nui_app_open_url", 1, "pp", all) }
+        if str.eq(method, "backend") { return emit_rt_call("@grace_nui_app_backend", 2, "p", all) }
+        if str.eq(method, "is_webview_available") { return emit_rt_call("@grace_nui_app_is_webview_available", 1, "p", all) }
+        if str.eq(method, "on_interval") { return emit_rt_call("@grace_nui_app_on_interval", 1, "pii", all) }
+        if str.eq(method, "after") { return emit_rt_call("@grace_nui_app_after", 1, "pii", all) }
+        if str.eq(method, "cancel_timer") { return emit_rt_call("@grace_nui_app_cancel_timer", 0, "pi", all) }
+        if str.eq(method, "run") { return emit_rt_call("@grace_nui_app_run", 1, "p", all) }
+        if str.eq(method, "run_frames") { return emit_rt_call("@grace_nui_app_run_frames", 1, "pii", all) }
+        if str.eq(method, "quit") { return emit_rt_call("@grace_nui_app_quit", 0, "p", all) }
+    } else if rk == LK_UI_WINDOW {
+        if str.eq(method, "set_title") { return emit_rt_call("@grace_nui_win_set_title", 0, "pp", all) }
+        if str.eq(method, "set_size") { return emit_rt_call("@grace_nui_win_set_size", 0, "pii", all) }
+        if str.eq(method, "min_size") { return emit_rt_call("@grace_nui_win_min_size", 0, "pii", all) }
+        if str.eq(method, "max_size") { return emit_rt_call("@grace_nui_win_max_size", 0, "pii", all) }
+        if str.eq(method, "set_resizable") { return emit_rt_call("@grace_nui_win_set_resizable", 0, "pi", all) }
+        if str.eq(method, "set_decorated") { return emit_rt_call("@grace_nui_win_set_decorated", 0, "pi", all) }
+        if str.eq(method, "set_titlebar_style") { return emit_rt_call("@grace_nui_win_set_titlebar_style", 0, "pp", all) }
+        if str.eq(method, "width") { return emit_rt_call("@grace_nui_win_width", 1, "p", all) }
+        if str.eq(method, "height") { return emit_rt_call("@grace_nui_win_height", 1, "p", all) }
+        if str.eq(method, "scale") { return emit_rt_call("@grace_nui_win_scale", 1, "p", all) }
+        if str.eq(method, "is_dark") { return emit_rt_call("@grace_nui_win_is_dark", 1, "p", all) }
+        if str.eq(method, "set_theme") { return emit_rt_call("@grace_nui_win_set_theme", 0, "pp", all) }
+        if str.eq(method, "render") { return emit_rt_call("@grace_nui_win_render", 0, "pi", all) }
+        if str.eq(method, "invalidate") { return emit_rt_call("@grace_nui_win_invalidate", 0, "p", all) }
+        if str.eq(method, "set_focus") { return emit_rt_call("@grace_nui_win_set_focus", 0, "pp", all) }
+        if str.eq(method, "scroll_to") { return emit_rt_call("@grace_nui_win_scroll_to", 0, "ppii", all) }
+        if str.eq(method, "webview_load_url") { return emit_rt_call("@grace_nui_win_webview_load_url", 0, "ppp", all) }
+        if str.eq(method, "webview_load_html") { return emit_rt_call("@grace_nui_win_webview_load_html", 0, "pppp", all) }
+        if str.eq(method, "webview_eval_js") { return emit_rt_call("@grace_nui_win_webview_eval_js", 0, "ppp", all) }
+        if str.eq(method, "webview_go_back") { return emit_rt_call("@grace_nui_win_webview_go_back", 0, "pp", all) }
+        if str.eq(method, "webview_go_forward") { return emit_rt_call("@grace_nui_win_webview_go_forward", 0, "pp", all) }
+        if str.eq(method, "webview_reload") { return emit_rt_call("@grace_nui_win_webview_reload", 0, "pp", all) }
+        if str.eq(method, "open_file_dialog") { return emit_rt_call("@grace_nui_win_open_file_dialog", 2, "ppp", all) }
+        if str.eq(method, "save_file_dialog") { return emit_rt_call("@grace_nui_win_save_file_dialog", 2, "ppp", all) }
+        if str.eq(method, "on_key") { return emit_rt_call("@grace_nui_win_on_key", 0, "pi", all) }
+        if str.eq(method, "on_close") { return emit_rt_call("@grace_nui_win_on_close", 0, "pi", all) }
+        if str.eq(method, "screenshot") { return emit_rt_call("@grace_nui_win_screenshot", 1, "pp", all) }
+        if str.eq(method, "close") { return emit_rt_call("@grace_nui_win_close", 0, "p", all) }
+        if str.eq(method, "mount_headless") { return emit_rt_call("@grace_nui_win_mount_headless", 0, "p", all) }
+        if str.eq(method, "step") { return emit_rt_call("@grace_nui_win_step", 0, "pi", all) }
+        if str.eq(method, "click_id") { return emit_rt_call("@grace_nui_win_click_id", 1, "pp", all) }
+        if str.eq(method, "click_at") { return emit_rt_call("@grace_nui_win_click_at", 1, "pii", all) }
+        if str.eq(method, "hover_at") { return emit_rt_call("@grace_nui_win_hover_at", 0, "pii", all) }
+        if str.eq(method, "scroll_at") { return emit_rt_call("@grace_nui_win_scroll_at", 0, "piiii", all) }
+        if str.eq(method, "type_into") { return emit_rt_call("@grace_nui_win_type_into", 1, "ppp", all) }
+        if str.eq(method, "submit_id") { return emit_rt_call("@grace_nui_win_submit_id", 1, "pp", all) }
+        if str.eq(method, "send_webview_msg") { return emit_rt_call("@grace_nui_win_send_webview_msg", 1, "ppp", all) }
+        if str.eq(method, "press_key") { return emit_rt_call("@grace_nui_win_press_key", 0, "ppi", all) }
+        if str.eq(method, "box_x") { return emit_rt_call("@grace_nui_win_box_x", 1, "pp", all) }
+        if str.eq(method, "box_y") { return emit_rt_call("@grace_nui_win_box_y", 1, "pp", all) }
+        if str.eq(method, "box_w") { return emit_rt_call("@grace_nui_win_box_w", 1, "pp", all) }
+        if str.eq(method, "box_h") { return emit_rt_call("@grace_nui_win_box_h", 1, "pp", all) }
+        if str.eq(method, "node_text") { return emit_rt_call("@grace_nui_win_node_text", 2, "pp", all) }
+        if str.eq(method, "node_prop") { return emit_rt_call("@grace_nui_win_node_prop", 2, "ppp", all) }
+        if str.eq(method, "node_count") { return emit_rt_call("@grace_nui_win_node_count", 1, "p", all) }
+        if str.eq(method, "render_count") { return emit_rt_call("@grace_nui_win_render_count", 1, "p", all) }
+        if str.eq(method, "active_animations") { return emit_rt_call("@grace_nui_win_active_animations", 1, "p", all) }
+        if str.eq(method, "layout_json") { return emit_rt_call("@grace_nui_win_layout_json", 2, "p", all) }
+    } else if rk == LK_UI_SIGNAL {
+        if str.eq(method, "get") || str.eq(method, "get_f64") { return emit_rt_call("@grace_nui_sig_get", 1, "p", all) }
+        if str.eq(method, "get_bool") { return emit_rt_call("@grace_nui_sig_get_bool", 1, "p", all) }
+        if str.eq(method, "set") || str.eq(method, "set_f64") || str.eq(method, "set_bool") {
+            return emit_rt_call("@grace_nui_sig_set", 0, "pi", all)
+        }
+        if str.eq(method, "add") { return emit_rt_call("@grace_nui_sig_add", 1, "pi", all) }
+        if str.eq(method, "toggle") { return emit_rt_call("@grace_nui_sig_toggle", 1, "p", all) }
+        if str.eq(method, "peek") { return emit_rt_call("@grace_nui_sig_peek", 1, "p", all) }
+        if str.eq(method, "on_change") { return emit_rt_call("@grace_nui_sig_on_change", 0, "pi", all) }
+    } else if rk == LK_UI_STR_SIGNAL {
+        if str.eq(method, "get") { return emit_rt_call("@grace_nui_strsig_get", 2, "p", all) }
+        if str.eq(method, "set") { return emit_rt_call("@grace_nui_strsig_set", 0, "pp", all) }
+        if str.eq(method, "peek") { return emit_rt_call("@grace_nui_strsig_peek", 2, "p", all) }
+        if str.eq(method, "len") { return emit_rt_call("@grace_nui_strsig_len", 1, "p", all) }
+        if str.eq(method, "on_change") { return emit_rt_call("@grace_nui_strsig_on_change", 0, "pi", all) }
+    } else if rk == LK_UI_CANVAS {
+        if str.eq(method, "width") { return emit_rt_call("@grace_nui_canvas_width", 1, "p", all) }
+        if str.eq(method, "height") { return emit_rt_call("@grace_nui_canvas_height", 1, "p", all) }
+        if str.eq(method, "clear") { return emit_rt_call("@grace_nui_canvas_clear", 0, "pi", all) }
+        if str.eq(method, "fill_rect") { return emit_rt_call("@grace_nui_canvas_fill_rect", 0, "piiiii", all) }
+        if str.eq(method, "stroke_rect") { return emit_rt_call("@grace_nui_canvas_stroke_rect", 0, "piiiiii", all) }
+        if str.eq(method, "fill_rounded_rect") { return emit_rt_call("@grace_nui_canvas_fill_rrect", 0, "piiiiii", all) }
+        if str.eq(method, "stroke_rounded_rect") { return emit_rt_call("@grace_nui_canvas_stroke_rrect", 0, "piiiiiii", all) }
+        if str.eq(method, "fill_circle") { return emit_rt_call("@grace_nui_canvas_fill_circle", 0, "piiii", all) }
+        if str.eq(method, "stroke_circle") { return emit_rt_call("@grace_nui_canvas_stroke_circle", 0, "piiiii", all) }
+        if str.eq(method, "line") { return emit_rt_call("@grace_nui_canvas_line", 0, "piiiiii", all) }
+        if str.eq(method, "fill_gradient_rect") { return emit_rt_call("@grace_nui_canvas_fill_grad_rect", 0, "piiiiiiii", all) }
+        if str.eq(method, "fill_text") { return emit_rt_call("@grace_nui_canvas_fill_text", 0, "piipii", all) }
+        if str.eq(method, "begin_path") { return emit_rt_call("@grace_nui_canvas_begin_path", 0, "p", all) }
+        if str.eq(method, "move_to") { return emit_rt_call("@grace_nui_canvas_move_to", 0, "pii", all) }
+        if str.eq(method, "line_to") { return emit_rt_call("@grace_nui_canvas_line_to", 0, "pii", all) }
+        if str.eq(method, "close_path") { return emit_rt_call("@grace_nui_canvas_close_path", 0, "p", all) }
+        if str.eq(method, "fill_path") { return emit_rt_call("@grace_nui_canvas_fill_path", 0, "pi", all) }
+        if str.eq(method, "stroke_path") { return emit_rt_call("@grace_nui_canvas_stroke_path", 0, "pii", all) }
+        if str.eq(method, "save") { return emit_rt_call("@grace_nui_canvas_save", 0, "p", all) }
+        if str.eq(method, "restore") { return emit_rt_call("@grace_nui_canvas_restore", 0, "p", all) }
+        if str.eq(method, "translate") { return emit_rt_call("@grace_nui_canvas_translate", 0, "pii", all) }
+        if str.eq(method, "scale") { return emit_rt_call("@grace_nui_canvas_scale", 0, "pii", all) }
+        if str.eq(method, "rotate") { return emit_rt_call("@grace_nui_canvas_rotate", 0, "pi", all) }
+    } else if rk == LK_UI_EVENT {
+        if str.eq(method, "kind") { return emit_rt_call("@grace_nui_ev_kind", 2, "p", all) }
+        if str.eq(method, "target_id") { return emit_rt_call("@grace_nui_ev_target_id", 2, "p", all) }
+        if str.eq(method, "key") { return emit_rt_call("@grace_nui_ev_key", 2, "p", all) }
+        if str.eq(method, "text") { return emit_rt_call("@grace_nui_ev_text", 2, "p", all) }
+        if str.eq(method, "x") { return emit_rt_call("@grace_nui_ev_x", 1, "p", all) }
+        if str.eq(method, "y") { return emit_rt_call("@grace_nui_ev_y", 1, "p", all) }
+        if str.eq(method, "dx") { return emit_rt_call("@grace_nui_ev_dx", 1, "p", all) }
+        if str.eq(method, "dy") { return emit_rt_call("@grace_nui_ev_dy", 1, "p", all) }
+        if str.eq(method, "mods") { return emit_rt_call("@grace_nui_ev_mods", 1, "p", all) }
+        if str.eq(method, "ctrl") { return emit_rt_call("@grace_nui_ev_ctrl", 1, "p", all) }
+        if str.eq(method, "shift") { return emit_rt_call("@grace_nui_ev_shift", 1, "p", all) }
+        if str.eq(method, "alt") { return emit_rt_call("@grace_nui_ev_alt", 1, "p", all) }
+        if str.eq(method, "meta") { return emit_rt_call("@grace_nui_ev_meta", 1, "p", all) }
+    } else if rk == LK_UI_COLOR {
+        if str.eq(method, "alpha") { return emit_rt_call("@grace_nui_color_alpha", 1, "ii", all) }
+    } else if rk == LK_UI_STYLE {
+        if str.eq(method, "merge") { return emit_rt_call("@grace_nui_style_merge", 2, "pp", all) }
+        if str.eq(method, "w") { return emit_rt_call("@grace_nui_style_w", 2, "pi", all) }
+        if str.eq(method, "h") { return emit_rt_call("@grace_nui_style_h", 2, "pi", all) }
+        if str.eq(method, "size") { return emit_rt_call("@grace_nui_style_size", 2, "pii", all) }
+        if str.eq(method, "w_pct") { return emit_rt_call("@grace_nui_style_w_pct", 2, "pi", all) }
+        if str.eq(method, "h_pct") { return emit_rt_call("@grace_nui_style_h_pct", 2, "pi", all) }
+        if str.eq(method, "w_full") { return emit_rt_call("@grace_nui_style_w_full", 2, "p", all) }
+        if str.eq(method, "h_full") { return emit_rt_call("@grace_nui_style_h_full", 2, "p", all) }
+        if str.eq(method, "fill") { return emit_rt_call("@grace_nui_style_fill", 2, "p", all) }
+        if str.eq(method, "min_w") { return emit_rt_call("@grace_nui_style_min_w", 2, "pi", all) }
+        if str.eq(method, "max_w") { return emit_rt_call("@grace_nui_style_max_w", 2, "pi", all) }
+        if str.eq(method, "min_h") { return emit_rt_call("@grace_nui_style_min_h", 2, "pi", all) }
+        if str.eq(method, "max_h") { return emit_rt_call("@grace_nui_style_max_h", 2, "pi", all) }
+        if str.eq(method, "p") { return emit_rt_call("@grace_nui_style_p", 2, "pi", all) }
+        if str.eq(method, "px") { return emit_rt_call("@grace_nui_style_px", 2, "pi", all) }
+        if str.eq(method, "py") { return emit_rt_call("@grace_nui_style_py", 2, "pi", all) }
+        if str.eq(method, "pt") { return emit_rt_call("@grace_nui_style_pt", 2, "pi", all) }
+        if str.eq(method, "pr") { return emit_rt_call("@grace_nui_style_pr", 2, "pi", all) }
+        if str.eq(method, "pb") { return emit_rt_call("@grace_nui_style_pb", 2, "pi", all) }
+        if str.eq(method, "pl") { return emit_rt_call("@grace_nui_style_pl", 2, "pi", all) }
+        if str.eq(method, "m") { return emit_rt_call("@grace_nui_style_m", 2, "pi", all) }
+        if str.eq(method, "mx") { return emit_rt_call("@grace_nui_style_mx", 2, "pi", all) }
+        if str.eq(method, "my") { return emit_rt_call("@grace_nui_style_my", 2, "pi", all) }
+        if str.eq(method, "mt") { return emit_rt_call("@grace_nui_style_mt", 2, "pi", all) }
+        if str.eq(method, "mr") { return emit_rt_call("@grace_nui_style_mr", 2, "pi", all) }
+        if str.eq(method, "mb") { return emit_rt_call("@grace_nui_style_mb", 2, "pi", all) }
+        if str.eq(method, "ml") { return emit_rt_call("@grace_nui_style_ml", 2, "pi", all) }
+        if str.eq(method, "gap") { return emit_rt_call("@grace_nui_style_gap", 2, "pi", all) }
+        if str.eq(method, "gap_xy") { return emit_rt_call("@grace_nui_style_gap_xy", 2, "pii", all) }
+        if str.eq(method, "flex") { return emit_rt_call("@grace_nui_style_flex", 2, "pi", all) }
+        if str.eq(method, "grow") { return emit_rt_call("@grace_nui_style_grow", 2, "pi", all) }
+        if str.eq(method, "shrink") { return emit_rt_call("@grace_nui_style_shrink", 2, "pi", all) }
+        if str.eq(method, "col") { all.push("0"); return emit_rt_call("@grace_nui_style_dir", 2, "pi", all) }
+        if str.eq(method, "row") { all.push("1"); return emit_rt_call("@grace_nui_style_dir", 2, "pi", all) }
+        if str.eq(method, "wrap") { return emit_rt_call("@grace_nui_style_wrap", 2, "p", all) }
+        if str.eq(method, "justify") { return emit_rt_call("@grace_nui_style_justify", 2, "pp", all) }
+        if str.eq(method, "items") { return emit_rt_call("@grace_nui_style_items", 2, "pp", all) }
+        if str.eq(method, "align_self") { return emit_rt_call("@grace_nui_style_align_self", 2, "pp", all) }
+        if str.eq(method, "center") { return emit_rt_call("@grace_nui_style_center", 2, "p", all) }
+        if str.eq(method, "relative") { all.push("0"); return emit_rt_call("@grace_nui_style_pos", 2, "pi", all) }
+        if str.eq(method, "absolute") { all.push("1"); return emit_rt_call("@grace_nui_style_pos", 2, "pi", all) }
+        if str.eq(method, "top") { return emit_rt_call("@grace_nui_style_top", 2, "pi", all) }
+        if str.eq(method, "right") { return emit_rt_call("@grace_nui_style_right", 2, "pi", all) }
+        if str.eq(method, "bottom") { return emit_rt_call("@grace_nui_style_bottom", 2, "pi", all) }
+        if str.eq(method, "left") { return emit_rt_call("@grace_nui_style_left", 2, "pi", all) }
+        if str.eq(method, "inset") { return emit_rt_call("@grace_nui_style_inset", 2, "pi", all) }
+        if str.eq(method, "z_index") { return emit_rt_call("@grace_nui_style_z_index", 2, "pi", all) }
+        if str.eq(method, "hidden") { return emit_rt_call("@grace_nui_style_hidden", 2, "pi", all) }
+        if str.eq(method, "overflow_hidden") { all.push("1"); return emit_rt_call("@grace_nui_style_overflow", 2, "pi", all) }
+        if str.eq(method, "overflow_scroll") { all.push("2"); return emit_rt_call("@grace_nui_style_overflow", 2, "pi", all) }
+        if str.eq(method, "cursor_pointer") { return emit_rt_call("@grace_nui_style_cursor_pointer", 2, "p", all) }
+        if str.eq(method, "pointer_none") { return emit_rt_call("@grace_nui_style_pointer_none", 2, "p", all) }
+        if str.eq(method, "bg") { return emit_rt_call("@grace_nui_style_bg", 2, "pi", all) }
+        if str.eq(method, "bg_gradient") { return emit_rt_call("@grace_nui_style_bg_gradient", 2, "piii", all) }
+        if str.eq(method, "color") { return emit_rt_call("@grace_nui_style_color", 2, "pi", all) }
+        if str.eq(method, "radius") { return emit_rt_call("@grace_nui_style_radius", 2, "pi", all) }
+        if str.eq(method, "radius_full") { return emit_rt_call("@grace_nui_style_radius_full", 2, "p", all) }
+        if str.eq(method, "border") { return emit_rt_call("@grace_nui_style_border", 2, "pii", all) }
+        if str.eq(method, "border_t") {
+            var a = StrVec.with_capacity(4); a.push(rv); a.push("0"); a.push(av.get(0)); a.push(av.get(1))
+            return emit_rt_call("@grace_nui_style_border_side", 2, "piii", a)
+        }
+        if str.eq(method, "border_r") {
+            var a = StrVec.with_capacity(4); a.push(rv); a.push("1"); a.push(av.get(0)); a.push(av.get(1))
+            return emit_rt_call("@grace_nui_style_border_side", 2, "piii", a)
+        }
+        if str.eq(method, "border_b") {
+            var a = StrVec.with_capacity(4); a.push(rv); a.push("2"); a.push(av.get(0)); a.push(av.get(1))
+            return emit_rt_call("@grace_nui_style_border_side", 2, "piii", a)
+        }
+        if str.eq(method, "border_l") {
+            var a = StrVec.with_capacity(4); a.push(rv); a.push("3"); a.push(av.get(0)); a.push(av.get(1))
+            return emit_rt_call("@grace_nui_style_border_side", 2, "piii", a)
+        }
+        if str.eq(method, "border_color") { return emit_rt_call("@grace_nui_style_border_color", 2, "pi", all) }
+        if str.eq(method, "shadow") { return emit_rt_call("@grace_nui_style_shadow", 2, "piiii", all) }
+        if str.eq(method, "shadow_none") { all.push("0"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
+        if str.eq(method, "shadow_sm") { all.push("1"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
+        if str.eq(method, "shadow_md") { all.push("2"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
+        if str.eq(method, "shadow_lg") { all.push("3"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
+        if str.eq(method, "font_size") { return emit_rt_call("@grace_nui_style_font_size", 2, "pi", all) }
+        if str.eq(method, "font_weight") { return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "bold") { all.push("700"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "semibold") { all.push("600"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "medium") { all.push("500"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "mono") { all.push("1"); return emit_rt_call("@grace_nui_style_font_mono", 2, "pi", all) }
+        if str.eq(method, "sans") { all.push("0"); return emit_rt_call("@grace_nui_style_font_mono", 2, "pi", all) }
+        if str.eq(method, "text_align") { return emit_rt_call("@grace_nui_style_text_align", 2, "pp", all) }
+        if str.eq(method, "truncate") { return emit_rt_call("@grace_nui_style_truncate", 2, "p", all) }
+        if str.eq(method, "opacity") { return emit_rt_call("@grace_nui_style_opacity", 2, "pi", all) }
+        if str.eq(method, "scale") { return emit_rt_call("@grace_nui_style_scale", 2, "pi", all) }
+        if str.eq(method, "translate") { return emit_rt_call("@grace_nui_style_translate", 2, "pii", all) }
+        if str.eq(method, "rotate") { return emit_rt_call("@grace_nui_style_rotate", 2, "pi", all) }
+        if str.eq(method, "transition") { return emit_rt_call("@grace_nui_style_transition", 2, "pi", all) }
+        if str.eq(method, "spring") { return emit_rt_call("@grace_nui_style_spring", 2, "pii", all) }
+        if str.eq(method, "hover") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("0"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
+        if str.eq(method, "active") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("1"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
+        if str.eq(method, "focus") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("2"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
+        if str.eq(method, "dark") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("3"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
+        if str.eq(method, "light") {
+            var a = StrVec.with_capacity(3); a.push(rv); a.push("4"); a.push(av.get(0))
+            return emit_rt_call("@grace_nui_style_state", 2, "pip", a)
+        }
     } else if rk == LK_HTTP {
         if str.eq(method, "route") { return emit_rt_call("@grace_http_route", 0, "pppi", all) }
         if str.eq(method, "get") || str.eq(method, "post") || str.eq(method, "put") ||
