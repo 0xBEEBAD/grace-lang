@@ -40,7 +40,12 @@ pub fn main() -> i64 with fs.Read + fs.Write {
 
     // Generate searchable stdlib API reference via `grace doc`
     var grace_bin: str = ""
-    if sys.has_env("GRACE_BIN") { grace_bin = sys.env("GRACE_BIN") }
+    if sys.has_env("GRACE_BIN") {
+        let env_bin = sys.env("GRACE_BIN")
+        if str.len(env_bin) > 0 && str.len(sys.find_in_path(env_bin)) > 0 {
+            grace_bin = env_bin
+        }
+    }
     if str.len(grace_bin) == 0 && fs.is_file("./build/grace") { grace_bin = "./build/grace" }
     if str.len(grace_bin) == 0 { grace_bin = "grace" }
 
@@ -62,7 +67,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     doc_argv.push("../index.html")
     let doc_rc = sys.exec_capture(doc_argv)
     if doc_rc != 0 {
-        eprintln(str.concat("error: grace doc failed:\n", sys.last_stderr()))
+        eprintln(str.concat("error: grace doc failed (rc=", str.concat(str.from_i64(doc_rc), str.concat(", bin=", str.concat(grace_bin, str.concat("):\n", sys.last_stderr()))))))
         return 1
     }
 
@@ -87,7 +92,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
     assert fs.write_text(fs.path_join(out_dir, "sitemap.xml"), sitemap.finish())
 
     // llms.txt
-    let llms = "# Grace v0.2.13 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM, Cross-Platform Native & Web UI (std.ui), Async TLS 1.3 / HTTP/2 / WebSocket / SSE, SIMD Vector Search & GGUF Inference, and Wasm32. 100% self-hosted in pure Grace.\n\n- website (built 100% in Grace std.ui --target web): https://grace.egoist.dev/\n- source of this website: https://github.com/egoist/grace/blob/master/site/app.grace\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- searchable stdlib API reference (36 modules incl. std.tls, std.net, std.h2, std.ws, std.sse, std.ui, std.ann, std.gguf, std.simd, std.hint, std.toml & std.yaml): https://grace.egoist.dev/std/\n"
+    let llms = "# Grace v0.2.14 (100% self-hosted)\n\nA systems language that proves its own code.\nZero GC. Native LLVM, Cross-Platform Native & Web UI (std.ui), Async TLS 1.3 / HTTP/2 / WebSocket / SSE, SIMD Vector Search & GGUF Inference, and Wasm32. 100% self-hosted in pure Grace.\n\n- website (built 100% in Grace std.ui --target web): https://grace.egoist.dev/\n- source of this website: https://github.com/egoist/grace/blob/master/site/app.grace\n- repository: https://github.com/egoist/grace\n- install: `mise use -g github:egoist/grace`\n- searchable stdlib API reference (36 modules incl. std.tls, std.net, std.h2, std.ws, std.sse, std.ui, std.ann, std.gguf, std.simd, std.hint, std.toml & std.yaml): https://grace.egoist.dev/std/\n"
     assert fs.write_text(fs.path_join(out_dir, "llms.txt"), llms)
 
     println(str.concat("  static  ", str.concat(out_dir, str.concat(" (", str.concat(str.from_i64(std_mods.len()), " stdlib API doc pages + posters + sitemap + llms.txt)")))))

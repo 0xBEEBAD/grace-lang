@@ -674,7 +674,10 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
         let _ = sys.set_env("GRACE_WEB_OUT", out_dir)
         let self_bin = sys.arg(0)
         if str.len(self_bin) > 0 {
-            let _ = sys.set_env("GRACE_BIN", fs.abs_path(self_bin))
+            let resolved = sys.find_in_path(self_bin)
+            if str.len(resolved) > 0 {
+                let _ = sys.set_env("GRACE_BIN", fs.abs_path(resolved))
+            }
         }
         var argv = StrVec.with_capacity(1)
         argv.push(bin)
