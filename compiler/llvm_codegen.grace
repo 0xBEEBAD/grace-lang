@@ -113,6 +113,7 @@ static mut g_cg_loc_base: i64       = 0
 static mut g_drop_name: StrVec = 0
 static mut g_drop_kind: Vec    = 0
 static mut g_drop_slot: StrVec = 0
+static mut g_drop_sfn: StrVec  = 0
 static mut g_drop_base: i64    = 0
 
 // Per-function `defer` / `errdefer` LIFO stack
@@ -206,6 +207,7 @@ fn cg_init() {
         g_drop_name.clear()
         g_drop_kind.clear()
         g_drop_slot.clear()
+        g_drop_sfn.clear()
         g_defer_expr.clear()
         g_defer_is_err.clear()
         g_loop_cont.clear()
@@ -265,6 +267,7 @@ fn cg_init() {
     g_drop_name        = StrVec.with_capacity(128)
     g_drop_kind        = Vec.with_capacity(128)
     g_drop_slot        = StrVec.with_capacity(128)
+    g_drop_sfn         = StrVec.with_capacity(128)
     g_defer_expr       = Vec.with_capacity(32)
     g_defer_is_err     = Vec.with_capacity(32)
     g_loop_cont        = StrVec.with_capacity(16)
@@ -381,10 +384,22 @@ fn emit_defers_from(mark: i64, is_err: bool) {
     }
 }
 
-fn cg_drop_push(name: str, kind: i64, slot: str) {
+fn struct_drop_sym(stype: str) -> str {
+    if str.len(stype) == 0 { return "" }
+    let ms = str.concat(stype, "___drop")
+    if g_fn_ret_kind.contains(ms) { return ms }
+    ""
+}
+
+fn cg_drop_push_sfn(name: str, kind: i64, slot: str, sfn: str) {
     g_drop_name.push(name)
     g_drop_kind.push(kind)
     g_drop_slot.push(slot)
+    g_drop_sfn.push(sfn)
+}
+
+fn cg_drop_push(name: str, kind: i64, slot: str) {
+    cg_drop_push_sfn(name, kind, slot, "")
 }
 
 fn cg_drop_truncate(mark: i64) {
@@ -392,10 +407,47 @@ fn cg_drop_truncate(mark: i64) {
         let _ = g_drop_name.pop()
         let _ = g_drop_kind.pop()
         let _ = g_drop_slot.pop()
+        let _ = g_drop_sfn.pop()
     }
 }
 
-fn emit_drop_one(kind: i64, slot: str) {
+fn emit_drop_struct_val(v: str, sfn: str) {
+    let nz = next_tmp()
+    let do_l = next_lbl("sdrop.do")
+    let sk_l = next_lbl("sdrop.skip")
+    ir_s("  "); ir_s(nz); ir_s(" = icmp ne i64 "); ir_s(v); ir_ln(", 0")
+    ir_s("  br i1 "); ir_s(nz); ir_s(", label %"); ir_s(do_l); ir_s(", label %"); ir_ln(sk_l)
+    ir_s(do_l); ir_ln(":")
+    let ign = next_tmp()
+    let p = next_tmp()
+    ir_s("  "); ir_s(ign); ir_s(" = call i64 @grace_fn_"); ir_s(sfn); ir_s("(i64 "); ir_s(v); ir_ln(")")
+    ir_s("  "); ir_s(p); ir_s(" = inttoptr i64 "); ir_s(v); ir_ln(" to ptr")
+    ir_s("  call void @grace_str_free(ptr "); ir_s(p); ir_ln(")")
+    ir_s("  br label %"); ir_ln(sk_l)
+    ir_s(sk_l); ir_ln(":")
+}
+
+fn emit_drop_one_full(kind: i64, slot: str, sfn: str) {
+    if kind == LK_STRUCT_DROP {
+        if str.len(sfn) == 0 { return }
+        let v = next_tmp()
+        ir_s("  "); ir_s(v); ir_s(" = load i64, ptr "); ir_ln(slot)
+        let nz = next_tmp()
+        let do_l = next_lbl("drop.do")
+        let sk_l = next_lbl("drop.skip")
+        ir_s("  "); ir_s(nz); ir_s(" = icmp ne i64 "); ir_s(v); ir_ln(", 0")
+        ir_s("  br i1 "); ir_s(nz); ir_s(", label %"); ir_s(do_l); ir_s(", label %"); ir_ln(sk_l)
+        ir_s(do_l); ir_ln(":")
+        let ign = next_tmp()
+        let p = next_tmp()
+        ir_s("  "); ir_s(ign); ir_s(" = call i64 @grace_fn_"); ir_s(sfn); ir_s("(i64 "); ir_s(v); ir_ln(")")
+        ir_s("  "); ir_s(p); ir_s(" = inttoptr i64 "); ir_s(v); ir_ln(" to ptr")
+        ir_s("  call void @grace_str_free(ptr "); ir_s(p); ir_ln(")")
+        ir_s("  store i64 0, ptr "); ir_ln(slot)
+        ir_s("  br label %"); ir_ln(sk_l)
+        ir_s(sk_l); ir_ln(":")
+        return
+    }
     let dfn = lk_drop_fn(kind)
     if str.len(dfn) == 0 { return }
     let v = next_tmp()
@@ -414,12 +466,16 @@ fn emit_drop_one(kind: i64, slot: str) {
     ir_s(sk_l); ir_ln(":")
 }
 
+fn emit_drop_one(kind: i64, slot: str) {
+    emit_drop_one_full(kind, slot, "")
+}
+
 fn emit_drops_from(mark: i64, skip_name: str) {
     var i: i64 = g_drop_kind.len() - 1
     while i >= mark {
         let nm = g_drop_name.get(i)
         if str.len(skip_name) == 0 || !str.eq(nm, skip_name) {
-            emit_drop_one(g_drop_kind[i], g_drop_slot.get(i))
+            emit_drop_one_full(g_drop_kind[i], g_drop_slot.get(i), g_drop_sfn.get(i))
         }
         i -= 1
     }
@@ -1301,6 +1357,37 @@ fn expr_is_owned_str_intrinsic(e: i64) -> bool {
     false
 }
 
+fn all_returns_owned_str(id: i64) -> bool {
+    if id < 0 { return true }
+    let k: i64 = g_n_kind[id]
+    if k == NK_RETURN { return expr_is_owned_str_intrinsic(g_n_i0[id]) }
+    if k == NK_CLOSURE { return true }
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            if !all_returns_owned_str(ast_child(id, i)) { return false }
+            i += 1
+        }
+        return all_returns_owned_str(g_n_i0[id])
+    }
+    if k == NK_STMT_EXPR { return all_returns_owned_str(g_n_i0[id]) }
+    if k == NK_STMT_LET || k == NK_STMT_VAR { return all_returns_owned_str(g_n_i1[id]) }
+    if k == NK_IF {
+        return all_returns_owned_str(g_n_i1[id]) && all_returns_owned_str(g_n_i2[id])
+    }
+    if k == NK_WHILE || k == NK_FOR { return all_returns_owned_str(g_n_i1[id]) }
+    if k == NK_LOOP || k == NK_WITH { return all_returns_owned_str(g_n_i0[id]) }
+    if k == NK_MATCH {
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            if !all_returns_owned_str(g_n_i2[ast_child(id, i)]) { return false }
+            i += 1
+        }
+        return true
+    }
+    true
+}
+
 fn fn_returns_owned_str(f: i64) -> bool {
     let body: i64 = g_n_i2[f]
     if body < 0 { return false }
@@ -1309,8 +1396,16 @@ fn fn_returns_owned_str(f: i64) -> bool {
     var res = false
     if (g_n_i0[f] & FN_EXPR_BODY) != 0 {
         res = expr_is_owned_str_intrinsic(body)
-    } else if g_n_kind[body] == NK_BLOCK && ast_clen(body) == 0 {
-        res = expr_is_owned_str_intrinsic(g_n_i0[body])
+    } else if g_n_kind[body] == NK_BLOCK {
+        let tail: i64 = g_n_i0[body]
+        if tail >= 0 {
+            res = expr_is_owned_str_intrinsic(tail) && all_returns_owned_str(body)
+        } else if ast_clen(body) > 0 {
+            let last = ast_child(body, ast_clen(body) - 1)
+            if g_n_kind[last] == NK_STMT_EXPR && g_n_i0[last] >= 0 && g_n_kind[g_n_i0[last]] == NK_RETURN {
+                res = all_returns_owned_str(body)
+            }
+        }
     }
     g_cur_cg_mod = saved
     res
@@ -1537,6 +1632,11 @@ fn infer_expr_kind(e: i64) -> i64 {
         g_infer_owned = 0
         return LK_SCALAR
     }
+    if k == NK_STRUCT_LIT {
+        let sn = cg_resolve_struct_lit_name(e)
+        if str.len(struct_drop_sym(sn)) > 0 { g_infer_owned = 1 }
+        return LK_SCALAR
+    }
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
@@ -1547,6 +1647,7 @@ fn infer_expr_kind(e: i64) -> i64 {
                     let ms = mod_mangle(g_res_mod, g_res_name)
                     let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
                     if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                    else if !g_fn_ret_is_ref.contains(ms) && str.len(struct_drop_sym(g_fn_ret_stype.get_or(ms, ""))) > 0 { g_infer_owned = 1 }
                     return rk
                 }
             }
@@ -1597,6 +1698,7 @@ fn infer_expr_kind(e: i64) -> i64 {
                         let ms = mod_mangle(tmod, mth)
                         let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
                         if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                        else if !g_fn_ret_is_ref.contains(ms) && str.len(struct_drop_sym(g_fn_ret_stype.get_or(ms, ""))) > 0 { g_infer_owned = 1 }
                         return rk
                     }
                 }
@@ -1607,6 +1709,7 @@ fn infer_expr_kind(e: i64) -> i64 {
                     if g_fn_ret_kind.contains(ms) {
                         let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
                         if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                        else if !g_fn_ret_is_ref.contains(ms) && str.len(struct_drop_sym(g_fn_ret_stype.get_or(ms, ""))) > 0 { g_infer_owned = 1 }
                         return rk
                     }
                     let rtk = rt_static_ctor_kind(g_res_name, mth)
@@ -1630,6 +1733,7 @@ fn infer_expr_kind(e: i64) -> i64 {
                         if g_fn_ret_kind.contains(ms) {
                             let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
                             if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                            else if !g_fn_ret_is_ref.contains(ms) && str.len(struct_drop_sym(g_fn_ret_stype.get_or(ms, ""))) > 0 { g_infer_owned = 1 }
                             return rk
                         }
                         let rtk = rt_static_ctor_kind(tname, mth)
@@ -1648,6 +1752,7 @@ fn infer_expr_kind(e: i64) -> i64 {
             if g_fn_ret_kind.contains(ms) {
                 let rk = g_fn_ret_kind.get_or(ms, LK_SCALAR)
                 if str.len(lk_drop_fn(rk)) > 0 { g_infer_owned = 1 }
+                else if !g_fn_ret_is_ref.contains(ms) && str.len(struct_drop_sym(g_fn_ret_stype.get_or(ms, ""))) > 0 { g_infer_owned = 1 }
                 return rk
             }
         }
@@ -1687,7 +1792,7 @@ fn infer_expr_kind(e: i64) -> i64 {
             g_infer_owned = 1; return LK_JSON
         }
         if (lk_is_str(rk) && (str.eq(mth, "split") || str.eq(mth, "lines"))) ||
-            ((rk == LK_DICT || rk == LK_TOML || rk == LK_YAML) && str.eq(mth, "keys")) ||
+            (rk == LK_DICT && str.eq(mth, "keys")) ||
             (rk == LK_REGEX && str.eq(mth, "find_all"))
         {
             g_infer_owned = 1; return LK_STRVEC
@@ -1702,7 +1807,6 @@ fn infer_expr_kind(e: i64) -> i64 {
             g_infer_owned = 0; return LK_UI_STYLE
         }
         if (lk_is_str(rk) && (str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or"))) ||
-            ((rk == LK_TOML || rk == LK_YAML) && (str.eq(mth, "get_f64") || str.eq(mth, "get_path_f64"))) ||
             (rk == LK_JSON && (str.eq(mth, "get_f64") || str.eq(mth, "at_f64"))) ||
             (rk == LK_UINODE && str.eq(mth, "prop_f64")) ||
             (rk == LK_UI_SIGNAL && str.eq(mth, "get_f64")) ||
@@ -3823,7 +3927,7 @@ fn nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMa
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[id]
         let mth = g_n_s0.get(id)
-        let is_borrow = str.eq(mth, "parse") && r >= 0 && g_n_kind[r] == NK_PATH
+        let is_borrow = str.eq(mth, "parse") && r >= 0 && (g_n_kind[r] == NK_PATH || g_n_kind[r] == NK_FIELD_ACCESS)
         if str.eq(mth, "json") && r >= 0 && g_n_kind[r] == NK_PATH {
             pinned.insert(g_n_s0.get(r), 1)
         }
@@ -3986,7 +4090,7 @@ fn emit_block(blk: i64) -> str {
             if dk != 0 {
                 let dnm = g_drop_name.get(di)
                 if !pinned.contains(dnm) && last_use.get_or(dnm, -1) == i {
-                    emit_drop_one(dk, g_drop_slot.get(di))
+                    emit_drop_one_full(dk, g_drop_slot.get(di), g_drop_sfn.get(di))
                     g_drop_kind[di] = 0
                 }
             }
@@ -4117,7 +4221,10 @@ fn emit_stmt(s: i64) {
             let slot = alloc_typed_slot(kind)
             ir_s("  store "); ir_s(lk_llvm_ty(kind)); ir_s(" "); ir_s(v); ir_s(", ptr "); ir_ln(slot)
             cg_loc_push_velem(bname, slot, kind, stype, tk, ve, 0)
-            if owned != 0 && str.len(lk_drop_fn(kind)) > 0 && !g_ret_vars.contains(bname) {
+            let sdrop = struct_drop_sym(stype)
+            if owned != 0 && str.len(sdrop) > 0 && !g_ret_vars.contains(bname) {
+                cg_drop_push_sfn(bname, LK_STRUCT_DROP, slot, sdrop)
+            } else if owned != 0 && str.len(lk_drop_fn(kind)) > 0 && !g_ret_vars.contains(bname) {
                 cg_drop_push(bname, kind, slot)
             }
         }
@@ -4666,7 +4773,13 @@ fn emit_expr(e: i64) -> str {
         }
         var alloc_sz = g_struct_size.get_or(sname, fcnt * 8)
         if alloc_sz < 8 { alloc_sz = 8 }
-        let mem = emit_alloc_struct(alloc_sz)
+        var mem: str = ""
+        if str.len(struct_drop_sym(sname)) > 0 {
+            mem = next_tmp()
+            ir_s("  "); ir_s(mem); ir_s(" = call ptr @grace_alloc(i64 "); ir_i(alloc_sz); ir_ln(")")
+        } else {
+            mem = emit_alloc_struct(alloc_sz)
+        }
         i = 0
         while i < nfields {
             emit_field_store(mem, offs[i], tags[i], vals.get(i))
@@ -5834,6 +5947,7 @@ fn emit_expr(e: i64) -> str {
 
         // Instance method call on receiver
         let rk = infer_expr_kind(recv)
+        let r_owned = g_infer_owned
         let rst = infer_expr_stype(recv)
         let rv = emit_expr(recv)
         if g_terminated != 0 { return "0" }
@@ -6016,7 +6130,12 @@ fn emit_expr(e: i64) -> str {
                     }
                     i += 1
                 }
-                return emit_direct_fn_call(msym, all)
+                let mres = emit_direct_fn_call(msym, all)
+                let r_dsym = struct_drop_sym(rst)
+                if r_owned != 0 && str.len(r_dsym) > 0 && !str.eq(g_fn_ret_stype.get_or(msym, ""), rst) {
+                    emit_drop_struct_val(rv, r_dsym)
+                }
+                return mres
             }
         }
         return "0"
@@ -6811,6 +6930,19 @@ fn try_emit_std_inline_intrinsic(tmod: i64, fn_name: str, av: StrVec) -> str {
         if str.eq(fn_name, "bswap64") { return cg_emit_static_stdlib("__rt", "bits_bswap64", av) }
         if str.eq(fn_name, "bswap32") { return cg_emit_static_stdlib("__rt", "bits_bswap32", av) }
         if str.eq(fn_name, "bswap16") { return cg_emit_static_stdlib("__rt", "bits_bswap16", av) }
+        if str.eq(fn_name, "lshr") { return cg_emit_static_stdlib("__rt", "bits_lshr", av) }
+        if str.eq(fn_name, "add_wrap") { return cg_emit_static_stdlib("__rt", "bits_add_wrap", av) }
+        if str.eq(fn_name, "sub_wrap") { return cg_emit_static_stdlib("__rt", "bits_sub_wrap", av) }
+        if str.eq(fn_name, "mul_wrap") { return cg_emit_static_stdlib("__rt", "bits_mul_wrap", av) }
+        if str.eq(fn_name, "mul_u128_hi") { return cg_emit_static_stdlib("__rt", "bits_mul_u128_hi", av) }
+        if str.eq(fn_name, "ult") { return cg_emit_static_stdlib("__rt", "bits_ult", av) }
+        if str.eq(fn_name, "ule") { return cg_emit_static_stdlib("__rt", "bits_ule", av) }
+        if str.eq(fn_name, "ugt") { return cg_emit_static_stdlib("__rt", "bits_ugt", av) }
+        if str.eq(fn_name, "uge") { return cg_emit_static_stdlib("__rt", "bits_uge", av) }
+        if str.eq(fn_name, "udiv") { return cg_emit_static_stdlib("__rt", "bits_udiv", av) }
+        if str.eq(fn_name, "urem") { return cg_emit_static_stdlib("__rt", "bits_urem", av) }
+        if str.eq(fn_name, "rotl32") { return cg_emit_static_stdlib("__rt", "bits_rotl32", av) }
+        if str.eq(fn_name, "rotr32") { return cg_emit_static_stdlib("__rt", "bits_rotr32", av) }
         if str.eq(fn_name, "blsr") {
             let m1 = next_tmp()
             let r = next_tmp()
@@ -6855,6 +6987,7 @@ fn try_emit_std_inline_intrinsic(tmod: i64, fn_name: str, av: StrVec) -> str {
         if str.eq(fn_name, "prefetch_vec_i64") { return cg_emit_static_stdlib("__rt", "hint_prefetch_vec_i64", av) }
         if str.eq(fn_name, "spin_loop") { return "0" }
     } else if str.eq(mk, "std.str") {
+        if str.eq(fn_name, "len") { return cg_emit_static_stdlib("__rt", "str_len", av) }
         if str.eq(fn_name, "byte_at") { return emit_inline_str_byte_at(av.get(0), av.get(1), false) }
     }
     ""
@@ -7707,6 +7840,7 @@ fn emit_fn_item(f: i64, owner: str) {
     g_drop_name.clear()
     g_drop_kind.clear()
     g_drop_slot.clear()
+    g_drop_sfn.clear()
     g_defer_expr.clear()
     g_defer_is_err.clear()
     g_loop_cont.clear()
@@ -8608,6 +8742,7 @@ pub fn cg_emit_one_module(mod_node: i64, target_mid: i64, checked_arith: bool, i
             g_drop_name.clear()
             g_drop_kind.clear()
             g_drop_slot.clear()
+            g_drop_sfn.clear()
             g_defer_expr.clear()
             g_defer_is_err.clear()
             g_loop_cont.clear()
@@ -8804,6 +8939,7 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
         g_drop_name.clear()
         g_drop_kind.clear()
         g_drop_slot.clear()
+        g_drop_sfn.clear()
         g_defer_expr.clear()
         g_defer_is_err.clear()
         g_loop_cont.clear()

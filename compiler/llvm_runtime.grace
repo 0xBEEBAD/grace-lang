@@ -41,13 +41,10 @@ pub const LK_HTTP_RESP: i64        = 29
 pub const LK_HTTP_CLIENT_RESP: i64 = 30
 pub const LK_FN: i64               = 31
 pub const LK_TUPLE: i64            = 32
-pub const LK_TOML: i64             = 33
-pub const LK_TOML_BUILDER: i64     = 34
-pub const LK_YAML: i64             = 35
-pub const LK_YAML_BUILDER: i64     = 36
 pub const LK_FLAT_VEC: i64         = 37
 pub const LK_STACK_FLAT_VEC: i64   = 38
 pub const LK_EVENT_LOOP: i64       = 39
+pub const LK_STRUCT_DROP: i64      = 71
 
 // First-class portable LLVM SIMD vector & mask LocalKinds
 pub const LK_U8X16: i64            = 40
@@ -225,10 +222,6 @@ pub fn lk_drop_fn(k: i64) -> str {
     if k == LK_UINODE           { return "@grace_ui_free" }
     if k == LK_HTTP             { return "@grace_http_free" }
     if k == LK_JSON             { return "@grace_json_free" }
-    if k == LK_TOML             { return "@grace_toml_free" }
-    if k == LK_TOML_BUILDER     { return "@grace_tb_free" }
-    if k == LK_YAML             { return "@grace_yaml_free" }
-    if k == LK_YAML_BUILDER     { return "@grace_yb_free" }
     if k == LK_RNG              { return "@grace_rng_free" }
     if k == LK_ATOMIC           { return "@grace_atomic_free" }
     if k == LK_JSON_BUILDER     { return "@grace_jb_free" }
@@ -271,10 +264,6 @@ pub fn lk_from_type_name(name: str) -> i64 {
     if str.eq(name, "RouteCtx")    { return LK_UI_ROUTE_CTX }
     if str.eq(name, "HttpServer")  { return LK_HTTP }
     if str.eq(name, "JsonDoc")     { return LK_JSON }
-    if str.eq(name, "TomlDoc")     { return LK_TOML }
-    if str.eq(name, "TomlBuilder") { return LK_TOML_BUILDER }
-    if str.eq(name, "YamlDoc")     { return LK_YAML }
-    if str.eq(name, "YamlBuilder") { return LK_YAML_BUILDER }
     if str.eq(name, "Rng")         { return LK_RNG }
     if str.eq(name, "AtomicI64")   { return LK_ATOMIC }
     if str.eq(name, "JsonBuilder") { return LK_JSON_BUILDER }
@@ -312,10 +301,6 @@ pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
     if str.eq(tname, "HttpServer") && str.eq(mth, "new") { return LK_HTTP }
     if str.eq(tname, "JsonDoc") && str.eq(mth, "parse") { return LK_JSON }
     if str.eq(tname, "JsonBuilder") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_JSON_BUILDER }
-    if str.eq(tname, "TomlDoc") && str.eq(mth, "parse") { return LK_TOML }
-    if str.eq(tname, "TomlBuilder") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_TOML_BUILDER }
-    if str.eq(tname, "YamlDoc") && str.eq(mth, "parse") { return LK_YAML }
-    if str.eq(tname, "YamlBuilder") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_YAML_BUILDER }
     if str.eq(tname, "Dict") && (str.eq(mth, "new") || str.eq(mth, "with_capacity")) { return LK_DICT }
     if str.eq(tname, "Regex") && str.eq(mth, "compile") { return LK_REGEX }
     if str.eq(tname, "Cli") && str.eq(mth, "new") { return LK_CLI }
@@ -749,83 +734,6 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @grace_json_validate(ptr)\n")
     h.push_str("declare ptr @grace_json_minify(ptr)\n")
     h.push_str("declare ptr @grace_json_stringify_i64_vec(ptr)\n")
-    // TOML v1.0.0 & YAML 1.2 (Zero-Copy 16B Flat-Node SIMD)
-    h.push_str("declare noalias ptr @grace_toml_parse(ptr)\n")
-    h.push_str("declare i64 @grace_toml_is_valid(ptr)\n")
-    h.push_str("declare i64 @grace_toml_len(ptr)\n")
-    h.push_str("declare i64 @grace_toml_count_nodes(ptr)\n")
-    h.push_str("declare i64 @grace_toml_has_key(ptr, ptr)\n")
-    h.push_str("declare ptr @grace_toml_get_str(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_get_i64(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_get_f64(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_get_bool(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_has_path(ptr, ptr)\n")
-    h.push_str("declare ptr @grace_toml_get_path(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_get_path_i64(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_get_path_f64(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_get_path_bool(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_path_len(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_toml_path_kind(ptr, ptr)\n")
-    h.push_str("declare noalias ptr @grace_toml_keys(ptr)\n")
-    h.push_str("declare ptr @grace_toml_to_json(ptr)\n")
-    h.push_str("declare void @grace_toml_free(ptr)\n")
-    h.push_str("declare i64 @grace_toml_validate(ptr)\n")
-    h.push_str("declare ptr @grace_toml_str_to_json(ptr)\n")
-    h.push_str("declare noalias ptr @grace_tb_new()\n")
-    h.push_str("declare noalias ptr @grace_tb_with_capacity(i64)\n")
-    h.push_str("declare void @grace_tb_table(ptr, ptr)\n")
-    h.push_str("declare void @grace_tb_array_table(ptr, ptr)\n")
-    h.push_str("declare void @grace_tb_kv_str(ptr, ptr, ptr)\n")
-    h.push_str("declare void @grace_tb_kv_i64(ptr, ptr, i64)\n")
-    h.push_str("declare void @grace_tb_kv_f64(ptr, ptr, i64)\n")
-    h.push_str("declare void @grace_tb_kv_bool(ptr, ptr, i64)\n")
-    h.push_str("declare void @grace_tb_kv_i64_array(ptr, ptr, ptr)\n")
-    h.push_str("declare void @grace_tb_kv_str_array(ptr, ptr, ptr)\n")
-    h.push_str("declare void @grace_tb_comment(ptr, ptr)\n")
-    h.push_str("declare void @grace_tb_blank(ptr)\n")
-    h.push_str("declare ptr @grace_tb_finish(ptr)\n")
-    h.push_str("declare void @grace_tb_free(ptr)\n")
-    h.push_str("declare noalias ptr @grace_yaml_parse(ptr)\n")
-    h.push_str("declare i64 @grace_yaml_is_valid(ptr)\n")
-    h.push_str("declare i64 @grace_yaml_root_kind(ptr)\n")
-    h.push_str("declare i64 @grace_yaml_len(ptr)\n")
-    h.push_str("declare i64 @grace_yaml_count_nodes(ptr)\n")
-    h.push_str("declare i64 @grace_yaml_has_key(ptr, ptr)\n")
-    h.push_str("declare ptr @grace_yaml_get_str(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_get_i64(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_get_f64(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_get_bool(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_has_path(ptr, ptr)\n")
-    h.push_str("declare ptr @grace_yaml_get_path(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_get_path_i64(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_get_path_f64(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_get_path_bool(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_path_len(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_path_kind(ptr, ptr)\n")
-    h.push_str("declare i64 @grace_yaml_at_i64(ptr, i64)\n")
-    h.push_str("declare ptr @grace_yaml_at_str(ptr, i64)\n")
-    h.push_str("declare noalias ptr @grace_yaml_keys(ptr)\n")
-    h.push_str("declare ptr @grace_yaml_to_json(ptr)\n")
-    h.push_str("declare void @grace_yaml_free(ptr)\n")
-    h.push_str("declare i64 @grace_yaml_validate(ptr)\n")
-    h.push_str("declare ptr @grace_yaml_str_to_json(ptr)\n")
-    h.push_str("declare noalias ptr @grace_yb_new()\n")
-    h.push_str("declare noalias ptr @grace_yb_with_capacity(i64)\n")
-    h.push_str("declare void @grace_yb_begin_map(ptr, ptr)\n")
-    h.push_str("declare void @grace_yb_end_map(ptr)\n")
-    h.push_str("declare void @grace_yb_begin_seq(ptr, ptr)\n")
-    h.push_str("declare void @grace_yb_end_seq(ptr)\n")
-    h.push_str("declare void @grace_yb_kv_str(ptr, ptr, ptr)\n")
-    h.push_str("declare void @grace_yb_kv_i64(ptr, ptr, i64)\n")
-    h.push_str("declare void @grace_yb_kv_f64(ptr, ptr, i64)\n")
-    h.push_str("declare void @grace_yb_kv_bool(ptr, ptr, i64)\n")
-    h.push_str("declare void @grace_yb_kv_null(ptr, ptr)\n")
-    h.push_str("declare void @grace_yb_item_str(ptr, ptr)\n")
-    h.push_str("declare void @grace_yb_item_i64(ptr, i64)\n")
-    h.push_str("declare void @grace_yb_item_bool(ptr, i64)\n")
-    h.push_str("declare void @grace_yb_comment(ptr, ptr)\n")
-    h.push_str("declare ptr @grace_yb_finish(ptr)\n")
-    h.push_str("declare void @grace_yb_free(ptr)\n")
     // JsonBuilder, Dict, Regex, Cli
     h.push_str("declare noalias ptr @grace_jb_new()\n")
     h.push_str("declare noalias ptr @grace_jb_with_capacity(i64)\n")
@@ -1639,16 +1547,6 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "new") { return emit_rt_call("@grace_http_new", 2, "", av) }
     } else if str.eq(m, "JsonDoc") {
         if str.eq(method, "parse") { return emit_rt_call("@grace_json_parse", 2, "p", av) }
-    } else if str.eq(m, "TomlDoc") {
-        if str.eq(method, "parse") { return emit_rt_call("@grace_toml_parse", 2, "p", av) }
-    } else if str.eq(m, "TomlBuilder") {
-        if str.eq(method, "new") { return emit_rt_call("@grace_tb_new", 2, "", av) }
-        if str.eq(method, "with_capacity") { return emit_rt_call("@grace_tb_with_capacity", 2, "i", av) }
-    } else if str.eq(m, "YamlDoc") {
-        if str.eq(method, "parse") { return emit_rt_call("@grace_yaml_parse", 2, "p", av) }
-    } else if str.eq(m, "YamlBuilder") {
-        if str.eq(method, "new") { return emit_rt_call("@grace_yb_new", 2, "", av) }
-        if str.eq(method, "with_capacity") { return emit_rt_call("@grace_yb_with_capacity", 2, "i", av) }
     } else if str.eq(m, "Rng") {
         if str.eq(method, "seeded") { return emit_rt_call("@grace_rng_seeded", 2, "i", av) }
     } else if str.eq(m, "AtomicI64") {
@@ -2117,12 +2015,6 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "json_validate") { return emit_rt_call("@grace_json_validate", 1, "p", av) }
         if str.eq(method, "json_minify") { return emit_rt_call("@grace_json_minify", 2, "p", av) }
         if str.eq(method, "json_stringify_i64_vec") { return emit_rt_call("@grace_json_stringify_i64_vec", 2, "p", av) }
-        if str.eq(method, "toml_parse") { return emit_rt_call("@grace_toml_parse", 2, "p", av) }
-        if str.eq(method, "toml_validate") { return emit_rt_call("@grace_toml_validate", 1, "p", av) }
-        if str.eq(method, "toml_str_to_json") { return emit_rt_call("@grace_toml_str_to_json", 2, "p", av) }
-        if str.eq(method, "yaml_parse") { return emit_rt_call("@grace_yaml_parse", 2, "p", av) }
-        if str.eq(method, "yaml_validate") { return emit_rt_call("@grace_yaml_validate", 1, "p", av) }
-        if str.eq(method, "yaml_str_to_json") { return emit_rt_call("@grace_yaml_str_to_json", 2, "p", av) }
         if str.eq(method, "io_print") { return emit_rt_call("@grace_io_print", 0, "p", av) }
         if str.eq(method, "io_println") { return emit_rt_call("@grace_io_println", 0, "p", av) }
         if str.eq(method, "io_eprintln") { return emit_rt_call("@grace_io_eprintln", 0, "p", av) }
@@ -2200,6 +2092,9 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "tls_cache_take") { return emit_rt_call("@grace_tls_cache_take", 1, "", av) }
         if str.eq(method, "tls_cache_put") { return emit_rt_call("@grace_tls_cache_put", 1, "i", av) }
         if str.eq(method, "bytes_drop_buf") { return emit_rt_call("@grace_bytes_drop_buf", 0, "p", av) }
+        if str.eq(method, "bytes_free") { return emit_rt_call("@grace_bytes_free", 0, "p", av) }
+        if str.eq(method, "vec_free") { return emit_rt_call("@grace_vec_free", 0, "p", av) }
+        if str.eq(method, "sb_free") { return emit_rt_call("@grace_sb_free", 0, "p", av) }
         if str.eq(method, "http_resp_get_status") { return emit_rt_call("@grace_http_resp_get_status", 1, "p", av) }
         if str.eq(method, "http_resp_get_ctype") { return emit_rt_call("@grace_http_resp_get_ctype", 2, "p", av) }
         if str.eq(method, "http_resp_get_body_bytes") { return emit_rt_call("@grace_http_resp_get_body_bytes", 2, "p", av) }
@@ -2275,7 +2170,6 @@ pub fn rt_return_kind(method: str) -> i64 {
         str.eq(method, "enc_hex_encode_str") || str.eq(method, "enc_base64_encode_bytes") ||
         str.eq(method, "enc_base64_encode_str") || str.eq(method, "enc_base64url_encode_bytes") ||
         str.eq(method, "json_minify") || str.eq(method, "json_stringify_i64_vec") ||
-        str.eq(method, "toml_str_to_json") || str.eq(method, "yaml_str_to_json") ||
         str.eq(method, "web_escape_html") || str.eq(method, "web_escape_attr") ||
         str.eq(method, "web_slugify") || str.eq(method, "web_minify_css") ||
         str.eq(method, "web_highlight_grace") || str.eq(method, "web_markdown_to_html") ||
@@ -2305,8 +2199,6 @@ pub fn rt_return_kind(method: str) -> i64 {
         return LK_BYTES
     }
     if str.eq(method, "json_parse") { return LK_JSON }
-    if str.eq(method, "toml_parse") { return LK_TOML }
-    if str.eq(method, "yaml_parse") { return LK_YAML }
     if str.eq(method, "http_request") || str.eq(method, "http_cresp_from_parts") { return LK_HTTP_CLIENT_RESP }
     if str.eq(method, "http_eval_raw") { return LK_HTTP_RESP }
     if str.eq(method, "str_parse_f64_or") ||
@@ -2319,7 +2211,6 @@ pub fn rt_return_kind(method: str) -> i64 {
     }
     if str.eq(method, "str_eq") || str.eq(method, "str_starts_with") || str.eq(method, "str_ends_with") ||
         str.eq(method, "str_is_valid_utf8") || str.eq(method, "bytes_eq") || str.eq(method, "json_validate") ||
-        str.eq(method, "toml_validate") || str.eq(method, "yaml_validate") ||
         str.eq(method, "crypto_ct_eq_bytes") || str.eq(method, "crypto_ct_eq_str") ||
         str.eq(method, "crypto_aes_gcm_open_into") ||
         str.eq(method, "crypto_chacha20_poly1305_open_into") ||
@@ -3086,72 +2977,6 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "push_null") { return emit_rt_call("@grace_jb_push_null", 0, "p", all) }
         if str.eq(method, "push_raw") { return emit_rt_call("@grace_jb_push_raw", 0, "pp", all) }
         if str.eq(method, "finish") { return emit_rt_call("@grace_jb_finish", 2, "p", all) }
-    } else if rk == LK_TOML {
-        if str.eq(method, "is_valid") { return emit_rt_call("@grace_toml_is_valid", 1, "p", all) }
-        if str.eq(method, "len") { return emit_rt_call("@grace_toml_len", 1, "p", all) }
-        if str.eq(method, "count_nodes") { return emit_rt_call("@grace_toml_count_nodes", 1, "p", all) }
-        if str.eq(method, "has_key") { return emit_rt_call("@grace_toml_has_key", 1, "pp", all) }
-        if str.eq(method, "get_str") { return emit_rt_call("@grace_toml_get_str", 2, "pp", all) }
-        if str.eq(method, "get_i64") { return emit_rt_call("@grace_toml_get_i64", 1, "pp", all) }
-        if str.eq(method, "get_f64") { return emit_rt_call("@grace_toml_get_f64", 1, "pp", all) }
-        if str.eq(method, "get_bool") { return emit_rt_call("@grace_toml_get_bool", 1, "pp", all) }
-        if str.eq(method, "has_path") { return emit_rt_call("@grace_toml_has_path", 1, "pp", all) }
-        if str.eq(method, "get_path") { return emit_rt_call("@grace_toml_get_path", 2, "pp", all) }
-        if str.eq(method, "get_path_i64") { return emit_rt_call("@grace_toml_get_path_i64", 1, "pp", all) }
-        if str.eq(method, "get_path_f64") { return emit_rt_call("@grace_toml_get_path_f64", 1, "pp", all) }
-        if str.eq(method, "get_path_bool") { return emit_rt_call("@grace_toml_get_path_bool", 1, "pp", all) }
-        if str.eq(method, "path_len") { return emit_rt_call("@grace_toml_path_len", 1, "pp", all) }
-        if str.eq(method, "path_kind") { return emit_rt_call("@grace_toml_path_kind", 1, "pp", all) }
-        if str.eq(method, "keys") { return emit_rt_call("@grace_toml_keys", 2, "p", all) }
-        if str.eq(method, "to_json") { return emit_rt_call("@grace_toml_to_json", 2, "p", all) }
-    } else if rk == LK_TOML_BUILDER {
-        if str.eq(method, "table") { return emit_rt_call("@grace_tb_table", 0, "pp", all) }
-        if str.eq(method, "array_table") { return emit_rt_call("@grace_tb_array_table", 0, "pp", all) }
-        if str.eq(method, "kv_str") { return emit_rt_call("@grace_tb_kv_str", 0, "ppp", all) }
-        if str.eq(method, "kv_i64") { return emit_rt_call("@grace_tb_kv_i64", 0, "ppi", all) }
-        if str.eq(method, "kv_f64") { return emit_rt_call("@grace_tb_kv_f64", 0, "ppi", all) }
-        if str.eq(method, "kv_bool") { return emit_rt_call("@grace_tb_kv_bool", 0, "ppi", all) }
-        if str.eq(method, "kv_i64_array") { return emit_rt_call("@grace_tb_kv_i64_array", 0, "ppp", all) }
-        if str.eq(method, "kv_str_array") { return emit_rt_call("@grace_tb_kv_str_array", 0, "ppp", all) }
-        if str.eq(method, "comment") { return emit_rt_call("@grace_tb_comment", 0, "pp", all) }
-        if str.eq(method, "blank") { return emit_rt_call("@grace_tb_blank", 0, "p", all) }
-        if str.eq(method, "finish") { return emit_rt_call("@grace_tb_finish", 2, "p", all) }
-    } else if rk == LK_YAML {
-        if str.eq(method, "is_valid") { return emit_rt_call("@grace_yaml_is_valid", 1, "p", all) }
-        if str.eq(method, "root_kind") { return emit_rt_call("@grace_yaml_root_kind", 1, "p", all) }
-        if str.eq(method, "len") { return emit_rt_call("@grace_yaml_len", 1, "p", all) }
-        if str.eq(method, "count_nodes") { return emit_rt_call("@grace_yaml_count_nodes", 1, "p", all) }
-        if str.eq(method, "has_key") { return emit_rt_call("@grace_yaml_has_key", 1, "pp", all) }
-        if str.eq(method, "get_str") { return emit_rt_call("@grace_yaml_get_str", 2, "pp", all) }
-        if str.eq(method, "get_i64") { return emit_rt_call("@grace_yaml_get_i64", 1, "pp", all) }
-        if str.eq(method, "get_f64") { return emit_rt_call("@grace_yaml_get_f64", 1, "pp", all) }
-        if str.eq(method, "get_bool") { return emit_rt_call("@grace_yaml_get_bool", 1, "pp", all) }
-        if str.eq(method, "has_path") { return emit_rt_call("@grace_yaml_has_path", 1, "pp", all) }
-        if str.eq(method, "get_path") { return emit_rt_call("@grace_yaml_get_path", 2, "pp", all) }
-        if str.eq(method, "get_path_i64") { return emit_rt_call("@grace_yaml_get_path_i64", 1, "pp", all) }
-        if str.eq(method, "get_path_f64") { return emit_rt_call("@grace_yaml_get_path_f64", 1, "pp", all) }
-        if str.eq(method, "get_path_bool") { return emit_rt_call("@grace_yaml_get_path_bool", 1, "pp", all) }
-        if str.eq(method, "path_len") { return emit_rt_call("@grace_yaml_path_len", 1, "pp", all) }
-        if str.eq(method, "path_kind") { return emit_rt_call("@grace_yaml_path_kind", 1, "pp", all) }
-        if str.eq(method, "at_i64") { return emit_rt_call("@grace_yaml_at_i64", 1, "pi", all) }
-        if str.eq(method, "at_str") { return emit_rt_call("@grace_yaml_at_str", 2, "pi", all) }
-        if str.eq(method, "keys") { return emit_rt_call("@grace_yaml_keys", 2, "p", all) }
-        if str.eq(method, "to_json") { return emit_rt_call("@grace_yaml_to_json", 2, "p", all) }
-    } else if rk == LK_YAML_BUILDER {
-        if str.eq(method, "begin_map") { return emit_rt_call("@grace_yb_begin_map", 0, "pp", all) }
-        if str.eq(method, "end_map") { return emit_rt_call("@grace_yb_end_map", 0, "p", all) }
-        if str.eq(method, "begin_seq") { return emit_rt_call("@grace_yb_begin_seq", 0, "pp", all) }
-        if str.eq(method, "end_seq") { return emit_rt_call("@grace_yb_end_seq", 0, "p", all) }
-        if str.eq(method, "kv_str") { return emit_rt_call("@grace_yb_kv_str", 0, "ppp", all) }
-        if str.eq(method, "kv_i64") { return emit_rt_call("@grace_yb_kv_i64", 0, "ppi", all) }
-        if str.eq(method, "kv_f64") { return emit_rt_call("@grace_yb_kv_f64", 0, "ppi", all) }
-        if str.eq(method, "kv_bool") { return emit_rt_call("@grace_yb_kv_bool", 0, "ppi", all) }
-        if str.eq(method, "kv_null") { return emit_rt_call("@grace_yb_kv_null", 0, "pp", all) }
-        if str.eq(method, "item_str") { return emit_rt_call("@grace_yb_item_str", 0, "pp", all) }
-        if str.eq(method, "item_i64") { return emit_rt_call("@grace_yb_item_i64", 0, "pi", all) }
-        if str.eq(method, "item_bool") { return emit_rt_call("@grace_yb_item_bool", 0, "pi", all) }
-        if str.eq(method, "comment") { return emit_rt_call("@grace_yb_comment", 0, "pp", all) }
-        if str.eq(method, "finish") { return emit_rt_call("@grace_yb_finish", 2, "p", all) }
     } else if rk == LK_DICT {
         if str.eq(method, "set") { return emit_rt_call("@grace_dict_set", 0, "ppp", all) }
         if str.eq(method, "get") { return emit_rt_call("@grace_dict_get", 2, "pp", all) }
