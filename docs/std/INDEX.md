@@ -1,6 +1,4 @@
-# Grace Standard Library
-
-Zero-dependency standard library embedded directly in the Grace compiler.
+# std Documentation
 
 | Module | Items | Summary |
 |---|---:|---|
@@ -35,8 +33,8 @@ Zero-dependency standard library embedded directly in the Grace compiler.
 | [`std.test`](test.md) | 6 | Grace Testing & Assertion Utilities (`std.test`). |
 | [`std.time`](time.md) | 10 | Grace Monotonic & Virtual Time (`std.time`). |
 | [`std.tls`](tls.md) | 39 | Grace 100% Pure-Grace TLS 1.3 (RFC 8446) & X.509 v3 PKI (`std.tls`). |
-| [`std.toml`](toml.md) | 37 | Grace Zero-Copy SIMD TOML v1.0.0 Parser & Serializer (`std.toml`). |
+| [`std.toml`](toml.md) | 37 | Grace Pure-Grace Zero-Copy SIMD TOML v1.0.0 Parser & Serializer (`std.toml`). |
 | [`std.ui`](ui.md) | 361 | Grace Native Cross-Platform UI Framework (`std.ui`). |
 | [`std.web`](web.md) | 40 | Grace SSR HTML, CSS, Markdown, Syntax Highlighting & WASM Islands (`std.web`). |
 | [`std.ws`](ws.md) | 34 | Pure-Grace RFC 6455 WebSockets (`std.ws`) with Hardware SIMD Masking. |
-| [`std.yaml`](yaml.md) | 43 | Grace Zero-Copy SIMD YAML 1.2 Parser & Serializer (`std.yaml`). |
+| [`std.yaml`](yaml.md) | 43 | Grace Pure-Grace Zero-Copy SIMD YAML 1.2 Parser & Serializer (`std.yaml`). |

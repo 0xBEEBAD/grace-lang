@@ -1,4 +1,4 @@
-// compiler/embedded.grace — Self-contained embedded stdlib (36 modules) & native C runtime (12 files).
+// compiler/embedded.grace — Self-contained embedded stdlib (36 modules) & native C runtime (11 files).
 //
 // Embedded at compile time via `include_str(...)` directly into `.rodata`, so the
 // self-hosted `grace` binary runs standalone from any directory with zero external files.
@@ -66,8 +66,6 @@ pub fn embedded_full_runtime_c() -> str {
     sb.push_str(include_str("runtime/web_http.c"))
     sb.push_byte(10)
     sb.push_str(include_str("runtime/sys_cli.c"))
-    sb.push_byte(10)
-    sb.push_str(include_str("runtime/toml_yaml.c"))
     sb.push_byte(10)
     sb.push_str(include_str("runtime/ui_core.c"))
     sb.push_byte(10)

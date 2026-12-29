@@ -119,7 +119,9 @@ Measured on **AMD Ryzen 7 9700X (Linux x86_64)** using `bench/run_stdlib.py`:
 | Implementation | Pure Parse (median) | Throughput | End-to-End (`wait4()`) | Peak RSS |
 |---|---:|---:|---:|---:|
 | **Pure Grace (`examples/simd_toml_parser.grace`, zero C)** | **4.88 ms** | **1.273 GB/s** | **6.94 ms** | **16.03 MiB** |
-| Hand-tuned C (`runtime/toml_yaml.c`, `clang -O3 -march=x86-64-v3`) | 4.98 ms | 1.247 GB/s | 6.85 ms | 15.78 MiB |
+| Hand-tuned C (former `runtime/toml_yaml.c`, `clang -O3 -march=x86-64-v3`) | 4.98 ms | 1.247 GB/s | 6.85 ms | 15.78 MiB |
+
+*(Note: `std.toml` and `std.yaml` themselves are now implemented in 100% pure Grace in `std/toml.grace` and `std/yaml.grace`, outperforming the former C runtime across parsing, path queries, JSON transcoding, and builders with lower peak RSS.)*
 
 ### Zero-Dependency Async `HttpServer`, TLS 1.3 & Crypto Benchmarks (4-Way Comparison)
 

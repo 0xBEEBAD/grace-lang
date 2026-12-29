@@ -255,8 +255,8 @@ fn doc_extract_items(
             while mi < mn {
                 let mf = ast_child(it, mi)
                 let mpub = mod_item_is_pub(mf) != 0
-                if mpub || include_private {
-                    let mname = g_n_s0.get(mf)
+                let mname = g_n_s0.get(mf)
+                if (mpub && !str.starts_with(mname, "__")) || include_private {
                     kinds.push("method")
                     names.push(str.concat(target, str.concat(".", mname)))
                     owners.push(target)

@@ -282,3 +282,155 @@ test "std.yaml: YamlBuilder round-trip & 2000-key lazy hash index" {
     assert big.get_i64("k_1234") == 13575
     assert big.get_i64("k_1999") == 21990
 }
+
+test "std.toml: edge cases, escapes, long keys, special floats, arena & RAII" {
+    // UTF-8 BOM + \UXXXXXXXX + escaped keys + multiline extra quotes + special floats + >18-digit float
+    let bom = str.from_byte(0xEF) + str.from_byte(0xBB) + str.from_byte(0xBF)
+    var long_key_sb = StringBuilder.with_capacity(300)
+    var ki: i64 = 0
+    while ki < 270 { long_key_sb.push_byte(97 + (ki % 26)); ki += 1 }
+    let long_key = long_key_sb.finish()
+
+    let src = bom +
+        "emoji = \"\\U0001F600\"\n" +
+        "\"esc\\tkey\" = 77\n" +
+        long_key + " = 4242\n" +
+        "ml_quotes = \"\"\"hello \"\"world\"\"\"\"\"\n" +
+        "ml_lit_q = '''it's ''quoted'''''\n" +
+        "pinf = inf\n" +
+        "ninf = -inf\n" +
+        "qnan = nan\n" +
+        "prec_flt = 3.14159265358979323846\n" +
+        "zero_i = 0\n" +
+        "neg_flt = -0.0001\n" +
+        "dt_space = 2026-12-28 12:34:56\n"
+
+    let doc = TomlDoc.parse(src)
+    assert doc.is_valid()
+    assert !toml.validate("bad = \"\"\"hello \"\"\"\"\"\"\"\n")
+    assert doc.get_i64("esc\tkey") == 77
+    assert doc.get_i64(long_key) == 4242
+    assert doc.get_i64("zero_i") == 0
+    assert str.len(doc.get_str("emoji")) == 4
+    assert str.eq(doc.get_str("ml_quotes"), "hello \"\"world\"\"")
+    assert str.eq(doc.get_str("ml_lit_q"), "it's ''quoted''")
+    assert doc.get_f64("pinf") > 1.0e300
+    assert doc.get_f64("ninf") < -1.0e300
+    let nv = doc.get_f64("qnan")
+    assert !(nv == nv)
+    let pf = doc.get_f64("prec_flt")
+    assert pf > 3.1415926535 && pf < 3.1415926536
+    let nf = doc.get_f64("neg_flt")
+    assert nf < -0.00009 && nf > -0.00011
+    assert str.eq(doc.get_str("dt_space"), "2026-12-28 12:34:56")
+
+    // keys() includes long and escaped keys
+    let ks = doc.keys()
+    assert ks.len() == 12
+
+    // JSON encodes inf/nan as null and escapes control chars
+    let j = toml.to_json(src)
+    let jdoc = JsonDoc.parse(j)
+    assert jdoc.is_valid()
+    assert jdoc.get_i64(long_key) == 4242
+
+    // Chained temporary TomlDoc drop + Arena safety
+    assert TomlDoc.parse("x = 123\n").get_i64("x") == 123
+    with Arena.new() {
+        let adoc = TomlDoc.parse("k = \"arena-safe\"\nnum = 99\n")
+        assert adoc.is_valid()
+        assert str.eq(adoc.get_str("k"), "arena-safe")
+        assert adoc.get_i64("num") == 99
+    }
+
+    // TomlBuilder edge cases: quoted keys, str array, negative/edge floats, blank lines
+    var tb = toml.builder()
+    tb.kv_str("spaced key", "line1\n\"line2\"\\end")
+    tb.kv_f64("zero", 0.0)
+    tb.kv_f64("neg", -3.14)
+    tb.kv_f64("tiny", 1.5e-7)
+    tb.kv_f64("precise", 3.14159265358979)
+    var sarr = StrVec.new()
+    sarr.push("alpha"); sarr.push("b\"c")
+    tb.kv_str_array("names", sarr)
+    tb.blank()
+    let built = tb.finish()
+    let bdoc = TomlDoc.parse(built)
+    assert bdoc.is_valid()
+    assert str.eq(bdoc.get_str("spaced key"), "line1\n\"line2\"\\end")
+    assert bdoc.get_f64("neg") < -3.13 && bdoc.get_f64("neg") > -3.15
+    assert bdoc.get_f64("tiny") > 1.0e-7 && bdoc.get_f64("tiny") < 2.0e-7
+    assert str.eq(bdoc.get_path("names.1"), "b\"c")
+}
+
+test "std.yaml: edge cases, block chomping, multi-merge, quoted keys, arena & RAII" {
+    let bom = str.from_byte(0xEF) + str.from_byte(0xBB) + str.from_byte(0xBF)
+    let src = bom +
+        "a1: &a1\n" +
+        "  x: 1\n" +
+        "  y: 2\n" +
+        "a2: &a2\n" +
+        "  y: 20\n" +
+        "  z: 30\n" +
+        "merged:\n" +
+        "  <<: [*a1, *a2]\n" +
+        "  z: 300\n" +
+        "\"quoted:key\": \"val\\x41\\u0042\"\n" +
+        "'sq''key': 55\n" +
+        "keep: |+\n" +
+        "  alpha\n" +
+        "\n" +
+        "explicit: |2\n" +
+        "    indented\n" +
+        "pinf: .inf\n" +
+        "ninf: -.inf\n" +
+        "qnan: .nan\n"
+
+    let doc = YamlDoc.parse(src)
+    assert doc.is_valid()
+    assert doc.root_kind() == 8
+    // Multi-merge priority: explicit z=300, first-merged y=2 (from *a1 before *a2), x=1
+    assert doc.get_path_i64("merged.x") == 1
+    assert doc.get_path_i64("merged.y") == 2
+    assert doc.get_path_i64("merged.z") == 300
+    assert str.eq(doc.get_str("quoted:key"), "valAB")
+    assert doc.get_i64("sq'key") == 55
+    assert str.eq(doc.get_str("keep"), "alpha\n\n")
+    assert str.eq(doc.get_str("explicit"), "  indented\n")
+    assert doc.get_f64("pinf") > 1.0e300
+    assert doc.get_f64("ninf") < -1.0e300
+    let yn = doc.get_f64("qnan")
+    assert !(yn == yn)
+
+    // Top-level convenience functions & chained temporary drop + Arena safety
+    assert yaml.validate(src)
+    let j = yaml.to_json("a: 1\nb: [true, null, 2.5]\n")
+    let jdoc = JsonDoc.parse(j)
+    assert jdoc.is_valid()
+    assert jdoc.get_path_i64("a") == 1
+    assert YamlDoc.parse("v: 777\n").get_i64("v") == 777
+    with Arena.new() {
+        let ydoc = YamlDoc.parse("msg: hello-arena\nval: 42\n")
+        assert ydoc.is_valid()
+        assert str.eq(ydoc.get_str("msg"), "hello-arena")
+        assert ydoc.get_i64("val") == 42
+    }
+
+    // Empty & root-scalar YAML documents
+    let empty_doc = YamlDoc.parse("")
+    assert empty_doc.is_valid()
+    let scalar_doc = YamlDoc.parse("--- 42\n")
+    assert scalar_doc.is_valid()
+    assert scalar_doc.root_kind() == 2
+
+    // YamlBuilder edge cases
+    var yb = yaml.builder()
+    yb.kv_str("colon_val", "a: b")
+    yb.kv_f64("pi", 3.14159265358979)
+    yb.kv_f64("neg", -2.5)
+    let ybuilt = yb.finish()
+    let ybdoc = YamlDoc.parse(ybuilt)
+    assert ybdoc.is_valid()
+    assert str.eq(ybdoc.get_str("colon_val"), "a: b")
+    assert ybdoc.get_f64("neg") < -2.4 && ybdoc.get_f64("neg") > -2.6
+}
