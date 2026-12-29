@@ -1,7 +1,7 @@
-# `bytes`
+# `std.bytes`
 
 ```grace
-use bytes
+use std.bytes
 ```
 
 Grace Dense Byte Buffers, Inline Wide Codecs & Zero-Copy Slices (`std.bytes`).
@@ -14,9 +14,11 @@ Grace Dense Byte Buffers, Inline Wide Codecs & Zero-Copy Slices (`std.bytes`).
 - Zero-copy slice helpers (`slice_eq`, `slice_eq_str`, `slice_hash`, `slice_parse_i64`, `slice_str`)
 - First-class portable SIMD loads/stores via `std.simd` (`u8x32.load(b, off)`).
 
+[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/bytes.grace)
+
 ## Functions
 
-### `find_byte`
+### `find_byte` · [L12](https://github.com/egoist/grace/blob/master/std/bytes.grace#L12)
 
 ```grace
 pub fn find_byte(b: Bytes, needle: i64, from: i64) -> i64
@@ -24,7 +26,7 @@ pub fn find_byte(b: Bytes, needle: i64, from: i64) -> i64
 
 Finds the first index >= `from` of `needle` in `b`, or `-1` if absent.
 
-### `count_byte`
+### `count_byte` · [L17](https://github.com/egoist/grace/blob/master/std/bytes.grace#L17)
 
 ```grace
 pub fn count_byte(b: Bytes, needle: i64) -> i64
@@ -32,7 +34,7 @@ pub fn count_byte(b: Bytes, needle: i64) -> i64
 
 Counts occurrences of byte `needle` in `b` using AVX2 32-byte SIMD lanes.
 
-### `eq`
+### `eq` · [L22](https://github.com/egoist/grace/blob/master/std/bytes.grace#L22)
 
 ```grace
 pub fn eq(a: Bytes, b: Bytes) -> bool
@@ -40,7 +42,7 @@ pub fn eq(a: Bytes, b: Bytes) -> bool
 
 Returns `true` if `a` and `b` contain identical bytes.
 
-### `fill`
+### `fill` · [L27](https://github.com/egoist/grace/blob/master/std/bytes.grace#L27)
 
 ```grace
 pub fn fill(mut b: Bytes, val: i64)

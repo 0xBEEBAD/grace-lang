@@ -1,7 +1,7 @@
-# `sort`
+# `std.sort`
 
 ```grace
-use sort
+use std.sort
 ```
 
 Grace Sorting & Binary Search (`std.sort`).
@@ -12,9 +12,11 @@ Backed by a branchless Pattern-Defeating Quicksort (`pdqsort`):
 - Block-partitioning (BlockQuicksort) eliminating branch mispredictions
 - Insertion sort cutoff for small partitions (`<= 24`) & Tukey Ninther pivots
 
+[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/sort.grace)
+
 ## Functions
 
-### `asc`
+### `asc` · [L10](https://github.com/egoist/grace/blob/master/std/sort.grace#L10)
 
 ```grace
 pub fn asc(mut v: Vec[i64])
@@ -22,7 +24,7 @@ pub fn asc(mut v: Vec[i64])
 
 Sorts `v` in ascending order using branchless `pdqsort`.
 
-### `desc`
+### `desc` · [L15](https://github.com/egoist/grace/blob/master/std/sort.grace#L15)
 
 ```grace
 pub fn desc(mut v: Vec[i64])
@@ -30,7 +32,7 @@ pub fn desc(mut v: Vec[i64])
 
 Sorts `v` in descending order using branchless `pdqsort`.
 
-### `is_sorted`
+### `is_sorted` · [L20](https://github.com/egoist/grace/blob/master/std/sort.grace#L20)
 
 ```grace
 pub fn is_sorted(v: Vec[i64]) -> bool
@@ -38,7 +40,7 @@ pub fn is_sorted(v: Vec[i64]) -> bool
 
 Returns `true` if `v` is sorted in non-decreasing order.
 
-### `binary_search`
+### `binary_search` · [L33](https://github.com/egoist/grace/blob/master/std/sort.grace#L33)
 
 ```grace
 pub fn binary_search(v: Vec[i64], target: i64) -> i64
@@ -46,7 +48,7 @@ pub fn binary_search(v: Vec[i64], target: i64) -> i64
 
 Binary searches sorted `v` for `target`; returns index or `-1` if absent.
 
-### `lower_bound`
+### `lower_bound` · [L51](https://github.com/egoist/grace/blob/master/std/sort.grace#L51)
 
 ```grace
 pub fn lower_bound(v: Vec[i64], target: i64) -> i64
@@ -54,7 +56,7 @@ pub fn lower_bound(v: Vec[i64], target: i64) -> i64
 
 First index `i` where `v[i] >= target` (or `v.len()` if all elements `< target`).
 
-### `upper_bound`
+### `upper_bound` · [L66](https://github.com/egoist/grace/blob/master/std/sort.grace#L66)
 
 ```grace
 pub fn upper_bound(v: Vec[i64], target: i64) -> i64
@@ -62,7 +64,7 @@ pub fn upper_bound(v: Vec[i64], target: i64) -> i64
 
 First index `i` where `v[i] > target` (or `v.len()` if all elements `<= target`).
 
-### `nth_element`
+### `nth_element` · [L81](https://github.com/egoist/grace/blob/master/std/sort.grace#L81)
 
 ```grace
 pub fn nth_element(mut v: Vec[i64], k: i64) -> i64
