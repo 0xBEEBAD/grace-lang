@@ -1,5 +1,7 @@
 # Grace Standard Library
 
+Zero-dependency standard library embedded directly in the Grace compiler.
+
 | Module | Items | Summary |
 |---|---:|---|
 | [`std.ann`](ann.md) | 48 | Grace Pure-Grace SIMD Approximate Nearest Neighbor & Vector Search Engine (`std.ann`). |

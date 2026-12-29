@@ -1,7 +1,51 @@
-// site/canvas.grace — Live HiDPI 2D Canvas Painters (Arena Simulator & Effect Firewall)
+// site/canvas.grace — Live HiDPI 2D Canvas Painters (Brand Icon, Arena Simulator & Effect Firewall)
 
 use std.ui.{Color, UiCanvas}
 use theme.*
+
+pub fn draw_grace_icon(ctx: UiCanvas) {
+    let w = ctx.width()
+    let h = ctx.height()
+    let sz = if w < h { w } else { h }
+    let s = sz / 64.0
+    let ox = (w - sz) * 0.5
+    let oy = (h - sz) * 0.5
+
+    // Great soaring upper wing
+    ctx.begin_path()
+    ctx.move_to(ox + 16.5 * s, oy + 9.0 * s)
+    ctx.line_to(ox + 39.0 * s, oy + 27.0 * s)
+    ctx.line_to(ox + 24.5 * s, oy + 36.0 * s)
+    ctx.close_path()
+    ctx.fill_path(c_ink())
+
+    // Craned neck & downward-angled origami beak
+    ctx.begin_path()
+    ctx.move_to(ox + 40.5 * s, oy + 27.0 * s)
+    ctx.line_to(ox + 48.0 * s, oy + 13.5 * s)
+    ctx.line_to(ox + 57.5 * s, oy + 17.5 * s)
+    ctx.line_to(ox + 49.0 * s, oy + 19.8 * s)
+    ctx.line_to(ox + 44.2 * s, oy + 31.2 * s)
+    ctx.close_path()
+    ctx.fill_path(c_ink())
+
+    // Vermilion folded origami chest & forward wing
+    ctx.begin_path()
+    ctx.move_to(ox + 26.0 * s, oy + 37.8 * s)
+    ctx.line_to(ox + 43.2 * s, oy + 29.8 * s)
+    ctx.line_to(ox + 49.5 * s, oy + 49.5 * s)
+    ctx.line_to(ox + 31.8 * s, oy + 46.0 * s)
+    ctx.close_path()
+    ctx.fill_path(c_accent())
+
+    // Lifted swept origami tail sail
+    ctx.begin_path()
+    ctx.move_to(ox + 6.5 * s, oy + 35.5 * s)
+    ctx.line_to(ox + 23.8 * s, oy + 37.5 * s)
+    ctx.line_to(ox + 29.8 * s, oy + 46.8 * s)
+    ctx.close_path()
+    ctx.fill_path(Color.hex(0xb8b4aa))
+}
 
 pub fn draw_arena_sim(ctx: UiCanvas, ac: i64, step: i64, cleared: bool) {
     let w = ctx.width()

@@ -1253,6 +1253,86 @@ static int nui_plat_webview_available(void) {
     return nui_mac_load_libs() && nui_mac_load_webkit();
 }
 
+static void nui_mac_fill_poly(void *cg, const double *pts, int n, double ox, double oy, double s,
+                              double r, double g, double b) {
+    g_mac.CGContextSetRGBFillColor(cg, r, g, b, 1.0);
+    g_mac.CGContextBeginPath(cg);
+    g_mac.CGContextMoveToPoint(cg, ox + pts[0] * s, oy + pts[1] * s);
+    for (int i = 1; i < n; i++) {
+        g_mac.CGContextAddLineToPoint(cg, ox + pts[i * 2] * s, oy + pts[i * 2 + 1] * s);
+    }
+    g_mac.CGContextClosePath(cg);
+    g_mac.CGContextFillPath(cg);
+}
+
+static void nui_mac_install_default_icon(NuiId nsapp) {
+    if (!nsapp || !g_mac.ok || !g_mac.CGPathCreateWithRoundedRect) return;
+    NuiId rep = ((NuiId (*)(NuiId, NuiSel, unsigned char **, int64_t, int64_t, int64_t, int64_t,
+                            NuiBool, NuiBool, NuiId, int64_t, int64_t))g_mac.objc_msgSend_fn)(
+        msg_id(MCLS("NSBitmapImageRep"), "alloc"),
+        MSEL("initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:"),
+        NULL, 512, 512, 8, 4, 1, 0, nui_nsstr("NSDeviceRGBColorSpace"), 0, 0
+    );
+    if (!rep) return;
+
+    NuiId gctx = msg_id_id(MCLS("NSGraphicsContext"), "graphicsContextWithBitmapImageRep:", rep);
+    if (gctx) {
+        NuiId prev = msg_id(MCLS("NSGraphicsContext"), "currentContext");
+        msg_void_id(MCLS("NSGraphicsContext"), "setCurrentContext:", gctx);
+        void *cg = (void *)msg_id(gctx, "CGContext");
+        if (cg) {
+            g_mac.CGContextSaveGState(cg);
+            g_mac.CGContextTranslateCTM(cg, 0.0, 512.0);
+            g_mac.CGContextScaleCTM(cg, 1.0, -1.0);
+            g_mac.CGContextSetAllowsAntialiasing(cg, 1);
+            g_mac.CGContextSetShouldAntialias(cg, 1);
+
+            /* Apple HIG proportioned 412x412 squircle tile inside 512x512 canvas */
+            void *tile_path = g_mac.CGPathCreateWithRoundedRect((NuiCGRect){ { 50.0, 50.0 }, { 412.0, 412.0 } }, 92.0, 92.0, NULL);
+            if (tile_path) {
+                g_mac.CGContextSetRGBFillColor(cg, 5.0 / 255.0, 5.0 / 255.0, 5.0 / 255.0, 1.0);
+                g_mac.CGContextBeginPath(cg);
+                g_mac.CGContextAddPath(cg, tile_path);
+                g_mac.CGContextFillPath(cg);
+
+                g_mac.CGContextSetRGBStrokeColor(cg, 38.0 / 255.0, 38.0 / 255.0, 38.0 / 255.0, 1.0);
+                g_mac.CGContextSetLineWidth(cg, 5.0);
+                g_mac.CGContextBeginPath(cg);
+                g_mac.CGContextAddPath(cg, tile_path);
+                g_mac.CGContextStrokePath(cg);
+                g_mac.CGPathRelease(tile_path);
+            }
+
+            /* Official Grace Origami Crane (64x64 viewBox scaled cleanly into tile) */
+            const double s = (412.0 * 0.875) / 64.0;
+            const double ox = 50.0 + (412.0 - 64.0 * s) * 0.5;
+            const double oy = 50.0 + (412.0 - 64.0 * s) * 0.5 + 8.0;
+            static const double wing_pts[] = { 16.5, 9.0, 39.0, 27.0, 24.5, 36.0 };
+            static const double head_pts[] = { 40.5, 27.0, 48.0, 13.5, 57.5, 17.5, 49.0, 19.8, 44.2, 31.2 };
+            static const double body_pts[] = { 26.0, 37.8, 43.2, 29.8, 49.5, 49.5, 31.8, 46.0 };
+            static const double tail_pts[] = { 6.5, 35.5, 23.8, 37.5, 29.8, 46.8 };
+
+            nui_mac_fill_poly(cg, wing_pts, 3, ox, oy, s, 245.0 / 255.0, 243.0 / 255.0, 238.0 / 255.0);
+            nui_mac_fill_poly(cg, head_pts, 5, ox, oy, s, 245.0 / 255.0, 243.0 / 255.0, 238.0 / 255.0);
+            nui_mac_fill_poly(cg, body_pts, 4, ox, oy, s, 255.0 / 255.0, 59.0 / 255.0, 31.0 / 255.0);
+            nui_mac_fill_poly(cg, tail_pts, 3, ox, oy, s, 184.0 / 255.0, 180.0 / 255.0, 170.0 / 255.0);
+
+            g_mac.CGContextRestoreGState(cg);
+        }
+        msg_void_id(MCLS("NSGraphicsContext"), "setCurrentContext:", prev);
+    }
+
+    NuiId icon = ((NuiId (*)(NuiId, NuiSel, NuiCGSize))g_mac.objc_msgSend_fn)(
+        msg_id(MCLS("NSImage"), "alloc"), MSEL("initWithSize:"), (NuiCGSize){ 512.0, 512.0 }
+    );
+    if (icon) {
+        msg_void_id(icon, "addRepresentation:", rep);
+        msg_void_id(nsapp, "setApplicationIconImage:", icon);
+        msg_void(icon, "release");
+    }
+    msg_void(rep, "release");
+}
+
 static int nui_plat_app_init(NuiApp *app) {
     if (!nui_mac_load_libs()) return 0;
     nui_mac_register_classes();
@@ -1260,6 +1340,7 @@ static int nui_plat_app_init(NuiApp *app) {
     NuiId nsapp = msg_id(MCLS("NSApplication"), "sharedApplication");
     msg_bool_id(nsapp, "setActivationPolicy:", (NuiId)0); /* NSApplicationActivationPolicyRegular */
     nui_mac_setup_menubar(app);
+    nui_mac_install_default_icon(nsapp);
     app->plat_app = nsapp;
     g_mac.objc_autoreleasePoolPop(pool);
     return 1;

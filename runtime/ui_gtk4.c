@@ -111,6 +111,10 @@ typedef struct NuiGtkSyms {
     void *(*gtk_application_new)(const char *, int);
     void *(*gtk_application_window_new)(void *);
     void (*gtk_window_set_title)(void *, const char *);
+    void (*gtk_window_set_icon_name)(void *, const char *);
+    void (*gtk_window_set_default_icon_name)(const char *);
+    void *(*gtk_icon_theme_get_for_display)(void *);
+    void (*gtk_icon_theme_add_search_path)(void *, const char *);
     void (*gtk_window_set_default_size)(void *, int, int);
     void (*gtk_window_set_resizable)(void *, NuiGBool);
     void (*gtk_window_set_decorated)(void *, NuiGBool);
@@ -340,6 +344,10 @@ static int nui_gtk_load_libs(void) {
     NUI_LOAD_SYM(g_gtk.h_gtk, gtk_application_new);
     NUI_LOAD_SYM(g_gtk.h_gtk, gtk_application_window_new);
     NUI_LOAD_SYM(g_gtk.h_gtk, gtk_window_set_title);
+    NUI_LOAD_SYM(g_gtk.h_gtk, gtk_window_set_icon_name);
+    NUI_LOAD_SYM(g_gtk.h_gtk, gtk_window_set_default_icon_name);
+    NUI_LOAD_SYM(g_gtk.h_gtk, gtk_icon_theme_get_for_display);
+    NUI_LOAD_SYM(g_gtk.h_gtk, gtk_icon_theme_add_search_path);
     NUI_LOAD_SYM(g_gtk.h_gtk, gtk_window_set_default_size);
     NUI_LOAD_SYM(g_gtk.h_gtk, gtk_window_set_resizable);
     NUI_LOAD_SYM(g_gtk.h_gtk, gtk_window_set_decorated);
@@ -1364,10 +1372,98 @@ static void nui_gtk_install_base_css(void) {
     g_gtk.g_object_unref(prov);
 }
 
+static void nui_gtk_mkdir_p(const char *dir) {
+    if (!dir || !dir[0]) return;
+    char tmp[1024];
+    size_t len = strlen(dir);
+    if (len >= sizeof(tmp)) return;
+    memcpy(tmp, dir, len + 1);
+    for (size_t i = 1; i < len; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            (void)mkdir(tmp, 0755);
+            tmp[i] = '/';
+        }
+    }
+    (void)mkdir(tmp, 0755);
+}
+
+static int nui_gtk_write_icon_file(const char *path, const char *svg, size_t len) {
+    if (!path || !path[0]) return 0;
+    FILE *rf = fopen(path, "rb");
+    if (rf) {
+        char buf[1024];
+        size_t n = fread(buf, 1, sizeof(buf), rf);
+        int extra = fgetc(rf);
+        fclose(rf);
+        if (n == len && extra == EOF && memcmp(buf, svg, len) == 0) return 1;
+    }
+    FILE *wf = fopen(path, "wb");
+    if (!wf) return 0;
+    size_t written = fwrite(svg, 1, len, wf);
+    fclose(wf);
+    return written == len ? 1 : 0;
+}
+
+static void nui_gtk_install_default_icon(void) {
+    static const char GRACE_DESKTOP_ICON_SVG[] =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">\n"
+        "  <rect x=\"2\" y=\"2\" width=\"60\" height=\"60\" rx=\"13\" fill=\"#050505\" stroke=\"#262626\" stroke-width=\"1.5\"/>\n"
+        "  <g transform=\"translate(4 5.5) scale(0.875)\">\n"
+        "    <polygon points=\"16.5,9 39,27 24.5,36\" fill=\"#f5f3ee\"/>\n"
+        "    <polygon points=\"40.5,27 48,13.5 57.5,17.5 49,19.8 44.2,31.2\" fill=\"#f5f3ee\"/>\n"
+        "    <polygon points=\"26,37.8 43.2,29.8 49.5,49.5 31.8,46\" fill=\"#ff3b1f\"/>\n"
+        "    <polygon points=\"6.5,35.5 23.8,37.5 29.8,46.8\" fill=\"#b8b4aa\"/>\n"
+        "  </g>\n"
+        "</svg>\n";
+    size_t svg_len = sizeof(GRACE_DESKTOP_ICON_SVG) - 1;
+
+    char icon_root[768];
+    char apps_dir[900];
+    char svg_path[1024];
+    icon_root[0] = '\0';
+
+    const char *xdg_data = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    if (xdg_data && xdg_data[0]) {
+        snprintf(icon_root, sizeof(icon_root), "%s/icons", xdg_data);
+    } else if (home && home[0]) {
+        snprintf(icon_root, sizeof(icon_root), "%s/.local/share/icons", home);
+    }
+
+    int ok = 0;
+    if (icon_root[0]) {
+        snprintf(apps_dir, sizeof(apps_dir), "%s/hicolor/scalable/apps", icon_root);
+        nui_gtk_mkdir_p(apps_dir);
+        snprintf(svg_path, sizeof(svg_path), "%s/dev.grace.nativeui.svg", apps_dir);
+        ok = nui_gtk_write_icon_file(svg_path, GRACE_DESKTOP_ICON_SVG, svg_len);
+    }
+    if (!ok) {
+        snprintf(icon_root, sizeof(icon_root), "/tmp/grace-icons");
+        nui_gtk_mkdir_p(icon_root);
+        snprintf(svg_path, sizeof(svg_path), "%s/dev.grace.nativeui.svg", icon_root);
+        ok = nui_gtk_write_icon_file(svg_path, GRACE_DESKTOP_ICON_SVG, svg_len);
+    }
+
+    if (ok && g_gtk.gdk_display_get_default && g_gtk.gtk_icon_theme_get_for_display) {
+        void *disp = g_gtk.gdk_display_get_default();
+        if (disp) {
+            void *theme = g_gtk.gtk_icon_theme_get_for_display(disp);
+            if (theme && g_gtk.gtk_icon_theme_add_search_path) {
+                g_gtk.gtk_icon_theme_add_search_path(theme, icon_root);
+            }
+        }
+    }
+    if (ok && g_gtk.gtk_window_set_default_icon_name) {
+        g_gtk.gtk_window_set_default_icon_name("dev.grace.nativeui");
+    }
+}
+
 static void nui_gtk_on_activate(void *gapp, void *user_data) {
     (void)gapp;
     NuiApp *app = (NuiApp *)user_data;
     if (!app) return;
+    nui_gtk_install_default_icon();
     nui_gtk_install_base_css();
     for (int i = 0; i < app->win_len; i++) {
         if (app->windows[i] && !app->windows[i]->plat_win) {
@@ -1482,6 +1578,9 @@ static void nui_plat_win_create(NuiWindow *win) {
     void *gwin = g_gtk.gtk_application_window_new(win->app->plat_app);
     win->plat_win = gwin;
     g_gtk.gtk_window_set_title(gwin, win->title ? win->title : "Grace App");
+    if (g_gtk.gtk_window_set_icon_name) {
+        g_gtk.gtk_window_set_icon_name(gwin, "dev.grace.nativeui");
+    }
     g_gtk.gtk_window_set_default_size(gwin, (int)win->width, (int)win->height);
     g_gtk.gtk_window_set_resizable(gwin, win->resizable);
     g_gtk.gtk_window_set_decorated(gwin, win->decorated && win->titlebar_style != 2);

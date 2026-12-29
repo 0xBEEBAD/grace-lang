@@ -4,6 +4,7 @@ use std.str
 use std.ui.{Signal, Color, Style}
 use std.web.{UiNode}
 use theme.*
+use canvas.{draw_grace_icon}
 
 pub fn nav_item(id: str, label: str, href: str, active: bool, is_external: bool, new_tab: bool) -> UiNode {
     let base = Style.new().px(0).py(6).radius(0).font_size_clamp(13.0, 2.2, 15.0).semibold().letter_spacing(-0.01).cursor_pointer()
@@ -387,9 +388,18 @@ pub fn build_top_bar(vw: f64, page: i64, cur_doc: i64) -> UiNode {
                     href: "/",
                     style: Style.new().px(0).py(4).bg(Color.transparent()).cursor_pointer().shrink(0)
                 ) {
-                    HStack(gap: 0, style: Style.new().items("end")) {
-                        Text(style: Style.new().font_size(if mobile { 15.5 } else { 17.0 }).extrabold().letter_spacing(-0.02).color(c_ink())) { "GRACE" }
-                        Text(style: Style.new().font_size(if mobile { 15.5 } else { 17.0 }).extrabold().color(c_accent())) { "." }
+                    let icon_sz: f64 = if mobile { 20.0 } else { 24.0 }
+                    HStack(gap: if mobile { 7 } else { 9 }, style: Style.new().items("center")) {
+                        Box(style: Style.new().size(icon_sz, icon_sz).shrink(0)) {
+                            Canvas#brand-icon(
+                                style: Style.new().size(icon_sz, icon_sz).min_h(icon_sz).bg(Color.transparent()),
+                                on_draw: |ctx| { draw_grace_icon(ctx) }
+                            )
+                        }
+                        HStack(gap: 0, style: Style.new().items("end")) {
+                            Text(style: Style.new().font_size(if mobile { 15.5 } else { 17.0 }).extrabold().letter_spacing(-0.02).color(c_ink())) { "GRACE" }
+                            Text(style: Style.new().font_size(if mobile { 15.5 } else { 17.0 }).extrabold().color(c_accent())) { "." }
+                        }
                     }
                 }
                 HStack(style: Style.new().gap_clamp(12.0, 2.8, 40.0).items("center")) {
