@@ -1070,6 +1070,13 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare ptr @grace_nui_style_shadow(ptr, i64, i64, i64, i64)\n")
     h.push_str("declare ptr @grace_nui_style_shadow_preset(ptr, i64)\n")
     h.push_str("declare ptr @grace_nui_style_font_size(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_font_size_clamp(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_px_clamp(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pt_clamp(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_pb_clamp(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_gap_clamp(ptr, i64, i64, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_ml_em(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_sticky(ptr, i64)\n")
     h.push_str("declare ptr @grace_nui_style_font_weight(ptr, i64)\n")
     h.push_str("declare ptr @grace_nui_style_font_mono(ptr, i64)\n")
     h.push_str("declare ptr @grace_nui_style_letter_spacing(ptr, i64)\n")
@@ -2911,6 +2918,7 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "hidden") { return emit_rt_call("@grace_nui_style_hidden", 2, "pi", all) }
         if str.eq(method, "overflow_hidden") { all.push("1"); return emit_rt_call("@grace_nui_style_overflow", 2, "pi", all) }
         if str.eq(method, "overflow_scroll") { all.push("2"); return emit_rt_call("@grace_nui_style_overflow", 2, "pi", all) }
+        if str.eq(method, "overflow_x_scroll") { all.push("3"); return emit_rt_call("@grace_nui_style_overflow", 2, "pi", all) }
         if str.eq(method, "cursor_pointer") { return emit_rt_call("@grace_nui_style_cursor_pointer", 2, "p", all) }
         if str.eq(method, "pointer_none") { return emit_rt_call("@grace_nui_style_pointer_none", 2, "p", all) }
         if str.eq(method, "bg") { return emit_rt_call("@grace_nui_style_bg", 2, "pi", all) }
@@ -2942,6 +2950,13 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "shadow_md") { all.push("2"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
         if str.eq(method, "shadow_lg") { all.push("3"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
         if str.eq(method, "font_size") { return emit_rt_call("@grace_nui_style_font_size", 2, "pi", all) }
+        if str.eq(method, "font_size_clamp") { return emit_rt_call("@grace_nui_style_font_size_clamp", 2, "piii", all) }
+        if str.eq(method, "px_clamp") { return emit_rt_call("@grace_nui_style_px_clamp", 2, "piii", all) }
+        if str.eq(method, "pt_clamp") { return emit_rt_call("@grace_nui_style_pt_clamp", 2, "piii", all) }
+        if str.eq(method, "pb_clamp") { return emit_rt_call("@grace_nui_style_pb_clamp", 2, "piii", all) }
+        if str.eq(method, "gap_clamp") { return emit_rt_call("@grace_nui_style_gap_clamp", 2, "piii", all) }
+        if str.eq(method, "ml_em") { return emit_rt_call("@grace_nui_style_ml_em", 2, "pi", all) }
+        if str.eq(method, "sticky") { return emit_rt_call("@grace_nui_style_sticky", 2, "pi", all) }
         if str.eq(method, "font_weight") { return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
         if str.eq(method, "black") { all.push("900"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
         if str.eq(method, "extrabold") { all.push("800"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }

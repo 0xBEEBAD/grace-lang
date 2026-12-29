@@ -1,7 +1,7 @@
-# `std.net`
+# `net`
 
 ```grace
-use std.net
+use net
 ```
 
 Grace Zero-Dependency Async Networking & OS Event Loop (`std.net`).
@@ -12,11 +12,9 @@ Grace Zero-Dependency Async Networking & OS Event Loop (`std.net`).
   `TCP_NODELAY`, `SO_REUSEPORT`, and zero-copy `Bytes` I/O
 - `system_ca_pem()`: Cross-platform OS Root CA bundle loader
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/net.grace)
-
 ## Types & Structs
 
-### `EventLoop` · [L19](https://github.com/egoist/grace/blob/master/std/net.grace#L19)
+### `EventLoop`
 
 ```grace
 pub struct EventLoop
@@ -25,7 +23,7 @@ pub struct EventLoop
 OS-native async I/O event reactor (`io_uring` / `epoll` / `kqueue` / `WSAPoll`),
 automatically closed and reclaimed at scope exit.
 
-### `TcpStream` · [L42](https://github.com/egoist/grace/blob/master/std/net.grace#L42)
+### `TcpStream`
 
 ```grace
 pub struct TcpStream {
@@ -35,7 +33,7 @@ pub struct TcpStream {
 
 Low-level TCP stream handle with zero-copy `Bytes` I/O.
 
-### `TcpListener` · [L120](https://github.com/egoist/grace/blob/master/std/net.grace#L120)
+### `TcpListener`
 
 ```grace
 pub struct TcpListener {
@@ -48,31 +46,31 @@ Low-level TCP listener handle supporting `SO_REUSEPORT` and non-blocking `accept
 
 ## Constants
 
-### `NET_READABLE` · [L9](https://github.com/egoist/grace/blob/master/std/net.grace#L9)
+### `NET_READABLE`
 
 ```grace
 pub const NET_READABLE: i64 = 1
 ```
 
-### `NET_WRITABLE` · [L10](https://github.com/egoist/grace/blob/master/std/net.grace#L10)
+### `NET_WRITABLE`
 
 ```grace
 pub const NET_WRITABLE: i64 = 2
 ```
 
-### `NET_HUP` · [L11](https://github.com/egoist/grace/blob/master/std/net.grace#L11)
+### `NET_HUP`
 
 ```grace
 pub const NET_HUP: i64      = 4
 ```
 
-### `NET_ERROR` · [L12](https://github.com/egoist/grace/blob/master/std/net.grace#L12)
+### `NET_ERROR`
 
 ```grace
 pub const NET_ERROR: i64    = 8
 ```
 
-### `NET_WOULD_BLOCK` · [L15](https://github.com/egoist/grace/blob/master/std/net.grace#L15)
+### `NET_WOULD_BLOCK`
 
 ```grace
 pub const NET_WOULD_BLOCK: i64 = -2
@@ -82,7 +80,7 @@ Return code from non-blocking I/O indicating `EAGAIN` / `EWOULDBLOCK`.
 
 ## Functions
 
-### `system_ca_pem` · [L175](https://github.com/egoist/grace/blob/master/std/net.grace#L175)
+### `system_ca_pem`
 
 ```grace
 pub fn system_ca_pem() -> str
@@ -91,7 +89,7 @@ pub fn system_ca_pem() -> str
 Loads the operating system's trusted Root CA certificate bundle in PEM format
 (honoring `GRACE_CA_FILE` and `SSL_CERT_FILE`, plus native Windows ROOT store).
 
-### `fd_read_into` · [L180](https://github.com/egoist/grace/blob/master/std/net.grace#L180)
+### `fd_read_into`
 
 ```grace
 pub fn fd_read_into(fd: i64, mut buf: Bytes, max_bytes: i64) -> i64
@@ -99,19 +97,19 @@ pub fn fd_read_into(fd: i64, mut buf: Bytes, max_bytes: i64) -> i64
 
 Low-level direct fd I/O helpers for custom async reactors.
 
-### `fd_write_slice` · [L184](https://github.com/egoist/grace/blob/master/std/net.grace#L184)
+### `fd_write_slice`
 
 ```grace
 pub fn fd_write_slice(fd: i64, buf: Bytes, off: i64, len: i64) -> i64
 ```
 
-### `fd_write_all` · [L188](https://github.com/egoist/grace/blob/master/std/net.grace#L188)
+### `fd_write_all`
 
 ```grace
 pub fn fd_write_all(fd: i64, buf: Bytes, off: i64, len: i64) -> i64
 ```
 
-### `fd_close` · [L192](https://github.com/egoist/grace/blob/master/std/net.grace#L192)
+### `fd_close`
 
 ```grace
 pub fn fd_close(fd: i64)
@@ -119,7 +117,7 @@ pub fn fd_close(fd: i64)
 
 ## Methods
 
-### `EventLoop.new` · [L23](https://github.com/egoist/grace/blob/master/std/net.grace#L23)
+### `EventLoop.new`
 
 ```grace
 pub fn new() -> EventLoop
@@ -127,7 +125,7 @@ pub fn new() -> EventLoop
 
 Creates an event loop selecting the fastest OS backend (`io_uring` -> `epoll` / `kqueue` / `WSAPoll`).
 
-### `EventLoop.with_backend` · [L25](https://github.com/egoist/grace/blob/master/std/net.grace#L25)
+### `EventLoop.with_backend`
 
 ```grace
 pub fn with_backend(backend: str) -> EventLoop
@@ -135,7 +133,7 @@ pub fn with_backend(backend: str) -> EventLoop
 
 Creates an event loop requesting a specific backend (`"auto"`, `"io_uring"`, `"epoll"`).
 
-### `EventLoop.backend` · [L27](https://github.com/egoist/grace/blob/master/std/net.grace#L27)
+### `EventLoop.backend`
 
 ```grace
 pub fn backend(self) -> str
@@ -143,7 +141,7 @@ pub fn backend(self) -> str
 
 Returns the active backend name (`"io_uring"`, `"epoll"`, `"kqueue"`, `"wsapoll"`).
 
-### `EventLoop.add` · [L29](https://github.com/egoist/grace/blob/master/std/net.grace#L29)
+### `EventLoop.add`
 
 ```grace
 pub fn add(mut self, fd: i64, events: i64, token: i64) -> bool
@@ -151,7 +149,7 @@ pub fn add(mut self, fd: i64, events: i64, token: i64) -> bool
 
 Registers socket/fd `fd` for `events` (`NET_READABLE | NET_WRITABLE`) associated with `token`.
 
-### `EventLoop.mod_fd` · [L31](https://github.com/egoist/grace/blob/master/std/net.grace#L31)
+### `EventLoop.mod_fd`
 
 ```grace
 pub fn mod_fd(mut self, fd: i64, events: i64, token: i64) -> bool
@@ -159,7 +157,7 @@ pub fn mod_fd(mut self, fd: i64, events: i64, token: i64) -> bool
 
 Modifies registered interest mask and token for `fd`.
 
-### `EventLoop.del` · [L33](https://github.com/egoist/grace/blob/master/std/net.grace#L33)
+### `EventLoop.del`
 
 ```grace
 pub fn del(mut self, fd: i64) -> bool
@@ -167,7 +165,7 @@ pub fn del(mut self, fd: i64) -> bool
 
 Removes `fd` from the reactor.
 
-### `EventLoop.poll` · [L36](https://github.com/egoist/grace/blob/master/std/net.grace#L36)
+### `EventLoop.poll`
 
 ```grace
 pub fn poll(mut self, mut tokens: Vec, mut events: Vec, max_events: i64, timeout_ms: i64) -> i64
@@ -176,7 +174,7 @@ pub fn poll(mut self, mut tokens: Vec, mut events: Vec, max_events: i64, timeout
 Waits up to `timeout_ms` ms for up to `max_events` ready events, writing parallel
 `tokens` and `events` into the caller's `Vec`s, and returns the count of ready events.
 
-### `EventLoop.wake` · [L38](https://github.com/egoist/grace/blob/master/std/net.grace#L38)
+### `EventLoop.wake`
 
 ```grace
 pub fn wake(self)
@@ -184,7 +182,7 @@ pub fn wake(self)
 
 Thread-safely wakes a blocked `poll()` call.
 
-### `TcpStream.connect` · [L48](https://github.com/egoist/grace/blob/master/std/net.grace#L48)
+### `TcpStream.connect`
 
 ```grace
 pub fn connect(host: str, port: i64) -> TcpStream
@@ -192,7 +190,7 @@ pub fn connect(host: str, port: i64) -> TcpStream
 
 Connects to `host:port` with a 10-second default timeout and `TCP_NODELAY`.
 
-### `TcpStream.connect_timeout` · [L53](https://github.com/egoist/grace/blob/master/std/net.grace#L53)
+### `TcpStream.connect_timeout`
 
 ```grace
 pub fn connect_timeout(host: str, port: i64, timeout_ms: i64) -> TcpStream
@@ -200,7 +198,7 @@ pub fn connect_timeout(host: str, port: i64, timeout_ms: i64) -> TcpStream
 
 Connects to `host:port` with an explicit `timeout_ms` millisecond timeout.
 
-### `TcpStream.from_fd` · [L58](https://github.com/egoist/grace/blob/master/std/net.grace#L58)
+### `TcpStream.from_fd`
 
 ```grace
 pub fn from_fd(fd: i64) -> TcpStream
@@ -208,7 +206,7 @@ pub fn from_fd(fd: i64) -> TcpStream
 
 Wraps an existing OS socket descriptor.
 
-### `TcpStream.is_valid` · [L63](https://github.com/egoist/grace/blob/master/std/net.grace#L63)
+### `TcpStream.is_valid`
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -216,7 +214,7 @@ pub fn is_valid(self) -> bool
 
 Returns `true` if the socket is open and valid.
 
-### `TcpStream.set_nonblocking` · [L68](https://github.com/egoist/grace/blob/master/std/net.grace#L68)
+### `TcpStream.set_nonblocking`
 
 ```grace
 pub fn set_nonblocking(self, nb: bool) -> bool
@@ -224,7 +222,7 @@ pub fn set_nonblocking(self, nb: bool) -> bool
 
 Switches socket between non-blocking (`true`) and blocking (`false`) mode.
 
-### `TcpStream.set_nodelay` · [L75](https://github.com/egoist/grace/blob/master/std/net.grace#L75)
+### `TcpStream.set_nodelay`
 
 ```grace
 pub fn set_nodelay(self, on: bool)
@@ -232,7 +230,7 @@ pub fn set_nodelay(self, on: bool)
 
 Enables or disables Nagle's algorithm (`TCP_NODELAY`).
 
-### `TcpStream.set_timeout_ms` · [L82](https://github.com/egoist/grace/blob/master/std/net.grace#L82)
+### `TcpStream.set_timeout_ms`
 
 ```grace
 pub fn set_timeout_ms(self, ms: i64)
@@ -240,7 +238,7 @@ pub fn set_timeout_ms(self, ms: i64)
 
 Sets blocking read/write timeout in milliseconds.
 
-### `TcpStream.read_into` · [L88](https://github.com/egoist/grace/blob/master/std/net.grace#L88)
+### `TcpStream.read_into`
 
 ```grace
 pub fn read_into(self, mut buf: Bytes, max_bytes: i64) -> i64
@@ -249,7 +247,7 @@ pub fn read_into(self, mut buf: Bytes, max_bytes: i64) -> i64
 Zero-copy reads up to `max_bytes` directly onto the end of `buf`.
 Returns bytes read (> 0), `0` on EOF, `-2` (`NET_WOULD_BLOCK`), or `-1` on error.
 
-### `TcpStream.write_slice` · [L94](https://github.com/egoist/grace/blob/master/std/net.grace#L94)
+### `TcpStream.write_slice`
 
 ```grace
 pub fn write_slice(self, buf: Bytes, off: i64, len: i64) -> i64
@@ -258,7 +256,7 @@ pub fn write_slice(self, buf: Bytes, off: i64, len: i64) -> i64
 Zero-copy writes up to `len` bytes from `buf[off..off+len]`.
 Returns bytes written (> 0), `-2` (`NET_WOULD_BLOCK`), or `-1` on error.
 
-### `TcpStream.write_all` · [L99](https://github.com/egoist/grace/blob/master/std/net.grace#L99)
+### `TcpStream.write_all`
 
 ```grace
 pub fn write_all(self, buf: Bytes) -> bool
@@ -266,7 +264,7 @@ pub fn write_all(self, buf: Bytes) -> bool
 
 Writes the entire contents of `buf` to the socket. Returns `true` on success.
 
-### `TcpStream.write_all_slice` · [L105](https://github.com/egoist/grace/blob/master/std/net.grace#L105)
+### `TcpStream.write_all_slice`
 
 ```grace
 pub fn write_all_slice(self, buf: Bytes, off: i64, len: i64) -> bool
@@ -274,7 +272,7 @@ pub fn write_all_slice(self, buf: Bytes, off: i64, len: i64) -> bool
 
 Writes a slice `buf[off..off+len]` completely to the socket.
 
-### `TcpStream.close` · [L111](https://github.com/egoist/grace/blob/master/std/net.grace#L111)
+### `TcpStream.close`
 
 ```grace
 pub fn close(mut self)
@@ -282,7 +280,7 @@ pub fn close(mut self)
 
 Closes the socket descriptor if open.
 
-### `TcpListener.bind` · [L127](https://github.com/egoist/grace/blob/master/std/net.grace#L127)
+### `TcpListener.bind`
 
 ```grace
 pub fn bind(host: str, port: i64) -> TcpListener
@@ -290,7 +288,7 @@ pub fn bind(host: str, port: i64) -> TcpListener
 
 Binds and listens on `host:port` (pass `port = 0` for an ephemeral OS port).
 
-### `TcpListener.bind_reuseport` · [L135](https://github.com/egoist/grace/blob/master/std/net.grace#L135)
+### `TcpListener.bind_reuseport`
 
 ```grace
 pub fn bind_reuseport(host: str, port: i64) -> TcpListener
@@ -298,7 +296,7 @@ pub fn bind_reuseport(host: str, port: i64) -> TcpListener
 
 Binds and listens with `SO_REUSEPORT` enabled for multi-worker scaling.
 
-### `TcpListener.is_valid` · [L143](https://github.com/egoist/grace/blob/master/std/net.grace#L143)
+### `TcpListener.is_valid`
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -306,7 +304,7 @@ pub fn is_valid(self) -> bool
 
 Returns `true` if the listener socket is bound and open.
 
-### `TcpListener.set_nonblocking` · [L148](https://github.com/egoist/grace/blob/master/std/net.grace#L148)
+### `TcpListener.set_nonblocking`
 
 ```grace
 pub fn set_nonblocking(self, nb: bool) -> bool
@@ -314,7 +312,7 @@ pub fn set_nonblocking(self, nb: bool) -> bool
 
 Toggles non-blocking mode on the listening socket.
 
-### `TcpListener.accept` · [L155](https://github.com/egoist/grace/blob/master/std/net.grace#L155)
+### `TcpListener.accept`
 
 ```grace
 pub fn accept(self) -> TcpStream
@@ -322,7 +320,7 @@ pub fn accept(self) -> TcpStream
 
 Accepts one incoming TCP connection (blocking).
 
-### `TcpListener.try_accept` · [L160](https://github.com/egoist/grace/blob/master/std/net.grace#L160)
+### `TcpListener.try_accept`
 
 ```grace
 pub fn try_accept(self) -> TcpStream
@@ -330,7 +328,7 @@ pub fn try_accept(self) -> TcpStream
 
 Accepts one incoming TCP connection in non-blocking mode (`fd == -2` if none queued).
 
-### `TcpListener.close` · [L165](https://github.com/egoist/grace/blob/master/std/net.grace#L165)
+### `TcpListener.close`
 
 ```grace
 pub fn close(mut self)

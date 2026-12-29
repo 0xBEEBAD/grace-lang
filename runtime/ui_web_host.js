@@ -1,10 +1,10 @@
 // Grace Native UI Browser Host Runtime (`--target web`)
-// Zero dependencies, ~7 KB, drives real DOM + HiDPI Canvas2D + `<iframe>` WebView IPC from WASM.
+// Zero dependencies, native CSS Flexbox/Grid + Shadow DOM WebView + HiDPI Canvas2D driven from WASM.
 (function () {
   "use strict";
 
-  const SANS = "'Inter', 'Helvetica Neue', 'Neue Haas Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
-  const MONO = "'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace";
+  const SANS = "'Inter','Helvetica Neue','Neue Haas Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif";
+  const MONO = "'JetBrains Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace";
 
   const K_BOX = 0, K_TEXT = 1, K_BUTTON = 2, K_SCROLL = 3, K_INPUT = 4, K_TEXTAREA = 5;
   const K_CHECKBOX = 6, K_SWITCH = 7, K_SLIDER = 8, K_PROGRESS = 9, K_IMAGE = 10;
@@ -28,12 +28,13 @@
   const nodes = new Map(); // uidKey ("hi:lo") -> record
   const timers = new Map(); // id -> { handle, repeating }
 
+  // Pure CSS stylesheet engine (matches SSR 1:1 — zero inline `style="..."` attributes!)
   let uiStyleEl = null, uiSheet = null;
-  let layoutStyleEl = null, layoutSheet = null;
-  const visClassMap = new Map(); // cssDecl -> "gsN"
-  let nextVisId = 0;
-  let nextLayoutId = 0;
-  const freeLayoutSlots = [];
+  let dynStyleEl = null, dynSheet = null;
+  const cssClassMap = new Map(); // "base|hov|act|foc" -> "gwN"
+  let nextCssId = 0;
+  let nextDynId = 0;
+  const freeDynSlots = [];
 
   function fmtPx(v) {
     if (!v || Math.abs(v) < 0.005) return "0";
@@ -48,72 +49,66 @@
     uiStyleEl.id = "grace-ui-css";
     uiStyleEl.textContent =
       ":root{--g-sans:" + SANS + ";--g-mono:" + MONO + "}" +
-      ".gn-root{position:relative;width:100vw;height:100vh;overflow:hidden;margin:0;padding:0;font-family:var(--g-sans)}" +
-      ".gn{position:absolute;box-sizing:border-box;margin:0;display:block}" +
-      ".gn-flex{display:flex;align-items:center}" +
-      ".gn-btn,.gn-link{border:0;padding:0;outline:none;background:none;color:inherit;text-decoration:none;justify-content:center;user-select:none;-webkit-user-select:none}" +
-      ".gn-btn{font-family:inherit;text-align:left}" +
-      ".gn-inp{border:0;padding:0;outline:none;background:none;color:inherit;resize:none;appearance:none;-webkit-appearance:none;font-family:inherit}" +
-      ".gn-scroll{overflow-x:hidden;overflow-y:auto}" +
+      "*,*::before,*::after{box-sizing:border-box}" +
+      "html,body{margin:0;padding:0;min-height:100%;width:100%;overflow-x:clip;font-family:var(--g-sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}" +
+      "#grace-root,.gn-root{position:relative;width:100%;min-height:100vh;display:flex;flex-direction:column}" +
+      "button{appearance:none;-webkit-appearance:none;background:transparent;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:inherit;outline:none;user-select:none;-webkit-user-select:none}" +
+      "input,textarea{appearance:none;-webkit-appearance:none;outline:none;resize:none;margin:0;font:inherit;color:inherit}" +
+      "a{color:inherit;text-decoration:none;outline:none}" +
+      "h1,h2,h3,p,code{margin:0;font-size:inherit;font-weight:inherit;font-family:inherit}" +
       ".gn-nosel{user-select:none;-webkit-user-select:none}" +
-      ".gn-chk{justify-content:center}" +
       ".gn-chk>svg{pointer-events:none;opacity:0}" +
       ".gn-chk[data-checked=\"1\"]>svg{opacity:1}" +
-      ".gn-prog{overflow:hidden}" +
-      ".gn-wv{border:0}" +
-      ".gn-img{object-fit:cover}" +
-      ".gn-txt{white-space:pre-wrap;word-break:break-word}" +
-      ".gn-trunc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
-      ".gn-mono{font-family:var(--g-mono)}" +
-      ".gn-ptr{cursor:pointer}" +
-      ".gn-dis{cursor:not-allowed}" +
-      ".gn-pe0{pointer-events:none}" +
-      ".gn-hide{display:none!important}" +
-      ".gn-spacer{position:absolute;left:0;top:0;width:1px;height:1px;pointer-events:none}" +
       ".gn-sw-knob{position:absolute;border-radius:9999px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.32);pointer-events:none}" +
-      ".gn-sl-track{position:absolute;left:8px;right:8px;height:4px;border-radius:9999px;pointer-events:none}" +
+      ".gn-sl-track{position:absolute;left:8px;right:8px;top:50%;height:4px;margin-top:-2px;border-radius:9999px;pointer-events:none}" +
       ".gn-sl-fill{position:absolute;left:0;top:0;height:4px;border-radius:9999px;background:#6366f1}" +
-      ".gn-sl-thumb{position:absolute;width:16px;height:16px;border-radius:9999px;background:#fff;border:1.5px solid #6366f1;box-shadow:0 1px 4px rgba(0,0,0,.28);pointer-events:none}" +
-      ".gn-prog-fill{position:absolute;left:0;top:0;height:100%;border-radius:9999px;pointer-events:none}";
+      ".gn-sl-thumb{position:absolute;top:50%;margin-top:-8px;width:16px;height:16px;border-radius:9999px;background:#fff;border:1.5px solid #6366f1;box-shadow:0 1px 4px rgba(0,0,0,.28);pointer-events:none}" +
+      ".gn-prog-fill{height:100%;border-radius:9999px;pointer-events:none}" +
+      "::selection{background:#ff3b1f;color:#050505}";
     head.appendChild(uiStyleEl);
     uiSheet = uiStyleEl.sheet || null;
 
-    layoutStyleEl = document.createElement("style");
-    layoutStyleEl.id = "grace-layout-css";
-    head.appendChild(layoutStyleEl);
-    layoutSheet = layoutStyleEl.sheet || null;
+    dynStyleEl = document.createElement("style");
+    dynStyleEl.id = "grace-dyn-css";
+    head.appendChild(dynStyleEl);
+    dynSheet = dynStyleEl.sheet || null;
   }
 
-  function internVisClass(decl) {
-    if (!decl) return "";
-    let cls = visClassMap.get(decl);
-    if (cls) return cls;
-    cls = "gs" + (nextVisId++);
-    visClassMap.set(decl, cls);
-    const rule = "." + cls + "{" + decl + "}";
-    if (uiSheet && uiSheet.insertRule) {
-      try { uiSheet.insertRule(rule, uiSheet.cssRules.length); }
-      catch (_) { uiStyleEl.textContent += rule; }
-    } else if (uiStyleEl) {
-      uiStyleEl.textContent += rule;
+  function appendRule(sheet, styleEl, rule) {
+    if (sheet && sheet.insertRule) {
+      try { sheet.insertRule(rule, sheet.cssRules.length); return; } catch (_) {}
     }
+    if (styleEl) styleEl.textContent += rule;
+  }
+
+  function internCssClass(base, hov, act, foc) {
+    if (!base && !hov && !act && !foc) return "";
+    const key = base + "|" + hov + "|" + act + "|" + foc;
+    let cls = cssClassMap.get(key);
+    if (cls) return cls;
+    cls = "gw" + (nextCssId++);
+    cssClassMap.set(key, cls);
+    if (base) appendRule(uiSheet, uiStyleEl, "." + cls + "{" + base + "}");
+    if (hov)  appendRule(uiSheet, uiStyleEl, "." + cls + ":hover{" + hov + "}");
+    if (act)  appendRule(uiSheet, uiStyleEl, "." + cls + ":active{" + act + "}");
+    if (foc)  appendRule(uiSheet, uiStyleEl, "." + cls + ":focus{" + foc + "}");
     return cls;
   }
 
-  function allocLayoutSlot() {
-    if (freeLayoutSlots.length > 0) return freeLayoutSlots.pop();
-    const cls = "gu" + (nextLayoutId++);
+  function allocDynSlot() {
+    if (freeDynSlots.length > 0) return freeDynSlots.pop();
+    const cls = "gd" + (nextDynId++);
     let rule = null;
-    if (layoutSheet && layoutSheet.insertRule) {
+    if (dynSheet && dynSheet.insertRule) {
       try {
-        const idx = layoutSheet.insertRule("." + cls + "{}", layoutSheet.cssRules.length);
-        rule = layoutSheet.cssRules[idx] || null;
+        const idx = dynSheet.insertRule("." + cls + "{}", dynSheet.cssRules.length);
+        rule = dynSheet.cssRules[idx] || null;
       } catch (_) {}
     }
     return { cls, rule, prev: "" };
   }
 
-  function setSlotCss(slot, el, cssText) {
+  function setDynCss(slot, el, cssText) {
     if (slot.prev === cssText) return;
     slot.prev = cssText;
     if (slot.rule && slot.rule.style) {
@@ -123,13 +118,13 @@
     }
   }
 
-  function freeLayoutSlot(slot) {
+  function freeDynSlot(slot) {
     if (!slot) return;
     if (slot.prev) {
       slot.prev = "";
       if (slot.rule && slot.rule.style) slot.rule.style.cssText = "";
     }
-    freeLayoutSlots.push(slot);
+    freeDynSlots.push(slot);
   }
 
   function uidKey(lo, hi) { return hi + ":" + lo; }
@@ -161,6 +156,7 @@
     }
   }
 
+  // Fallback text metrics for WASM layout calculations (Canvas / box_w / tests)
   function measureText(text, fontSize, weight, mono, letterSpacing, lineHeight, maxW) {
     const lhMul = lineHeight > 0 ? lineHeight : (fontSize >= 48 ? 1.04 : 1.35);
     if (!text) return [0, fontSize * lhMul];
@@ -195,30 +191,26 @@
         totalLines++;
         continue;
       }
-      // Word-wrap with real character-level fallback (matches CSS `word-break: break-word`)
       const words = line.split(" ");
       let cur = "";
       let curW = 0;
       const pushCharWrapped = (word) => {
         const chars = Array.from(word);
-        let seg = "";
-        let segW = 0;
+        let seg = "", segW = 0;
         for (let ci = 0; ci < chars.length; ci++) {
-          const ch = chars[ci];
-          const next = seg + ch;
+          const next = seg + chars[ci];
           const nw = measW(next);
           if (seg && nw > limitW) {
             if (segW > maxLineW) maxLineW = segW;
             totalLines++;
-            seg = ch;
-            segW = measW(ch);
+            seg = chars[ci];
+            segW = measW(seg);
           } else {
             seg = next;
             segW = nw;
           }
         }
-        cur = seg;
-        curW = segW;
+        cur = seg; curW = segW;
       };
       for (let wi = 0; wi < words.length; wi++) {
         const word = words[wi];
@@ -229,17 +221,12 @@
           if (curW > maxLineW) maxLineW = curW;
           totalLines++;
           const ww = measW(word);
-          if (ww > limitW) {
-            pushCharWrapped(word);
-          } else {
-            cur = word;
-            curW = ww;
-          }
+          if (ww > limitW) pushCharWrapped(word);
+          else { cur = word; curW = ww; }
         } else if (!cur && nw > limitW) {
           pushCharWrapped(word);
         } else {
-          cur = nextLine;
-          curW = nw;
+          cur = nextLine; curW = nw;
         }
       }
       if (curW > maxLineW) maxLineW = curW;
@@ -248,12 +235,105 @@
 
     if (hasNativeLs && lsPx) measureCtx.letterSpacing = "0px";
     const resW = (mono && totalLines === 1 && (maxW <= 0 || maxLineW + 2 < maxW))
-      ? (maxLineW + 0.25)
-      : (Math.ceil(maxLineW) + 1.0);
+      ? (maxLineW + 0.25) : (Math.ceil(maxLineW) + 1.0);
     const res = [resW, Math.max(1, totalLines) * lineH];
     if (measureCache.size > 4096) measureCache.clear();
     measureCache.set(cacheKey, res);
     return res;
+  }
+
+  // Shadow DOM WebView renderer (matches SSR Declarative Shadow DOM 1:1 — zero iframe flash!)
+  function rewriteShadowCss(css) {
+    return css
+      .replace(/:root(?![a-zA-Z0-9_-])/g, ":host")
+      .replace(/(^|[},;\s])(html|body)(?=[\s,{])/g, "$1.grace-wv-body");
+  }
+
+  function renderShadowWebView(rec, html, lo, hi) {
+    const el = rec.el;
+    const sr = rec.shadow || (el.shadowRoot || (el.attachShadow ? el.attachShadow({ mode: "open" }) : null));
+    if (!sr) return false;
+    rec.shadow = sr;
+
+    const isFullPage = html.indexOf("data-grace-shadow") >= 0;
+    let cssParts = isFullPage
+      ? ":host{display:block;min-width:0;box-sizing:border-box;}"
+      : ":host{display:block;overflow-y:auto;height:100%;min-height:0;box-sizing:border-box;}";
+    const styleRe = /<style[^>]*>([\s\S]*?)<\/style>/gi;
+    let sm;
+    while ((sm = styleRe.exec(html)) !== null) {
+      cssParts += rewriteShadowCss(sm[1]);
+    }
+
+    let bodyHtml = html;
+    const bm = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(html);
+    if (bm) bodyHtml = bm[1];
+    bodyHtml = bodyHtml.replace(/<script[\s\S]*?<\/script>/gi, "");
+
+    sr.innerHTML = "<style>" + cssParts + "</style><div class=\"grace-wv-body\">" + bodyHtml + "</div>";
+
+    // Wire code copy buttons inside ShadowRoot
+    if (sr.querySelectorAll) {
+      sr.querySelectorAll("pre").forEach((p) => {
+        const c = p.querySelector("code");
+        if (!c) return;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "copy-btn";
+        b.textContent = "copy";
+        b.addEventListener("click", () => {
+          const t = c.textContent || "";
+          if (wasm && wasm.grace_web_webview_msg) {
+            passStr("copy:" + t, (ptr, n) => wasm.grace_web_webview_msg(lo, hi, ptr, n));
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(t).catch(() => {});
+          }
+          b.textContent = "copied";
+          b.classList.add("ok");
+          setTimeout(() => { b.textContent = "copy"; b.classList.remove("ok"); }, 1100);
+        });
+        p.appendChild(b);
+      });
+    }
+
+    if (!rec.shadowBound) {
+      rec.shadowBound = true;
+      sr.addEventListener("click", (e) => {
+        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        const a = e.target && e.target.closest ? e.target.closest("a") : null;
+        if (!a) return;
+        const h = a.getAttribute("href") || "";
+        if (!h) return;
+        if (h.startsWith("#")) {
+          e.preventDefault();
+          const id = h.slice(1);
+          if (!id) {
+            if (isFullPage) window.scrollTo({ top: 0, behavior: "smooth" });
+            else el.scrollTo({ top: 0, behavior: "smooth" });
+            return;
+          }
+          let t = sr.getElementById ? sr.getElementById(id) : null;
+          if (!t && sr.getElementById) {
+            try { t = sr.getElementById(decodeURIComponent(id)); } catch (_) {}
+          }
+          if (t && t.scrollIntoView) t.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+        if (h.startsWith("http://") || h.startsWith("https://")) {
+          e.preventDefault();
+          if (wasm && wasm.grace_web_webview_msg) {
+            passStr("open:" + h, (ptr, n) => wasm.grace_web_webview_msg(lo, hi, ptr, n));
+          }
+          return;
+        }
+        e.preventDefault();
+        if (wasm && wasm.grace_web_webview_msg) {
+          passStr("nav:" + h, (ptr, n) => wasm.grace_web_webview_msg(lo, hi, ptr, n));
+        }
+      });
+    }
+    return true;
   }
 
   function injectWebViewBridge(html, lo, hi) {
@@ -290,57 +370,63 @@
 
   function paintCanvas(canvas, w, h, cmds) {
     const dpr = window.devicePixelRatio || 1;
-    const pw = Math.max(1, Math.round(w * dpr));
-    const ph = Math.max(1, Math.round(h * dpr));
+    const cssW = canvas.clientWidth > 1 ? canvas.clientWidth : (w > 1 ? w : 600);
+    const cssH = canvas.clientHeight > 1 ? canvas.clientHeight : (h > 1 ? h : 200);
+    const srcW = w > 1 ? w : cssW;
+    const srcH = h > 1 ? h : cssH;
+    const pw = Math.max(1, Math.round(cssW * dpr));
+    const ph = Math.max(1, Math.round(cssH * dpr));
     if (canvas.width !== pw || canvas.height !== ph) {
       canvas.width = pw;
       canvas.height = ph;
     }
     const ctx = canvas.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    const sx = (cssW / srcW) * dpr;
+    const sy = (cssH / srcH) * dpr;
+    ctx.setTransform(sx, 0, 0, sy, 0, 0);
+    ctx.clearRect(0, 0, srcW, srcH);
 
     for (let i = 0; i < cmds.length; i++) {
       const c = cmds[i];
       switch (c.op) {
-        case 0: // CLEAR
+        case 0:
           ctx.fillStyle = rgbaCss(c.c1[0], c.c1[1], c.c1[2], c.c1[3]);
-          ctx.fillRect(0, 0, w, h);
+          ctx.fillRect(0, 0, srcW, srcH);
           break;
-        case 1: // FILL_RECT
+        case 1:
           ctx.fillStyle = rgbaCss(c.c1[0], c.c1[1], c.c1[2], c.c1[3]);
           ctx.fillRect(c.a, c.b, c.c, c.d);
           break;
-        case 2: // STROKE_RECT
+        case 2:
           ctx.strokeStyle = rgbaCss(c.c1[0], c.c1[1], c.c1[2], c.c1[3]);
           ctx.lineWidth = c.e;
           ctx.strokeRect(c.a, c.b, c.c, c.d);
           break;
-        case 3: // FILL_RRECT
+        case 3:
           drawRoundedRectPath(ctx, c.a, c.b, c.c, c.d, c.e);
           ctx.fillStyle = rgbaCss(c.c1[0], c.c1[1], c.c1[2], c.c1[3]);
           ctx.fill();
           break;
-        case 4: // STROKE_RRECT
+        case 4:
           drawRoundedRectPath(ctx, c.a, c.b, c.c, c.d, c.e);
           ctx.strokeStyle = rgbaCss(c.c1[0], c.c1[1], c.c1[2], c.c1[3]);
           ctx.lineWidth = c.f;
           ctx.stroke();
           break;
-        case 5: // FILL_CIRCLE
+        case 5:
           ctx.beginPath();
           ctx.arc(c.a, c.b, Math.max(0, c.c), 0, Math.PI * 2);
           ctx.fillStyle = rgbaCss(c.c1[0], c.c1[1], c.c1[2], c.c1[3]);
           ctx.fill();
           break;
-        case 6: // STROKE_CIRCLE
+        case 6:
           ctx.beginPath();
           ctx.arc(c.a, c.b, Math.max(0, c.c), 0, Math.PI * 2);
           ctx.strokeStyle = rgbaCss(c.c1[0], c.c1[1], c.c1[2], c.c1[3]);
           ctx.lineWidth = c.d;
           ctx.stroke();
           break;
-        case 7: // LINE
+        case 7:
           ctx.beginPath();
           ctx.moveTo(c.a, c.b);
           ctx.lineTo(c.c, c.d);
@@ -348,7 +434,7 @@
           ctx.lineWidth = c.e;
           ctx.stroke();
           break;
-        case 8: { // FILL_GRAD_RECT
+        case 8: {
           const rad = (c.f - 90) * Math.PI / 180;
           const dx = Math.cos(rad), dy = Math.sin(rad);
           const cx = c.a + c.c * 0.5, cy = c.b + c.d * 0.5;
@@ -361,7 +447,7 @@
           ctx.fill();
           break;
         }
-        case 9: { // FILL_TEXT
+        case 9: {
           const tFlags = Math.round(c.d || 0);
           const isMono = (tFlags & 1) !== 0;
           const isRight = (tFlags & 2) !== 0;
@@ -398,35 +484,39 @@
     }
   }
 
-  function createDomRecord(lo, hi, kind) {
-    let el;
-    const slot = allocLayoutSlot();
+  let canvasRO = null;
+  function observeCanvas(el, lo, hi) {
+    if (typeof ResizeObserver === "undefined") return;
+    if (!canvasRO) {
+      canvasRO = new ResizeObserver((entries) => {
+        if (!wasm || !wasm.grace_web_canvas_resize) return;
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          const t = e.target;
+          const r = e.contentRect;
+          if (t && t._graceUid && r.width > 1 && r.height > 1) {
+            wasm.grace_web_canvas_resize(t._graceUid[0], t._graceUid[1], r.width, r.height);
+          }
+        }
+      });
+    }
+    el._graceUid = [lo, hi];
+    canvasRO.observe(el);
+  }
+
+  function createDomRecord(lo, hi, kind, tag, isIframeWv) {
+    const domTag = (kind === K_WEBVIEW) ? (isIframeWv ? "iframe" : "div") : (tag || "div");
+    const el = document.createElement(domTag);
     const rec = {
-      lo, hi, kind, el: null, seenGen: 0, bt: 0, bl: 0, br: 0, bb: 0,
-      htmlKey: null, urlKey: null, slot, subSlots: null, baseCls: "gn", prevCls: ""
+      lo, hi, kind, domTag, el, seenGen: 0,
+      htmlKey: null, urlKey: null, prevCls: "", extraCls: "",
+      hasClick: false, hasHover: false, clickBound: false, hoverBound: false,
+      subSlots: null, shadow: null, shadowBound: false
     };
 
     if (kind === K_BUTTON) {
-      el = document.createElement("button");
       el.type = "button";
-      el.addEventListener("click", (e) => {
-        if (!e.detail && wasm && wasm.grace_web_click_uid) {
-          wasm.grace_web_click_uid(lo, hi);
-        }
-      });
-    } else if (kind === K_LINK) {
-      el = document.createElement("a");
-      el.addEventListener("click", (e) => {
-        if (el.dataset.graceExternal === "1" || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
-          return;
-        }
-        e.preventDefault();
-        if (!e.detail && wasm && wasm.grace_web_click_uid) {
-          wasm.grace_web_click_uid(lo, hi);
-        }
-      });
     } else if (kind === K_INPUT) {
-      el = document.createElement("input");
       el.dataset.graceNativeInput = "1";
       el.addEventListener("input", () => {
         passStr(el.value, (p, n) => wasm.grace_web_input(lo, hi, p, n));
@@ -440,63 +530,35 @@
       el.addEventListener("focus", () => wasm.grace_web_focus(lo, hi, 1));
       el.addEventListener("blur", () => wasm.grace_web_focus(lo, hi, 0));
     } else if (kind === K_TEXTAREA) {
-      el = document.createElement("textarea");
       el.dataset.graceNativeInput = "1";
       el.addEventListener("input", () => {
         passStr(el.value, (p, n) => wasm.grace_web_input(lo, hi, p, n));
       });
       el.addEventListener("focus", () => wasm.grace_web_focus(lo, hi, 1));
       el.addEventListener("blur", () => wasm.grace_web_focus(lo, hi, 0));
-    } else if (kind === K_IMAGE) {
-      el = document.createElement("img");
-    } else if (kind === K_CANVAS) {
-      el = document.createElement("canvas");
-    } else if (kind === K_WEBVIEW) {
-      el = document.createElement("iframe");
-      el.dataset.graceNativeWebview = "1";
-      el.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox");
-    } else {
-      el = document.createElement("div");
-    }
-
-    if (kind === K_BUTTON) {
-      rec.baseCls = "gn gn-flex gn-btn";
-    } else if (kind === K_LINK) {
-      rec.baseCls = "gn gn-flex gn-link";
-    } else if (kind === K_INPUT || kind === K_TEXTAREA) {
-      rec.baseCls = "gn gn-inp";
     } else if (kind === K_SCROLL) {
-      rec.baseCls = "gn gn-scroll";
-      const spSlot = allocLayoutSlot();
-      const spacer = document.createElement("div");
-      spacer.className = "gn-spacer " + spSlot.cls;
-      el.appendChild(spacer);
-      rec.spacer = spacer;
-      rec.spacerSlot = spSlot;
-      rec.subSlots = [spSlot];
       el.addEventListener("scroll", () => {
         wasm.grace_web_scroll(lo, hi, el.scrollLeft, el.scrollTop);
       }, { passive: true });
     } else if (kind === K_SWITCH) {
-      rec.baseCls = "gn gn-nosel";
+      rec.extraCls = "gn-nosel";
       el.setAttribute("role", "switch");
-      const kSlot = allocLayoutSlot();
+      const kSlot = allocDynSlot();
       const knob = document.createElement("div");
       knob.className = "gn-sw-knob " + kSlot.cls;
       el.appendChild(knob);
-      rec.knob = knob;
-      rec.knobSlot = kSlot;
+      rec.knob = knob; rec.knobSlot = kSlot;
       rec.subSlots = [kSlot];
     } else if (kind === K_CHECKBOX) {
-      rec.baseCls = "gn gn-flex gn-chk gn-nosel";
+      rec.extraCls = "gn-chk gn-nosel";
       el.setAttribute("role", "checkbox");
       el.innerHTML = "<svg width='12' height='12' viewBox='0 0 12 12' fill='none'><path d='M2.2 6.3L4.8 8.8L9.8 3.2' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>";
     } else if (kind === K_SLIDER) {
-      rec.baseCls = "gn gn-nosel";
-      el.dataset.graceCapture = "1";
-      const trSlot = allocLayoutSlot();
-      const fiSlot = allocLayoutSlot();
-      const thSlot = allocLayoutSlot();
+      rec.extraCls = "gn-nosel";
+      el.setAttribute("role", "slider");
+      const trSlot = allocDynSlot();
+      const fiSlot = allocDynSlot();
+      const thSlot = allocDynSlot();
       const track = document.createElement("div");
       track.className = "gn-sl-track " + trSlot.cls;
       const fill = document.createElement("div");
@@ -510,28 +572,78 @@
       rec.fill = fill; rec.fillSlot = fiSlot;
       rec.thumb = thumb; rec.thumbSlot = thSlot;
       rec.subSlots = [trSlot, fiSlot, thSlot];
-    } else if (kind === K_CANVAS) {
-      rec.baseCls = "gn gn-nosel";
-      el.dataset.graceCapture = "1";
+
+      let dragging = false;
+      const sendSlide = (e) => {
+        if (!wasm || !wasm.grace_web_slide_uid) return;
+        const r = el.getBoundingClientRect();
+        const span = Math.max(1, r.width - 16);
+        const t = Math.max(0, Math.min(1, (e.clientX - r.left - 8) / span));
+        wasm.grace_web_slide_uid(lo, hi, t);
+      };
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        dragging = true;
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
+        sendSlide(e);
+      });
+      el.addEventListener("pointermove", (e) => {
+        if (dragging) sendSlide(e);
+      });
+      const stopDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+      };
+      el.addEventListener("pointerup", stopDrag);
+      el.addEventListener("pointercancel", stopDrag);
     } else if (kind === K_PROGRESS) {
-      rec.baseCls = "gn gn-prog";
-      const fiSlot = allocLayoutSlot();
+      el.setAttribute("role", "progressbar");
+      const fiSlot = allocDynSlot();
       const fill = document.createElement("div");
       fill.className = "gn-prog-fill " + fiSlot.cls;
       el.appendChild(fill);
-      rec.fill = fill;
-      rec.fillSlot = fiSlot;
+      rec.fill = fill; rec.fillSlot = fiSlot;
       rec.subSlots = [fiSlot];
-    } else if (kind === K_WEBVIEW) {
-      rec.baseCls = "gn gn-wv";
+    } else if (kind === K_CANVAS) {
+      rec.extraCls = "gn-nosel";
+      observeCanvas(el, lo, hi);
+    } else if (kind === K_WEBVIEW && isIframeWv) {
+      el.dataset.graceNativeWebview = "1";
+      el.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox");
     } else if (kind === K_DIVIDER) {
       el.setAttribute("role", "separator");
-    } else if (kind === K_IMAGE) {
-      rec.baseCls = "gn gn-img";
     }
 
-    rec.el = el;
     return rec;
+  }
+
+  function ensureInteractiveListeners(rec) {
+    const el = rec.el;
+    if (rec.hasClick && !rec.clickBound) {
+      rec.clickBound = true;
+      el.addEventListener("click", (e) => {
+        if (rec.kind === K_LINK) {
+          if (el.dataset.graceExternal === "1" || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+            return;
+          }
+          e.preventDefault();
+        }
+        e.stopPropagation();
+        if (wasm && wasm.grace_web_click_uid) {
+          wasm.grace_web_click_uid(rec.lo, rec.hi);
+        }
+      });
+    }
+    if (rec.hasHover && !rec.hoverBound) {
+      rec.hoverBound = true;
+      el.addEventListener("pointerenter", () => {
+        if (wasm && wasm.grace_web_hover_uid) wasm.grace_web_hover_uid(rec.lo, rec.hi, 1);
+      });
+      el.addEventListener("pointerleave", () => {
+        if (wasm && wasm.grace_web_hover_uid) wasm.grace_web_hover_uid(rec.lo, rec.hi, 0);
+      });
+    }
   }
 
   function flushBinary(ptr, len) {
@@ -541,7 +653,6 @@
 
     const u8 = () => bytes[off++];
     const u32 = () => { const v = dv.getUint32(off, true); off += 4; return v; };
-    const i32 = () => { const v = dv.getInt32(off, true); off += 4; return v; };
     const f32 = () => { const v = dv.getFloat32(off, true); off += 4; return v; };
     const str = () => {
       const n = u32();
@@ -556,11 +667,16 @@
     currentDark = u8();
     off += 3;
 
-    // Seamless atomic hydration: replace SSR static DOM with live WASM DOM in one paint frame
-    let restoredScrollTop = 0;
+    // Seamless zero-shift atomic hydration: snapshot scroll offsets before replacing SSR DOM
+    let savedWinY = 0;
+    const savedScrolls = Object.create(null);
     if (ssrActive) {
-      const ssrPage = rootHost.querySelector("#page");
-      if (ssrPage && ssrPage.scrollTop > 0) restoredScrollTop = ssrPage.scrollTop;
+      savedWinY = window.scrollY || 0;
+      const trackIds = ["page", "docs-sidebar", "std-sidebar", "spec-sidebar", "doc-webview", "std-webview", "spec-webview"];
+      for (let i = 0; i < trackIds.length; i++) {
+        const sEl = rootHost.querySelector ? rootHost.querySelector("#" + trackIds[i]) : null;
+        if (sEl && sEl.scrollTop > 0) savedScrolls[trackIds[i]] = sEl.scrollTop;
+      }
       rootHost.innerHTML = "";
       rootHost.removeAttribute("data-grace-ssr");
       ssrActive = false;
@@ -578,27 +694,19 @@
       const childIdx = u32();
       const kind = u8();
       const flags = u8();
-      const flags2 = u8();
-      const alignPack = u8();
-      const zIndex = i32();
-      const fontWeight = i32();
 
-      const x = f32(), y = f32(), w = f32(), h = f32();
-      const cw = f32(), ch = f32();
+      const w = f32(), h = f32();
       const scrollX = f32(), scrollY = f32();
       const scrollGen = u32();
-      const pt = f32(), pr = f32(), pb = f32(), pl = f32();
-      const bt = f32(), br = f32(), bb = f32(), bl = f32();
-      const bgR = f32(), bgG = f32(), bgB = f32(), bgA = f32();
-      const bdR = f32(), bdG = f32(), bdB = f32(), bdA = f32();
-      const fgR = f32(), fgG = f32(), fgB = f32(), fgA = f32();
-      const gfR = f32(), gfG = f32(), gfB = f32(), gfA = f32();
-      const gtR = f32(), gtG = f32(), gtB = f32(), gtA = f32();
-      const gradAngle = f32();
-      const shX = f32(), shY = f32(), shBlur = f32();
-      const shR = f32(), shG = f32(), shB = f32(), shA = f32();
-      const opacity = f32(), scale = f32(), tx = f32(), ty = f32(), rot = f32();
-      const radius = f32(), thumbVal = f32(), fontSize = f32(), letterSpacing = f32(), lineHeight = f32();
+      const thumbVal = f32();
+      const radius = f32();
+
+      const cssBase = str();
+      const cssHov  = str();
+      const cssAct  = str();
+      const cssFoc  = str();
+      const tag     = str();
+      const accent  = str();
 
       const id = str();
       const text = str();
@@ -609,11 +717,8 @@
       const src = str();
       const ariaLabel = str();
 
-      let linkExternal = false;
-      let linkHref = "";
-      let linkTarget = "";
+      let linkHref = "", linkTarget = "";
       if (kind === K_LINK) {
-        linkExternal = u8() !== 0;
         linkHref = str();
         linkTarget = str();
       }
@@ -632,222 +737,64 @@
         }
       }
 
+      const disabled    = (flags & 1) !== 0;
+      const checked     = (flags & 2) !== 0;
+      const isPassword  = (flags & 4) !== 0;
+      const hasClick    = (flags & 8) !== 0;
+      const hasHover    = (flags & 16) !== 0;
+      const linkExt     = (flags & 32) !== 0;
+      const radiusFull  = (flags & 128) !== 0;
+
+      // Use Shadow DOM for editorial / script-free HTML WebViews (matches SSR 1:1 with zero flash);
+      // use <iframe> for external URLs or WebViews carrying custom app <script>.
+      const useShadowWv = (kind === K_WEBVIEW) && !!html &&
+        (html.indexOf("data-grace-shadow") >= 0 || html.toLowerCase().indexOf("<script") < 0);
+      const isIframeWv = (kind === K_WEBVIEW) && !useShadowWv;
+      const wantDomTag = (kind === K_WEBVIEW) ? (isIframeWv ? "iframe" : "div") : (tag || "div");
+
       const key = uidKey(lo, hi);
       let rec = nodes.get(key);
-      if (!rec || rec.kind !== kind) {
+      if (!rec || rec.kind !== kind || rec.domTag !== wantDomTag) {
         if (rec) {
           if (rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);
-          freeLayoutSlot(rec.slot);
           if (rec.subSlots) {
-            for (let si = 0; si < rec.subSlots.length; si++) freeLayoutSlot(rec.subSlots[si]);
+            for (let si = 0; si < rec.subSlots.length; si++) freeDynSlot(rec.subSlots[si]);
+          }
+          if (canvasRO && rec.kind === K_CANVAS) {
+            try { canvasRO.unobserve(rec.el); } catch (_) {}
           }
         }
-        rec = createDomRecord(lo, hi, kind);
+        rec = createDomRecord(lo, hi, kind, tag, isIframeWv);
         nodes.set(key, rec);
       }
       rec.seenGen = frameGen;
-      rec.bt = bt;
-      rec.bl = bl;
-      rec.br = br;
-      rec.bb = bb;
+      rec.hasClick = hasClick;
+      rec.hasHover = hasHover;
+      ensureInteractiveListeners(rec);
 
       const el = rec.el;
       if (id) el.id = id;
       if (ariaLabel) el.setAttribute("aria-label", ariaLabel);
 
-      // Mount into parent DOM element
+      // Mount into parent DOM element in exact child order
       const isRoot = (plo === 0 && phi === 0) || key === rootKey;
       const parentRec = isRoot ? null : nodes.get(uidKey(plo, phi));
       const parentDom = isRoot ? rootHost : (parentRec ? parentRec.el : rootHost);
 
-      const pbt = parentRec ? parentRec.bt : 0;
-      const pbl = parentRec ? parentRec.bl : 0;
-      const pbr = parentRec ? parentRec.br : 0;
-      const pbb = parentRec ? parentRec.bb : 0;
-
-      // Keep WebView cleanly inset inside parent border so parent's 1px rounded outline stays crisp!
-      let leftPx = x - pbl;
-      let topPx = y - pbt;
-      let widthPx = w;
-      let heightPx = h;
-      if (kind === K_WEBVIEW && parentRec && (pbt > 0 || pbr > 0 || pbb > 0 || pbl > 0)) {
-        leftPx = Math.max(0, x - pbl);
-        topPx = Math.max(0, y - pbt);
-        widthPx = Math.max(0, w - pbl - pbr);
-        heightPx = Math.max(0, h - pbt - pbb);
-      }
-
-      const domIdxOffset = (parentRec && parentRec.spacer) ? 1 : 0;
-      const targetIdx = childIdx + domIdxOffset;
-      if (el.parentNode !== parentDom || parentDom.children[targetIdx] !== el) {
-        const ref = parentDom.children[targetIdx] || null;
+      if (el.parentNode !== parentDom || parentDom.children[childIdx] !== el) {
+        const ref = parentDom.children[childIdx] || null;
         parentDom.insertBefore(el, ref);
       }
 
-      const disabled = (flags & 1) !== 0;
-      const checked = (flags & 2) !== 0;
-      const isPassword = (flags & 4) !== 0;
-      const radiusFull = (flags & 8) !== 0;
-      const hasGrad = (flags & 16) !== 0;
-      const hasShadow = (flags & 32) !== 0;
-      const cursorPtr = (flags & 64) !== 0;
-      const ptrNone = (flags & 128) !== 0;
-
-      const fontMono = (flags2 & 1) !== 0;
-      const truncate = (flags2 & 2) !== 0;
-      const displayNone = (flags2 & 4) !== 0;
-      const ovXHidden = (flags2 & 16) !== 0, ovXScroll = (flags2 & 32) !== 0;
-      const ovYHidden = (flags2 & 64) !== 0, ovYScroll = (flags2 & 128) !== 0;
-
-      const textAlign = alignPack & 3;
-      const justify = (alignPack >> 2) & 7;
-
-      // Build per-node CSSOM layout rule (.guN) + deduplicated visual style class (.gsN)
-      let geo = "left:" + fmtPx(leftPx) + ";top:" + fmtPx(topPx) + ";width:" + fmtPx(widthPx) + ";height:" + fmtPx(heightPx);
-      if (opacity < 0.999) geo += ";opacity:" + Number(opacity.toFixed(3));
-      if (scale !== 1 || tx !== 0 || ty !== 0 || rot !== 0) {
-        geo += ";transform:translate(" + fmtPx(tx) + "," + fmtPx(ty) + ") scale(" +
-          Number(scale.toFixed(4)) + ") rotate(" + Number(rot.toFixed(2)) + "deg)";
-      }
-
-      let vis = "";
-      if (zIndex !== 0) vis += "z-index:" + zIndex + ";";
-
-      const radCss = radiusFull ? "9999px" : (radius > 0 ? fmtPx(radius) : "");
-      if (radCss) vis += "border-radius:" + radCss + ";";
-
-      // Overflow
-      if (kind === K_SCROLL) {
-        if (ovXScroll) vis += "overflow-x:auto;";
-        if (rec.spacer && rec.spacerSlot) {
-          setSlotCss(rec.spacerSlot, rec.spacer, "width:" + fmtPx(Math.max(1, cw)) + ";height:" + fmtPx(Math.max(1, ch)));
-        }
-        if (rec.scrollGen !== scrollGen) {
-          rec.scrollGen = scrollGen;
-          el.scrollLeft = scrollX;
-          el.scrollTop = scrollY;
-        }
-      } else if (kind !== K_PROGRESS) {
-        if (ovXHidden && ovYHidden && !ovXScroll && !ovYScroll) {
-          vis += "overflow:hidden;";
-        } else {
-          if (ovXScroll) vis += "overflow-x:auto;";
-          else if (ovXHidden) vis += "overflow-x:hidden;";
-          if (ovYScroll) vis += "overflow-y:auto;";
-          else if (ovYHidden) vis += "overflow-y:hidden;";
-        }
-      }
-
-      // Background & interactive widget sub-parts
-      if (kind === K_SWITCH) {
-        const t = Math.max(0, Math.min(1, thumbVal));
-        const offR = currentDark ? 63 : 212, offG = currentDark ? 63 : 212, offB = currentDark ? 70 : 216;
-        const r = Math.round(offR + (99 - offR) * t);
-        const g = Math.round(offG + (102 - offG) * t);
-        const b = Math.round(offB + (241 - offB) * t);
-        geo += ";background:rgb(" + r + "," + g + "," + b + ")";
-        el.setAttribute("aria-checked", checked ? "true" : "false");
-        const knobSz = Math.max(12, h - 4);
-        const kx = 2 + t * Math.max(0, w - knobSz - 4);
-        setSlotCss(rec.knobSlot, rec.knob,
-          "width:" + fmtPx(knobSz) + ";height:" + fmtPx(knobSz) +
-          ";top:" + fmtPx((h - knobSz) * 0.5) + ";left:" + fmtPx(kx));
-      } else if (kind === K_CHECKBOX) {
-        const t = Math.max(0, Math.min(1, thumbVal));
-        el.setAttribute("aria-checked", checked ? "true" : "false");
-        if (t > 0.05) {
-          geo += ";background:rgba(99,102,241," + t.toFixed(3) + ");border:1.5px solid #6366f1";
-        } else {
-          geo += ";border:1.5px solid " + (currentDark ? "#52525b" : "#a1a1aa");
-        }
-        el.dataset.checked = t > 0.35 ? "1" : "0";
-      } else if (kind === K_SLIDER) {
-        const t = Math.max(0, Math.min(1, thumbVal));
-        const fillCol = (fgA > 0.001 && (fgR !== 1 || fgG !== 1 || fgB !== 1)) ? rgbaCss(fgR, fgG, fgB, fgA) : "#6366f1";
-        setSlotCss(rec.trackSlot, rec.track,
-          "top:" + fmtPx((h - 4) * 0.5) + ";background:" + (currentDark ? "#27272a" : "#e4e4e7"));
-        setSlotCss(rec.fillSlot, rec.fill,
-          "background:" + fillCol + ";width:" + (t * 100).toFixed(2) + "%");
-        const span = Math.max(1, w - 16);
-        setSlotCss(rec.thumbSlot, rec.thumb,
-          "border-color:" + fillCol + ";top:" + fmtPx((h - 16) * 0.5) + ";left:" + fmtPx(8 + t * span - 8));
-      } else if (kind === K_PROGRESS) {
-        const t = Math.max(0, Math.min(1, thumbVal));
-        vis += "background:" + (bgA > 0.001 ? rgbaCss(bgR, bgG, bgB, bgA) : (currentDark ? "#27272a" : "#e4e4e7")) + ";";
-        const fillCol = (fgA > 0.001 && (fgR !== 1 || fgG !== 1 || fgB !== 1)) ? rgbaCss(fgR, fgG, fgB, fgA) : "#6366f1";
-        setSlotCss(rec.fillSlot, rec.fill,
-          "background:" + fillCol + (radCss ? ";border-radius:" + radCss : "") + ";width:" + (t * 100).toFixed(2) + "%");
-      } else if (kind !== K_CANVAS && kind !== K_WEBVIEW && kind !== K_IMAGE) {
-        if (hasGrad) {
-          vis += "background:linear-gradient(" + Number(gradAngle.toFixed(1)) + "deg," +
-            rgbaCss(gfR, gfG, gfB, gfA) + "," + rgbaCss(gtR, gtG, gtB, gtA) + ");";
-        } else if (bgA > 0.001) {
-          vis += "background:" + rgbaCss(bgR, bgG, bgB, bgA) + ";";
-        }
-      }
-
-      // Borders (emit only non-zero sides; shorthand when uniform)
-      if (kind !== K_CHECKBOX && kind !== K_SWITCH && kind !== K_SLIDER) {
-        if (bt > 0 || br > 0 || bb > 0 || bl > 0) {
-          const bcol = rgbaCss(bdR, bdG, bdB, bdA);
-          if (bt === br && br === bb && bb === bl) {
-            vis += "border:" + fmtPx(bt) + " solid " + bcol + ";";
-          } else {
-            if (bt > 0) vis += "border-top:" + fmtPx(bt) + " solid " + bcol + ";";
-            if (br > 0) vis += "border-right:" + fmtPx(br) + " solid " + bcol + ";";
-            if (bb > 0) vis += "border-bottom:" + fmtPx(bb) + " solid " + bcol + ";";
-            if (bl > 0) vis += "border-left:" + fmtPx(bl) + " solid " + bcol + ";";
-          }
-        }
-      }
-
-      // Shadow
-      if (hasShadow && shA > 0.001) {
-        vis += "box-shadow:" + fmtPx(shX) + " " + fmtPx(shY) + " " + fmtPx(shBlur) + " " +
-          rgbaCss(shR, shG, shB, shA) + ";";
-      }
-
-      // Typography & Padding
-      if (kind === K_TEXT || kind === K_BUTTON || kind === K_LINK || kind === K_INPUT || kind === K_TEXTAREA) {
-        vis += "color:" + rgbaCss(fgR, fgG, fgB, fgA) + ";font-size:" + fmtPx(fontSize) + ";";
-        if (fontWeight && fontWeight !== 400) vis += "font-weight:" + fontWeight + ";";
-        if (Math.abs(letterSpacing) > 0.0001) vis += "letter-spacing:" + Number(letterSpacing.toFixed(4)) + "em;";
-        const lh = lineHeight > 0 ? lineHeight : (fontSize >= 48 ? 1.04 : 1.35);
-        vis += "line-height:" + (Math.round(lh * 1000) / 1000) + ";";
-        if (pt > 0 || pr > 0 || pb > 0 || pl > 0) {
-          if (pt === pr && pr === pb && pb === pl) vis += "padding:" + fmtPx(pt) + ";";
-          else if (pt === pb && pl === pr) vis += "padding:" + fmtPx(pt) + " " + fmtPx(pr) + ";";
-          else vis += "padding:" + fmtPx(pt) + " " + fmtPx(pr) + " " + fmtPx(pb) + " " + fmtPx(pl) + ";";
-        }
-        if (textAlign === 1) vis += "text-align:center;";
-        else if (textAlign === 2) vis += "text-align:right;";
-      }
-
-      if (kind === K_BUTTON || kind === K_LINK) {
-        if (justify === 0) vis += "justify-content:flex-start;";
-        else if (justify === 2) vis += "justify-content:flex-end;";
-        else if (justify === 3) vis += "justify-content:space-between;";
-      }
-
-      // Commit layout CSSOM rule & semantic class list (zero inline `style="..."`!)
-      setSlotCss(rec.slot, el, geo);
-
-      let cls = rec.baseCls;
-      if (kind === K_TEXT) cls += truncate ? " gn-trunc" : " gn-txt";
-      if (fontMono) cls += " gn-mono";
-      if (disabled) cls += " gn-dis";
-      else if (cursorPtr) cls += " gn-ptr";
-      if (ptrNone) cls += " gn-pe0";
-      if (displayNone) cls += " gn-hide";
-      const visCls = internVisClass(vis);
-      if (visCls) cls += " " + visCls;
-      cls += " " + rec.slot.cls;
+      // Apply single deduplicated CSS class (zero inline `style="..."`!)
+      const gCls = internCssClass(cssBase, cssHov, cssAct, cssFoc);
+      const cls = rec.extraCls ? (gCls ? rec.extraCls + " " + gCls : rec.extraCls) : gCls;
       if (rec.prevCls !== cls) {
         rec.prevCls = cls;
         el.className = cls;
       }
 
-      // Kind-specific DOM properties & content
+      // Kind-specific content & dynamic widget sub-parts
       if (kind === K_TEXT) {
         if (el.textContent !== text) el.textContent = text;
       } else if (kind === K_BUTTON) {
@@ -865,10 +812,41 @@
           el.removeAttribute("target");
           el.removeAttribute("rel");
         }
-        el.dataset.graceExternal = linkExternal ? "1" : "0";
+        el.dataset.graceExternal = linkExt ? "1" : "0";
         if (text && el.childElementCount === 0) {
           if (el.textContent !== text) el.textContent = text;
         }
+      } else if (kind === K_SCROLL) {
+        if (rec.scrollGen !== scrollGen) {
+          rec.scrollGen = scrollGen;
+          el.scrollLeft = scrollX;
+          el.scrollTop = scrollY;
+        }
+      } else if (kind === K_SWITCH) {
+        const t = Math.max(0, Math.min(1, thumbVal));
+        el.setAttribute("aria-checked", checked ? "true" : "false");
+        const sh = h > 1 ? h : 24;
+        const sw = w > 1 ? w : 44;
+        const knobSz = Math.max(12, sh - 4);
+        const kx = 2 + t * Math.max(0, sw - knobSz - 4);
+        setDynCss(rec.knobSlot, rec.knob,
+          "width:" + fmtPx(knobSz) + ";height:" + fmtPx(knobSz) +
+          ";top:" + fmtPx((sh - knobSz) * 0.5) + ";left:" + fmtPx(kx));
+      } else if (kind === K_CHECKBOX) {
+        el.setAttribute("aria-checked", checked ? "true" : "false");
+        el.dataset.checked = checked ? "1" : "0";
+      } else if (kind === K_SLIDER) {
+        const t = Math.max(0, Math.min(1, thumbVal));
+        const fillCol = accent || "#6366f1";
+        setDynCss(rec.trackSlot, rec.track, "background:" + (currentDark ? "#27272a" : "#e4e4e7"));
+        setDynCss(rec.fillSlot, rec.fill, "background:" + fillCol + ";width:" + (t * 100).toFixed(2) + "%");
+        setDynCss(rec.thumbSlot, rec.thumb,
+          "border-color:" + fillCol + ";left:calc(8px + (100% - 16px) * " + t.toFixed(4) + " - 8px)");
+      } else if (kind === K_PROGRESS) {
+        const t = Math.max(0, Math.min(1, thumbVal));
+        const fillCol = accent || "#6366f1";
+        const radCss = radiusFull ? ";border-radius:9999px" : (radius > 0 ? ";border-radius:" + fmtPx(radius) : ";border-radius:0");
+        setDynCss(rec.fillSlot, rec.fill, "background:" + fillCol + radCss + ";width:" + (t * 100).toFixed(2) + "%");
       } else if (kind === K_INPUT) {
         el.type = isPassword ? "password" : "text";
         el.disabled = disabled;
@@ -883,7 +861,13 @@
       } else if (kind === K_CANVAS) {
         if (canvasCmds) paintCanvas(el, w, h, canvasCmds);
       } else if (kind === K_WEBVIEW) {
-        if (html) {
+        if (useShadowWv) {
+          if (rec.htmlKey !== html) {
+            rec.htmlKey = html;
+            rec.urlKey = null;
+            renderShadowWebView(rec, html, lo, hi);
+          }
+        } else if (html) {
           if (rec.htmlKey !== html) {
             rec.htmlKey = html;
             rec.urlKey = null;
@@ -898,21 +882,27 @@
       }
     }
 
-    // Prune unmounted DOM nodes & recycle their layout CSSOM slots
+    // Prune unmounted DOM nodes & recycle dynamic widget CSSOM slots
     for (const [k, rec] of nodes) {
       if (rec.seenGen !== frameGen) {
         if (rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);
-        freeLayoutSlot(rec.slot);
         if (rec.subSlots) {
-          for (let si = 0; si < rec.subSlots.length; si++) freeLayoutSlot(rec.subSlots[si]);
+          for (let si = 0; si < rec.subSlots.length; si++) freeDynSlot(rec.subSlots[si]);
+        }
+        if (canvasRO && rec.kind === K_CANVAS) {
+          try { canvasRO.unobserve(rec.el); } catch (_) {}
         }
         nodes.delete(k);
       }
     }
 
-    if (restoredScrollTop > 0) {
-      const livePage = rootHost.querySelector("#page");
-      if (livePage) livePage.scrollTop = restoredScrollTop;
+    // Restore scroll offsets seamlessly after hydration
+    if (savedWinY > 0 && window.scrollTo) {
+      window.scrollTo(0, savedWinY);
+    }
+    for (const sid of Object.keys(savedScrolls)) {
+      const liveEl = rootHost.querySelector ? rootHost.querySelector("#" + sid) : null;
+      if (liveEl) liveEl.scrollTop = savedScrolls[sid];
     }
   }
 
@@ -929,63 +919,8 @@
   }
 
   function attachBrowserEvents() {
-    let capturedPointer = false;
-    let pointerDownActive = false;
-
     window.addEventListener("resize", () => {
       if (wasm) wasm.grace_web_resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
-    });
-
-    rootHost.addEventListener("pointermove", (e) => {
-      if (!wasm) return;
-      const rect = rootHost.getBoundingClientRect();
-      wasm.grace_web_pointer(0, e.clientX - rect.left, e.clientY - rect.top);
-    });
-
-    const isNativePassThrough = (e) => {
-      const t = e.target;
-      if (!t) return false;
-      if (t.dataset && (t.dataset.graceNativeInput || t.dataset.graceNativeWebview)) return true;
-      const a = t.closest ? t.closest("a[href]") : null;
-      if (a) {
-        if (a.dataset.graceExternal === "1") return true;
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return true;
-      }
-      return false;
-    };
-
-    rootHost.addEventListener("pointerdown", (e) => {
-      if (!wasm || e.button !== 0) return;
-      if (isNativePassThrough(e)) return;
-      pointerDownActive = true;
-      const rect = rootHost.getBoundingClientRect();
-      // Only capture pointer on draggable widgets (Slider / Canvas); never on text/containers,
-      // otherwise browsers retarget drag hit-testing to `#grace-root` and break native text selection.
-      const needsCapture = e.target && e.target.closest && e.target.closest("[data-grace-capture='1']");
-      if (needsCapture) {
-        try { rootHost.setPointerCapture(e.pointerId); capturedPointer = true; } catch (_) {}
-      }
-      wasm.grace_web_pointer(1, e.clientX - rect.left, e.clientY - rect.top);
-    });
-
-    window.addEventListener("pointerup", (e) => {
-      if (!wasm || !pointerDownActive || e.button !== 0) return;
-      pointerDownActive = false;
-      if (capturedPointer) {
-        try { rootHost.releasePointerCapture(e.pointerId); } catch (_) {}
-        capturedPointer = false;
-      }
-      if (isNativePassThrough(e)) return;
-      const rect = rootHost.getBoundingClientRect();
-      wasm.grace_web_pointer(2, e.clientX - rect.left, e.clientY - rect.top);
-    });
-
-    rootHost.addEventListener("click", (e) => {
-      if (!wasm) return;
-      const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
-      if (a && a.dataset.graceExternal !== "1" && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-        e.preventDefault();
-      }
     });
 
     const syncPopstate = () => {
@@ -1030,8 +965,7 @@
     const wasiBase = {
       fd_write(fd, iovsPtr, iovsLen, nwrittenPtr) {
         const dv = new DataView(mem.buffer);
-        let written = 0;
-        let out = "";
+        let written = 0, out = "";
         for (let i = 0; i < iovsLen; i++) {
           const ptr = dv.getUint32(iovsPtr + i * 8, true);
           const len = dv.getUint32(iovsPtr + i * 8 + 4, true);
@@ -1048,12 +982,12 @@
       fd_close() { return 0; },
       fd_seek() { return 0; },
       fd_read() { return 0; },
-      fd_prestat_get() { return 8; }, // __WASI_ERRNO_BADF -> ends preopen scan immediately
+      fd_prestat_get() { return 8; },
       fd_prestat_dir_name() { return 8; },
       fd_fdstat_get(fd, bufPtr) {
         if (fd > 2) return 8;
         const dv = new DataView(mem.buffer);
-        dv.setUint8(bufPtr, 2); // character device
+        dv.setUint8(bufPtr, 2);
         dv.setUint16(bufPtr + 2, 0, true);
         dv.setBigUint64(bufPtr + 8, 0n, true);
         dv.setBigUint64(bufPtr + 16, 0n, true);
@@ -1081,10 +1015,7 @@
       proc_exit(code) { if (code !== 0) console.error("Grace exited with code", code); }
     };
     const wasi = new Proxy(wasiBase, {
-      get(target, prop) {
-        if (prop in target) return target[prop];
-        return () => 8; // EBADF / ENOSYS safe fallback for unused WASI syscalls
-      }
+      get(target, prop) { return (prop in target) ? target[prop] : (() => 8); }
     });
 
     const grace_web = {
@@ -1133,25 +1064,19 @@
       webview_cmd(lo, hi, cmd, aPtr, aLen, bPtr, bLen) {
         const rec = nodes.get(uidKey(lo, hi));
         if (!rec || rec.kind !== K_WEBVIEW) return;
-        const iframe = rec.el;
         const a = readStr(aPtr, aLen);
         void bPtr; void bLen;
-        if (cmd === 1) { // LOAD_URL
-          rec.urlKey = a; rec.htmlKey = null;
-          iframe.removeAttribute("srcdoc");
-          iframe.src = a;
-        } else if (cmd === 2) { // LOAD_HTML
-          rec.htmlKey = a; rec.urlKey = null;
-          iframe.srcdoc = injectWebViewBridge(a, lo, hi);
-        } else if (cmd === 3) { // EVAL_JS
-          try { iframe.contentWindow && iframe.contentWindow.eval(a); } catch (e) { console.warn("WebView eval_js:", e); }
-        } else if (cmd === 4) {
-          try { iframe.contentWindow && iframe.contentWindow.history.back(); } catch (_) {}
-        } else if (cmd === 5) {
-          try { iframe.contentWindow && iframe.contentWindow.history.forward(); } catch (_) {}
-        } else if (cmd === 6) {
-          try { iframe.contentWindow && iframe.contentWindow.location.reload(); } catch (_) {}
+        if (rec.domTag === "div") {
+          if (cmd === 2) { rec.htmlKey = a; rec.urlKey = null; renderShadowWebView(rec, a, lo, hi); }
+          return;
         }
+        const iframe = rec.el;
+        if (cmd === 1) { rec.urlKey = a; rec.htmlKey = null; iframe.removeAttribute("srcdoc"); iframe.src = a; }
+        else if (cmd === 2) { rec.htmlKey = a; rec.urlKey = null; iframe.srcdoc = injectWebViewBridge(a, lo, hi); }
+        else if (cmd === 3) { try { iframe.contentWindow && iframe.contentWindow.eval(a); } catch (e) { console.warn("WebView eval_js:", e); } }
+        else if (cmd === 4) { try { iframe.contentWindow && iframe.contentWindow.history.back(); } catch (_) {} }
+        else if (cmd === 5) { try { iframe.contentWindow && iframe.contentWindow.history.forward(); } catch (_) {} }
+        else if (cmd === 6) { try { iframe.contentWindow && iframe.contentWindow.location.reload(); } catch (_) {} }
       },
       clipboard_set(ptr, len) {
         const txt = readStr(ptr, len);
@@ -1180,6 +1105,7 @@
         const cur = (window.location.pathname || "/") + (window.location.search || "") + (window.location.hash || "");
         if (cur !== url && window.history && window.history.pushState) {
           window.history.pushState(null, "", url);
+          if (window.scrollTo) window.scrollTo(0, 0);
         }
       },
       history_replace(ptr, len) {
@@ -1189,9 +1115,7 @@
         }
       },
       history_go(delta) {
-        if (window.history && window.history.go) {
-          window.history.go(delta);
-        }
+        if (window.history && window.history.go) window.history.go(delta);
       },
       set_meta(nPtr, nLen, vPtr, vLen) {
         const name = readStr(nPtr, nLen);
@@ -1213,9 +1137,7 @@
         const headers = { "X-Grace-Rpc": "1" };
         if (ctype) headers["Content-Type"] = ctype;
         const init = { method, headers, credentials: "same-origin" };
-        if (method !== "GET" && method !== "HEAD" && body.length > 0) {
-          init.body = body;
-        }
+        if (method !== "GET" && method !== "HEAD" && body.length > 0) init.body = body;
         Promise.resolve().then(() => fetch(url, init)).then(async (resp) => {
           const text = await resp.text();
           if (wasm && wasm.grace_web_fetch_done) {
@@ -1288,13 +1210,6 @@
     mem = wasm.memory;
     if (wasm._initialize) wasm._initialize();
     wasm.grace_web_start();
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => {
-        measureCache.clear();
-        if (wasm) wasm.grace_web_resize(window.innerWidth || 1080, window.innerHeight || 720, window.devicePixelRatio || 1);
-      });
-    }
-    // Expose thin debug hook for automated browser inspection & testing
     window.__graceWeb = { wasm, nodes };
   };
 })();

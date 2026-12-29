@@ -139,7 +139,7 @@ pub fn grace_code_block(code: str, fs: f64, lh: f64, box_st: Style) -> UiNode {
     let lines = str.lines(code)
     let n = lines.len()
     ui {
-        VStack(gap: 0, style: box_st) {
+        VStack(gap: 0, style: box_st.overflow_x_scroll()) {
             for li in 0..n {
                 let ln = lines.get(li)
                 if ln.len() == 0 {

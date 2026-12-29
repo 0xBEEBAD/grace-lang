@@ -277,6 +277,13 @@ typedef struct NuiDim {
     double val;
 } NuiDim;
 
+typedef struct NuiClamp {
+    float lo;
+    float vw;
+    float hi;
+    uint8_t set;
+} NuiClamp;
+
 typedef struct NuiStyle {
     int display;
     int dir;
@@ -341,6 +348,16 @@ typedef struct NuiStyle {
     int use_spring;
     double spring_stiffness;
     double spring_damping;
+
+    NuiClamp fs_clamp;
+    NuiClamp px_clamp;
+    NuiClamp pt_clamp;
+    NuiClamp pb_clamp;
+    NuiClamp gap_clamp;
+    double ml_em;
+    int ml_em_set;
+    double sticky_top;
+    int sticky_set;
 } NuiStyle;
 
 /* ---------- Immutable Order-Independent Style Builder (`Style`) ---------- */
@@ -402,7 +419,14 @@ enum {
     NUI_SB_TRANSITION    = 53,
     NUI_SB_SPRING        = 54,
     NUI_SB_LETTER_SPACING = 55,
-    NUI_SB_LINE_HEIGHT   = 56
+    NUI_SB_LINE_HEIGHT   = 56,
+    NUI_SB_FS_CLAMP      = 57,
+    NUI_SB_PX_CLAMP      = 58,
+    NUI_SB_PT_CLAMP      = 59,
+    NUI_SB_PB_CLAMP      = 60,
+    NUI_SB_GAP_CLAMP     = 61,
+    NUI_SB_ML_EM         = 62,
+    NUI_SB_STICKY        = 63
 };
 
 #define NUI_SM(b) ((uint64_t)1ULL << (b))
@@ -471,6 +495,14 @@ typedef struct NuiStyleBase {
     int64_t color;
     int64_t border_color;
     int64_t shadow_color;
+
+    NuiClamp fs_clamp;
+    NuiClamp px_clamp;
+    NuiClamp pt_clamp;
+    NuiClamp pb_clamp;
+    NuiClamp gap_clamp;
+    float ml_em;
+    float sticky_top;
 } NuiStyleBase;
 
 typedef struct NuiStyleSpec {
@@ -564,6 +596,13 @@ static void nui_style_base_merge(NuiStyleBase *dst, const NuiStyleBase *src) {
     if (m & NUI_SM(NUI_SB_ROTATE))       dst->rotate_deg = src->rotate_deg;
     if (m & NUI_SM(NUI_SB_TRANSITION))   dst->transition_ms = src->transition_ms;
     if (m & NUI_SM(NUI_SB_SPRING))       { dst->use_spring = src->use_spring; dst->spring_stiffness = src->spring_stiffness; dst->spring_damping = src->spring_damping; }
+    if (m & NUI_SM(NUI_SB_FS_CLAMP))     dst->fs_clamp = src->fs_clamp;
+    if (m & NUI_SM(NUI_SB_PX_CLAMP))     dst->px_clamp = src->px_clamp;
+    if (m & NUI_SM(NUI_SB_PT_CLAMP))     dst->pt_clamp = src->pt_clamp;
+    if (m & NUI_SM(NUI_SB_PB_CLAMP))     dst->pb_clamp = src->pb_clamp;
+    if (m & NUI_SM(NUI_SB_GAP_CLAMP))    dst->gap_clamp = src->gap_clamp;
+    if (m & NUI_SM(NUI_SB_ML_EM))        dst->ml_em = src->ml_em;
+    if (m & NUI_SM(NUI_SB_STICKY))       dst->sticky_top = src->sticky_top;
     dst->mask |= m;
 }
 
@@ -1412,6 +1451,9 @@ static void nui_style_apply_base(NuiStyle *st, const NuiStyleBase *src, int is_d
         } else if (src->overflow_mode == 2) {
             st->overflow_x = NUI_OVERFLOW_HIDDEN;
             st->overflow_y = NUI_OVERFLOW_SCROLL;
+        } else if (src->overflow_mode == 3) {
+            st->overflow_x = NUI_OVERFLOW_SCROLL;
+            st->overflow_y = NUI_OVERFLOW_VISIBLE;
         } else {
             st->overflow_x = NUI_OVERFLOW_VISIBLE;
             st->overflow_y = NUI_OVERFLOW_VISIBLE;
@@ -1507,6 +1549,13 @@ static void nui_style_apply_base(NuiStyle *st, const NuiStyleBase *src, int is_d
         st->spring_stiffness = src->spring_stiffness;
         st->spring_damping = src->spring_damping;
     }
+    if (m & NUI_SM(NUI_SB_FS_CLAMP))     { st->fs_clamp = src->fs_clamp; st->fs_clamp.set = 1; }
+    if (m & NUI_SM(NUI_SB_PX_CLAMP))     { st->px_clamp = src->px_clamp; st->px_clamp.set = 1; }
+    if (m & NUI_SM(NUI_SB_PT_CLAMP))     { st->pt_clamp = src->pt_clamp; st->pt_clamp.set = 1; }
+    if (m & NUI_SM(NUI_SB_PB_CLAMP))     { st->pb_clamp = src->pb_clamp; st->pb_clamp.set = 1; }
+    if (m & NUI_SM(NUI_SB_GAP_CLAMP))    { st->gap_clamp = src->gap_clamp; st->gap_clamp.set = 1; }
+    if (m & NUI_SM(NUI_SB_ML_EM))        { st->ml_em = src->ml_em; st->ml_em_set = 1; }
+    if (m & NUI_SM(NUI_SB_STICKY))       { st->sticky_top = src->sticky_top; st->sticky_set = 1; }
 }
 
 static void nui_style_apply_spec(NuiStyle *st, const NuiStyleSpec *spec, int is_dark, int is_hovered, int is_pressed, int is_focused) {
@@ -1702,6 +1751,28 @@ static void nui_resolve_elem_style(NuiWindow *win, NuiElem *el, const NuiStyle *
         nui_style_apply_spec(&el->style, &el->style_spec, is_dark, el->hovered, el->pressed, el->focused);
     }
     nui_apply_container_props(&el->style, el->source);
+    double vw = (win && win->width > 0) ? (double)win->width : 1440.0;
+    if (el->style.fs_clamp.set) {
+        el->style.font_size = nui_clampd(vw * (double)el->style.fs_clamp.vw * 0.01, (double)el->style.fs_clamp.lo, (double)el->style.fs_clamp.hi);
+        el->style.font_size_set = 1;
+    }
+    if (el->style.px_clamp.set) {
+        double v = nui_clampd(vw * (double)el->style.px_clamp.vw * 0.01, (double)el->style.px_clamp.lo, (double)el->style.px_clamp.hi);
+        el->style.pad[1] = v; el->style.pad[3] = v;
+    }
+    if (el->style.pt_clamp.set) {
+        el->style.pad[0] = nui_clampd(vw * (double)el->style.pt_clamp.vw * 0.01, (double)el->style.pt_clamp.lo, (double)el->style.pt_clamp.hi);
+    }
+    if (el->style.pb_clamp.set) {
+        el->style.pad[2] = nui_clampd(vw * (double)el->style.pb_clamp.vw * 0.01, (double)el->style.pb_clamp.lo, (double)el->style.pb_clamp.hi);
+    }
+    if (el->style.gap_clamp.set) {
+        double g = nui_clampd(vw * (double)el->style.gap_clamp.vw * 0.01, (double)el->style.gap_clamp.lo, (double)el->style.gap_clamp.hi);
+        el->style.gap_x = g; el->style.gap_y = g;
+    }
+    if (el->style.ml_em_set) {
+        el->style.margin[3] = el->style.ml_em * el->style.font_size;
+    }
     if (el->disabled) el->style.opacity *= 0.5;
     nui_sync_anim_targets(el);
 }
@@ -3461,6 +3532,70 @@ void *grace_nui_style_line_height(void *sp, int64_t mul_bits) {
     NuiStyleSpec *out = nui_style_clone(sp);
     out->base.line_height = (float)nui_bits_to_f64(mul_bits);
     out->base.mask |= NUI_SM(NUI_SB_LINE_HEIGHT);
+    return out;
+}
+
+void *grace_nui_style_font_size_clamp(void *sp, int64_t lo_bits, int64_t vw_bits, int64_t hi_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.fs_clamp.lo = (float)nui_bits_to_f64(lo_bits);
+    out->base.fs_clamp.vw = (float)nui_bits_to_f64(vw_bits);
+    out->base.fs_clamp.hi = (float)nui_bits_to_f64(hi_bits);
+    out->base.fs_clamp.set = 1;
+    out->base.mask |= NUI_SM(NUI_SB_FS_CLAMP);
+    return out;
+}
+
+void *grace_nui_style_px_clamp(void *sp, int64_t lo_bits, int64_t vw_bits, int64_t hi_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.px_clamp.lo = (float)nui_bits_to_f64(lo_bits);
+    out->base.px_clamp.vw = (float)nui_bits_to_f64(vw_bits);
+    out->base.px_clamp.hi = (float)nui_bits_to_f64(hi_bits);
+    out->base.px_clamp.set = 1;
+    out->base.mask |= NUI_SM(NUI_SB_PX_CLAMP);
+    return out;
+}
+
+void *grace_nui_style_pt_clamp(void *sp, int64_t lo_bits, int64_t vw_bits, int64_t hi_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.pt_clamp.lo = (float)nui_bits_to_f64(lo_bits);
+    out->base.pt_clamp.vw = (float)nui_bits_to_f64(vw_bits);
+    out->base.pt_clamp.hi = (float)nui_bits_to_f64(hi_bits);
+    out->base.pt_clamp.set = 1;
+    out->base.mask |= NUI_SM(NUI_SB_PT_CLAMP);
+    return out;
+}
+
+void *grace_nui_style_pb_clamp(void *sp, int64_t lo_bits, int64_t vw_bits, int64_t hi_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.pb_clamp.lo = (float)nui_bits_to_f64(lo_bits);
+    out->base.pb_clamp.vw = (float)nui_bits_to_f64(vw_bits);
+    out->base.pb_clamp.hi = (float)nui_bits_to_f64(hi_bits);
+    out->base.pb_clamp.set = 1;
+    out->base.mask |= NUI_SM(NUI_SB_PB_CLAMP);
+    return out;
+}
+
+void *grace_nui_style_gap_clamp(void *sp, int64_t lo_bits, int64_t vw_bits, int64_t hi_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.gap_clamp.lo = (float)nui_bits_to_f64(lo_bits);
+    out->base.gap_clamp.vw = (float)nui_bits_to_f64(vw_bits);
+    out->base.gap_clamp.hi = (float)nui_bits_to_f64(hi_bits);
+    out->base.gap_clamp.set = 1;
+    out->base.mask |= NUI_SM(NUI_SB_GAP_CLAMP);
+    return out;
+}
+
+void *grace_nui_style_ml_em(void *sp, int64_t em_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.ml_em = (float)nui_bits_to_f64(em_bits);
+    out->base.mask |= NUI_SM(NUI_SB_ML_EM);
+    return out;
+}
+
+void *grace_nui_style_sticky(void *sp, int64_t top_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.sticky_top = (float)nui_bits_to_f64(top_bits);
+    out->base.mask |= NUI_SM(NUI_SB_STICKY);
     return out;
 }
 
@@ -6923,6 +7058,28 @@ static int nui_color_eq(NuiColor a, NuiColor b) {
            nui_fabsd(a.b - b.b) < 0.002 && nui_fabsd(a.a - b.a) < 0.002;
 }
 
+static void nui_ssr_push_clamp(GraceStrBuilder *sb, NuiClamp c) {
+    grace_sb_push_mem(sb, "clamp(", 6);
+    nui_ssr_push_num(sb, (double)c.lo, 2);
+    grace_sb_push_mem(sb, "px,", 3);
+    nui_ssr_push_num(sb, (double)c.vw, 3);
+    grace_sb_push_mem(sb, "vw,", 3);
+    nui_ssr_push_num(sb, (double)c.hi, 2);
+    grace_sb_push_mem(sb, "px)", 3);
+}
+
+static int nui_is_fullpage_scroll(const NuiElem *el) {
+    if (!el || el->kind != NUI_KIND_SCROLL) return 0;
+    const NuiStyle *st = &el->style;
+    if (st->sticky_set) return 0;
+    if (st->w.kind == NUI_DIM_PX || st->h.kind == NUI_DIM_PX) return 0;
+    return 1;
+}
+
+static int nui_is_shadow_page_webview(const NuiElem *el) {
+    return (el && el->kind == NUI_KIND_WEBVIEW && el->html && strstr(el->html, "data-grace-shadow") != NULL) ? 1 : 0;
+}
+
 static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, const NuiElem *parent, int dark_now) {
     const NuiStyle *st = &el->style;
     const NuiStyle *pst = parent ? &parent->style : NULL;
@@ -6933,6 +7090,8 @@ static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, c
     }
 
     int is_leaf_text = (el->kind == NUI_KIND_TEXT);
+    int is_fullpage_sc = nui_is_fullpage_scroll(el);
+    int is_shadow_wv = nui_is_shadow_page_webview(el);
     int is_block_widget = (el->kind == NUI_KIND_DIVIDER || el->kind == NUI_KIND_IMAGE ||
                            el->kind == NUI_KIND_INPUT || el->kind == NUI_KIND_TEXTAREA ||
                            el->kind == NUI_KIND_CANVAS || el->kind == NUI_KIND_WEBVIEW ||
@@ -6975,7 +7134,11 @@ static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, c
     }
 
     /* Gap */
-    if (st->gap_x > 0.0 || st->gap_y > 0.0) {
+    if (st->gap_clamp.set) {
+        grace_sb_push_mem(sb, "gap:", 4);
+        nui_ssr_push_clamp(sb, st->gap_clamp);
+        grace_sb_push_byte(sb, ';');
+    } else if (st->gap_x > 0.0 || st->gap_y > 0.0) {
         if (nui_fabsd(st->gap_x - st->gap_y) < 0.01) {
             grace_sb_push_mem(sb, "gap:", 4);
             nui_ssr_push_num(sb, st->gap_x, 2);
@@ -6989,8 +7152,17 @@ static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, c
         }
     }
 
-    /* Positioning & ZStack stacking */
-    if (st->position == NUI_POS_ABSOLUTE) {
+    /* Positioning, Sticky & ZStack stacking */
+    if (st->sticky_set) {
+        grace_sb_push_mem(sb, "position:sticky;top:", 20);
+        nui_ssr_push_num(sb, st->sticky_top, 2);
+        grace_sb_push_mem(sb, "px;", 3);
+        if (el->kind == NUI_KIND_SCROLL) {
+            grace_sb_push_mem(sb, "height:calc(100vh - ", 20);
+            nui_ssr_push_num(sb, st->sticky_top, 2);
+            grace_sb_push_mem(sb, "px);align-self:flex-start;", 26);
+        }
+    } else if (st->position == NUI_POS_ABSOLUTE) {
         grace_sb_push_mem(sb, "position:absolute;", 18);
         if (st->has_top)    { grace_sb_push_mem(sb, "top:", 4);    nui_ssr_push_num(sb, st->top, 2);    grace_sb_push_mem(sb, "px;", 3); }
         if (st->has_right)  { grace_sb_push_mem(sb, "right:", 6);  nui_ssr_push_num(sb, st->right, 2);  grace_sb_push_mem(sb, "px;", 3); }
@@ -7006,7 +7178,9 @@ static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, c
     }
 
     /* Flex item properties */
-    if (st->flex_grow > 0.0) {
+    if (is_fullpage_sc) {
+        grace_sb_push_mem(sb, "flex:1 0 auto;", 14);
+    } else if (st->flex_grow > 0.0) {
         if (st->flex_basis.kind == NUI_DIM_PX && nui_fabsd(st->flex_basis.val) < 0.01) {
             grace_sb_push_mem(sb, "flex:", 5);
             nui_ssr_push_num(sb, st->flex_grow, 2);
@@ -7025,7 +7199,7 @@ static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, c
         }
         if (pst && pst->dir == NUI_DIR_ROW) grace_sb_push_mem(sb, "min-width:0;", 12);
         else grace_sb_push_mem(sb, "min-height:0;", 13);
-    } else if (parent && parent->kind == NUI_KIND_SCROLL) {
+    } else if (parent && parent->kind == NUI_KIND_SCROLL && !nui_is_fullpage_scroll(parent)) {
         grace_sb_push_mem(sb, "flex-shrink:0;", 14);
     } else if (nui_fabsd(st->flex_shrink - 1.0) > 0.01) {
         grace_sb_push_mem(sb, "flex-shrink:", 12);
@@ -7035,19 +7209,31 @@ static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, c
 
     /* Sizing */
     nui_ssr_push_dim(sb, "width", st->w);
-    nui_ssr_push_dim(sb, "height", st->h);
+    if (!parent && st->h.kind == NUI_DIM_PCT && st->h.val >= 99.9) {
+        grace_sb_push_mem(sb, "min-height:100vh;", 17);
+    } else if (st->sticky_set && el->kind == NUI_KIND_SCROLL) {
+        /* height already set to calc(100vh - sticky_top) above */
+    } else if (is_shadow_wv && st->h.kind == NUI_DIM_PCT && st->h.val >= 99.9) {
+        /* full-page shadow editorial WebView flows to natural document height */
+    } else {
+        nui_ssr_push_dim(sb, "height", st->h);
+    }
     nui_ssr_push_dim(sb, "min-width", st->min_w);
     nui_ssr_push_dim(sb, "max-width", st->max_w);
-    nui_ssr_push_dim(sb, "min-height", st->min_h);
+    if (!is_fullpage_sc) nui_ssr_push_dim(sb, "min-height", st->min_h);
     nui_ssr_push_dim(sb, "max-height", st->max_h);
 
     /* Overflow */
     if (el->kind == NUI_KIND_SCROLL) {
-        grace_sb_push_mem(sb, "overflow-x:", 11);
-        grace_sb_push_str(sb, st->overflow_x == NUI_OVERFLOW_SCROLL ? "auto;" : "hidden;");
-        grace_sb_push_mem(sb, "overflow-y:auto;", 16);
+        if (!is_fullpage_sc) {
+            grace_sb_push_mem(sb, "overflow-x:", 11);
+            grace_sb_push_str(sb, st->overflow_x == NUI_OVERFLOW_SCROLL ? "auto;" : "hidden;");
+            grace_sb_push_mem(sb, "overflow-y:auto;", 16);
+        }
     } else if (el->kind == NUI_KIND_WEBVIEW) {
-        grace_sb_push_mem(sb, "overflow-x:hidden;overflow-y:auto;", 34);
+        if (!is_shadow_wv) {
+            grace_sb_push_mem(sb, "overflow-x:hidden;overflow-y:auto;", 34);
+        }
     } else if (el->kind == NUI_KIND_PROGRESS) {
         grace_sb_push_mem(sb, "overflow:hidden;", 16);
     } else {
@@ -7055,21 +7241,35 @@ static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, c
             grace_sb_push_mem(sb, "overflow:hidden;", 16);
         } else {
             if (st->overflow_x == NUI_OVERFLOW_HIDDEN) grace_sb_push_mem(sb, "overflow-x:hidden;", 18);
-            else if (st->overflow_x == NUI_OVERFLOW_SCROLL) grace_sb_push_mem(sb, "overflow-x:auto;", 16);
+            else if (st->overflow_x == NUI_OVERFLOW_SCROLL) grace_sb_push_mem(sb, "overflow-x:auto;max-width:100%;min-width:0;", 43);
             if (st->overflow_y == NUI_OVERFLOW_HIDDEN) grace_sb_push_mem(sb, "overflow-y:hidden;", 18);
             else if (st->overflow_y == NUI_OVERFLOW_SCROLL) grace_sb_push_mem(sb, "overflow-y:auto;", 16);
         }
     }
 
     /* Padding & Margin */
-    if (st->pad[0] != 0.0 || st->pad[1] != 0.0 || st->pad[2] != 0.0 || st->pad[3] != 0.0) {
+    if (st->px_clamp.set || st->pt_clamp.set || st->pb_clamp.set) {
+        if (st->pt_clamp.set) { grace_sb_push_mem(sb, "padding-top:", 12); nui_ssr_push_clamp(sb, st->pt_clamp); grace_sb_push_byte(sb, ';'); }
+        else if (st->pad[0] != 0.0) { grace_sb_push_mem(sb, "padding-top:", 12); nui_ssr_push_num(sb, st->pad[0], 2); grace_sb_push_mem(sb, "px;", 3); }
+        if (st->px_clamp.set) { grace_sb_push_mem(sb, "padding-right:", 14); nui_ssr_push_clamp(sb, st->px_clamp); grace_sb_push_byte(sb, ';'); }
+        else if (st->pad[1] != 0.0) { grace_sb_push_mem(sb, "padding-right:", 14); nui_ssr_push_num(sb, st->pad[1], 2); grace_sb_push_mem(sb, "px;", 3); }
+        if (st->pb_clamp.set) { grace_sb_push_mem(sb, "padding-bottom:", 15); nui_ssr_push_clamp(sb, st->pb_clamp); grace_sb_push_byte(sb, ';'); }
+        else if (st->pad[2] != 0.0) { grace_sb_push_mem(sb, "padding-bottom:", 15); nui_ssr_push_num(sb, st->pad[2], 2); grace_sb_push_mem(sb, "px;", 3); }
+        if (st->px_clamp.set) { grace_sb_push_mem(sb, "padding-left:", 13); nui_ssr_push_clamp(sb, st->px_clamp); grace_sb_push_byte(sb, ';'); }
+        else if (st->pad[3] != 0.0) { grace_sb_push_mem(sb, "padding-left:", 13); nui_ssr_push_num(sb, st->pad[3], 2); grace_sb_push_mem(sb, "px;", 3); }
+    } else if (st->pad[0] != 0.0 || st->pad[1] != 0.0 || st->pad[2] != 0.0 || st->pad[3] != 0.0) {
         grace_sb_push_mem(sb, "padding:", 8);
         nui_ssr_push_num(sb, st->pad[0], 2); grace_sb_push_mem(sb, "px ", 3);
         nui_ssr_push_num(sb, st->pad[1], 2); grace_sb_push_mem(sb, "px ", 3);
         nui_ssr_push_num(sb, st->pad[2], 2); grace_sb_push_mem(sb, "px ", 3);
         nui_ssr_push_num(sb, st->pad[3], 2); grace_sb_push_mem(sb, "px;", 3);
     }
-    if (st->margin[0] != 0.0 || st->margin[1] != 0.0 || st->margin[2] != 0.0 || st->margin[3] != 0.0) {
+    if (st->ml_em_set) {
+        if (st->margin[0] != 0.0) { grace_sb_push_mem(sb, "margin-top:", 11); nui_ssr_push_num(sb, st->margin[0], 2); grace_sb_push_mem(sb, "px;", 3); }
+        if (st->margin[1] != 0.0) { grace_sb_push_mem(sb, "margin-right:", 13); nui_ssr_push_num(sb, st->margin[1], 2); grace_sb_push_mem(sb, "px;", 3); }
+        if (st->margin[2] != 0.0) { grace_sb_push_mem(sb, "margin-bottom:", 14); nui_ssr_push_num(sb, st->margin[2], 2); grace_sb_push_mem(sb, "px;", 3); }
+        grace_sb_push_mem(sb, "margin-left:", 12); nui_ssr_push_num(sb, st->ml_em, 4); grace_sb_push_mem(sb, "em;", 3);
+    } else if (st->margin[0] != 0.0 || st->margin[1] != 0.0 || st->margin[2] != 0.0 || st->margin[3] != 0.0) {
         grace_sb_push_mem(sb, "margin:", 7);
         nui_ssr_push_num(sb, st->margin[0], 2); grace_sb_push_mem(sb, "px ", 3);
         nui_ssr_push_num(sb, st->margin[1], 2); grace_sb_push_mem(sb, "px ", 3);
@@ -7149,7 +7349,11 @@ static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, c
         nui_ssr_push_color(sb, st->color);
         grace_sb_push_byte(sb, ';');
     }
-    if ((emit_typo && (!pst || nui_fabsd(st->font_size - pst->font_size) > 0.01)) || st->font_size_set) {
+    if (st->fs_clamp.set) {
+        grace_sb_push_mem(sb, "font-size:", 10);
+        nui_ssr_push_clamp(sb, st->fs_clamp);
+        grace_sb_push_byte(sb, ';');
+    } else if ((emit_typo && (!pst || nui_fabsd(st->font_size - pst->font_size) > 0.01)) || st->font_size_set) {
         grace_sb_push_mem(sb, "font-size:", 10);
         nui_ssr_push_num(sb, st->font_size, 2);
         grace_sb_push_mem(sb, "px;", 3);
@@ -7490,8 +7694,9 @@ static void nui_ssr_write_webview(GraceStrBuilder *sb, NuiSsrCssTable *css, cons
     }
 
     /* Declarative Shadow DOM: 100% CSS-isolated, unescaped semantic HTML5, zero JS required! */
+    int shadow_page = nui_is_shadow_page_webview(el);
     GraceStrBuilder *wv_sb = grace_sb_with_capacity(128);
-    grace_sb_push_mem(wv_sb, "overflow-y:auto;", 16);
+    if (!shadow_page) grace_sb_push_mem(wv_sb, "overflow-y:auto;", 16);
     nui_ssr_write_inline_style(wv_sb, el, parent, dark_now);
     char *wv_str = grace_html_into_str(wv_sb);
     int wv_cls = nui_ssr_register_class(css, wv_str, NULL, dark_now);
@@ -7510,7 +7715,11 @@ static void nui_ssr_write_webview(GraceStrBuilder *sb, NuiSsrCssTable *css, cons
     } else {
         grace_sb_push_mem(sb, " class=\"grace-ssr-wv\"", 21);
     }
-    grace_sb_push_mem(sb, "><template shadowrootmode=\"open\"><style>:host{display:block;overflow-y:auto;height:100%;min-height:0;box-sizing:border-box;}", 124);
+    if (shadow_page) {
+        grace_sb_push_mem(sb, "><template shadowrootmode=\"open\"><style>:host{display:block;min-width:0;box-sizing:border-box;}", 95);
+    } else {
+        grace_sb_push_mem(sb, "><template shadowrootmode=\"open\"><style>:host{display:block;overflow-y:auto;height:100%;min-height:0;box-sizing:border-box;}", 124);
+    }
 
     const char *html = el->html ? el->html : "";
     const char *sp = html;
@@ -7572,6 +7781,58 @@ static const char *nui_ssr_html_tag(const NuiElem *el) {
     return "div";
 }
 
+/* Shared single-source-of-truth CSS generator used by BOTH SSR HTML and Live WebAssembly DOM! */
+static void nui_web_elem_css_parts(
+    const NuiElem *el, const NuiElem *parent, int dark_now,
+    char **out_base, char **out_hover, char **out_active, char **out_focus
+) {
+    GraceStrBuilder *base_sb = grace_sb_with_capacity(160);
+    if (el->kind == NUI_KIND_DIVIDER) {
+        grace_sb_push_mem(base_sb, "border:0;margin:0;width:100%;", 29);
+    } else if (el->kind == NUI_KIND_IMAGE) {
+        grace_sb_push_mem(base_sb, "object-fit:cover;", 17);
+    } else if (el->kind == NUI_KIND_SWITCH) {
+        grace_sb_push_str(base_sb, el->checked ? "background:#6366f1;" : (dark_now ? "background:#3f3f46;" : "background:#d4d4d8;"));
+    } else if (el->kind == NUI_KIND_CHECKBOX) {
+        if (el->checked) grace_sb_push_mem(base_sb, "background:#6366f1;border:1.5px solid #6366f1;justify-content:center;align-items:center;", 88);
+        else grace_sb_push_str(base_sb, dark_now ? "background:transparent;border:1.5px solid #52525b;justify-content:center;align-items:center;" : "background:transparent;border:1.5px solid #a1a1aa;justify-content:center;align-items:center;");
+    } else if (el->kind == NUI_KIND_PROGRESS && !el->style.bg.set) {
+        grace_sb_push_str(base_sb, dark_now ? "background:#27272a;" : "background:#e4e4e7;");
+    } else if (el->kind == NUI_KIND_WEBVIEW) {
+        if ((!el->html || !el->html[0]) && el->url && el->url[0]) {
+            grace_sb_push_mem(base_sb, "border:0;", 9);
+        } else if (!nui_is_shadow_page_webview(el)) {
+            grace_sb_push_mem(base_sb, "overflow-y:auto;", 16);
+        }
+    }
+    nui_ssr_write_inline_style(base_sb, el, parent, dark_now);
+    *out_base = grace_html_into_str(base_sb);
+
+    char *hs = NULL, *as = NULL, *fs = NULL;
+    if (el->has_style_spec) {
+        const NuiStyleSpec *spec = &el->style_spec;
+        NuiStyleBase hov, act, foc;
+        memset(&hov, 0, sizeof(hov));
+        memset(&act, 0, sizeof(act));
+        memset(&foc, 0, sizeof(foc));
+        if (spec->states[NUI_ST_HOVER]) nui_style_base_merge(&hov, spec->states[NUI_ST_HOVER]);
+        if (dark_now && spec->states[NUI_ST_DARK_HOVER]) nui_style_base_merge(&hov, spec->states[NUI_ST_DARK_HOVER]);
+        if (!dark_now && spec->states[NUI_ST_LIGHT_HOVER]) nui_style_base_merge(&hov, spec->states[NUI_ST_LIGHT_HOVER]);
+        if (spec->states[NUI_ST_ACTIVE]) nui_style_base_merge(&act, spec->states[NUI_ST_ACTIVE]);
+        if (dark_now && spec->states[NUI_ST_DARK_ACTIVE]) nui_style_base_merge(&act, spec->states[NUI_ST_DARK_ACTIVE]);
+        if (!dark_now && spec->states[NUI_ST_LIGHT_ACTIVE]) nui_style_base_merge(&act, spec->states[NUI_ST_LIGHT_ACTIVE]);
+        if (spec->states[NUI_ST_FOCUS]) nui_style_base_merge(&foc, spec->states[NUI_ST_FOCUS]);
+        if (dark_now && spec->states[NUI_ST_DARK_FOCUS]) nui_style_base_merge(&foc, spec->states[NUI_ST_DARK_FOCUS]);
+        if (!dark_now && spec->states[NUI_ST_LIGHT_FOCUS]) nui_style_base_merge(&foc, spec->states[NUI_ST_LIGHT_FOCUS]);
+        if (hov.mask != 0) { GraceStrBuilder *h_sb = grace_sb_with_capacity(96); nui_ssr_push_state_decls(h_sb, &hov, dark_now); hs = grace_html_into_str(h_sb); }
+        if (act.mask != 0) { GraceStrBuilder *a_sb = grace_sb_with_capacity(96); nui_ssr_push_state_decls(a_sb, &act, dark_now); as = grace_html_into_str(a_sb); }
+        if (foc.mask != 0) { GraceStrBuilder *f_sb = grace_sb_with_capacity(96); nui_ssr_push_state_decls(f_sb, &foc, dark_now); fs = grace_html_into_str(f_sb); }
+    }
+    *out_hover  = hs ? hs : nui_strdup("");
+    *out_active = as ? as : nui_strdup("");
+    *out_focus  = fs ? fs : nui_strdup("");
+}
+
 static void nui_ssr_write_elem(GraceStrBuilder *sb, NuiSsrCssTable *css, NuiElem *el, NuiElem *parent, int dark_now, int *grad_seq) {
     if (!el || el->style.display == NUI_DISPLAY_NONE) return;
 
@@ -7597,6 +7858,8 @@ static void nui_ssr_write_elem(GraceStrBuilder *sb, NuiSsrCssTable *css, NuiElem
     } else if (el->kind == NUI_KIND_CHECKBOX) {
         if (el->checked) grace_sb_push_mem(base_sb, "background:#6366f1;border:1.5px solid #6366f1;justify-content:center;align-items:center;", 88);
         else grace_sb_push_str(base_sb, dark_now ? "background:transparent;border:1.5px solid #52525b;justify-content:center;align-items:center;" : "background:transparent;border:1.5px solid #a1a1aa;justify-content:center;align-items:center;");
+    } else if (el->kind == NUI_KIND_PROGRESS && !el->style.bg.set) {
+        grace_sb_push_str(base_sb, dark_now ? "background:#27272a;" : "background:#e4e4e7;");
     }
     nui_ssr_write_inline_style(base_sb, el, parent, dark_now);
     char *base_str = grace_html_into_str(base_sb);
@@ -7857,18 +8120,20 @@ char *grace_nui_win_render_ssr_document(void *win_p, const char *js_url, const c
         grace_sb_push_str(doc, "\">\n");
     }
     grace_sb_push_str(doc, "<style>\n");
-    grace_sb_push_str(doc, ":root{--g-sans:'Inter','Helvetica Neue','Neue Haas Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--g-mono:'JetBrains Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace}\n");
+    grace_sb_push_str(doc, dark_now
+        ? ":root{color-scheme:dark;--g-sans:'Inter','Helvetica Neue','Neue Haas Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--g-mono:'JetBrains Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace}\n"
+        : ":root{color-scheme:light;--g-sans:'Inter','Helvetica Neue','Neue Haas Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--g-mono:'JetBrains Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace}\n");
     grace_sb_push_str(doc, "*,*::before,*::after{box-sizing:border-box}\n");
-    grace_sb_push_str(doc, "html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:");
+    grace_sb_push_str(doc, "html,body{margin:0;padding:0;min-height:100%;width:100%;overflow-x:clip;background:");
     nui_ssr_push_color(doc, page_bg);
     grace_sb_push_str(doc, ";font-family:var(--g-sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}\n");
-    grace_sb_push_str(doc, "#grace-root{position:relative;width:100vw;height:100vh;overflow:hidden;display:flex;flex-direction:column}\n");
+    grace_sb_push_str(doc, "#grace-root{position:relative;width:100%;min-height:100vh;display:flex;flex-direction:column}\n");
     grace_sb_push_str(doc, "button{appearance:none;background:transparent;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:inherit}\n");
     grace_sb_push_str(doc, "input,textarea{appearance:none;outline:none;resize:none;margin:0;font:inherit;color:inherit}\n");
     grace_sb_push_str(doc, "a{color:inherit;text-decoration:none}\n");
     grace_sb_push_str(doc, "h1,h2,h3,p,code{margin:0;font-size:inherit;font-weight:inherit;font-family:inherit}\n");
     grace_sb_push_str(doc, "::selection{background:#ff3b1f;color:#050505}\n");
-    grace_sb_push_str(doc, "::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(140,137,130,0.35);border-radius:9999px}\n");
+    grace_sb_push_str(doc, "@media(max-width:859px){#docs-sidebar,#std-sidebar{display:none!important}}\n");
     if (css_sb->len > 0) {
         grace_sb_push_mem(doc, (const char *)css_sb->data, (size_t)css_sb->len);
         grace_sb_push_byte(doc, '\n');

@@ -8,6 +8,51 @@ pub fn draw_arena_sim(ctx: UiCanvas, ac: i64, step: i64, cleared: bool) {
     let h = ctx.height()
     ctx.clear(c_bg())
 
+    if w < 680.0 {
+        // Stacked mobile layout: Scoped Arena on top, Scattered Heap below
+        let cell_slot = w / 12.0
+        let cell_sz = clampf(10.0, cell_slot - 6.0, 28.0)
+        let row_step = cell_sz + 8.0
+        let sec2_y = 50.0 + 4.0 * row_step + 40.0
+
+        ctx.fill_text_mono(0.0, 4.0, "SCOPED ARENA", 13.5, c_ink())
+        ctx.fill_text_mono_right(w, 5.0, "135 ms · 9.8 MiB", 12.0, c_ok())
+        ctx.line(0.0, 26.0, w, 26.0, 1.0, Color.hex(0x2a2a2a))
+
+        var i: i64 = 0
+        while i < 48 {
+            let bx = ((i % 12) as f64) * cell_slot
+            let by = 38.0 + ((i / 12) as f64) * row_step
+            if i < ac { ctx.fill_rect(bx, by, cell_sz, cell_sz, c_ink()) }
+            else { ctx.fill_rect(bx, by, cell_sz, cell_sz, Color.hex(0x151515)) }
+            i += 1
+        }
+        let cidx = if ac < 48 { ac } else { 47 }
+        ctx.fill_rect(((cidx % 12) as f64) * cell_slot, 38.0 + ((cidx / 12) as f64) * row_step, 3.0, cell_sz, c_accent())
+        ctx.fill_text_mono(0.0, 38.0 + 4.0 * row_step + 6.0, "3-INSTR BUMP · O(1) SCOPE RESET", 11.5, c_ink3())
+
+        ctx.fill_text_mono(0.0, sec2_y, "SCATTERED HEAP", 13.5, c_accent())
+        ctx.fill_text_mono_right(w, sec2_y + 1.0, "533 ms · 17.8 MiB", 12.0, c_ink3())
+        ctx.line(0.0, sec2_y + 22.0, w, sec2_y + 22.0, 1.0, Color.hex(0x2a2a2a))
+
+        i = 0
+        while i < 48 {
+            let bx = ((i % 12) as f64) * cell_slot
+            let by = sec2_y + 34.0 + ((i / 12) as f64) * row_step
+            let h1 = ((i * 2654435761 + step * 40503 + 17) / 16) % 48
+            let h2 = ((i * 1597334677 + step * 110351 + 91) / 32) % 48
+            var st: i64 = 0
+            if !cleared && h1 < (ac * 3) / 4 { st = 1 }
+            else if h2 < (if cleared { 22 } else { 16 + (step % 8) }) { st = 2 }
+            if st == 1 { ctx.fill_rect(bx, by, cell_sz, cell_sz, c_accent()) }
+            else if st == 2 { ctx.stroke_rect(bx + 1.0, by + 1.0, cell_sz - 2.0, cell_sz - 2.0, 2.0, Color.hex(0x592018)) }
+            else { ctx.fill_rect(bx, by, cell_sz, cell_sz, Color.hex(0x151515)) }
+            i += 1
+        }
+        ctx.fill_text_mono(0.0, sec2_y + 34.0 + 4.0 * row_step + 6.0, "PER-NODE MALLOC/FREE · FRAGMENTATION", 11.5, c_ink3())
+        return
+    }
+
     let gap = clampf(32.0, w * 0.075, 84.0)
     let col_w = (w - gap) * 0.5
     let right_x = col_w + gap
@@ -69,6 +114,28 @@ pub fn draw_arena_sim(ctx: UiCanvas, ac: i64, step: i64, cleared: bool) {
 fn draw_effect_row(ctx: UiCanvas, w: f64, y: f64, fn_name: str, req: str, ok: bool, pure: bool) {
     let col = if pure { c_ink() } else if ok { c_ok() } else { c_accent() }
     let line_col = if ok || pure { col } else { Color.hex(0x3d1612) }
+
+    if w < 720.0 {
+        ctx.fill_text_mono(0.0, y + 6.0, fn_name, 14.5, c_ink())
+        if pure {
+            ctx.fill_text_mono_right(w, y + 7.0, "PURE · 0 CAPS", 12.0, c_ink())
+        } else if ok {
+            ctx.fill_text_mono_right(w, y + 7.0, "CLEARED", 12.0, c_ok())
+        } else {
+            ctx.fill_text_mono_right(w, y + 7.0, "BLOCKED", 12.0, c_accent())
+        }
+        ctx.fill_text_mono(0.0, y + 30.0, req, 11.5, c_ink3())
+        let lx1 = clampf(196.0, w * 0.62, w - 54.0)
+        let lx2 = w - 6.0
+        if lx2 > lx1 + 16.0 {
+            let mx = (lx1 + lx2) * 0.5
+            ctx.line(lx1, y + 37.0, lx2, y + 37.0, 2.0, line_col)
+            ctx.fill_rect(mx - 4.0, y + 33.0, 8.0, 8.0, col)
+        }
+        ctx.line(0.0, y + 60.0, w, y + 60.0, 1.0, Color.hex(0x1c1c1c))
+        return
+    }
+
     let line_x1 = clampf(210.0, w * 0.235, 300.0)
     let line_x2 = clampf(line_x1 + 120.0, w * 0.66, w - 320.0)
     let mid_x = (line_x1 + line_x2) * 0.5

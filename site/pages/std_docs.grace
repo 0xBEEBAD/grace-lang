@@ -1,7 +1,7 @@
 // site/pages/std_docs.grace — Unified Standard Library Reference (Rendered from `grace doc --format md`)
 
 use std.str
-use std.ui.{Color, Style, StrSignal}
+use std.ui.{Color, Signal, Style, StrSignal}
 use std.web.{UiNode}
 use theme.*
 use content.*
@@ -129,14 +129,67 @@ fn std_sidebar_link(id: str, label: str, href: str, active: bool) -> UiNode {
     }
 }
 
-pub fn build_std_layout(vw: f64, cur: i64, filter_sig: StrSignal) -> UiNode {
-    let wpx = calc_wrap_px(vw)
+pub fn build_std_layout(vw: f64, cur: i64, filter_sig: StrSignal, nav_open: Signal) -> UiNode {
     let q = filter_sig.get()
     let lq = str.to_lower(str.trim(q))
+    if vw < 860.0 {
+        let is_open = nav_open.get_bool()
+        let sticky_top: f64 = if vw < 640.0 { 60.0 } else { 76.0 }
+        let cur_lbl = if cur < 0 { "Overview (36)" } else { std_name(cur) }
+        let mod_cols: i64 = if vw < 520.0 { 2 } else { 3 }
+        return ui {
+            VStack(gap: 0, style: Style.new().grow(1).w_full().bg(c_bg())) {
+                HStack(gap: 0, style: Style.new().w_full().sticky(sticky_top).z_index(40).bg(c_bg()).border_b(1, c_line()).justify("center").shrink(0)) {
+                    HStack(gap: 0, style: Style.new().w_full().max_w(1380).px_clamp(16.0, 4.0, 56.0)) {
+                        Button#std-menu-btn(
+                            style: Style.new().w_full().px(0).py(12).radius(0).bg(Color.transparent()).justify("between").items("center").cursor_pointer(),
+                            on_click: || { let _ = nav_open.toggle() }
+                        ) {
+                            HStack(gap: 10, style: Style.new().flex(1).items("center")) {
+                                Box(style: Style.new().w(2).h(14).bg(c_accent()).shrink(0)) {}
+                                Text(style: Style.new().mono().font_size(12.5).bold().letter_spacing(0.06).color(c_ink()).truncate()) {
+                                    if is_open { "CLOSE STDLIB MODULES" } else { "STDLIB · $cur_lbl" }
+                                }
+                            }
+                            Text(style: Style.new().mono().font_size(15).bold().color(if is_open { c_accent() } else { c_ink2() }).shrink(0).pl(12)) {
+                                if is_open { "✕" } else { "☰" }
+                            }
+                        }
+                    }
+                }
+                if is_open {
+                    VStack#std-mobile-drawer(gap: 14, style: Style.new().w_full().px_clamp(16.0, 4.0, 56.0).py(18).bg(c_surface()).border_b(1, c_line()).shrink(0)) {
+                        Input#std-filter(
+                            value: q,
+                            placeholder: "Filter std modules...",
+                            style: Style.new().w_full().h(38).px(12).radius(0).mono().font_size(13).bg(c_bg()).color(c_ink()).border(1, c_line2()).focus(Style.new().border_color(c_accent())),
+                            on_change: |v| { filter_sig.set(v) }
+                        )
+                        Text(style: Style.new().mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "STANDARD LIBRARY (36)" }
+                        Grid(cols: mod_cols, gap: 4, style: Style.new().w_full()) {
+                            @std_sidebar_link("std-m-all", "Overview", "/std", cur < 0)
+                            for i in 0..STD_COUNT {
+                                let sl = std_slug(i)
+                                let nm = std_name(i)
+                                if lq.len() == 0 || str.contains(nm, lq) {
+                                    @std_sidebar_link("std-m-$sl", nm, std_path(i), cur == i)
+                                }
+                            }
+                        }
+                    }
+                }
+                HStack(gap: 0, style: Style.new().grow(1).w_full().justify("center")) {
+                    HStack(gap: 0, style: Style.new().w_full().max_w(1380).px_clamp(16.0, 4.0, 56.0)) {
+                        Outlet
+                    }
+                }
+            }
+        }
+    }
     ui {
-        HStack(gap: 0, style: Style.new().flex(1).w_full().bg(c_bg()).justify("center")) {
-            HStack(gap: 0, style: Style.new().flex(1).w_full().max_w(1380).h_full().px(wpx)) {
-                ScrollView#std-sidebar(gap: 14, style: Style.new().w(240).h_full().grow(0).shrink(0).pt(32).pb(48).pr(20).bg(c_bg()).border_r(1, c_line())) {
+        HStack(gap: 0, style: Style.new().grow(1).w_full().bg(c_bg()).justify("center")) {
+            HStack(gap: 0, style: Style.new().w_full().max_w(1380).px_clamp(20.0, 4.0, 56.0)) {
+                ScrollView#std-sidebar(gap: 14, style: Style.new().w(240).h_full().sticky(76).grow(0).shrink(0).pt(32).pb(48).pr(20).bg(c_bg()).border_r(1, c_line())) {
                     Input#std-filter(
                         value: q,
                         placeholder: "Filter std modules...",

@@ -1,7 +1,7 @@
-# `std.regex`
+# `regex`
 
 ```grace
-use std.regex
+use regex
 ```
 
 Grace Extended Regular Expressions (`std.regex`).
@@ -9,11 +9,9 @@ Grace Extended Regular Expressions (`std.regex`).
 Compiled `Regex` objects are RAII-freed at scope exit, backed by POSIX ERE on
 Linux/macOS and Grace's built-in ERE engine on Windows with zero external dependencies.
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/regex.grace)
-
 ## Types & Structs
 
-### `Regex` · [L7](https://github.com/egoist/grace/blob/master/std/regex.grace#L7)
+### `Regex`
 
 ```grace
 pub struct Regex
@@ -23,7 +21,7 @@ Compiled extended regular expression (RAII-freed at scope exit).
 
 ## Functions
 
-### `compile` · [L31](https://github.com/egoist/grace/blob/master/std/regex.grace#L31)
+### `compile`
 
 ```grace
 pub fn compile(pattern: str) -> Regex
@@ -31,7 +29,7 @@ pub fn compile(pattern: str) -> Regex
 
 Compiles an extended regular expression `pattern` (shorthand for `Regex.compile(pattern)`).
 
-### `is_match` · [L36](https://github.com/egoist/grace/blob/master/std/regex.grace#L36)
+### `is_match`
 
 ```grace
 pub fn is_match(pattern: str, s: str) -> bool
@@ -39,7 +37,7 @@ pub fn is_match(pattern: str, s: str) -> bool
 
 One-shot check: returns `true` if `pattern` matches anywhere in `s`.
 
-### `find` · [L41](https://github.com/egoist/grace/blob/master/std/regex.grace#L41)
+### `find`
 
 ```grace
 pub fn find(pattern: str, s: str) -> str
@@ -47,7 +45,7 @@ pub fn find(pattern: str, s: str) -> str
 
 One-shot search: returns first substring matching `pattern` in `s`, or `""`.
 
-### `replace_all` · [L46](https://github.com/egoist/grace/blob/master/std/regex.grace#L46)
+### `replace_all`
 
 ```grace
 pub fn replace_all(pattern: str, s: str, repl: str) -> str
@@ -57,7 +55,7 @@ One-shot replacement: replaces all non-overlapping matches of `pattern` in `s` w
 
 ## Methods
 
-### `Regex.compile` · [L11](https://github.com/egoist/grace/blob/master/std/regex.grace#L11)
+### `Regex.compile`
 
 ```grace
 pub fn compile(pattern: str) -> Regex
@@ -65,7 +63,7 @@ pub fn compile(pattern: str) -> Regex
 
 Compiles an extended regular expression `pattern`.
 
-### `Regex.is_valid` · [L13](https://github.com/egoist/grace/blob/master/std/regex.grace#L13)
+### `Regex.is_valid`
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -73,7 +71,7 @@ pub fn is_valid(self) -> bool
 
 Returns `true` if the pattern compiled cleanly with valid syntax.
 
-### `Regex.is_match` · [L15](https://github.com/egoist/grace/blob/master/std/regex.grace#L15)
+### `Regex.is_match`
 
 ```grace
 pub fn is_match(self, s: str) -> bool
@@ -81,7 +79,7 @@ pub fn is_match(self, s: str) -> bool
 
 Returns `true` if the regex matches anywhere inside `s`.
 
-### `Regex.find` · [L17](https://github.com/egoist/grace/blob/master/std/regex.grace#L17)
+### `Regex.find`
 
 ```grace
 pub fn find(self, s: str) -> str
@@ -89,7 +87,7 @@ pub fn find(self, s: str) -> str
 
 Returns the first matched substring in `s`, or `""` if no match.
 
-### `Regex.find_start` · [L19](https://github.com/egoist/grace/blob/master/std/regex.grace#L19)
+### `Regex.find_start`
 
 ```grace
 pub fn find_start(self, s: str) -> i64
@@ -97,7 +95,7 @@ pub fn find_start(self, s: str) -> i64
 
 Returns the 0-based start byte offset of the first match, or `-1`.
 
-### `Regex.find_end` · [L21](https://github.com/egoist/grace/blob/master/std/regex.grace#L21)
+### `Regex.find_end`
 
 ```grace
 pub fn find_end(self, s: str) -> i64
@@ -105,7 +103,7 @@ pub fn find_end(self, s: str) -> i64
 
 Returns the exclusive end byte offset of the first match, or `-1`.
 
-### `Regex.group` · [L23](https://github.com/egoist/grace/blob/master/std/regex.grace#L23)
+### `Regex.group`
 
 ```grace
 pub fn group(self, s: str, idx: i64) -> str
@@ -113,7 +111,7 @@ pub fn group(self, s: str, idx: i64) -> str
 
 Returns capture group `idx` (`0` = full match, `1..15` = parenthesized groups) from the first match.
 
-### `Regex.find_all` · [L25](https://github.com/egoist/grace/blob/master/std/regex.grace#L25)
+### `Regex.find_all`
 
 ```grace
 pub fn find_all(self, s: str) -> StrVec
@@ -121,7 +119,7 @@ pub fn find_all(self, s: str) -> StrVec
 
 Returns all non-overlapping matched substrings in `s` as a `StrVec`.
 
-### `Regex.replace_all` · [L27](https://github.com/egoist/grace/blob/master/std/regex.grace#L27)
+### `Regex.replace_all`
 
 ```grace
 pub fn replace_all(self, s: str, repl: str) -> str

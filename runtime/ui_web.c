@@ -228,7 +228,7 @@ static NuiElem *nui_web_find_by_uid(NuiElem *el, uint64_t uid) {
     return NULL;
 }
 
-static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_idx, int dark_now) {
+static void nui_web_write_elem(NuiElem *el, NuiElem *parent, uint64_t parent_uid, uint32_t child_idx, int dark_now) {
     if (!el) return;
     const NuiStyle *st = &el->style;
 
@@ -238,92 +238,66 @@ static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_
     nui_wb_u32(child_idx);
     nui_wb_u8((uint8_t)el->kind);
 
+    int has_click = (el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK ||
+                     el->kind == NUI_KIND_SWITCH || el->kind == NUI_KIND_CHECKBOX ||
+                     (el->source && (nui_has_fn_prop(el->source, "on_click") || nui_has_fn_prop(el->source, "on_press")))) ? 1 : 0;
+    int has_hover = ((el->source && nui_has_fn_prop(el->source, "on_hover")) ||
+                     (el->kind == NUI_KIND_LINK && !el->is_external && el->href && el->href[0])) ? 1 : 0;
+
     uint8_t flags = 0;
     if (el->disabled)       flags |= (1u << 0);
     if (el->checked)        flags |= (1u << 1);
     if (el->is_password)    flags |= (1u << 2);
-    if (st->radius_full)    flags |= (1u << 3);
-    if (st->has_grad)       flags |= (1u << 4);
-    if (st->has_shadow)     flags |= (1u << 5);
-    if (st->cursor_pointer) flags |= (1u << 6);
-    if (st->pointer_none)   flags |= (1u << 7);
+    if (has_click)          flags |= (1u << 3);
+    if (has_hover)          flags |= (1u << 4);
+    if (el->is_external)    flags |= (1u << 5);
+    if (st->display == NUI_DISPLAY_NONE) flags |= (1u << 6);
+    if (st->radius_full)    flags |= (1u << 7);
     nui_wb_u8(flags);
 
-    uint8_t flags2 = 0;
-    if (st->font_mono)                    flags2 |= (1u << 0);
-    if (st->truncate)                     flags2 |= (1u << 1);
-    if (st->display == NUI_DISPLAY_NONE)  flags2 |= (1u << 2);
-    if (el->focused)                      flags2 |= (1u << 3);
-    if (st->overflow_x == NUI_OVERFLOW_HIDDEN) flags2 |= (1u << 4);
-    else if (st->overflow_x == NUI_OVERFLOW_SCROLL) flags2 |= (1u << 5);
-    if (st->overflow_y == NUI_OVERFLOW_HIDDEN) flags2 |= (1u << 6);
-    else if (st->overflow_y == NUI_OVERFLOW_SCROLL) flags2 |= (1u << 7);
-    nui_wb_u8(flags2);
-
-    uint8_t align_pack = (uint8_t)((st->text_align & 3) | ((st->justify & 7) << 2) | ((st->align_items & 7) << 5));
-    nui_wb_u8(align_pack);
-
-    nui_wb_i32((int32_t)st->z_index);
-    nui_wb_i32((int32_t)st->font_weight);
-
-    /* Geometry */
-    nui_wb_f32((float)el->x);
-    nui_wb_f32((float)el->y);
+    /* Fallback geometry for Canvas / Switch + scroll + widget normalized value */
     nui_wb_f32((float)el->w);
     nui_wb_f32((float)el->h);
-    nui_wb_f32((float)el->content_w);
-    nui_wb_f32((float)el->content_h);
     nui_wb_f32((float)el->scroll_x);
     nui_wb_f32((float)el->scroll_y);
     nui_wb_u32(el->scroll_gen);
 
-    /* Padding & Border widths (t, r, b, l) */
-    for (int i = 0; i < 4; i++) nui_wb_f32((float)st->pad[i]);
-    for (int i = 0; i < 4; i++) nui_wb_f32((float)st->border_w[i]);
+    float thumb_val = 0.0f;
+    if (el->kind == NUI_KIND_PROGRESS) {
+        thumb_val = (float)nui_clampd(el->progress_val, 0.0, 1.0);
+    } else if (el->kind == NUI_KIND_SLIDER) {
+        double span = el->slider_max - el->slider_min;
+        thumb_val = span > 1e-9 ? (float)nui_clampd((el->slider_val - el->slider_min) / span, 0.0, 1.0) : 0.0f;
+    } else if (el->kind == NUI_KIND_SWITCH || el->kind == NUI_KIND_CHECKBOX) {
+        thumb_val = (float)(el->a_thumb.inited ? el->a_thumb.cur : (el->checked ? 1.0 : 0.0));
+    }
+    nui_wb_f32(thumb_val);
+    nui_wb_f32((float)st->radius);
 
-    /* Animated bg, border, fg */
-    float bg_r = (float)(el->a_bg_r.inited ? el->a_bg_r.cur : (st->bg.set ? st->bg.r : 0.0f));
-    float bg_g = (float)(el->a_bg_g.inited ? el->a_bg_g.cur : (st->bg.set ? st->bg.g : 0.0f));
-    float bg_b = (float)(el->a_bg_b.inited ? el->a_bg_b.cur : (st->bg.set ? st->bg.b : 0.0f));
-    float bg_a = (float)(el->a_bg_a.inited ? el->a_bg_a.cur : (st->bg.set ? st->bg.a : 0.0f));
-    nui_wb_f32(bg_r); nui_wb_f32(bg_g); nui_wb_f32(bg_b); nui_wb_f32(bg_a);
+    /* Emit 100% SSR-identical CSS rules (base + :hover + :active + :focus) */
+    char *css_base = NULL, *css_hov = NULL, *css_act = NULL, *css_foc = NULL;
+    nui_web_elem_css_parts(el, parent, dark_now, &css_base, &css_hov, &css_act, &css_foc);
+    nui_wb_str(css_base);
+    nui_wb_str(css_hov);
+    nui_wb_str(css_act);
+    nui_wb_str(css_foc);
+    free(css_base); free(css_hov); free(css_act); free(css_foc);
 
-    float def_bd = dark_now ? (39.0f / 255.0f) : (228.0f / 255.0f);
-    float def_bd_b = dark_now ? (42.0f / 255.0f) : (231.0f / 255.0f);
-    float bd_r = (float)(el->a_bd_r.inited ? el->a_bd_r.cur : (st->border_color.set ? st->border_color.r : def_bd));
-    float bd_g = (float)(el->a_bd_g.inited ? el->a_bd_g.cur : (st->border_color.set ? st->border_color.g : def_bd));
-    float bd_b = (float)(el->a_bd_b.inited ? el->a_bd_b.cur : (st->border_color.set ? st->border_color.b : def_bd_b));
-    float bd_a = (float)(el->a_bd_a.inited ? el->a_bd_a.cur : (st->border_color.set ? st->border_color.a : 1.0f));
-    nui_wb_f32(bd_r); nui_wb_f32(bd_g); nui_wb_f32(bd_b); nui_wb_f32(bd_a);
+    /* Semantic HTML tag (matches SSR 1:1) */
+    const char *htag = (el->kind == NUI_KIND_CANVAS) ? "canvas" : nui_ssr_html_tag(el);
+    nui_wb_str(htag);
 
-    float fg_r = (float)(el->a_fg_r.inited ? el->a_fg_r.cur : (st->color.set ? st->color.r : 1.0f));
-    float fg_g = (float)(el->a_fg_g.inited ? el->a_fg_g.cur : (st->color.set ? st->color.g : 1.0f));
-    float fg_b = (float)(el->a_fg_b.inited ? el->a_fg_b.cur : (st->color.set ? st->color.b : 1.0f));
-    float fg_a = (float)(el->a_fg_a.inited ? el->a_fg_a.cur : (st->color.set ? st->color.a : 1.0f));
-    nui_wb_f32(fg_r); nui_wb_f32(fg_g); nui_wb_f32(fg_b); nui_wb_f32(fg_a);
-
-    /* Gradient */
-    nui_wb_f32(st->grad_from.r); nui_wb_f32(st->grad_from.g); nui_wb_f32(st->grad_from.b); nui_wb_f32(st->grad_from.a);
-    nui_wb_f32(st->grad_to.r);   nui_wb_f32(st->grad_to.g);   nui_wb_f32(st->grad_to.b);   nui_wb_f32(st->grad_to.a);
-    nui_wb_f32((float)st->grad_angle);
-
-    /* Shadow */
-    nui_wb_f32((float)st->shadow_x);
-    nui_wb_f32((float)st->shadow_y);
-    nui_wb_f32((float)st->shadow_blur);
-    nui_wb_f32(st->shadow_color.r); nui_wb_f32(st->shadow_color.g); nui_wb_f32(st->shadow_color.b); nui_wb_f32(st->shadow_color.a);
-
-    /* Transforms, motion & typography */
-    nui_wb_f32((float)(el->a_opacity.inited ? el->a_opacity.cur : st->opacity));
-    nui_wb_f32((float)(el->a_scale.inited   ? el->a_scale.cur   : st->scale));
-    nui_wb_f32((float)(el->a_tx.inited      ? el->a_tx.cur      : st->translate_x));
-    nui_wb_f32((float)(el->a_ty.inited      ? el->a_ty.cur      : st->translate_y));
-    nui_wb_f32((float)(el->a_rot.inited     ? el->a_rot.cur     : st->rotate_deg));
-    nui_wb_f32((float)(el->a_radius.inited  ? el->a_radius.cur  : st->radius));
-    nui_wb_f32((float)(el->a_thumb.inited   ? el->a_thumb.cur   : 0.0));
-    nui_wb_f32((float)st->font_size);
-    nui_wb_f32((float)st->letter_spacing);
-    nui_wb_f32((float)st->line_height);
+    /* Accent color string for Slider / Progress fill */
+    char accent_buf[40];
+    accent_buf[0] = '\0';
+    if ((el->kind == NUI_KIND_SLIDER || el->kind == NUI_KIND_PROGRESS) && st->color.set) {
+        GraceStrBuilder *csb = grace_sb_with_capacity(24);
+        nui_ssr_push_color(csb, st->color);
+        char *cs = grace_html_into_str(csb);
+        snprintf(accent_buf, sizeof(accent_buf), "%s", cs);
+        free(cs);
+    }
+    nui_wb_str(accent_buf);
 
     /* Strings */
     nui_wb_str(el->id);
@@ -335,9 +309,8 @@ static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_
     nui_wb_str(el->src);
     nui_wb_str(el->aria_label);
 
-    /* Optional Link metadata (`href`, `target`, `is_external`) */
+    /* Optional Link metadata */
     if (el->kind == NUI_KIND_LINK) {
-        nui_wb_u8((uint8_t)(el->is_external ? 1 : 0));
         nui_wb_str(el->href);
         nui_wb_str(el->target);
     }
@@ -362,7 +335,7 @@ static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_
     }
 
     for (int i = 0; i < el->child_len; i++) {
-        nui_web_write_elem(el->children[i], el->uid, (uint32_t)i, dark_now);
+        nui_web_write_elem(el->children[i], el, el->uid, (uint32_t)i, dark_now);
     }
 }
 
@@ -380,7 +353,7 @@ static void nui_web_flush_window(NuiWindow *win) {
     nui_wb_u8((uint8_t)dark_now);
     nui_wb_u8(0); nui_wb_u8(0); nui_wb_u8(0);
 
-    nui_web_write_elem(win->root, 0, 0, dark_now);
+    nui_web_write_elem(win->root, NULL, 0, 0, dark_now);
     nui_wb_u8(0); /* OP_END */
 
     grace_web_js_flush(g_web_buf.data, (int32_t)g_web_buf.len);
@@ -407,6 +380,10 @@ static void nui_plat_win_create(NuiWindow *win) {
     if (!win) return;
     win->plat_win = (void *)win;
     if (g_web_viewport_w > 0 && g_web_viewport_h > 0) {
+        if (win->width != g_web_viewport_w || win->height != g_web_viewport_h) {
+            win->dirty = 1;
+            win->layout_dirty = 1;
+        }
         win->width = g_web_viewport_w;
         win->height = g_web_viewport_h;
         win->scale = g_web_viewport_dpr;
@@ -768,6 +745,63 @@ void grace_web_click_uid(uint32_t uid_lo, uint32_t uid_hi) {
         nui_web_flush_window(win);
     }
     if (nui_count_active_anims(win->root) > 0) grace_web_js_request_frame();
+}
+
+__attribute__((export_name("grace_web_hover_uid")))
+void grace_web_hover_uid(uint32_t uid_lo, uint32_t uid_hi, int32_t entered) {
+    NuiWindow *win = nui_web_primary_win();
+    if (!win || !win->root) return;
+    uint64_t uid = ((uint64_t)uid_hi << 32) | (uint64_t)uid_lo;
+    NuiElem *el = nui_web_find_by_uid(win->root, uid);
+    if (!el) return;
+    el->hovered = entered ? 1 : 0;
+    if (el->source && nui_has_fn_prop(el->source, "on_hover")) {
+        nui_call_fn_prop(el->source, "on_hover", entered ? 1 : 0);
+    }
+    if (entered && el->kind == NUI_KIND_LINK && !el->is_external && el->href && el->href[0]) {
+        NuiRouter *lr = win->router ? win->router : (win->app && win->app->router ? win->app->router : g_nui_active_router);
+        if (lr && lr->root_route && lr->preload_mode == 1) {
+            const char *pl = el->source ? nui_node_prop_ref(el->source, "preload") : NULL;
+            if (!pl || strcmp(pl, "off") != 0) grace_nui_router_preload(lr, el->href);
+        }
+    }
+    if (g_web_needs_flush || win->dirty || win->layout_dirty) {
+        nui_web_flush_window(win);
+    }
+    if (nui_count_active_anims(win->root) > 0) grace_web_js_request_frame();
+}
+
+__attribute__((export_name("grace_web_slide_uid")))
+void grace_web_slide_uid(uint32_t uid_lo, uint32_t uid_hi, double t) {
+    NuiWindow *win = nui_web_primary_win();
+    if (!win || !win->root) return;
+    uint64_t uid = ((uint64_t)uid_hi << 32) | (uint64_t)uid_lo;
+    NuiElem *el = nui_web_find_by_uid(win->root, uid);
+    if (!el || el->kind != NUI_KIND_SLIDER) return;
+    double tc = nui_clampd(t, 0.0, 1.0);
+    double v = el->slider_min + tc * (el->slider_max - el->slider_min);
+    el->slider_val = v;
+    el->a_thumb.cur = tc;
+    el->a_thumb.target = tc;
+    el->a_thumb.inited = 1;
+    if (el->source && nui_has_fn_prop(el->source, "on_slide")) {
+        nui_call_fn_prop(el->source, "on_slide", nui_f64_to_bits(v));
+    }
+    if (win->dirty && win->render_cb) nui_win_rebuild(win);
+    nui_web_flush_window(win);
+}
+
+__attribute__((export_name("grace_web_canvas_resize")))
+void grace_web_canvas_resize(uint32_t uid_lo, uint32_t uid_hi, double w, double h) {
+    NuiWindow *win = nui_web_primary_win();
+    if (!win || !win->root || w <= 1.0 || h <= 1.0) return;
+    uint64_t uid = ((uint64_t)uid_hi << 32) | (uint64_t)uid_lo;
+    NuiElem *el = nui_web_find_by_uid(win->root, uid);
+    if (!el || el->kind != NUI_KIND_CANVAS) return;
+    if (nui_fabsd(el->w - w) < 1.5 && nui_fabsd(el->h - h) < 1.5) return;
+    el->w = w;
+    el->h = h;
+    nui_web_flush_window(win);
 }
 
 __attribute__((export_name("grace_web_fetch_done")))

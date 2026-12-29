@@ -6,7 +6,7 @@ use std.web.{UiNode}
 use theme.*
 
 pub fn nav_item(id: str, label: str, href: str, active: bool, is_external: bool, new_tab: bool) -> UiNode {
-    let base = Style.new().px(0).py(6).radius(0).font_size(15).semibold().letter_spacing(-0.01).cursor_pointer()
+    let base = Style.new().px(0).py(6).radius(0).font_size_clamp(13.0, 2.2, 15.0).semibold().letter_spacing(-0.01).cursor_pointer()
     let st = if active {
         base.color(c_ink()).border_b(2, c_accent())
     } else {
@@ -133,12 +133,13 @@ pub fn foot_link(label: str, href: str, is_external: bool, new_tab: bool) -> UiN
 }
 
 pub fn metric_cell(val: str, desc: str, val_fs: f64, border_l: bool, border_t: bool) -> UiNode {
+    let _ = val_fs
     var st = Style.new().py(34).pr(22)
     if border_l { st = st.pl(22).border_l(1, c_line()) } else { st = st.pl(0) }
     if border_t { st = st.border_t(1, c_line()) }
     ui {
         VStack(gap: 14, style: st) {
-            Text(style: Style.new().font_size(val_fs).black().line_height(0.94).letter_spacing(-0.05).color(c_ink())) { { val } }
+            Text(style: Style.new().font_size_clamp(34.0, 3.3, 48.0).black().line_height(0.94).letter_spacing(-0.05).color(c_ink())) { { val } }
             Text(style: Style.new().font_size(15.5).line_height(1.45).color(c_metric_lbl())) { { desc } }
         }
     }
@@ -154,17 +155,19 @@ pub fn band_head(
     compact_title: bool
 ) -> UiNode {
     let narrow = vw < 960.0
-    let tfs = if compact_title { clampf(44.8, vw * 0.062, 92.8) } else { calc_band_title(vw) }
-    let lfs = calc_band_lead(vw)
-    let py = calc_band_py(vw)
-    let title_st = Style.new().font_size(tfs).black().line_height(0.88).letter_spacing(-0.058).color(c_ink())
-    let dot_st   = Style.new().font_size(tfs).black().line_height(0.88).letter_spacing(-0.058).ml(-tfs * 0.055).color(c_accent())
-    let lead_st  = Style.new().font_size(lfs).semibold().line_height(1.35).letter_spacing(-0.025).color(c_ink2())
+    let title_base = if compact_title {
+        Style.new().font_size_clamp(36.0, 6.2, 92.8)
+    } else {
+        Style.new().font_size_clamp(38.0, 7.6, 115.2)
+    }
+    let title_st = title_base.black().line_height(0.88).letter_spacing(-0.058).color(c_ink())
+    let dot_st   = title_base.black().line_height(0.88).letter_spacing(-0.058).ml_em(-0.055).color(c_accent())
+    let lead_st  = Style.new().font_size_clamp(20.8, 2.05, 27.5).semibold().line_height(1.35).letter_spacing(-0.025).color(c_ink2())
     let sub_st   = Style.new().mono().font_size(14).line_height(1.65).letter_spacing(0.01).color(c_ink3())
 
     ui {
-        VStack(gap: 0, style: Style.new().w_full().pt(py)) {
-            HStack(gap: 8, style: Style.new().items("center").mb(24)) {
+        VStack(gap: 0, style: Style.new().w_full().pt_clamp(76.0, 8.8, 136.0)) {
+            HStack(gap: 8, style: Style.new().items("center").mb(24).wrap()) {
                 Text(style: Style.new().mono().font_size(13).semibold().letter_spacing(0.10).color(c_ink3())) { { num } }
                 Text(style: Style.new().mono().font_size(13).semibold().color(c_accent())) { "/" }
                 Text(style: Style.new().mono().font_size(13).semibold().letter_spacing(0.10).color(c_ink3())) { { kicker } }
@@ -184,7 +187,7 @@ pub fn band_head(
                 }
             } else {
                 HStack(gap: 64, style: Style.new().w_full().items("end").mb(60)) {
-                    HStack(gap: 0, style: Style.new().flex(1.12).items("end").ml(-tfs * 0.04)) {
+                    HStack(gap: 0, style: Style.new().flex(1.12).items("end").ml_em(-0.04)) {
                         Text(style: title_st) { { title } }
                         Text(style: dot_st) { "." }
                     }
@@ -200,9 +203,31 @@ pub fn band_head(
     }
 }
 
-pub fn bench_row(name: str, pct: f64, gain: str, g_val: str, b_val: str, kind: i64) -> UiNode {
+pub fn bench_row(name: str, pct: f64, gain: str, g_val: str, b_val: str, kind: i64, mobile: bool) -> UiNode {
     let bar_col = if kind == 2 { c_ok() } else if kind == 0 { c_muted_bar() } else { c_accent() }
     let gain_col = if kind == 2 { c_ok() } else if kind == 1 { c_accent() } else { c_ink3() }
+    if mobile {
+        return ui {
+            VStack(gap: 8, style: Style.new().w_full().py(14).border_b(1, Color.hex(0x1c1c1c))) {
+                HStack(gap: 10, style: Style.new().w_full().justify("between").items("center")) {
+                    Text(style: Style.new().mono().font_size(15).semibold().color(c_ink())) { { name } }
+                    HStack(gap: 10, style: Style.new().items("center")) {
+                        Text(style: Style.new().mono().font_size(15).bold().color(gain_col)) { { gain } }
+                        Text(style: Style.new().mono().font_size(12.5).color(c_ink())) { { g_val } }
+                        Text(style: Style.new().mono().font_size(12.5).color(c_ink3())) { { b_val } }
+                    }
+                }
+                HStack(gap: 0, style: Style.new().w_full().items("center")) {
+                    Progress(
+                        style: Style.new().flex(1).h(10).radius(0).bg(c_track()).color(bar_col),
+                        value: pct,
+                        max: 1000.0
+                    )
+                    Box(style: Style.new().w(2).h(16).bg(Color.hex(0x4a4a4a)).shrink(0)) {}
+                }
+            }
+        }
+    }
     ui {
         HStack(gap: 16, style: Style.new().w_full().py(17).items("center").border_b(1, Color.hex(0x1c1c1c))) {
             Text(style: Style.new().w(164).shrink(0).mono().font_size(19).semibold().color(c_ink())) { { name } }
@@ -240,23 +265,24 @@ pub fn cta_row(
         .border_b(1, if is_hov { c_accent() } else { c_line() })
         .hover(Style.new().border_b(1, c_accent()))
         .cursor_pointer()
+    let _ = label_fs
     let lbl_col = if is_hov { c_accent() } else { c_ink() }
     let arr_col = if is_hov { c_accent() } else { c_ink3() }
-    let arr_st = Style.new().font_size(clampf(24.0, label_fs * 0.9, 40.0)).bold().color(arr_col).shrink(0)
+    let arr_st = Style.new().font_size_clamp(24.0, 2.9, 40.0).bold().color(arr_col).shrink(0)
     let arr_final = if is_hov { arr_st.translate(8, 0) } else { arr_st }
 
     let inner = ui {
         if narrow {
             VStack(gap: 10, style: Style.new().w_full()) {
                 HStack(gap: 16, style: Style.new().w_full().items("center").justify("between")) {
-                    Text(style: Style.new().font_size(label_fs).extrabold().letter_spacing(-0.04).color(lbl_col)) { { label } }
+                    Text(style: Style.new().font_size_clamp(25.6, 3.2, 44.0).extrabold().letter_spacing(-0.04).color(lbl_col)) { { label } }
                     Text(style: arr_final) { { arrow } }
                 }
                 Text(style: Style.new().mono().font_size(13.5).line_height(1.5).color(c_ink3())) { { desc } }
             }
         } else {
             HStack(gap: 28, style: Style.new().w_full().items("center")) {
-                Text(style: Style.new().flex(1).font_size(label_fs).extrabold().line_height(1.08).letter_spacing(-0.04).color(lbl_col)) { { label } }
+                Text(style: Style.new().flex(1).font_size_clamp(25.6, 3.2, 44.0).extrabold().line_height(1.08).letter_spacing(-0.04).color(lbl_col)) { { label } }
                 Text(style: Style.new().flex(1).mono().font_size(14).line_height(1.55).color(c_ink3())) { { desc } }
                 Text(style: arr_final) { { arrow } }
             }
@@ -352,22 +378,21 @@ pub fn native_markdown_reader(kicker: str, md: str) -> UiNode {
 // ── Top Navigation Bar & Footer Colophon ───────────────────────────────────
 
 pub fn build_top_bar(vw: f64, page: i64, cur_doc: i64) -> UiNode {
-    let wpx = calc_wrap_px(vw)
-    let nav_gap = clampf(16.0, vw * 0.028, 40.0)
-
+    let mobile = vw < 640.0
+    let bar_h: f64 = if mobile { 60.0 } else { 76.0 }
     ui {
-        HStack(style: Style.new().w_full().h(76).bg(c_bg()).border_b(1, c_line()).justify("center").items("center").shrink(0)) {
-            HStack(gap: 24, style: Style.new().w_full().max_w(1380).px(wpx).justify("between").items("center")) {
+        HStack(style: Style.new().w_full().h(bar_h).sticky(0).z_index(50).bg(c_bg()).border_b(1, c_line()).justify("center").items("center").shrink(0)) {
+            HStack(gap: if mobile { 12 } else { 24 }, style: Style.new().w_full().max_w(1380).px_clamp(16.0, 4.0, 56.0).justify("between").items("center")) {
                 Link#brand-btn(
                     href: "/",
-                    style: Style.new().px(0).py(4).bg(Color.transparent()).cursor_pointer()
+                    style: Style.new().px(0).py(4).bg(Color.transparent()).cursor_pointer().shrink(0)
                 ) {
                     HStack(gap: 0, style: Style.new().items("end")) {
-                        Text(style: Style.new().font_size(17).extrabold().letter_spacing(-0.02).color(c_ink())) { "GRACE" }
-                        Text(style: Style.new().font_size(17).extrabold().color(c_accent())) { "." }
+                        Text(style: Style.new().font_size(if mobile { 15.5 } else { 17.0 }).extrabold().letter_spacing(-0.02).color(c_ink())) { "GRACE" }
+                        Text(style: Style.new().font_size(if mobile { 15.5 } else { 17.0 }).extrabold().color(c_accent())) { "." }
                     }
                 }
-                HStack(gap: nav_gap, style: Style.new().items("center")) {
+                HStack(style: Style.new().gap_clamp(12.0, 2.8, 40.0).items("center")) {
                     @nav_item("nav-docs",   "Docs",   "/docs",      page == 1 && cur_doc != 1, false, false)
                     @nav_item("nav-tour",   "Tour",   "/docs/tour", page == 1 && cur_doc == 1, false, false)
                     @nav_item("nav-stdlib", "Stdlib", "/std",       page == 2,                 false, false)
@@ -384,7 +409,7 @@ pub fn build_footer() -> UiNode {
     ui {
         HStack(gap: 20, style: Style.new().w_full().pt(36).pb(56).border_t(1, c_line()).justify("between").items("center").wrap()) {
             Text(style: Style.new().mono().font_size(13).color(c_ink3())) {
-                "Grace 0.2.16 · Inspired by Grace Ashcroft · Built 100% in Grace std.ui"
+                "Grace 0.2.17 · Inspired by Grace Ashcroft · Built 100% in Grace std.ui"
             }
             HStack(gap: 24, style: Style.new().items("center").wrap()) {
                 Link(href: "/docs", style: lnk) { "Docs" }

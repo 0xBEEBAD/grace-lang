@@ -1,7 +1,7 @@
-# `std.cli`
+# `cli`
 
 ```grace
-use std.cli
+use cli
 ```
 
 Grace CLI Argument Parser & ANSI Terminal Styling (`std.cli`).
@@ -9,11 +9,9 @@ Grace CLI Argument Parser & ANSI Terminal Styling (`std.cli`).
 Provides the `Cli` declarative flag/option/subcommand parser (with auto `--help`
 and `--version` generation) plus TTY-aware ANSI color helpers honoring `NO_COLOR`.
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/cli.grace)
-
 ## Types & Structs
 
-### `Cli` · [L7](https://github.com/egoist/grace/blob/master/std/cli.grace#L7)
+### `Cli`
 
 ```grace
 pub struct Cli
@@ -23,7 +21,7 @@ Declarative CLI argument, flag, option, and subcommand parser (RAII-freed at sco
 
 ## Functions
 
-### `is_tty` · [L41](https://github.com/egoist/grace/blob/master/std/cli.grace#L41)
+### `is_tty`
 
 ```grace
 pub fn is_tty() -> bool
@@ -31,7 +29,7 @@ pub fn is_tty() -> bool
 
 Returns `true` if stdout is attached to an interactive terminal (TTY).
 
-### `term_width` · [L46](https://github.com/egoist/grace/blob/master/std/cli.grace#L46)
+### `term_width`
 
 ```grace
 pub fn term_width() -> i64
@@ -39,7 +37,7 @@ pub fn term_width() -> i64
 
 Returns current terminal column width (defaults to 80 when not a TTY).
 
-### `color_enabled` · [L51](https://github.com/egoist/grace/blob/master/std/cli.grace#L51)
+### `color_enabled`
 
 ```grace
 pub fn color_enabled() -> bool
@@ -47,7 +45,7 @@ pub fn color_enabled() -> bool
 
 Returns `true` if ANSI colors should be emitted (honors `NO_COLOR` and `FORCE_COLOR`).
 
-### `style` · [L56](https://github.com/egoist/grace/blob/master/std/cli.grace#L56)
+### `style`
 
 ```grace
 pub fn style(code: str, s: str) -> str
@@ -55,7 +53,7 @@ pub fn style(code: str, s: str) -> str
 
 Wraps `s` in ANSI SGR escape `code` when terminal color is enabled.
 
-### `bold` · [L61](https://github.com/egoist/grace/blob/master/std/cli.grace#L61)
+### `bold`
 
 ```grace
 pub fn bold(s: str) -> str
@@ -63,7 +61,7 @@ pub fn bold(s: str) -> str
 
 Formats `s` in bold when terminal color is enabled.
 
-### `dim` · [L63](https://github.com/egoist/grace/blob/master/std/cli.grace#L63)
+### `dim`
 
 ```grace
 pub fn dim(s: str) -> str
@@ -71,7 +69,7 @@ pub fn dim(s: str) -> str
 
 Formats `s` in dim/faint style when terminal color is enabled.
 
-### `red` · [L65](https://github.com/egoist/grace/blob/master/std/cli.grace#L65)
+### `red`
 
 ```grace
 pub fn red(s: str) -> str
@@ -79,7 +77,7 @@ pub fn red(s: str) -> str
 
 Formats `s` in red foreground when terminal color is enabled.
 
-### `green` · [L67](https://github.com/egoist/grace/blob/master/std/cli.grace#L67)
+### `green`
 
 ```grace
 pub fn green(s: str) -> str
@@ -87,7 +85,7 @@ pub fn green(s: str) -> str
 
 Formats `s` in green foreground when terminal color is enabled.
 
-### `yellow` · [L69](https://github.com/egoist/grace/blob/master/std/cli.grace#L69)
+### `yellow`
 
 ```grace
 pub fn yellow(s: str) -> str
@@ -95,7 +93,7 @@ pub fn yellow(s: str) -> str
 
 Formats `s` in yellow foreground when terminal color is enabled.
 
-### `blue` · [L71](https://github.com/egoist/grace/blob/master/std/cli.grace#L71)
+### `blue`
 
 ```grace
 pub fn blue(s: str) -> str
@@ -103,7 +101,7 @@ pub fn blue(s: str) -> str
 
 Formats `s` in blue foreground when terminal color is enabled.
 
-### `magenta` · [L73](https://github.com/egoist/grace/blob/master/std/cli.grace#L73)
+### `magenta`
 
 ```grace
 pub fn magenta(s: str) -> str
@@ -111,7 +109,7 @@ pub fn magenta(s: str) -> str
 
 Formats `s` in magenta foreground when terminal color is enabled.
 
-### `cyan` · [L75](https://github.com/egoist/grace/blob/master/std/cli.grace#L75)
+### `cyan`
 
 ```grace
 pub fn cyan(s: str) -> str
@@ -119,7 +117,7 @@ pub fn cyan(s: str) -> str
 
 Formats `s` in cyan foreground when terminal color is enabled.
 
-### `gray` · [L77](https://github.com/egoist/grace/blob/master/std/cli.grace#L77)
+### `gray`
 
 ```grace
 pub fn gray(s: str) -> str
@@ -127,7 +125,7 @@ pub fn gray(s: str) -> str
 
 Formats `s` in gray foreground when terminal color is enabled.
 
-### `strip_ansi` · [L80](https://github.com/egoist/grace/blob/master/std/cli.grace#L80)
+### `strip_ansi`
 
 ```grace
 pub fn strip_ansi(s: str) -> str
@@ -135,7 +133,7 @@ pub fn strip_ansi(s: str) -> str
 
 Strips all ANSI CSI escape sequences from `s`.
 
-### `prompt` · [L85](https://github.com/egoist/grace/blob/master/std/cli.grace#L85)
+### `prompt`
 
 ```grace
 pub fn prompt(label: str) -> str
@@ -143,7 +141,7 @@ pub fn prompt(label: str) -> str
 
 Displays `label` and reads a single line from stdin.
 
-### `confirm` · [L90](https://github.com/egoist/grace/blob/master/std/cli.grace#L90)
+### `confirm`
 
 ```grace
 pub fn confirm(label: str, default_yes: bool) -> bool
@@ -153,7 +151,7 @@ Displays a yes/no prompt and returns the user's boolean choice.
 
 ## Methods
 
-### `Cli.new` · [L11](https://github.com/egoist/grace/blob/master/std/cli.grace#L11)
+### `Cli.new`
 
 ```grace
 pub fn new(name: str, version: str, desc: str) -> Cli
@@ -161,7 +159,7 @@ pub fn new(name: str, version: str, desc: str) -> Cli
 
 Creates a new CLI parser with application `name`, `version`, and `description`.
 
-### `Cli.flag` · [L13](https://github.com/egoist/grace/blob/master/std/cli.grace#L13)
+### `Cli.flag`
 
 ```grace
 pub fn flag(mut self, long_name: str, short_name: str, help: str)
@@ -169,7 +167,7 @@ pub fn flag(mut self, long_name: str, short_name: str, help: str)
 
 Registers a boolean flag (`--long_name`, optional `-short_name`).
 
-### `Cli.opt` · [L15](https://github.com/egoist/grace/blob/master/std/cli.grace#L15)
+### `Cli.opt`
 
 ```grace
 pub fn opt(mut self, long_name: str, short_name: str, default_val: str, help: str)
@@ -177,7 +175,7 @@ pub fn opt(mut self, long_name: str, short_name: str, default_val: str, help: st
 
 Registers a value-taking option (`--long_name <val>`) with `default_val`.
 
-### `Cli.parse` · [L17](https://github.com/egoist/grace/blob/master/std/cli.grace#L17)
+### `Cli.parse`
 
 ```grace
 pub fn parse(mut self) -> bool
@@ -185,7 +183,7 @@ pub fn parse(mut self) -> bool
 
 Parses process `sys.arg(...)` arguments; returns `true` on success.
 
-### `Cli.parse_args` · [L19](https://github.com/egoist/grace/blob/master/std/cli.grace#L19)
+### `Cli.parse_args`
 
 ```grace
 pub fn parse_args(mut self, args: StrVec) -> bool
@@ -193,7 +191,7 @@ pub fn parse_args(mut self, args: StrVec) -> bool
 
 Parses an explicit `StrVec` of arguments (useful for unit tests).
 
-### `Cli.has` · [L21](https://github.com/egoist/grace/blob/master/std/cli.grace#L21)
+### `Cli.has`
 
 ```grace
 pub fn has(self, name: str) -> bool
@@ -201,7 +199,7 @@ pub fn has(self, name: str) -> bool
 
 Returns `true` if flag or option `name` was supplied on the command line.
 
-### `Cli.get` · [L23](https://github.com/egoist/grace/blob/master/std/cli.grace#L23)
+### `Cli.get`
 
 ```grace
 pub fn get(self, name: str) -> str
@@ -209,7 +207,7 @@ pub fn get(self, name: str) -> str
 
 Returns string value of option `name` (or its default).
 
-### `Cli.get_i64` · [L25](https://github.com/egoist/grace/blob/master/std/cli.grace#L25)
+### `Cli.get_i64`
 
 ```grace
 pub fn get_i64(self, name: str, default_val: i64) -> i64
@@ -217,7 +215,7 @@ pub fn get_i64(self, name: str, default_val: i64) -> i64
 
 Parses option `name` as `i64`, falling back to `default_val`.
 
-### `Cli.pos_count` · [L27](https://github.com/egoist/grace/blob/master/std/cli.grace#L27)
+### `Cli.pos_count`
 
 ```grace
 pub fn pos_count(self) -> i64
@@ -225,7 +223,7 @@ pub fn pos_count(self) -> i64
 
 Returns the number of positional arguments parsed.
 
-### `Cli.pos` · [L29](https://github.com/egoist/grace/blob/master/std/cli.grace#L29)
+### `Cli.pos`
 
 ```grace
 pub fn pos(self, idx: i64) -> str
@@ -233,7 +231,7 @@ pub fn pos(self, idx: i64) -> str
 
 Returns positional argument at 0-based `idx`, or `""`.
 
-### `Cli.subcommand` · [L31](https://github.com/egoist/grace/blob/master/std/cli.grace#L31)
+### `Cli.subcommand`
 
 ```grace
 pub fn subcommand(self) -> str
@@ -241,7 +239,7 @@ pub fn subcommand(self) -> str
 
 Returns the first positional argument (subcommand), or `""`.
 
-### `Cli.wants_help` · [L33](https://github.com/egoist/grace/blob/master/std/cli.grace#L33)
+### `Cli.wants_help`
 
 ```grace
 pub fn wants_help(self) -> bool
@@ -249,7 +247,7 @@ pub fn wants_help(self) -> bool
 
 Returns `true` if `-h` or `--help` was passed.
 
-### `Cli.wants_version` · [L35](https://github.com/egoist/grace/blob/master/std/cli.grace#L35)
+### `Cli.wants_version`
 
 ```grace
 pub fn wants_version(self) -> bool
@@ -257,7 +255,7 @@ pub fn wants_version(self) -> bool
 
 Returns `true` if `-V` or `--version` was passed.
 
-### `Cli.help_text` · [L37](https://github.com/egoist/grace/blob/master/std/cli.grace#L37)
+### `Cli.help_text`
 
 ```grace
 pub fn help_text(self) -> str

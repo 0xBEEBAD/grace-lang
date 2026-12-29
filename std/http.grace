@@ -470,7 +470,7 @@ fn http_do_https_once(
     var req_sb = StringBuilder.with_capacity(384 + str.len(body))
     req_sb.push_str(method); req_sb.push_str(" "); req_sb.push_str(u.path); req_sb.push_str(" HTTP/1.1\r\n")
     req_sb.push_str("Host: "); req_sb.push_str(u.host_hdr); req_sb.push_str("\r\n")
-    req_sb.push_str("User-Agent: Grace/0.2.16\r\n")
+    req_sb.push_str("User-Agent: Grace/0.2.17\r\n")
     req_sb.push_str("Accept: */*\r\n")
     req_sb.push_str("Connection: close\r\n")
     if str.len(ctype) > 0 {

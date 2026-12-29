@@ -1,7 +1,7 @@
-# `std.effects`
+# `effects`
 
 ```grace
-use std.effects
+use effects
 ```
 
 Grace Standard Library Core Algebraic Effects (`std.effects`).
@@ -11,11 +11,9 @@ Every side effect in Grace is explicitly typed in the function's `with` row:
 - `sync` effects perform tail-resumptive host calls (direct vtable/intrinsic call).
 - `ctl` effects capture one-shot delimited continuations (native fibers / generators).
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/effects.grace)
-
 ## Effects
 
-### `Fail` · [L9](https://github.com/egoist/grace/blob/master/std/effects.grace#L9)
+### `Fail`
 
 ```grace
 pub effect Fail[E] {
@@ -25,7 +23,7 @@ pub effect Fail[E] {
 
 Abortive typed failure effect (unwinds directly to the nearest `catch` / `handle`).
 
-### `Clock` · [L14](https://github.com/egoist/grace/blob/master/std/effects.grace#L14)
+### `Clock`
 
 ```grace
 pub effect Clock {
@@ -35,7 +33,7 @@ pub effect Clock {
 
 Monotonic and wall-clock time capability (`with time.Clock`, mockable in deterministic tests).
 
-### `Random` · [L19](https://github.com/egoist/grace/blob/master/std/effects.grace#L19)
+### `Random`
 
 ```grace
 pub effect Random {
@@ -45,7 +43,7 @@ pub effect Random {
 
 Entropy source capability (`with rand.Random`, seeded cleanly for reproducible simulation).
 
-### `Log` · [L24](https://github.com/egoist/grace/blob/master/std/effects.grace#L24)
+### `Log`
 
 ```grace
 pub effect Log {
@@ -57,7 +55,7 @@ pub effect Log {
 
 Structured logging effect with severity levels.
 
-### `Yield` · [L31](https://github.com/egoist/grace/blob/master/std/effects.grace#L31)
+### `Yield`
 
 ```grace
 pub effect Yield[T] {
@@ -67,7 +65,7 @@ pub effect Yield[T] {
 
 One-shot delimited generator effect yielding values of type `T`.
 
-### `Async` · [L36](https://github.com/egoist/grace/blob/master/std/effects.grace#L36)
+### `Async`
 
 ```grace
 pub effect Async {
@@ -77,7 +75,7 @@ pub effect Async {
 
 Cooperative async suspension capability (replayed natively under `with task.deterministic`).
 
-### `Stdio` · [L41](https://github.com/egoist/grace/blob/master/std/effects.grace#L41)
+### `Stdio`
 
 ```grace
 pub effect Stdio {
@@ -89,7 +87,7 @@ pub effect Stdio {
 
 Standard input/output capability (`stdout` / `stderr`).
 
-### `FsRead` · [L48](https://github.com/egoist/grace/blob/master/std/effects.grace#L48)
+### `FsRead`
 
 ```grace
 pub effect FsRead {
@@ -101,7 +99,7 @@ pub effect FsRead {
 
 Read-only host filesystem capability (`with fs.Read`).
 
-### `FsWrite` · [L55](https://github.com/egoist/grace/blob/master/std/effects.grace#L55)
+### `FsWrite`
 
 ```grace
 pub effect FsWrite {
@@ -113,7 +111,7 @@ pub effect FsWrite {
 
 Write/mutate host filesystem capability (`with fs.Write`).
 
-### `Env` · [L62](https://github.com/egoist/grace/blob/master/std/effects.grace#L62)
+### `Env`
 
 ```grace
 pub effect Env {
@@ -123,7 +121,7 @@ pub effect Env {
 
 Process environment variable read capability (`with sys.Env`).
 
-### `NetListen` · [L67](https://github.com/egoist/grace/blob/master/std/effects.grace#L67)
+### `NetListen`
 
 ```grace
 pub effect NetListen {

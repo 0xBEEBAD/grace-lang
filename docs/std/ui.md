@@ -1,7 +1,7 @@
-# `std.ui`
+# `ui`
 
 ```grace
-use std.ui
+use ui
 ```
 
 Grace Native Cross-Platform UI Framework (`std.ui`).
@@ -16,11 +16,9 @@ native WebView embedding:
 - **Web (`--target web`):** WebAssembly (`wasm32-wasi` reactor, ~110 KB) + zero-dependency Browser DOM, HiDPI Canvas2D & `<iframe>` WebView IPC
 - **Headless:** Deterministic layout, event simulation, animation stepping & JSON tree snapshots for `grace test`
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/ui.grace)
-
 ## Types & Structs
 
-### `Color` · [L25](https://github.com/egoist/grace/blob/master/std/ui.grace#L25)
+### `Color`
 
 ```grace
 pub struct Color
@@ -28,7 +26,7 @@ pub struct Color
 
 Zero-allocation packed RGBA color value (`Color.hex(0x6366f1)`, `Color.rgba(...)`, `Color.parse(...)`).
 
-### `Style` · [L53](https://github.com/egoist/grace/blob/master/std/ui.grace#L53)
+### `Style`
 
 ```grace
 pub struct Style
@@ -40,7 +38,7 @@ Unlike order-sensitive modifier chains, `p()`/`padding` is always inside the box
 is always outside, while `bg`, `radius`, `border`, and `shadow` always composite in the correct
 order regardless of method call sequence. Every builder method returns a new immutable `Style`.
 
-### `App` · [L266](https://github.com/egoist/grace/blob/master/std/ui.grace#L266)
+### `App`
 
 ```grace
 pub struct App
@@ -48,7 +46,7 @@ pub struct App
 
 Native cross-platform desktop application runtime (`App.new(name)`).
 
-### `Window` · [L335](https://github.com/egoist/grace/blob/master/std/ui.grace#L335)
+### `Window`
 
 ```grace
 pub struct Window
@@ -56,7 +54,7 @@ pub struct Window
 
 Native top-level window hosting a Grace reactive `ui { ... }` view tree.
 
-### `Route` · [L460](https://github.com/egoist/grace/blob/master/std/ui.grace#L460)
+### `Route`
 
 ```grace
 pub struct Route
@@ -66,7 +64,7 @@ Declarative cross-platform route node supporting nested layouts (`Outlet`), dyna
 & `*wildcard` paths, per-route loaders with SWR caching, `before_load` guards, error/pending/404
 boundaries, static SSG expansion, and native mobile `Tabs`, `Stack`, and `modal`/`sheet` presentations.
 
-### `RouteCtx` · [L516](https://github.com/egoist/grace/blob/master/std/ui.grace#L516)
+### `RouteCtx`
 
 ```grace
 pub struct RouteCtx
@@ -74,7 +72,7 @@ pub struct RouteCtx
 
 Typed context passed to declarative `Route` views, loaders, guards, and dynamic metadata hooks.
 
-### `Router` · [L601](https://github.com/egoist/grace/blob/master/std/ui.grace#L601)
+### `Router`
 
 ```grace
 pub struct Router
@@ -84,7 +82,7 @@ Reactive cross-platform URL & stack router synchronized with the browser History
 `replaceState`, `popstate`) on `--target web`, and a stack/tab/modal-aware navigation engine on
 Desktop (GTK 4 / AppKit), Headless tests, Server-Side Rendering / SSG, and future mobile targets.
 
-### `Signal` · [L677](https://github.com/egoist/grace/blob/master/std/ui.grace#L677)
+### `Signal`
 
 ```grace
 pub struct Signal
@@ -92,7 +90,7 @@ pub struct Signal
 
 Fine-grained reactive integer / float / boolean signal.
 
-### `StrSignal` · [L709](https://github.com/egoist/grace/blob/master/std/ui.grace#L709)
+### `StrSignal`
 
 ```grace
 pub struct StrSignal
@@ -100,7 +98,7 @@ pub struct StrSignal
 
 Fine-grained reactive UTF-8 string signal.
 
-### `UiCanvas` · [L727](https://github.com/egoist/grace/blob/master/std/ui.grace#L727)
+### `UiCanvas`
 
 ```grace
 pub struct UiCanvas
@@ -108,7 +106,7 @@ pub struct UiCanvas
 
 High-DPI 2D vector drawing context passed to `Canvas(on_draw: |ctx| { ... })`.
 
-### `UiEvent` · [L783](https://github.com/egoist/grace/blob/master/std/ui.grace#L783)
+### `UiEvent`
 
 ```grace
 pub struct UiEvent
@@ -118,7 +116,7 @@ UI input/pointer/keyboard event payload passed to event callbacks.
 
 ## Constants
 
-### `MOD_SHIFT` · [L16](https://github.com/egoist/grace/blob/master/std/ui.grace#L16)
+### `MOD_SHIFT`
 
 ```grace
 pub const MOD_SHIFT: i64 = 1
@@ -126,7 +124,7 @@ pub const MOD_SHIFT: i64 = 1
 
 Modifier key bitmask: Shift.
 
-### `MOD_CTRL` · [L18](https://github.com/egoist/grace/blob/master/std/ui.grace#L18)
+### `MOD_CTRL`
 
 ```grace
 pub const MOD_CTRL: i64  = 2
@@ -134,7 +132,7 @@ pub const MOD_CTRL: i64  = 2
 
 Modifier key bitmask: Control.
 
-### `MOD_ALT` · [L20](https://github.com/egoist/grace/blob/master/std/ui.grace#L20)
+### `MOD_ALT`
 
 ```grace
 pub const MOD_ALT: i64   = 4
@@ -142,7 +140,7 @@ pub const MOD_ALT: i64   = 4
 
 Modifier key bitmask: Alt / Option.
 
-### `MOD_META` · [L22](https://github.com/egoist/grace/blob/master/std/ui.grace#L22)
+### `MOD_META`
 
 ```grace
 pub const MOD_META: i64  = 8
@@ -152,7 +150,7 @@ Modifier key bitmask: Super / Command.
 
 ## Functions
 
-### `backend` · [L815](https://github.com/egoist/grace/blob/master/std/ui.grace#L815)
+### `backend`
 
 ```grace
 pub fn backend() -> str
@@ -160,7 +158,7 @@ pub fn backend() -> str
 
 Returns the default native UI backend name for the current platform (`"gtk4"`, `"appkit"`, `"web"`, or `"headless"`).
 
-### `batch` · [L820](https://github.com/egoist/grace/blob/master/std/ui.grace#L820)
+### `batch`
 
 ```grace
 pub fn batch(cb: fn())
@@ -170,7 +168,7 @@ Executes `cb` inside a reactive batch so multiple signal updates coalesce into a
 
 ## Methods
 
-### `Color.hex` · [L29](https://github.com/egoist/grace/blob/master/std/ui.grace#L29)
+### `Color.hex`
 
 ```grace
 pub fn hex(rgb: i64) -> Color
@@ -178,7 +176,7 @@ pub fn hex(rgb: i64) -> Color
 
 Creates an opaque sRGB color from a 24-bit hex integer (`0xRRGGBB`).
 
-### `Color.hexa` · [L31](https://github.com/egoist/grace/blob/master/std/ui.grace#L31)
+### `Color.hexa`
 
 ```grace
 pub fn hexa(rgba: i64) -> Color
@@ -186,7 +184,7 @@ pub fn hexa(rgba: i64) -> Color
 
 Creates an sRGB color with alpha from a 32-bit hex integer (`0xRRGGBBAA`).
 
-### `Color.rgb` · [L33](https://github.com/egoist/grace/blob/master/std/ui.grace#L33)
+### `Color.rgb`
 
 ```grace
 pub fn rgb(r: i64, g: i64, b: i64) -> Color
@@ -194,7 +192,7 @@ pub fn rgb(r: i64, g: i64, b: i64) -> Color
 
 Creates an opaque sRGB color from channel values in `0..255`.
 
-### `Color.rgba` · [L35](https://github.com/egoist/grace/blob/master/std/ui.grace#L35)
+### `Color.rgba`
 
 ```grace
 pub fn rgba(r: i64, g: i64, b: i64, a: f64) -> Color
@@ -202,7 +200,7 @@ pub fn rgba(r: i64, g: i64, b: i64, a: f64) -> Color
 
 Creates an sRGB color from `r, g, b` (`0..255`) and alpha `a` (`0.0..1.0`).
 
-### `Color.parse` · [L37](https://github.com/egoist/grace/blob/master/std/ui.grace#L37)
+### `Color.parse`
 
 ```grace
 pub fn parse(s: str) -> Color
@@ -210,7 +208,7 @@ pub fn parse(s: str) -> Color
 
 Parses an arbitrary CSS color string (`"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, `"rgb(...)"`, `"rgba(...)"`).
 
-### `Color.white` · [L39](https://github.com/egoist/grace/blob/master/std/ui.grace#L39)
+### `Color.white`
 
 ```grace
 pub fn white() -> Color
@@ -218,7 +216,7 @@ pub fn white() -> Color
 
 Returns opaque white (`#ffffff`).
 
-### `Color.black` · [L41](https://github.com/egoist/grace/blob/master/std/ui.grace#L41)
+### `Color.black`
 
 ```grace
 pub fn black() -> Color
@@ -226,7 +224,7 @@ pub fn black() -> Color
 
 Returns opaque black (`#000000`).
 
-### `Color.transparent` · [L43](https://github.com/egoist/grace/blob/master/std/ui.grace#L43)
+### `Color.transparent`
 
 ```grace
 pub fn transparent() -> Color
@@ -234,7 +232,7 @@ pub fn transparent() -> Color
 
 Returns fully transparent black.
 
-### `Color.alpha` · [L45](https://github.com/egoist/grace/blob/master/std/ui.grace#L45)
+### `Color.alpha`
 
 ```grace
 pub fn alpha(self, a: f64) -> Color
@@ -242,7 +240,7 @@ pub fn alpha(self, a: f64) -> Color
 
 Returns a copy of this color with alpha set to `a` (`0.0..1.0`).
 
-### `Style.new` · [L57](https://github.com/egoist/grace/blob/master/std/ui.grace#L57)
+### `Style.new`
 
 ```grace
 pub fn new() -> Style
@@ -250,7 +248,7 @@ pub fn new() -> Style
 
 Creates an empty style with no properties set.
 
-### `Style.merge` · [L59](https://github.com/egoist/grace/blob/master/std/ui.grace#L59)
+### `Style.merge`
 
 ```grace
 pub fn merge(self, other: Style) -> Style
@@ -258,7 +256,7 @@ pub fn merge(self, other: Style) -> Style
 
 Returns a new style combining `self` with every explicitly set field from `other` (which wins).
 
-### `Style.w` · [L64](https://github.com/egoist/grace/blob/master/std/ui.grace#L64)
+### `Style.w`
 
 ```grace
 pub fn w(self, px: f64) -> Style
@@ -266,7 +264,7 @@ pub fn w(self, px: f64) -> Style
 
 Sets fixed logical width in pixels.
 
-### `Style.h` · [L66](https://github.com/egoist/grace/blob/master/std/ui.grace#L66)
+### `Style.h`
 
 ```grace
 pub fn h(self, px: f64) -> Style
@@ -274,7 +272,7 @@ pub fn h(self, px: f64) -> Style
 
 Sets fixed logical height in pixels.
 
-### `Style.size` · [L68](https://github.com/egoist/grace/blob/master/std/ui.grace#L68)
+### `Style.size`
 
 ```grace
 pub fn size(self, w: f64, h: f64) -> Style
@@ -282,7 +280,7 @@ pub fn size(self, w: f64, h: f64) -> Style
 
 Sets both fixed width and height in logical pixels.
 
-### `Style.w_pct` · [L70](https://github.com/egoist/grace/blob/master/std/ui.grace#L70)
+### `Style.w_pct`
 
 ```grace
 pub fn w_pct(self, pct: f64) -> Style
@@ -290,7 +288,7 @@ pub fn w_pct(self, pct: f64) -> Style
 
 Sets width as a percentage (`0.0..100.0`) of parent available width.
 
-### `Style.h_pct` · [L72](https://github.com/egoist/grace/blob/master/std/ui.grace#L72)
+### `Style.h_pct`
 
 ```grace
 pub fn h_pct(self, pct: f64) -> Style
@@ -298,7 +296,7 @@ pub fn h_pct(self, pct: f64) -> Style
 
 Sets height as a percentage (`0.0..100.0`) of parent available height.
 
-### `Style.w_full` · [L74](https://github.com/egoist/grace/blob/master/std/ui.grace#L74)
+### `Style.w_full`
 
 ```grace
 pub fn w_full(self) -> Style
@@ -306,7 +304,7 @@ pub fn w_full(self) -> Style
 
 Sets width to `100%` of parent available width.
 
-### `Style.h_full` · [L76](https://github.com/egoist/grace/blob/master/std/ui.grace#L76)
+### `Style.h_full`
 
 ```grace
 pub fn h_full(self) -> Style
@@ -314,7 +312,7 @@ pub fn h_full(self) -> Style
 
 Sets height to `100%` of parent available height.
 
-### `Style.fill` · [L78](https://github.com/egoist/grace/blob/master/std/ui.grace#L78)
+### `Style.fill`
 
 ```grace
 pub fn fill(self) -> Style
@@ -322,7 +320,7 @@ pub fn fill(self) -> Style
 
 Sets both width and height to `100%` of parent available space.
 
-### `Style.min_w` · [L80](https://github.com/egoist/grace/blob/master/std/ui.grace#L80)
+### `Style.min_w`
 
 ```grace
 pub fn min_w(self, px: f64) -> Style
@@ -330,7 +328,7 @@ pub fn min_w(self, px: f64) -> Style
 
 Sets minimum logical width in pixels.
 
-### `Style.max_w` · [L82](https://github.com/egoist/grace/blob/master/std/ui.grace#L82)
+### `Style.max_w`
 
 ```grace
 pub fn max_w(self, px: f64) -> Style
@@ -338,7 +336,7 @@ pub fn max_w(self, px: f64) -> Style
 
 Sets maximum logical width in pixels.
 
-### `Style.min_h` · [L84](https://github.com/egoist/grace/blob/master/std/ui.grace#L84)
+### `Style.min_h`
 
 ```grace
 pub fn min_h(self, px: f64) -> Style
@@ -346,7 +344,7 @@ pub fn min_h(self, px: f64) -> Style
 
 Sets minimum logical height in pixels.
 
-### `Style.max_h` · [L86](https://github.com/egoist/grace/blob/master/std/ui.grace#L86)
+### `Style.max_h`
 
 ```grace
 pub fn max_h(self, px: f64) -> Style
@@ -354,7 +352,7 @@ pub fn max_h(self, px: f64) -> Style
 
 Sets maximum logical height in pixels.
 
-### `Style.p` · [L91](https://github.com/egoist/grace/blob/master/std/ui.grace#L91)
+### `Style.p`
 
 ```grace
 pub fn p(self, px: f64) -> Style
@@ -362,7 +360,7 @@ pub fn p(self, px: f64) -> Style
 
 Sets uniform inner padding on all four sides in pixels.
 
-### `Style.px` · [L93](https://github.com/egoist/grace/blob/master/std/ui.grace#L93)
+### `Style.px`
 
 ```grace
 pub fn px(self, px: f64) -> Style
@@ -370,7 +368,7 @@ pub fn px(self, px: f64) -> Style
 
 Sets horizontal (left & right) inner padding in pixels.
 
-### `Style.py` · [L95](https://github.com/egoist/grace/blob/master/std/ui.grace#L95)
+### `Style.py`
 
 ```grace
 pub fn py(self, px: f64) -> Style
@@ -378,7 +376,7 @@ pub fn py(self, px: f64) -> Style
 
 Sets vertical (top & bottom) inner padding in pixels.
 
-### `Style.pt` · [L97](https://github.com/egoist/grace/blob/master/std/ui.grace#L97)
+### `Style.pt`
 
 ```grace
 pub fn pt(self, px: f64) -> Style
@@ -386,7 +384,7 @@ pub fn pt(self, px: f64) -> Style
 
 Sets top inner padding in pixels.
 
-### `Style.pr` · [L99](https://github.com/egoist/grace/blob/master/std/ui.grace#L99)
+### `Style.pr`
 
 ```grace
 pub fn pr(self, px: f64) -> Style
@@ -394,7 +392,7 @@ pub fn pr(self, px: f64) -> Style
 
 Sets right inner padding in pixels.
 
-### `Style.pb` · [L101](https://github.com/egoist/grace/blob/master/std/ui.grace#L101)
+### `Style.pb`
 
 ```grace
 pub fn pb(self, px: f64) -> Style
@@ -402,7 +400,7 @@ pub fn pb(self, px: f64) -> Style
 
 Sets bottom inner padding in pixels.
 
-### `Style.pl` · [L103](https://github.com/egoist/grace/blob/master/std/ui.grace#L103)
+### `Style.pl`
 
 ```grace
 pub fn pl(self, px: f64) -> Style
@@ -410,7 +408,7 @@ pub fn pl(self, px: f64) -> Style
 
 Sets left inner padding in pixels.
 
-### `Style.m` · [L105](https://github.com/egoist/grace/blob/master/std/ui.grace#L105)
+### `Style.m`
 
 ```grace
 pub fn m(self, px: f64) -> Style
@@ -418,7 +416,7 @@ pub fn m(self, px: f64) -> Style
 
 Sets uniform outer margin on all four sides in pixels.
 
-### `Style.mx` · [L107](https://github.com/egoist/grace/blob/master/std/ui.grace#L107)
+### `Style.mx`
 
 ```grace
 pub fn mx(self, px: f64) -> Style
@@ -426,7 +424,7 @@ pub fn mx(self, px: f64) -> Style
 
 Sets horizontal (left & right) outer margin in pixels.
 
-### `Style.my` · [L109](https://github.com/egoist/grace/blob/master/std/ui.grace#L109)
+### `Style.my`
 
 ```grace
 pub fn my(self, px: f64) -> Style
@@ -434,7 +432,7 @@ pub fn my(self, px: f64) -> Style
 
 Sets vertical (top & bottom) outer margin in pixels.
 
-### `Style.mt` · [L111](https://github.com/egoist/grace/blob/master/std/ui.grace#L111)
+### `Style.mt`
 
 ```grace
 pub fn mt(self, px: f64) -> Style
@@ -442,7 +440,7 @@ pub fn mt(self, px: f64) -> Style
 
 Sets top outer margin in pixels.
 
-### `Style.mr` · [L113](https://github.com/egoist/grace/blob/master/std/ui.grace#L113)
+### `Style.mr`
 
 ```grace
 pub fn mr(self, px: f64) -> Style
@@ -450,7 +448,7 @@ pub fn mr(self, px: f64) -> Style
 
 Sets right outer margin in pixels.
 
-### `Style.mb` · [L115](https://github.com/egoist/grace/blob/master/std/ui.grace#L115)
+### `Style.mb`
 
 ```grace
 pub fn mb(self, px: f64) -> Style
@@ -458,7 +456,7 @@ pub fn mb(self, px: f64) -> Style
 
 Sets bottom outer margin in pixels.
 
-### `Style.ml` · [L117](https://github.com/egoist/grace/blob/master/std/ui.grace#L117)
+### `Style.ml`
 
 ```grace
 pub fn ml(self, px: f64) -> Style
@@ -466,7 +464,55 @@ pub fn ml(self, px: f64) -> Style
 
 Sets left outer margin in pixels.
 
-### `Style.gap` · [L122](https://github.com/egoist/grace/blob/master/std/ui.grace#L122)
+### `Style.ml_em`
+
+```grace
+pub fn ml_em(self, em: f64) -> Style
+```
+
+Sets left outer margin in `em` units (scales cleanly with `font_size` in CSS and native).
+
+### `Style.px_clamp`
+
+```grace
+pub fn px_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+```
+
+Sets fluid horizontal padding (`clamp(min_px, vw_pct * vw, max_px)`).
+
+### `Style.pt_clamp`
+
+```grace
+pub fn pt_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+```
+
+Sets fluid top padding (`clamp(min_px, vw_pct * vw, max_px)`).
+
+### `Style.pb_clamp`
+
+```grace
+pub fn pb_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+```
+
+Sets fluid bottom padding (`clamp(min_px, vw_pct * vw, max_px)`).
+
+### `Style.gap_clamp`
+
+```grace
+pub fn gap_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+```
+
+Sets fluid gap (`clamp(min_px, vw_pct * vw, max_px)`).
+
+### `Style.sticky`
+
+```grace
+pub fn sticky(self, top_px: f64) -> Style
+```
+
+Makes this element sticky at `top_px` when scrolling on the web (no-op on desktop).
+
+### `Style.gap`
 
 ```grace
 pub fn gap(self, px: f64) -> Style
@@ -474,7 +520,7 @@ pub fn gap(self, px: f64) -> Style
 
 Sets spacing between children along both axes in pixels.
 
-### `Style.gap_xy` · [L124](https://github.com/egoist/grace/blob/master/std/ui.grace#L124)
+### `Style.gap_xy`
 
 ```grace
 pub fn gap_xy(self, gx: f64, gy: f64) -> Style
@@ -482,7 +528,7 @@ pub fn gap_xy(self, gx: f64, gy: f64) -> Style
 
 Sets horizontal and vertical child spacing independently in pixels.
 
-### `Style.flex` · [L126](https://github.com/egoist/grace/blob/master/std/ui.grace#L126)
+### `Style.flex`
 
 ```grace
 pub fn flex(self, grow: f64) -> Style
@@ -490,7 +536,7 @@ pub fn flex(self, grow: f64) -> Style
 
 Sets flex grow factor with `0` basis (`flex: grow 1 0px`).
 
-### `Style.grow` · [L128](https://github.com/egoist/grace/blob/master/std/ui.grace#L128)
+### `Style.grow`
 
 ```grace
 pub fn grow(self, v: f64) -> Style
@@ -498,7 +544,7 @@ pub fn grow(self, v: f64) -> Style
 
 Sets flex grow factor while keeping intrinsic basis.
 
-### `Style.shrink` · [L130](https://github.com/egoist/grace/blob/master/std/ui.grace#L130)
+### `Style.shrink`
 
 ```grace
 pub fn shrink(self, v: f64) -> Style
@@ -506,7 +552,7 @@ pub fn shrink(self, v: f64) -> Style
 
 Sets flex shrink factor (`0.0` prevents shrinking).
 
-### `Style.row` · [L132](https://github.com/egoist/grace/blob/master/std/ui.grace#L132)
+### `Style.row`
 
 ```grace
 pub fn row(self) -> Style
@@ -514,7 +560,7 @@ pub fn row(self) -> Style
 
 Arranges children horizontally in a row.
 
-### `Style.col` · [L134](https://github.com/egoist/grace/blob/master/std/ui.grace#L134)
+### `Style.col`
 
 ```grace
 pub fn col(self) -> Style
@@ -522,7 +568,7 @@ pub fn col(self) -> Style
 
 Arranges children vertically in a column.
 
-### `Style.wrap` · [L136](https://github.com/egoist/grace/blob/master/std/ui.grace#L136)
+### `Style.wrap`
 
 ```grace
 pub fn wrap(self) -> Style
@@ -530,7 +576,7 @@ pub fn wrap(self) -> Style
 
 Enables multi-line flex wrapping.
 
-### `Style.justify` · [L138](https://github.com/egoist/grace/blob/master/std/ui.grace#L138)
+### `Style.justify`
 
 ```grace
 pub fn justify(self, mode: str) -> Style
@@ -538,7 +584,7 @@ pub fn justify(self, mode: str) -> Style
 
 Sets main-axis distribution (`"start"`, `"center"`, `"end"`, `"between"`, `"around"`, `"evenly"`).
 
-### `Style.items` · [L140](https://github.com/egoist/grace/blob/master/std/ui.grace#L140)
+### `Style.items`
 
 ```grace
 pub fn items(self, mode: str) -> Style
@@ -546,7 +592,7 @@ pub fn items(self, mode: str) -> Style
 
 Sets cross-axis alignment (`"stretch"`, `"start"`, `"center"`, `"end"`).
 
-### `Style.align_self` · [L142](https://github.com/egoist/grace/blob/master/std/ui.grace#L142)
+### `Style.align_self`
 
 ```grace
 pub fn align_self(self, mode: str) -> Style
@@ -554,7 +600,7 @@ pub fn align_self(self, mode: str) -> Style
 
 Overrides parent cross-axis alignment for this element (`"auto"`, `"stretch"`, `"start"`, `"center"`, `"end"`).
 
-### `Style.center` · [L144](https://github.com/egoist/grace/blob/master/std/ui.grace#L144)
+### `Style.center`
 
 ```grace
 pub fn center(self) -> Style
@@ -562,7 +608,7 @@ pub fn center(self) -> Style
 
 Centers children on both main and cross axes.
 
-### `Style.absolute` · [L146](https://github.com/egoist/grace/blob/master/std/ui.grace#L146)
+### `Style.absolute`
 
 ```grace
 pub fn absolute(self) -> Style
@@ -570,7 +616,7 @@ pub fn absolute(self) -> Style
 
 Positions this element absolutely relative to its parent bounds.
 
-### `Style.relative` · [L148](https://github.com/egoist/grace/blob/master/std/ui.grace#L148)
+### `Style.relative`
 
 ```grace
 pub fn relative(self) -> Style
@@ -578,7 +624,7 @@ pub fn relative(self) -> Style
 
 Positions this element in normal flow (default).
 
-### `Style.top` · [L150](https://github.com/egoist/grace/blob/master/std/ui.grace#L150)
+### `Style.top`
 
 ```grace
 pub fn top(self, px: f64) -> Style
@@ -586,7 +632,7 @@ pub fn top(self, px: f64) -> Style
 
 Sets top offset in pixels for absolute positioning.
 
-### `Style.right` · [L152](https://github.com/egoist/grace/blob/master/std/ui.grace#L152)
+### `Style.right`
 
 ```grace
 pub fn right(self, px: f64) -> Style
@@ -594,7 +640,7 @@ pub fn right(self, px: f64) -> Style
 
 Sets right offset in pixels for absolute positioning.
 
-### `Style.bottom` · [L154](https://github.com/egoist/grace/blob/master/std/ui.grace#L154)
+### `Style.bottom`
 
 ```grace
 pub fn bottom(self, px: f64) -> Style
@@ -602,7 +648,7 @@ pub fn bottom(self, px: f64) -> Style
 
 Sets bottom offset in pixels for absolute positioning.
 
-### `Style.left` · [L156](https://github.com/egoist/grace/blob/master/std/ui.grace#L156)
+### `Style.left`
 
 ```grace
 pub fn left(self, px: f64) -> Style
@@ -610,7 +656,7 @@ pub fn left(self, px: f64) -> Style
 
 Sets left offset in pixels for absolute positioning.
 
-### `Style.inset` · [L158](https://github.com/egoist/grace/blob/master/std/ui.grace#L158)
+### `Style.inset`
 
 ```grace
 pub fn inset(self, px: f64) -> Style
@@ -618,7 +664,7 @@ pub fn inset(self, px: f64) -> Style
 
 Sets all four offsets (`top`, `right`, `bottom`, `left`) in pixels.
 
-### `Style.z_index` · [L160](https://github.com/egoist/grace/blob/master/std/ui.grace#L160)
+### `Style.z_index`
 
 ```grace
 pub fn z_index(self, z: i64) -> Style
@@ -626,7 +672,7 @@ pub fn z_index(self, z: i64) -> Style
 
 Sets stacking order (`z_index > 0` composites cleanly above native WebViews).
 
-### `Style.hidden` · [L162](https://github.com/egoist/grace/blob/master/std/ui.grace#L162)
+### `Style.hidden`
 
 ```grace
 pub fn hidden(self, v: bool) -> Style
@@ -634,7 +680,7 @@ pub fn hidden(self, v: bool) -> Style
 
 Hides or shows this element (`display: none` when `true`).
 
-### `Style.overflow_hidden` · [L164](https://github.com/egoist/grace/blob/master/std/ui.grace#L164)
+### `Style.overflow_hidden`
 
 ```grace
 pub fn overflow_hidden(self) -> Style
@@ -642,7 +688,7 @@ pub fn overflow_hidden(self) -> Style
 
 Clips child content to this element's rounded bounds.
 
-### `Style.overflow_scroll` · [L166](https://github.com/egoist/grace/blob/master/std/ui.grace#L166)
+### `Style.overflow_scroll`
 
 ```grace
 pub fn overflow_scroll(self) -> Style
@@ -650,7 +696,15 @@ pub fn overflow_scroll(self) -> Style
 
 Enables vertical scrolling with native overlay scrollbar.
 
-### `Style.cursor_pointer` · [L168](https://github.com/egoist/grace/blob/master/std/ui.grace#L168)
+### `Style.overflow_x_scroll`
+
+```grace
+pub fn overflow_x_scroll(self) -> Style
+```
+
+Enables horizontal scrolling for wide code blocks and tables on mobile viewports.
+
+### `Style.cursor_pointer`
 
 ```grace
 pub fn cursor_pointer(self) -> Style
@@ -658,7 +712,7 @@ pub fn cursor_pointer(self) -> Style
 
 Shows pointing-hand cursor on hover.
 
-### `Style.pointer_none` · [L170](https://github.com/egoist/grace/blob/master/std/ui.grace#L170)
+### `Style.pointer_none`
 
 ```grace
 pub fn pointer_none(self) -> Style
@@ -666,7 +720,7 @@ pub fn pointer_none(self) -> Style
 
 Ignores pointer hit-testing on this element.
 
-### `Style.bg` · [L175](https://github.com/egoist/grace/blob/master/std/ui.grace#L175)
+### `Style.bg`
 
 ```grace
 pub fn bg(self, c: Color) -> Style
@@ -674,7 +728,7 @@ pub fn bg(self, c: Color) -> Style
 
 Sets solid background fill color.
 
-### `Style.bg_gradient` · [L177](https://github.com/egoist/grace/blob/master/std/ui.grace#L177)
+### `Style.bg_gradient`
 
 ```grace
 pub fn bg_gradient(self, angle_deg: f64, from: Color, to: Color) -> Style
@@ -682,7 +736,7 @@ pub fn bg_gradient(self, angle_deg: f64, from: Color, to: Color) -> Style
 
 Sets a linear gradient fill (`angle_deg` clockwise from top: `90` right, `135` bottom-right, `180` down).
 
-### `Style.color` · [L179](https://github.com/egoist/grace/blob/master/std/ui.grace#L179)
+### `Style.color`
 
 ```grace
 pub fn color(self, c: Color) -> Style
@@ -690,7 +744,7 @@ pub fn color(self, c: Color) -> Style
 
 Sets foreground text / accent color (inherited by descendant `Text` nodes).
 
-### `Style.radius` · [L181](https://github.com/egoist/grace/blob/master/std/ui.grace#L181)
+### `Style.radius`
 
 ```grace
 pub fn radius(self, px: f64) -> Style
@@ -698,7 +752,7 @@ pub fn radius(self, px: f64) -> Style
 
 Sets corner radius in logical pixels.
 
-### `Style.radius_full` · [L183](https://github.com/egoist/grace/blob/master/std/ui.grace#L183)
+### `Style.radius_full`
 
 ```grace
 pub fn radius_full(self) -> Style
@@ -706,7 +760,7 @@ pub fn radius_full(self) -> Style
 
 Sets full pill / circular corner radius (`min(w, h) / 2`).
 
-### `Style.border` · [L185](https://github.com/egoist/grace/blob/master/std/ui.grace#L185)
+### `Style.border`
 
 ```grace
 pub fn border(self, width: f64, c: Color) -> Style
@@ -714,7 +768,7 @@ pub fn border(self, width: f64, c: Color) -> Style
 
 Sets uniform border width and color on all four sides.
 
-### `Style.border_t` · [L187](https://github.com/egoist/grace/blob/master/std/ui.grace#L187)
+### `Style.border_t`
 
 ```grace
 pub fn border_t(self, width: f64, c: Color) -> Style
@@ -722,7 +776,7 @@ pub fn border_t(self, width: f64, c: Color) -> Style
 
 Sets top border width and color.
 
-### `Style.border_r` · [L189](https://github.com/egoist/grace/blob/master/std/ui.grace#L189)
+### `Style.border_r`
 
 ```grace
 pub fn border_r(self, width: f64, c: Color) -> Style
@@ -730,7 +784,7 @@ pub fn border_r(self, width: f64, c: Color) -> Style
 
 Sets right border width and color.
 
-### `Style.border_b` · [L191](https://github.com/egoist/grace/blob/master/std/ui.grace#L191)
+### `Style.border_b`
 
 ```grace
 pub fn border_b(self, width: f64, c: Color) -> Style
@@ -738,7 +792,7 @@ pub fn border_b(self, width: f64, c: Color) -> Style
 
 Sets bottom border width and color.
 
-### `Style.border_l` · [L193](https://github.com/egoist/grace/blob/master/std/ui.grace#L193)
+### `Style.border_l`
 
 ```grace
 pub fn border_l(self, width: f64, c: Color) -> Style
@@ -746,7 +800,7 @@ pub fn border_l(self, width: f64, c: Color) -> Style
 
 Sets left border width and color.
 
-### `Style.border_color` · [L195](https://github.com/egoist/grace/blob/master/std/ui.grace#L195)
+### `Style.border_color`
 
 ```grace
 pub fn border_color(self, c: Color) -> Style
@@ -754,7 +808,7 @@ pub fn border_color(self, c: Color) -> Style
 
 Updates border color without changing border widths.
 
-### `Style.shadow` · [L197](https://github.com/egoist/grace/blob/master/std/ui.grace#L197)
+### `Style.shadow`
 
 ```grace
 pub fn shadow(self, x: f64, y: f64, blur: f64, c: Color) -> Style
@@ -762,7 +816,7 @@ pub fn shadow(self, x: f64, y: f64, blur: f64, c: Color) -> Style
 
 Sets a custom outset drop shadow (`x`, `y`, `blur`, `color`).
 
-### `Style.shadow_sm` · [L199](https://github.com/egoist/grace/blob/master/std/ui.grace#L199)
+### `Style.shadow_sm`
 
 ```grace
 pub fn shadow_sm(self) -> Style
@@ -770,7 +824,7 @@ pub fn shadow_sm(self) -> Style
 
 Applies a subtle small elevation drop shadow.
 
-### `Style.shadow_md` · [L201](https://github.com/egoist/grace/blob/master/std/ui.grace#L201)
+### `Style.shadow_md`
 
 ```grace
 pub fn shadow_md(self) -> Style
@@ -778,7 +832,7 @@ pub fn shadow_md(self) -> Style
 
 Applies a medium card drop shadow.
 
-### `Style.shadow_lg` · [L203](https://github.com/egoist/grace/blob/master/std/ui.grace#L203)
+### `Style.shadow_lg`
 
 ```grace
 pub fn shadow_lg(self) -> Style
@@ -786,7 +840,7 @@ pub fn shadow_lg(self) -> Style
 
 Applies a pronounced elevated drop shadow.
 
-### `Style.shadow_none` · [L205](https://github.com/egoist/grace/blob/master/std/ui.grace#L205)
+### `Style.shadow_none`
 
 ```grace
 pub fn shadow_none(self) -> Style
@@ -794,7 +848,7 @@ pub fn shadow_none(self) -> Style
 
 Removes any drop shadow.
 
-### `Style.font_size` · [L210](https://github.com/egoist/grace/blob/master/std/ui.grace#L210)
+### `Style.font_size`
 
 ```grace
 pub fn font_size(self, px: f64) -> Style
@@ -802,7 +856,15 @@ pub fn font_size(self, px: f64) -> Style
 
 Sets font size in logical pixels.
 
-### `Style.font_weight` · [L212](https://github.com/egoist/grace/blob/master/std/ui.grace#L212)
+### `Style.font_size_clamp`
+
+```grace
+pub fn font_size_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+```
+
+Sets fluid font size (`clamp(min_px, vw_pct * vw, max_px)`).
+
+### `Style.font_weight`
 
 ```grace
 pub fn font_weight(self, w: i64) -> Style
@@ -810,7 +872,7 @@ pub fn font_weight(self, w: i64) -> Style
 
 Sets numeric font weight (`100..900`, e.g. `400`, `500`, `600`, `700`, `800`, `900`).
 
-### `Style.black` · [L214](https://github.com/egoist/grace/blob/master/std/ui.grace#L214)
+### `Style.black`
 
 ```grace
 pub fn black(self) -> Style
@@ -818,7 +880,7 @@ pub fn black(self) -> Style
 
 Shorthand for `font_weight(900)`.
 
-### `Style.extrabold` · [L216](https://github.com/egoist/grace/blob/master/std/ui.grace#L216)
+### `Style.extrabold`
 
 ```grace
 pub fn extrabold(self) -> Style
@@ -826,7 +888,7 @@ pub fn extrabold(self) -> Style
 
 Shorthand for `font_weight(800)`.
 
-### `Style.bold` · [L218](https://github.com/egoist/grace/blob/master/std/ui.grace#L218)
+### `Style.bold`
 
 ```grace
 pub fn bold(self) -> Style
@@ -834,7 +896,7 @@ pub fn bold(self) -> Style
 
 Shorthand for `font_weight(700)`.
 
-### `Style.semibold` · [L220](https://github.com/egoist/grace/blob/master/std/ui.grace#L220)
+### `Style.semibold`
 
 ```grace
 pub fn semibold(self) -> Style
@@ -842,7 +904,7 @@ pub fn semibold(self) -> Style
 
 Shorthand for `font_weight(600)`.
 
-### `Style.medium` · [L222](https://github.com/egoist/grace/blob/master/std/ui.grace#L222)
+### `Style.medium`
 
 ```grace
 pub fn medium(self) -> Style
@@ -850,7 +912,7 @@ pub fn medium(self) -> Style
 
 Shorthand for `font_weight(500)`.
 
-### `Style.letter_spacing` · [L224](https://github.com/egoist/grace/blob/master/std/ui.grace#L224)
+### `Style.letter_spacing`
 
 ```grace
 pub fn letter_spacing(self, em: f64) -> Style
@@ -858,7 +920,7 @@ pub fn letter_spacing(self, em: f64) -> Style
 
 Sets letter spacing in `em` units (e.g. `-0.05` for tight display tracking, `0.08` for kickers).
 
-### `Style.line_height` · [L226](https://github.com/egoist/grace/blob/master/std/ui.grace#L226)
+### `Style.line_height`
 
 ```grace
 pub fn line_height(self, mul: f64) -> Style
@@ -866,7 +928,7 @@ pub fn line_height(self, mul: f64) -> Style
 
 Sets line height multiplier (e.g. `0.85` for monumental display type, `1.65` for body copy).
 
-### `Style.mono` · [L228](https://github.com/egoist/grace/blob/master/std/ui.grace#L228)
+### `Style.mono`
 
 ```grace
 pub fn mono(self) -> Style
@@ -874,7 +936,7 @@ pub fn mono(self) -> Style
 
 Selects the platform monospace font family.
 
-### `Style.sans` · [L230](https://github.com/egoist/grace/blob/master/std/ui.grace#L230)
+### `Style.sans`
 
 ```grace
 pub fn sans(self) -> Style
@@ -882,7 +944,7 @@ pub fn sans(self) -> Style
 
 Selects the platform sans-serif UI font family.
 
-### `Style.text_align` · [L232](https://github.com/egoist/grace/blob/master/std/ui.grace#L232)
+### `Style.text_align`
 
 ```grace
 pub fn text_align(self, align: str) -> Style
@@ -890,7 +952,7 @@ pub fn text_align(self, align: str) -> Style
 
 Sets horizontal text alignment (`"left"`, `"center"`, `"right"`).
 
-### `Style.truncate` · [L234](https://github.com/egoist/grace/blob/master/std/ui.grace#L234)
+### `Style.truncate`
 
 ```grace
 pub fn truncate(self) -> Style
@@ -898,7 +960,7 @@ pub fn truncate(self) -> Style
 
 Truncates single-line text with an ellipsis when exceeding width.
 
-### `Style.opacity` · [L239](https://github.com/egoist/grace/blob/master/std/ui.grace#L239)
+### `Style.opacity`
 
 ```grace
 pub fn opacity(self, a: f64) -> Style
@@ -906,7 +968,7 @@ pub fn opacity(self, a: f64) -> Style
 
 Sets layer opacity (`0.0..1.0`).
 
-### `Style.scale` · [L241](https://github.com/egoist/grace/blob/master/std/ui.grace#L241)
+### `Style.scale`
 
 ```grace
 pub fn scale(self, v: f64) -> Style
@@ -914,7 +976,7 @@ pub fn scale(self, v: f64) -> Style
 
 Sets uniform scale transform around element center.
 
-### `Style.translate` · [L243](https://github.com/egoist/grace/blob/master/std/ui.grace#L243)
+### `Style.translate`
 
 ```grace
 pub fn translate(self, x: f64, y: f64) -> Style
@@ -922,7 +984,7 @@ pub fn translate(self, x: f64, y: f64) -> Style
 
 Sets 2D translation offset in pixels.
 
-### `Style.rotate` · [L245](https://github.com/egoist/grace/blob/master/std/ui.grace#L245)
+### `Style.rotate`
 
 ```grace
 pub fn rotate(self, deg: f64) -> Style
@@ -930,7 +992,7 @@ pub fn rotate(self, deg: f64) -> Style
 
 Sets clockwise rotation around element center in degrees.
 
-### `Style.transition` · [L247](https://github.com/egoist/grace/blob/master/std/ui.grace#L247)
+### `Style.transition`
 
 ```grace
 pub fn transition(self, ms: f64) -> Style
@@ -938,7 +1000,7 @@ pub fn transition(self, ms: f64) -> Style
 
 Enables cubic ease-out property transitions with duration `ms`.
 
-### `Style.spring` · [L249](https://github.com/egoist/grace/blob/master/std/ui.grace#L249)
+### `Style.spring`
 
 ```grace
 pub fn spring(self, stiffness: f64, damping: f64) -> Style
@@ -946,7 +1008,7 @@ pub fn spring(self, stiffness: f64, damping: f64) -> Style
 
 Enables spring-physics property transitions with `stiffness` and `damping`.
 
-### `Style.hover` · [L254](https://github.com/egoist/grace/blob/master/std/ui.grace#L254)
+### `Style.hover`
 
 ```grace
 pub fn hover(self, st: Style) -> Style
@@ -954,7 +1016,7 @@ pub fn hover(self, st: Style) -> Style
 
 Applies `st` when the pointer hovers over this element.
 
-### `Style.active` · [L256](https://github.com/egoist/grace/blob/master/std/ui.grace#L256)
+### `Style.active`
 
 ```grace
 pub fn active(self, st: Style) -> Style
@@ -962,7 +1024,7 @@ pub fn active(self, st: Style) -> Style
 
 Applies `st` while this element is actively pressed.
 
-### `Style.focus` · [L258](https://github.com/egoist/grace/blob/master/std/ui.grace#L258)
+### `Style.focus`
 
 ```grace
 pub fn focus(self, st: Style) -> Style
@@ -970,7 +1032,7 @@ pub fn focus(self, st: Style) -> Style
 
 Applies `st` while this element holds keyboard focus.
 
-### `Style.dark` · [L260](https://github.com/egoist/grace/blob/master/std/ui.grace#L260)
+### `Style.dark`
 
 ```grace
 pub fn dark(self, st: Style) -> Style
@@ -978,7 +1040,7 @@ pub fn dark(self, st: Style) -> Style
 
 Applies `st` when dark mode is active.
 
-### `Style.light` · [L262](https://github.com/egoist/grace/blob/master/std/ui.grace#L262)
+### `Style.light`
 
 ```grace
 pub fn light(self, st: Style) -> Style
@@ -986,7 +1048,7 @@ pub fn light(self, st: Style) -> Style
 
 Applies `st` when light mode is active.
 
-### `App.new` · [L270](https://github.com/egoist/grace/blob/master/std/ui.grace#L270)
+### `App.new`
 
 ```grace
 pub fn new(name: str) -> App
@@ -994,7 +1056,7 @@ pub fn new(name: str) -> App
 
 Creates a new native UI application instance.
 
-### `App.window` · [L272](https://github.com/egoist/grace/blob/master/std/ui.grace#L272)
+### `App.window`
 
 ```grace
 pub fn window(mut self, title: str, width: i64, height: i64) -> Window
@@ -1002,7 +1064,7 @@ pub fn window(mut self, title: str, width: i64, height: i64) -> Window
 
 Creates and registers a native window owned by this application.
 
-### `App.set_theme` · [L274](https://github.com/egoist/grace/blob/master/std/ui.grace#L274)
+### `App.set_theme`
 
 ```grace
 pub fn set_theme(mut self, mode: str)
@@ -1010,7 +1072,7 @@ pub fn set_theme(mut self, mode: str)
 
 Sets application color theme (`"system"`, `"dark"`, or `"light"`).
 
-### `App.is_dark` · [L276](https://github.com/egoist/grace/blob/master/std/ui.grace#L276)
+### `App.is_dark`
 
 ```grace
 pub fn is_dark(self) -> bool
@@ -1018,7 +1080,7 @@ pub fn is_dark(self) -> bool
 
 Returns `true` if dark mode is currently active (live OS appearance when `"system"`).
 
-### `App.clipboard_get` · [L278](https://github.com/egoist/grace/blob/master/std/ui.grace#L278)
+### `App.clipboard_get`
 
 ```grace
 pub fn clipboard_get(self) -> str
@@ -1026,7 +1088,7 @@ pub fn clipboard_get(self) -> str
 
 Reads UTF-8 text from the OS clipboard (`GdkClipboard` / `NSPasteboard`).
 
-### `App.clipboard_set` · [L280](https://github.com/egoist/grace/blob/master/std/ui.grace#L280)
+### `App.clipboard_set`
 
 ```grace
 pub fn clipboard_set(mut self, text: str)
@@ -1034,7 +1096,7 @@ pub fn clipboard_set(mut self, text: str)
 
 Writes UTF-8 text to the OS clipboard.
 
-### `App.open_url` · [L282](https://github.com/egoist/grace/blob/master/std/ui.grace#L282)
+### `App.open_url`
 
 ```grace
 pub fn open_url(self, url: str) -> bool
@@ -1042,7 +1104,7 @@ pub fn open_url(self, url: str) -> bool
 
 Opens `url` in the system's default web browser.
 
-### `App.backend` · [L284](https://github.com/egoist/grace/blob/master/std/ui.grace#L284)
+### `App.backend`
 
 ```grace
 pub fn backend(self) -> str
@@ -1050,7 +1112,7 @@ pub fn backend(self) -> str
 
 Returns the active platform backend (`"gtk4"`, `"appkit"`, `"web"`, `"ssr"`, or `"headless"`).
 
-### `App.is_ssr` · [L286](https://github.com/egoist/grace/blob/master/std/ui.grace#L286)
+### `App.is_ssr`
 
 ```grace
 pub fn is_ssr(self) -> bool
@@ -1058,7 +1120,7 @@ pub fn is_ssr(self) -> bool
 
 Returns `true` when running in Server-Side Rendering / Static Site Generation mode.
 
-### `App.is_webview_available` · [L288](https://github.com/egoist/grace/blob/master/std/ui.grace#L288)
+### `App.is_webview_available`
 
 ```grace
 pub fn is_webview_available(self) -> bool
@@ -1066,7 +1128,7 @@ pub fn is_webview_available(self) -> bool
 
 Returns `true` if the native WebView engine (`WebKitGTK 6.0` / `WKWebView` / browser `<iframe>`) is available.
 
-### `App.on_interval` · [L290](https://github.com/egoist/grace/blob/master/std/ui.grace#L290)
+### `App.on_interval`
 
 ```grace
 pub fn on_interval(mut self, ms: i64, cb: fn()) -> i64
@@ -1074,7 +1136,7 @@ pub fn on_interval(mut self, ms: i64, cb: fn()) -> i64
 
 Schedules a repeating main-thread timer firing every `ms` milliseconds. Returns timer ID.
 
-### `App.after` · [L292](https://github.com/egoist/grace/blob/master/std/ui.grace#L292)
+### `App.after`
 
 ```grace
 pub fn after(mut self, ms: i64, cb: fn()) -> i64
@@ -1082,7 +1144,7 @@ pub fn after(mut self, ms: i64, cb: fn()) -> i64
 
 Schedules a one-shot main-thread timer firing after `ms` milliseconds. Returns timer ID.
 
-### `App.cancel_timer` · [L294](https://github.com/egoist/grace/blob/master/std/ui.grace#L294)
+### `App.cancel_timer`
 
 ```grace
 pub fn cancel_timer(mut self, id: i64)
@@ -1090,7 +1152,7 @@ pub fn cancel_timer(mut self, id: i64)
 
 Cancels an active timer by ID.
 
-### `App.run` · [L297](https://github.com/egoist/grace/blob/master/std/ui.grace#L297)
+### `App.run`
 
 ```grace
 pub fn run(mut self) -> i64
@@ -1099,7 +1161,7 @@ pub fn run(mut self) -> i64
 Runs the native OS GUI event loop until all windows close or `quit()` is called.
 In SSR/SSG mode (`GRACE_SSR_OUT`), prerenders all registered routes to static HTML and exits.
 
-### `App.run_frames` · [L299](https://github.com/egoist/grace/blob/master/std/ui.grace#L299)
+### `App.run_frames`
 
 ```grace
 pub fn run_frames(mut self, frames: i64, dt_ms: i64) -> i64
@@ -1107,7 +1169,7 @@ pub fn run_frames(mut self, frames: i64, dt_ms: i64) -> i64
 
 Runs `frames` deterministic headless frames of `dt_ms` milliseconds each (ideal for tests).
 
-### `App.prerender` · [L303](https://github.com/egoist/grace/blob/master/std/ui.grace#L303)
+### `App.prerender`
 
 ```grace
 pub fn prerender(mut self, out_dir: str, js_url: str, wasm_url: str) -> i64
@@ -1117,7 +1179,7 @@ Prerenders all routes registered on the active `Router` (or `"/"`) into static H
 When `js_url` and `wasm_url` are non-empty, appends progressive WASM hydration scripts.
 Returns the number of HTML pages written, or `-1` on error.
 
-### `App.set_api_base` · [L305](https://github.com/egoist/grace/blob/master/std/ui.grace#L305)
+### `App.set_api_base`
 
 ```grace
 pub fn set_api_base(mut self, base_url: str)
@@ -1125,7 +1187,7 @@ pub fn set_api_base(mut self, base_url: str)
 
 Sets an optional base URL (e.g. `"http://127.0.0.1:3000"`) prepended to relative `fetch` / `.rpc()` URLs.
 
-### `App.fetch` · [L308](https://github.com/egoist/grace/blob/master/std/ui.grace#L308)
+### `App.fetch`
 
 ```grace
 pub fn fetch(mut self, method: str, url: str, body: str, content_type: str, cb: fn(i64, str))
@@ -1134,7 +1196,7 @@ pub fn fetch(mut self, method: str, url: str, body: str, content_type: str, cb: 
 Performs a non-blocking HTTP request (`method`, `url`, `body`, `content_type`) across Web (`window.fetch`),
 Desktop (background HTTP thread), and Headless tests, invoking `cb(status, response_body)` on the UI thread.
 
-### `App.fetch_get` · [L310](https://github.com/egoist/grace/blob/master/std/ui.grace#L310)
+### `App.fetch_get`
 
 ```grace
 pub fn fetch_get(mut self, url: str, cb: fn(i64, str))
@@ -1142,7 +1204,7 @@ pub fn fetch_get(mut self, url: str, cb: fn(i64, str))
 
 Convenience non-blocking HTTP GET invoking `cb(status, response_body)` on completion.
 
-### `App.fetch_post` · [L312](https://github.com/egoist/grace/blob/master/std/ui.grace#L312)
+### `App.fetch_post`
 
 ```grace
 pub fn fetch_post(mut self, url: str, body: str, cb: fn(i64, str))
@@ -1150,7 +1212,7 @@ pub fn fetch_post(mut self, url: str, body: str, cb: fn(i64, str))
 
 Convenience non-blocking HTTP POST (`application/json`) invoking `cb(status, response_body)` on completion.
 
-### `App.set_ssr_data` · [L314](https://github.com/egoist/grace/blob/master/std/ui.grace#L314)
+### `App.set_ssr_data`
 
 ```grace
 pub fn set_ssr_data(mut self, key: str, val: str)
@@ -1158,7 +1220,7 @@ pub fn set_ssr_data(mut self, key: str, val: str)
 
 Stores a key/value payload embedded into SSR HTML (`<script id="__grace-state">`) for zero-flash WASM hydration.
 
-### `App.get_ssr_data` · [L316](https://github.com/egoist/grace/blob/master/std/ui.grace#L316)
+### `App.get_ssr_data`
 
 ```grace
 pub fn get_ssr_data(self, key: str) -> str
@@ -1166,7 +1228,7 @@ pub fn get_ssr_data(self, key: str) -> str
 
 Reads hydrated SSR state for `key` (returns `""` if absent). Works identically during SSR and after browser hydration.
 
-### `App.has_ssr_data` · [L318](https://github.com/egoist/grace/blob/master/std/ui.grace#L318)
+### `App.has_ssr_data`
 
 ```grace
 pub fn has_ssr_data(self, key: str) -> bool
@@ -1174,7 +1236,7 @@ pub fn has_ssr_data(self, key: str) -> bool
 
 Returns `true` if hydrated SSR state contains `key`.
 
-### `App.clear_ssr_data` · [L320](https://github.com/egoist/grace/blob/master/std/ui.grace#L320)
+### `App.clear_ssr_data`
 
 ```grace
 pub fn clear_ssr_data(mut self)
@@ -1182,7 +1244,7 @@ pub fn clear_ssr_data(mut self)
 
 Clears all per-request SSR state entries.
 
-### `App.on_ssr` · [L322](https://github.com/egoist/grace/blob/master/std/ui.grace#L322)
+### `App.on_ssr`
 
 ```grace
 pub fn on_ssr(mut self, cb: fn(str))
@@ -1190,7 +1252,7 @@ pub fn on_ssr(mut self, cb: fn(str))
 
 Registers a per-request SSR loader hook invoked with the incoming URL before rendering each live SSR response.
 
-### `App.serve` · [L325](https://github.com/egoist/grace/blob/master/std/ui.grace#L325)
+### `App.serve`
 
 ```grace
 pub fn serve(mut self, port: i64, static_dir: str) -> i64
@@ -1199,7 +1261,7 @@ pub fn serve(mut self, port: i64, static_dir: str) -> i64
 Starts a live full-stack HTTP server on `port` serving static assets from `static_dir`,
 dispatching `POST /_rpc/<fn>` for all `@server` functions, and live-SSR rendering every route.
 
-### `App.start_server_bg` · [L327](https://github.com/egoist/grace/blob/master/std/ui.grace#L327)
+### `App.start_server_bg`
 
 ```grace
 pub fn start_server_bg(mut self, port: i64, static_dir: str) -> i64
@@ -1207,7 +1269,7 @@ pub fn start_server_bg(mut self, port: i64, static_dir: str) -> i64
 
 Starts the live full-stack SSR + RPC server on a background thread (pass `0` for an ephemeral port). Returns bound port.
 
-### `App.stop_server` · [L329](https://github.com/egoist/grace/blob/master/std/ui.grace#L329)
+### `App.stop_server`
 
 ```grace
 pub fn stop_server(mut self)
@@ -1215,7 +1277,7 @@ pub fn stop_server(mut self)
 
 Stops a background full-stack server started with `start_server_bg`.
 
-### `App.quit` · [L331](https://github.com/egoist/grace/blob/master/std/ui.grace#L331)
+### `App.quit`
 
 ```grace
 pub fn quit(mut self)
@@ -1223,7 +1285,7 @@ pub fn quit(mut self)
 
 Exits the application event loop cleanly.
 
-### `Window.set_title` · [L339](https://github.com/egoist/grace/blob/master/std/ui.grace#L339)
+### `Window.set_title`
 
 ```grace
 pub fn set_title(mut self, title: str)
@@ -1231,7 +1293,7 @@ pub fn set_title(mut self, title: str)
 
 Updates the window title bar text (and browser `document.title` / SSR `<title>`).
 
-### `Window.set_description` · [L341](https://github.com/egoist/grace/blob/master/std/ui.grace#L341)
+### `Window.set_description`
 
 ```grace
 pub fn set_description(mut self, desc: str)
@@ -1239,7 +1301,7 @@ pub fn set_description(mut self, desc: str)
 
 Sets the HTML `<meta name="description">` emitted during SSR/SSG and synced in the browser.
 
-### `Window.set_status` · [L343](https://github.com/egoist/grace/blob/master/std/ui.grace#L343)
+### `Window.set_status`
 
 ```grace
 pub fn set_status(mut self, code: i64)
@@ -1247,7 +1309,7 @@ pub fn set_status(mut self, code: i64)
 
 Sets the HTTP response status code (default `200`) used when rendering this window in live SSR server mode (e.g. `404`).
 
-### `Window.set_router` · [L345](https://github.com/egoist/grace/blob/master/std/ui.grace#L345)
+### `Window.set_router`
 
 ```grace
 pub fn set_router(mut self, router: Router)
@@ -1255,7 +1317,7 @@ pub fn set_router(mut self, router: Router)
 
 Associates a `Router` explicitly with this window for `<Link>` navigation and SSR prerendering.
 
-### `Window.mount_router` · [L347](https://github.com/egoist/grace/blob/master/std/ui.grace#L347)
+### `Window.mount_router`
 
 ```grace
 pub fn mount_router(mut self, router: Router)
@@ -1263,7 +1325,7 @@ pub fn mount_router(mut self, router: Router)
 
 Mounts a declarative `Router` on this window (sets the router and binds `win.render` to `router.render_view()`).
 
-### `Window.set_size` · [L349](https://github.com/egoist/grace/blob/master/std/ui.grace#L349)
+### `Window.set_size`
 
 ```grace
 pub fn set_size(mut self, width: i64, height: i64)
@@ -1271,7 +1333,7 @@ pub fn set_size(mut self, width: i64, height: i64)
 
 Resizes the window client area to `width x height` logical pixels.
 
-### `Window.min_size` · [L351](https://github.com/egoist/grace/blob/master/std/ui.grace#L351)
+### `Window.min_size`
 
 ```grace
 pub fn min_size(mut self, width: i64, height: i64)
@@ -1279,7 +1341,7 @@ pub fn min_size(mut self, width: i64, height: i64)
 
 Sets minimum logical window dimensions.
 
-### `Window.max_size` · [L353](https://github.com/egoist/grace/blob/master/std/ui.grace#L353)
+### `Window.max_size`
 
 ```grace
 pub fn max_size(mut self, width: i64, height: i64)
@@ -1287,7 +1349,7 @@ pub fn max_size(mut self, width: i64, height: i64)
 
 Sets maximum logical window dimensions.
 
-### `Window.set_resizable` · [L355](https://github.com/egoist/grace/blob/master/std/ui.grace#L355)
+### `Window.set_resizable`
 
 ```grace
 pub fn set_resizable(mut self, resizable: bool)
@@ -1295,7 +1357,7 @@ pub fn set_resizable(mut self, resizable: bool)
 
 Enables or disables user window resizing.
 
-### `Window.set_decorated` · [L357](https://github.com/egoist/grace/blob/master/std/ui.grace#L357)
+### `Window.set_decorated`
 
 ```grace
 pub fn set_decorated(mut self, decorated: bool)
@@ -1303,7 +1365,7 @@ pub fn set_decorated(mut self, decorated: bool)
 
 Enables or disables OS window decorations.
 
-### `Window.set_titlebar_style` · [L359](https://github.com/egoist/grace/blob/master/std/ui.grace#L359)
+### `Window.set_titlebar_style`
 
 ```grace
 pub fn set_titlebar_style(mut self, style: str)
@@ -1311,7 +1373,7 @@ pub fn set_titlebar_style(mut self, style: str)
 
 Sets titlebar style (`"default"`, `"unified"`, or `"hidden"`).
 
-### `Window.width` · [L361](https://github.com/egoist/grace/blob/master/std/ui.grace#L361)
+### `Window.width`
 
 ```grace
 pub fn width(self) -> i64
@@ -1319,7 +1381,7 @@ pub fn width(self) -> i64
 
 Returns current logical window width.
 
-### `Window.height` · [L363](https://github.com/egoist/grace/blob/master/std/ui.grace#L363)
+### `Window.height`
 
 ```grace
 pub fn height(self) -> i64
@@ -1327,7 +1389,7 @@ pub fn height(self) -> i64
 
 Returns current logical window height.
 
-### `Window.scale` · [L365](https://github.com/egoist/grace/blob/master/std/ui.grace#L365)
+### `Window.scale`
 
 ```grace
 pub fn scale(self) -> f64
@@ -1335,7 +1397,7 @@ pub fn scale(self) -> f64
 
 Returns display HiDPI backing scale factor (e.g. `1.0`, `1.5`, `2.0`).
 
-### `Window.is_dark` · [L367](https://github.com/egoist/grace/blob/master/std/ui.grace#L367)
+### `Window.is_dark`
 
 ```grace
 pub fn is_dark(self) -> bool
@@ -1343,7 +1405,7 @@ pub fn is_dark(self) -> bool
 
 Returns `true` if dark mode is active for this window.
 
-### `Window.set_theme` · [L369](https://github.com/egoist/grace/blob/master/std/ui.grace#L369)
+### `Window.set_theme`
 
 ```grace
 pub fn set_theme(mut self, mode: str)
@@ -1351,7 +1413,7 @@ pub fn set_theme(mut self, mode: str)
 
 Overrides this window's color theme (`"system"`, `"dark"`, or `"light"`).
 
-### `Window.render` · [L372](https://github.com/egoist/grace/blob/master/std/ui.grace#L372)
+### `Window.render`
 
 ```grace
 pub fn render(mut self, builder: fn() -> UiNode)
@@ -1360,7 +1422,7 @@ pub fn render(mut self, builder: fn() -> UiNode)
 Binds the reactive root view builder (`|| { ui { ... } }`).
 Every `Signal` / `StrSignal` read inside `builder` automatically triggers batched updates.
 
-### `Window.invalidate` · [L374](https://github.com/egoist/grace/blob/master/std/ui.grace#L374)
+### `Window.invalidate`
 
 ```grace
 pub fn invalidate(mut self)
@@ -1368,7 +1430,7 @@ pub fn invalidate(mut self)
 
 Manually marks the window dirty for re-render and repaint on the next frame.
 
-### `Window.set_focus` · [L376](https://github.com/egoist/grace/blob/master/std/ui.grace#L376)
+### `Window.set_focus`
 
 ```grace
 pub fn set_focus(mut self, id: str)
@@ -1376,7 +1438,7 @@ pub fn set_focus(mut self, id: str)
 
 Moves keyboard focus to the element with matching `#id`.
 
-### `Window.scroll_to` · [L378](https://github.com/egoist/grace/blob/master/std/ui.grace#L378)
+### `Window.scroll_to`
 
 ```grace
 pub fn scroll_to(mut self, id: str, x: f64, y: f64)
@@ -1384,7 +1446,7 @@ pub fn scroll_to(mut self, id: str, x: f64, y: f64)
 
 Programmatically scrolls the `ScrollView` with matching `#id` to `(x, y)`.
 
-### `Window.webview_load_url` · [L380](https://github.com/egoist/grace/blob/master/std/ui.grace#L380)
+### `Window.webview_load_url`
 
 ```grace
 pub fn webview_load_url(mut self, id: str, url: str)
@@ -1392,7 +1454,7 @@ pub fn webview_load_url(mut self, id: str, url: str)
 
 Navigates the embedded `<WebView#id>` to `url`.
 
-### `Window.webview_load_html` · [L382](https://github.com/egoist/grace/blob/master/std/ui.grace#L382)
+### `Window.webview_load_html`
 
 ```grace
 pub fn webview_load_html(mut self, id: str, html: str, base_url: str)
@@ -1400,7 +1462,7 @@ pub fn webview_load_html(mut self, id: str, html: str, base_url: str)
 
 Loads inline HTML string into the embedded `<WebView#id>` with `base_url`.
 
-### `Window.webview_eval_js` · [L384](https://github.com/egoist/grace/blob/master/std/ui.grace#L384)
+### `Window.webview_eval_js`
 
 ```grace
 pub fn webview_eval_js(mut self, id: str, js: str)
@@ -1408,7 +1470,7 @@ pub fn webview_eval_js(mut self, id: str, js: str)
 
 Evaluates JavaScript inside the embedded `<WebView#id>`.
 
-### `Window.webview_go_back` · [L386](https://github.com/egoist/grace/blob/master/std/ui.grace#L386)
+### `Window.webview_go_back`
 
 ```grace
 pub fn webview_go_back(mut self, id: str)
@@ -1416,7 +1478,7 @@ pub fn webview_go_back(mut self, id: str)
 
 Navigates the embedded `<WebView#id>` back in history.
 
-### `Window.webview_go_forward` · [L388](https://github.com/egoist/grace/blob/master/std/ui.grace#L388)
+### `Window.webview_go_forward`
 
 ```grace
 pub fn webview_go_forward(mut self, id: str)
@@ -1424,7 +1486,7 @@ pub fn webview_go_forward(mut self, id: str)
 
 Navigates the embedded `<WebView#id>` forward in history.
 
-### `Window.webview_reload` · [L390](https://github.com/egoist/grace/blob/master/std/ui.grace#L390)
+### `Window.webview_reload`
 
 ```grace
 pub fn webview_reload(mut self, id: str)
@@ -1432,7 +1494,7 @@ pub fn webview_reload(mut self, id: str)
 
 Reloads the embedded `<WebView#id>`.
 
-### `Window.open_file_dialog` · [L392](https://github.com/egoist/grace/blob/master/std/ui.grace#L392)
+### `Window.open_file_dialog`
 
 ```grace
 pub fn open_file_dialog(mut self, title: str, filters: str) -> str
@@ -1440,7 +1502,7 @@ pub fn open_file_dialog(mut self, title: str, filters: str) -> str
 
 Opens a native OS file-open dialog (`GtkFileDialog` / `NSOpenPanel`) and returns selected path or `""`.
 
-### `Window.save_file_dialog` · [L394](https://github.com/egoist/grace/blob/master/std/ui.grace#L394)
+### `Window.save_file_dialog`
 
 ```grace
 pub fn save_file_dialog(mut self, title: str, default_name: str) -> str
@@ -1448,7 +1510,7 @@ pub fn save_file_dialog(mut self, title: str, default_name: str) -> str
 
 Opens a native OS file-save dialog and returns selected path or `""`.
 
-### `Window.on_key` · [L396](https://github.com/egoist/grace/blob/master/std/ui.grace#L396)
+### `Window.on_key`
 
 ```grace
 pub fn on_key(mut self, cb: fn(UiEvent))
@@ -1456,7 +1518,7 @@ pub fn on_key(mut self, cb: fn(UiEvent))
 
 Registers a window-wide keyboard event handler.
 
-### `Window.on_close` · [L398](https://github.com/egoist/grace/blob/master/std/ui.grace#L398)
+### `Window.on_close`
 
 ```grace
 pub fn on_close(mut self, cb: fn())
@@ -1464,7 +1526,7 @@ pub fn on_close(mut self, cb: fn())
 
 Registers a callback invoked when the window is closed.
 
-### `Window.screenshot` · [L400](https://github.com/egoist/grace/blob/master/std/ui.grace#L400)
+### `Window.screenshot`
 
 ```grace
 pub fn screenshot(mut self, path: str) -> bool
@@ -1472,7 +1534,7 @@ pub fn screenshot(mut self, path: str) -> bool
 
 Captures the rendered window to a PNG file at `path`. Returns `true` on success.
 
-### `Window.close` · [L402](https://github.com/egoist/grace/blob/master/std/ui.grace#L402)
+### `Window.close`
 
 ```grace
 pub fn close(mut self)
@@ -1480,7 +1542,7 @@ pub fn close(mut self)
 
 Closes this window.
 
-### `Window.mount_headless` · [L407](https://github.com/egoist/grace/blob/master/std/ui.grace#L407)
+### `Window.mount_headless`
 
 ```grace
 pub fn mount_headless(mut self)
@@ -1488,7 +1550,7 @@ pub fn mount_headless(mut self)
 
 Mounts the reactive view tree and runs initial Flexbox/Grid layout without opening an OS window.
 
-### `Window.step` · [L409](https://github.com/egoist/grace/blob/master/std/ui.grace#L409)
+### `Window.step`
 
 ```grace
 pub fn step(mut self, dt_ms: i64)
@@ -1496,7 +1558,7 @@ pub fn step(mut self, dt_ms: i64)
 
 Flushes dirty signals, reconciles the retained tree, advances animations by `dt_ms`, and re-layouts.
 
-### `Window.click_id` · [L411](https://github.com/egoist/grace/blob/master/std/ui.grace#L411)
+### `Window.click_id`
 
 ```grace
 pub fn click_id(mut self, id: str) -> bool
@@ -1504,7 +1566,7 @@ pub fn click_id(mut self, id: str) -> bool
 
 Simulates a pointer click at the center of element `#id`. Returns `true` if found and dispatched.
 
-### `Window.click_at` · [L413](https://github.com/egoist/grace/blob/master/std/ui.grace#L413)
+### `Window.click_at`
 
 ```grace
 pub fn click_at(mut self, x: f64, y: f64) -> bool
@@ -1512,7 +1574,7 @@ pub fn click_at(mut self, x: f64, y: f64) -> bool
 
 Hit-tests and dispatches a pointer click at logical coordinates `(x, y)`.
 
-### `Window.hover_at` · [L415](https://github.com/egoist/grace/blob/master/std/ui.grace#L415)
+### `Window.hover_at`
 
 ```grace
 pub fn hover_at(mut self, x: f64, y: f64)
@@ -1520,7 +1582,7 @@ pub fn hover_at(mut self, x: f64, y: f64)
 
 Dispatches a pointer move / hover enter & leave transition at `(x, y)`.
 
-### `Window.scroll_at` · [L417](https://github.com/egoist/grace/blob/master/std/ui.grace#L417)
+### `Window.scroll_at`
 
 ```grace
 pub fn scroll_at(mut self, x: f64, y: f64, dx: f64, dy: f64)
@@ -1528,7 +1590,7 @@ pub fn scroll_at(mut self, x: f64, y: f64, dx: f64, dy: f64)
 
 Dispatches a mouse wheel / trackpad scroll delta `(dx, dy)` at `(x, y)`.
 
-### `Window.type_into` · [L419](https://github.com/egoist/grace/blob/master/std/ui.grace#L419)
+### `Window.type_into`
 
 ```grace
 pub fn type_into(mut self, id: str, text: str) -> bool
@@ -1536,7 +1598,7 @@ pub fn type_into(mut self, id: str, text: str) -> bool
 
 Updates the text value of input `#id` and triggers its `on_change` / `on_input` callback.
 
-### `Window.submit_id` · [L421](https://github.com/egoist/grace/blob/master/std/ui.grace#L421)
+### `Window.submit_id`
 
 ```grace
 pub fn submit_id(mut self, id: str) -> bool
@@ -1544,7 +1606,7 @@ pub fn submit_id(mut self, id: str) -> bool
 
 Triggers the `on_submit` callback on input `#id`.
 
-### `Window.send_webview_msg` · [L423](https://github.com/egoist/grace/blob/master/std/ui.grace#L423)
+### `Window.send_webview_msg`
 
 ```grace
 pub fn send_webview_msg(mut self, id: str, msg: str) -> bool
@@ -1552,7 +1614,7 @@ pub fn send_webview_msg(mut self, id: str, msg: str) -> bool
 
 Simulates a JS `window.grace.postMessage(msg)` callback from `<WebView#id>`.
 
-### `Window.press_key` · [L425](https://github.com/egoist/grace/blob/master/std/ui.grace#L425)
+### `Window.press_key`
 
 ```grace
 pub fn press_key(mut self, key: str, mods: i64)
@@ -1560,7 +1622,7 @@ pub fn press_key(mut self, key: str, mods: i64)
 
 Dispatches a key press event (`key`, modifier bitmask `mods`).
 
-### `Window.box_x` · [L427](https://github.com/egoist/grace/blob/master/std/ui.grace#L427)
+### `Window.box_x`
 
 ```grace
 pub fn box_x(self, id: str) -> f64
@@ -1568,7 +1630,7 @@ pub fn box_x(self, id: str) -> f64
 
 Returns computed layout `x` coordinate of element `#id`.
 
-### `Window.box_y` · [L429](https://github.com/egoist/grace/blob/master/std/ui.grace#L429)
+### `Window.box_y`
 
 ```grace
 pub fn box_y(self, id: str) -> f64
@@ -1576,7 +1638,7 @@ pub fn box_y(self, id: str) -> f64
 
 Returns computed layout `y` coordinate of element `#id`.
 
-### `Window.box_w` · [L431](https://github.com/egoist/grace/blob/master/std/ui.grace#L431)
+### `Window.box_w`
 
 ```grace
 pub fn box_w(self, id: str) -> f64
@@ -1584,7 +1646,7 @@ pub fn box_w(self, id: str) -> f64
 
 Returns computed layout width of element `#id`.
 
-### `Window.box_h` · [L433](https://github.com/egoist/grace/blob/master/std/ui.grace#L433)
+### `Window.box_h`
 
 ```grace
 pub fn box_h(self, id: str) -> f64
@@ -1592,7 +1654,7 @@ pub fn box_h(self, id: str) -> f64
 
 Returns computed layout height of element `#id`.
 
-### `Window.node_text` · [L435](https://github.com/egoist/grace/blob/master/std/ui.grace#L435)
+### `Window.node_text`
 
 ```grace
 pub fn node_text(self, id: str) -> str
@@ -1600,7 +1662,7 @@ pub fn node_text(self, id: str) -> str
 
 Returns current rendered text content of element `#id`.
 
-### `Window.node_prop` · [L437](https://github.com/egoist/grace/blob/master/std/ui.grace#L437)
+### `Window.node_prop`
 
 ```grace
 pub fn node_prop(self, id: str, key: str) -> str
@@ -1608,7 +1670,7 @@ pub fn node_prop(self, id: str, key: str) -> str
 
 Returns property `key` of retained element `#id`.
 
-### `Window.node_count` · [L439](https://github.com/egoist/grace/blob/master/std/ui.grace#L439)
+### `Window.node_count`
 
 ```grace
 pub fn node_count(self) -> i64
@@ -1616,7 +1678,7 @@ pub fn node_count(self) -> i64
 
 Returns total number of retained nodes currently mounted in this window.
 
-### `Window.render_count` · [L441](https://github.com/egoist/grace/blob/master/std/ui.grace#L441)
+### `Window.render_count`
 
 ```grace
 pub fn render_count(self) -> i64
@@ -1624,7 +1686,7 @@ pub fn render_count(self) -> i64
 
 Returns total number of reactive render passes executed so far.
 
-### `Window.active_animations` · [L443](https://github.com/egoist/grace/blob/master/std/ui.grace#L443)
+### `Window.active_animations`
 
 ```grace
 pub fn active_animations(self) -> i64
@@ -1632,7 +1694,7 @@ pub fn active_animations(self) -> i64
 
 Returns number of active in-flight property/spring animations.
 
-### `Window.layout_json` · [L445](https://github.com/egoist/grace/blob/master/std/ui.grace#L445)
+### `Window.layout_json`
 
 ```grace
 pub fn layout_json(self) -> str
@@ -1640,7 +1702,7 @@ pub fn layout_json(self) -> str
 
 Serializes the full laid-out retained tree (geometry, styles, text, animations) as JSON.
 
-### `Window.render_ssr` · [L451](https://github.com/egoist/grace/blob/master/std/ui.grace#L451)
+### `Window.render_ssr`
 
 ```grace
 pub fn render_ssr(mut self) -> str
@@ -1649,7 +1711,7 @@ pub fn render_ssr(mut self) -> str
 Renders the window's current reactive `ui { ... }` tree into a styled, responsive HTML5 fragment
 (including deduplicated hover/focus CSS, real `<a href>` links, inline SVG canvases, and Shadow DOM WebViews).
 
-### `Window.render_ssr_document` · [L454](https://github.com/egoist/grace/blob/master/std/ui.grace#L454)
+### `Window.render_ssr_document`
 
 ```grace
 pub fn render_ssr_document(mut self, js_url: str, wasm_url: str) -> str
@@ -1658,7 +1720,7 @@ pub fn render_ssr_document(mut self, js_url: str, wasm_url: str) -> str
 Renders a complete standalone HTML5 document for the window's current route/state.
 Pass non-empty `js_url` & `wasm_url` (e.g. `"/grace_web.js"`, `"/app.wasm"`) to enable progressive WASM hydration.
 
-### `Route.layout` · [L464](https://github.com/egoist/grace/blob/master/std/ui.grace#L464)
+### `Route.layout`
 
 ```grace
 pub fn layout(path: str) -> Route
@@ -1666,7 +1728,7 @@ pub fn layout(path: str) -> Route
 
 Creates a layout route wrapping matched child routes rendered via `Outlet` or `@ctx.outlet()`.
 
-### `Route.index` · [L466](https://github.com/egoist/grace/blob/master/std/ui.grace#L466)
+### `Route.index`
 
 ```grace
 pub fn index() -> Route
@@ -1674,7 +1736,7 @@ pub fn index() -> Route
 
 Creates an index route matching its parent layout's exact path.
 
-### `Route.screen` · [L468](https://github.com/egoist/grace/blob/master/std/ui.grace#L468)
+### `Route.screen`
 
 ```grace
 pub fn screen(path: str) -> Route
@@ -1682,7 +1744,7 @@ pub fn screen(path: str) -> Route
 
 Creates a screen/page route (`"/docs/:slug"`, `"/posts/:id"`, `"/files/*rest"`).
 
-### `Route.page` · [L470](https://github.com/egoist/grace/blob/master/std/ui.grace#L470)
+### `Route.page`
 
 ```grace
 pub fn page(path: str) -> Route
@@ -1690,7 +1752,7 @@ pub fn page(path: str) -> Route
 
 Alias for `Route.screen(path)`.
 
-### `Route.tabs` · [L472](https://github.com/egoist/grace/blob/master/std/ui.grace#L472)
+### `Route.tabs`
 
 ```grace
 pub fn tabs(path: str) -> Route
@@ -1698,7 +1760,7 @@ pub fn tabs(path: str) -> Route
 
 Creates a multi-stack Tab Navigator container (each tab owns an independent stack & scroll state).
 
-### `Route.stack` · [L474](https://github.com/egoist/grace/blob/master/std/ui.grace#L474)
+### `Route.stack`
 
 ```grace
 pub fn stack(path: str) -> Route
@@ -1706,7 +1768,7 @@ pub fn stack(path: str) -> Route
 
 Creates an explicit Stack Navigator container (keeps pushed screen entries alive for native push/pop/swipe-back).
 
-### `Route.child` · [L477](https://github.com/egoist/grace/blob/master/std/ui.grace#L477)
+### `Route.child`
 
 ```grace
 pub fn child(self, child: Route) -> Route
@@ -1714,7 +1776,7 @@ pub fn child(self, child: Route) -> Route
 
 Appends a child route to this layout, stack, or parent screen.
 
-### `Route.tab` · [L479](https://github.com/egoist/grace/blob/master/std/ui.grace#L479)
+### `Route.tab`
 
 ```grace
 pub fn tab(self, id: str, label: str, icon: str, child: Route) -> Route
@@ -1722,7 +1784,7 @@ pub fn tab(self, id: str, label: str, icon: str, child: Route) -> Route
 
 Registers a named tab with its own independent navigation stack under a `Route.tabs(...)` node.
 
-### `Route.id` · [L481](https://github.com/egoist/grace/blob/master/std/ui.grace#L481)
+### `Route.id`
 
 ```grace
 pub fn id(self, id: str) -> Route
@@ -1730,7 +1792,7 @@ pub fn id(self, id: str) -> Route
 
 Assigns an explicit stable route identifier.
 
-### `Route.title` · [L483](https://github.com/egoist/grace/blob/master/std/ui.grace#L483)
+### `Route.title`
 
 ```grace
 pub fn title(self, title: str) -> Route
@@ -1738,7 +1800,7 @@ pub fn title(self, title: str) -> Route
 
 Sets the static title for this route (`<title>`, window title, or native navigation bar title).
 
-### `Route.title_fn` · [L485](https://github.com/egoist/grace/blob/master/std/ui.grace#L485)
+### `Route.title_fn`
 
 ```grace
 pub fn title_fn(self, cb: fn(RouteCtx) -> str) -> Route
@@ -1746,7 +1808,7 @@ pub fn title_fn(self, cb: fn(RouteCtx) -> str) -> Route
 
 Computes the title dynamically from the matched `RouteCtx` (params & loader data).
 
-### `Route.description` · [L487](https://github.com/egoist/grace/blob/master/std/ui.grace#L487)
+### `Route.description`
 
 ```grace
 pub fn description(self, desc: str) -> Route
@@ -1754,7 +1816,7 @@ pub fn description(self, desc: str) -> Route
 
 Sets the static HTML `<meta name="description">` for this route.
 
-### `Route.description_fn` · [L489](https://github.com/egoist/grace/blob/master/std/ui.grace#L489)
+### `Route.description_fn`
 
 ```grace
 pub fn description_fn(self, cb: fn(RouteCtx) -> str) -> Route
@@ -1762,7 +1824,7 @@ pub fn description_fn(self, cb: fn(RouteCtx) -> str) -> Route
 
 Computes the `<meta name="description">` dynamically from the matched `RouteCtx`.
 
-### `Route.status` · [L491](https://github.com/egoist/grace/blob/master/std/ui.grace#L491)
+### `Route.status`
 
 ```grace
 pub fn status(self, code: i64) -> Route
@@ -1770,7 +1832,7 @@ pub fn status(self, code: i64) -> Route
 
 Sets the default HTTP status code for live SSR rendering of this route (default `200`).
 
-### `Route.presentation` · [L493](https://github.com/egoist/grace/blob/master/std/ui.grace#L493)
+### `Route.presentation`
 
 ```grace
 pub fn presentation(self, mode: str) -> Route
@@ -1778,7 +1840,7 @@ pub fn presentation(self, mode: str) -> Route
 
 Sets native/web presentation mode: `"push"` (default), `"replace"`, `"modal"`, or `"sheet"`.
 
-### `Route.view` · [L495](https://github.com/egoist/grace/blob/master/std/ui.grace#L495)
+### `Route.view`
 
 ```grace
 pub fn view(self, cb: fn(RouteCtx) -> UiNode) -> Route
@@ -1786,7 +1848,7 @@ pub fn view(self, cb: fn(RouteCtx) -> UiNode) -> Route
 
 Sets the declarative UI view rendered when this route matches.
 
-### `Route.pending` · [L497](https://github.com/egoist/grace/blob/master/std/ui.grace#L497)
+### `Route.pending`
 
 ```grace
 pub fn pending(self, cb: fn(RouteCtx) -> UiNode) -> Route
@@ -1794,7 +1856,7 @@ pub fn pending(self, cb: fn(RouteCtx) -> UiNode) -> Route
 
 Sets the pending/skeleton view rendered while an uncached async `loader` is in flight.
 
-### `Route.error_view` · [L499](https://github.com/egoist/grace/blob/master/std/ui.grace#L499)
+### `Route.error_view`
 
 ```grace
 pub fn error_view(self, cb: fn(RouteCtx) -> UiNode) -> Route
@@ -1802,7 +1864,7 @@ pub fn error_view(self, cb: fn(RouteCtx) -> UiNode) -> Route
 
 Sets the error boundary view rendered if `ctx.set_error(...)` is called (inherited by children).
 
-### `Route.not_found` · [L501](https://github.com/egoist/grace/blob/master/std/ui.grace#L501)
+### `Route.not_found`
 
 ```grace
 pub fn not_found(self, cb: fn(RouteCtx) -> UiNode) -> Route
@@ -1810,7 +1872,7 @@ pub fn not_found(self, cb: fn(RouteCtx) -> UiNode) -> Route
 
 Sets the 404 Not Found view rendered when no child route matches (inherited by children; sets HTTP 404).
 
-### `Route.before_load` · [L503](https://github.com/egoist/grace/blob/master/std/ui.grace#L503)
+### `Route.before_load`
 
 ```grace
 pub fn before_load(self, cb: fn(RouteCtx)) -> Route
@@ -1818,7 +1880,7 @@ pub fn before_load(self, cb: fn(RouteCtx)) -> Route
 
 Registers a route guard executed top-down before loaders; may call `ctx.redirect(...)` or `ctx.set_error(...)`.
 
-### `Route.loader` · [L506](https://github.com/egoist/grace/blob/master/std/ui.grace#L506)
+### `Route.loader`
 
 ```grace
 pub fn loader(self, cb: fn(RouteCtx)) -> Route
@@ -1827,7 +1889,7 @@ pub fn loader(self, cb: fn(RouteCtx)) -> Route
 Registers a per-route data loader (runs synchronously on SSR with automatic `#__grace-state` hydration,
 and with SWR caching & `<Link>` hover preloading on client navigation).
 
-### `Route.stale_ms` · [L508](https://github.com/egoist/grace/blob/master/std/ui.grace#L508)
+### `Route.stale_ms`
 
 ```grace
 pub fn stale_ms(self, ms: i64) -> Route
@@ -1835,7 +1897,7 @@ pub fn stale_ms(self, ms: i64) -> Route
 
 Sets the SWR loader cache freshness window in milliseconds (default `30000`; `0` always revalidates).
 
-### `Route.prerender_param` · [L510](https://github.com/egoist/grace/blob/master/std/ui.grace#L510)
+### `Route.prerender_param`
 
 ```grace
 pub fn prerender_param(self, val: str) -> Route
@@ -1843,7 +1905,7 @@ pub fn prerender_param(self, val: str) -> Route
 
 Registers a concrete `:param` value for automatic SSG static prerendering of this dynamic route.
 
-### `Route.prerender_path` · [L512](https://github.com/egoist/grace/blob/master/std/ui.grace#L512)
+### `Route.prerender_path`
 
 ```grace
 pub fn prerender_path(self, full_path: str) -> Route
@@ -1851,7 +1913,7 @@ pub fn prerender_path(self, full_path: str) -> Route
 
 Registers an explicit full URL path for automatic SSG static prerendering.
 
-### `RouteCtx.path` · [L520](https://github.com/egoist/grace/blob/master/std/ui.grace#L520)
+### `RouteCtx.path`
 
 ```grace
 pub fn path(self) -> str
@@ -1859,7 +1921,7 @@ pub fn path(self) -> str
 
 Returns the full matched normalized path (e.g. `"/docs/tour"`).
 
-### `RouteCtx.full_path` · [L522](https://github.com/egoist/grace/blob/master/std/ui.grace#L522)
+### `RouteCtx.full_path`
 
 ```grace
 pub fn full_path(self) -> str
@@ -1867,7 +1929,7 @@ pub fn full_path(self) -> str
 
 Returns the full URL including query string and hash.
 
-### `RouteCtx.param` · [L524](https://github.com/egoist/grace/blob/master/std/ui.grace#L524)
+### `RouteCtx.param`
 
 ```grace
 pub fn param(self, name: str) -> str
@@ -1875,7 +1937,7 @@ pub fn param(self, name: str) -> str
 
 Returns the URL-decoded dynamic `:param` or `*wildcard` matched along this route branch.
 
-### `RouteCtx.param_i64` · [L526](https://github.com/egoist/grace/blob/master/std/ui.grace#L526)
+### `RouteCtx.param_i64`
 
 ```grace
 pub fn param_i64(self, name: str, default_val: i64) -> i64
@@ -1883,7 +1945,7 @@ pub fn param_i64(self, name: str, default_val: i64) -> i64
 
 Parses matched `:param` as an `i64` (returning `default_val` if missing or invalid).
 
-### `RouteCtx.param_f64` · [L528](https://github.com/egoist/grace/blob/master/std/ui.grace#L528)
+### `RouteCtx.param_f64`
 
 ```grace
 pub fn param_f64(self, name: str, default_val: f64) -> f64
@@ -1891,7 +1953,7 @@ pub fn param_f64(self, name: str, default_val: f64) -> f64
 
 Parses matched `:param` as an `f64` (returning `default_val` if missing or invalid).
 
-### `RouteCtx.param_bool` · [L530](https://github.com/egoist/grace/blob/master/std/ui.grace#L530)
+### `RouteCtx.param_bool`
 
 ```grace
 pub fn param_bool(self, name: str, default_val: bool) -> bool
@@ -1899,7 +1961,7 @@ pub fn param_bool(self, name: str, default_val: bool) -> bool
 
 Parses matched `:param` as a `bool` (`"true"`/`"1"`/`"yes"`, else `default_val`).
 
-### `RouteCtx.search` · [L532](https://github.com/egoist/grace/blob/master/std/ui.grace#L532)
+### `RouteCtx.search`
 
 ```grace
 pub fn search(self, key: str) -> str
@@ -1907,7 +1969,7 @@ pub fn search(self, key: str) -> str
 
 Returns URL-decoded query/search parameter `key` (or `""`).
 
-### `RouteCtx.search_or` · [L534](https://github.com/egoist/grace/blob/master/std/ui.grace#L534)
+### `RouteCtx.search_or`
 
 ```grace
 pub fn search_or(self, key: str, default_val: str) -> str
@@ -1915,7 +1977,7 @@ pub fn search_or(self, key: str, default_val: str) -> str
 
 Returns URL-decoded query/search parameter `key` or `default_val` if absent/empty.
 
-### `RouteCtx.search_i64` · [L536](https://github.com/egoist/grace/blob/master/std/ui.grace#L536)
+### `RouteCtx.search_i64`
 
 ```grace
 pub fn search_i64(self, key: str, default_val: i64) -> i64
@@ -1923,7 +1985,7 @@ pub fn search_i64(self, key: str, default_val: i64) -> i64
 
 Parses query/search parameter `key` as an `i64` (or `default_val`).
 
-### `RouteCtx.search_bool` · [L538](https://github.com/egoist/grace/blob/master/std/ui.grace#L538)
+### `RouteCtx.search_bool`
 
 ```grace
 pub fn search_bool(self, key: str, default_val: bool) -> bool
@@ -1931,7 +1993,7 @@ pub fn search_bool(self, key: str, default_val: bool) -> bool
 
 Parses query/search parameter `key` as a `bool` (or `default_val`).
 
-### `RouteCtx.hash` · [L540](https://github.com/egoist/grace/blob/master/std/ui.grace#L540)
+### `RouteCtx.hash`
 
 ```grace
 pub fn hash(self) -> str
@@ -1939,7 +2001,7 @@ pub fn hash(self) -> str
 
 Returns the URL fragment without leading `#`.
 
-### `RouteCtx.data` · [L542](https://github.com/egoist/grace/blob/master/std/ui.grace#L542)
+### `RouteCtx.data`
 
 ```grace
 pub fn data(self) -> str
@@ -1947,7 +2009,7 @@ pub fn data(self) -> str
 
 Returns this route's cached or SSR-hydrated loader payload string (subscribes render pass).
 
-### `RouteCtx.is_pending` · [L544](https://github.com/egoist/grace/blob/master/std/ui.grace#L544)
+### `RouteCtx.is_pending`
 
 ```grace
 pub fn is_pending(self) -> bool
@@ -1955,7 +2017,7 @@ pub fn is_pending(self) -> bool
 
 Returns `true` while this route's async loader is currently in flight.
 
-### `RouteCtx.error` · [L546](https://github.com/egoist/grace/blob/master/std/ui.grace#L546)
+### `RouteCtx.error`
 
 ```grace
 pub fn error(self) -> str
@@ -1963,7 +2025,7 @@ pub fn error(self) -> str
 
 Returns the error message if this route's guard or loader failed (or `""`).
 
-### `RouteCtx.is_ssr` · [L548](https://github.com/egoist/grace/blob/master/std/ui.grace#L548)
+### `RouteCtx.is_ssr`
 
 ```grace
 pub fn is_ssr(self) -> bool
@@ -1971,7 +2033,7 @@ pub fn is_ssr(self) -> bool
 
 Returns `true` when executing during Server-Side Rendering / SSG.
 
-### `RouteCtx.outlet` · [L550](https://github.com/egoist/grace/blob/master/std/ui.grace#L550)
+### `RouteCtx.outlet`
 
 ```grace
 pub fn outlet(self) -> UiNode
@@ -1979,7 +2041,7 @@ pub fn outlet(self) -> UiNode
 
 Renders the matched child route inside a layout (equivalent to placing `Outlet` inside `ui { ... }`).
 
-### `RouteCtx.router` · [L552](https://github.com/egoist/grace/blob/master/std/ui.grace#L552)
+### `RouteCtx.router`
 
 ```grace
 pub fn router(self) -> Router
@@ -1987,7 +2049,7 @@ pub fn router(self) -> Router
 
 Returns the owning `Router`.
 
-### `RouteCtx.set_data` · [L554](https://github.com/egoist/grace/blob/master/std/ui.grace#L554)
+### `RouteCtx.set_data`
 
 ```grace
 pub fn set_data(mut self, val: str)
@@ -1995,7 +2057,7 @@ pub fn set_data(mut self, val: str)
 
 Resolves this route's loader with `val` (populates SWR cache, embeds into `#__grace-state` during SSR, and re-renders).
 
-### `RouteCtx.set_error` · [L556](https://github.com/egoist/grace/blob/master/std/ui.grace#L556)
+### `RouteCtx.set_error`
 
 ```grace
 pub fn set_error(mut self, err: str)
@@ -2003,7 +2065,7 @@ pub fn set_error(mut self, err: str)
 
 Marks this route as failed with `err`, activating the nearest `error_view` boundary.
 
-### `RouteCtx.redirect` · [L558](https://github.com/egoist/grace/blob/master/std/ui.grace#L558)
+### `RouteCtx.redirect`
 
 ```grace
 pub fn redirect(mut self, url: str)
@@ -2011,7 +2073,7 @@ pub fn redirect(mut self, url: str)
 
 Redirects navigation to `url` (ideal inside `before_load` auth/route guards).
 
-### `RouteCtx.navigate` · [L560](https://github.com/egoist/grace/blob/master/std/ui.grace#L560)
+### `RouteCtx.navigate`
 
 ```grace
 pub fn navigate(mut self, url: str)
@@ -2019,7 +2081,7 @@ pub fn navigate(mut self, url: str)
 
 Navigates to `url` by pushing onto the router.
 
-### `RouteCtx.dismiss` · [L562](https://github.com/egoist/grace/blob/master/std/ui.grace#L562)
+### `RouteCtx.dismiss`
 
 ```grace
 pub fn dismiss(mut self)
@@ -2027,7 +2089,7 @@ pub fn dismiss(mut self)
 
 Dismisses an active `"modal"` / `"sheet"` route back to the underlying screen.
 
-### `RouteCtx.set_title` · [L564](https://github.com/egoist/grace/blob/master/std/ui.grace#L564)
+### `RouteCtx.set_title`
 
 ```grace
 pub fn set_title(mut self, title: str)
@@ -2035,7 +2097,7 @@ pub fn set_title(mut self, title: str)
 
 Dynamically overrides the document/window title for this route.
 
-### `RouteCtx.set_description` · [L566](https://github.com/egoist/grace/blob/master/std/ui.grace#L566)
+### `RouteCtx.set_description`
 
 ```grace
 pub fn set_description(mut self, desc: str)
@@ -2043,7 +2105,7 @@ pub fn set_description(mut self, desc: str)
 
 Dynamically overrides the `<meta name="description">` for this route.
 
-### `RouteCtx.set_status` · [L568](https://github.com/egoist/grace/blob/master/std/ui.grace#L568)
+### `RouteCtx.set_status`
 
 ```grace
 pub fn set_status(mut self, code: i64)
@@ -2051,7 +2113,7 @@ pub fn set_status(mut self, code: i64)
 
 Dynamically overrides the live SSR HTTP status code (e.g. `404`).
 
-### `RouteCtx.active_tab` · [L573](https://github.com/egoist/grace/blob/master/std/ui.grace#L573)
+### `RouteCtx.active_tab`
 
 ```grace
 pub fn active_tab(self) -> str
@@ -2059,7 +2121,7 @@ pub fn active_tab(self) -> str
 
 Returns the active tab ID inside a `Route.tabs(...)` container (or `""`).
 
-### `RouteCtx.tab_count` · [L575](https://github.com/egoist/grace/blob/master/std/ui.grace#L575)
+### `RouteCtx.tab_count`
 
 ```grace
 pub fn tab_count(self) -> i64
@@ -2067,7 +2129,7 @@ pub fn tab_count(self) -> i64
 
 Returns the number of tabs registered on this `Route.tabs(...)` container.
 
-### `RouteCtx.tab_id` · [L577](https://github.com/egoist/grace/blob/master/std/ui.grace#L577)
+### `RouteCtx.tab_id`
 
 ```grace
 pub fn tab_id(self, idx: i64) -> str
@@ -2075,7 +2137,7 @@ pub fn tab_id(self, idx: i64) -> str
 
 Returns the tab ID at index `idx`.
 
-### `RouteCtx.tab_label` · [L579](https://github.com/egoist/grace/blob/master/std/ui.grace#L579)
+### `RouteCtx.tab_label`
 
 ```grace
 pub fn tab_label(self, idx: i64) -> str
@@ -2083,7 +2145,7 @@ pub fn tab_label(self, idx: i64) -> str
 
 Returns the tab display label at index `idx`.
 
-### `RouteCtx.tab_icon` · [L581](https://github.com/egoist/grace/blob/master/std/ui.grace#L581)
+### `RouteCtx.tab_icon`
 
 ```grace
 pub fn tab_icon(self, idx: i64) -> str
@@ -2091,7 +2153,7 @@ pub fn tab_icon(self, idx: i64) -> str
 
 Returns the tab icon name at index `idx`.
 
-### `RouteCtx.tab_href` · [L583](https://github.com/egoist/grace/blob/master/std/ui.grace#L583)
+### `RouteCtx.tab_href`
 
 ```grace
 pub fn tab_href(self, idx: i64) -> str
@@ -2099,7 +2161,7 @@ pub fn tab_href(self, idx: i64) -> str
 
 Returns the current URL of tab `idx` (preserving its stack path or root path).
 
-### `RouteCtx.select_tab` · [L585](https://github.com/egoist/grace/blob/master/std/ui.grace#L585)
+### `RouteCtx.select_tab`
 
 ```grace
 pub fn select_tab(mut self, id: str)
@@ -2107,7 +2169,7 @@ pub fn select_tab(mut self, id: str)
 
 Switches to tab `id` (preserving its stack; selecting the active tab pops it to root).
 
-### `RouteCtx.stack_depth` · [L587](https://github.com/egoist/grace/blob/master/std/ui.grace#L587)
+### `RouteCtx.stack_depth`
 
 ```grace
 pub fn stack_depth(self) -> i64
@@ -2115,7 +2177,7 @@ pub fn stack_depth(self) -> i64
 
 Returns the active screen stack depth (`1` at root, `> 1` when screens are pushed).
 
-### `RouteCtx.can_pop` · [L589](https://github.com/egoist/grace/blob/master/std/ui.grace#L589)
+### `RouteCtx.can_pop`
 
 ```grace
 pub fn can_pop(self) -> bool
@@ -2123,7 +2185,7 @@ pub fn can_pop(self) -> bool
 
 Returns `true` if `pop()` can pop a pushed screen or dismiss an active modal.
 
-### `RouteCtx.pop` · [L591](https://github.com/egoist/grace/blob/master/std/ui.grace#L591)
+### `RouteCtx.pop`
 
 ```grace
 pub fn pop(mut self)
@@ -2131,7 +2193,7 @@ pub fn pop(mut self)
 
 Pops the top screen on the active stack (or dismisses an active modal / navigates back).
 
-### `RouteCtx.is_modal` · [L593](https://github.com/egoist/grace/blob/master/std/ui.grace#L593)
+### `RouteCtx.is_modal`
 
 ```grace
 pub fn is_modal(self) -> bool
@@ -2139,7 +2201,7 @@ pub fn is_modal(self) -> bool
 
 Returns `true` if this route is presented as a `"modal"` or `"sheet"`.
 
-### `RouteCtx.presentation` · [L595](https://github.com/egoist/grace/blob/master/std/ui.grace#L595)
+### `RouteCtx.presentation`
 
 ```grace
 pub fn presentation(self) -> str
@@ -2147,7 +2209,7 @@ pub fn presentation(self) -> str
 
 Returns this route's presentation mode (`"push"`, `"replace"`, `"modal"`, or `"sheet"`).
 
-### `Router.new` · [L606](https://github.com/egoist/grace/blob/master/std/ui.grace#L606)
+### `Router.new`
 
 ```grace
 pub fn new(initial_path: str) -> Router
@@ -2156,7 +2218,7 @@ pub fn new(initial_path: str) -> Router
 Creates a reactive router initialized at `initial_path` (on `--target web`, automatically reads
 the current browser URL; during CLI/SSR, honors `GRACE_SSR_PATH` if set).
 
-### `Router.from_routes` · [L608](https://github.com/egoist/grace/blob/master/std/ui.grace#L608)
+### `Router.from_routes`
 
 ```grace
 pub fn from_routes(root: Route) -> Router
@@ -2164,7 +2226,7 @@ pub fn from_routes(root: Route) -> Router
 
 Creates a declarative router driven by route tree `root` (auto-reads browser URL on Web).
 
-### `Router.set_root` · [L610](https://github.com/egoist/grace/blob/master/std/ui.grace#L610)
+### `Router.set_root`
 
 ```grace
 pub fn set_root(mut self, root: Route)
@@ -2172,7 +2234,7 @@ pub fn set_root(mut self, root: Route)
 
 Attaches a declarative `Route` tree to this router.
 
-### `Router.render_view` · [L613](https://github.com/egoist/grace/blob/master/std/ui.grace#L613)
+### `Router.render_view`
 
 ```grace
 pub fn render_view(mut self) -> UiNode
@@ -2181,7 +2243,7 @@ pub fn render_view(mut self) -> UiNode
 Renders the active matched declarative route tree (including nested `Outlet`s, `Tabs`, `Stack`,
 `modal`/`sheet` overlays, `pending`, `error_view`, and `not_found` boundaries).
 
-### `Router.preload` · [L615](https://github.com/egoist/grace/blob/master/std/ui.grace#L615)
+### `Router.preload`
 
 ```grace
 pub fn preload(mut self, url: str)
@@ -2189,7 +2251,7 @@ pub fn preload(mut self, url: str)
 
 Preloads loaders for `url` into the route SWR cache (also triggered automatically on `<Link>` hover).
 
-### `Router.set_preload` · [L617](https://github.com/egoist/grace/blob/master/std/ui.grace#L617)
+### `Router.set_preload`
 
 ```grace
 pub fn set_preload(mut self, mode: str)
@@ -2197,7 +2259,7 @@ pub fn set_preload(mut self, mode: str)
 
 Configures `<Link>` hover preloading mode: `"intent"` (default) or `"off"`.
 
-### `Router.invalidate` · [L619](https://github.com/egoist/grace/blob/master/std/ui.grace#L619)
+### `Router.invalidate`
 
 ```grace
 pub fn invalidate(mut self)
@@ -2205,7 +2267,7 @@ pub fn invalidate(mut self)
 
 Invalidates all cached route loader entries and re-runs active matched loaders.
 
-### `Router.select_tab` · [L621](https://github.com/egoist/grace/blob/master/std/ui.grace#L621)
+### `Router.select_tab`
 
 ```grace
 pub fn select_tab(mut self, tab_id: str)
@@ -2213,7 +2275,7 @@ pub fn select_tab(mut self, tab_id: str)
 
 Switches to tab `tab_id` in the active `Route.tabs(...)` container (tapping active tab pops to root).
 
-### `Router.active_tab` · [L623](https://github.com/egoist/grace/blob/master/std/ui.grace#L623)
+### `Router.active_tab`
 
 ```grace
 pub fn active_tab(self) -> str
@@ -2221,7 +2283,7 @@ pub fn active_tab(self) -> str
 
 Returns the currently active tab ID (subscribes render pass).
 
-### `Router.pop` · [L625](https://github.com/egoist/grace/blob/master/std/ui.grace#L625)
+### `Router.pop`
 
 ```grace
 pub fn pop(mut self)
@@ -2229,7 +2291,7 @@ pub fn pop(mut self)
 
 Pops the top pushed screen from the active stack (or dismisses an active modal / navigates back).
 
-### `Router.dismiss` · [L627](https://github.com/egoist/grace/blob/master/std/ui.grace#L627)
+### `Router.dismiss`
 
 ```grace
 pub fn dismiss(mut self)
@@ -2237,7 +2299,7 @@ pub fn dismiss(mut self)
 
 Dismisses an active `"modal"` / `"sheet"` route back to the underlying background route.
 
-### `Router.is_modal` · [L629](https://github.com/egoist/grace/blob/master/std/ui.grace#L629)
+### `Router.is_modal`
 
 ```grace
 pub fn is_modal(self) -> bool
@@ -2245,7 +2307,7 @@ pub fn is_modal(self) -> bool
 
 Returns `true` if a `"modal"` or `"sheet"` route is currently presented over the background route.
 
-### `Router.stack_depth` · [L631](https://github.com/egoist/grace/blob/master/std/ui.grace#L631)
+### `Router.stack_depth`
 
 ```grace
 pub fn stack_depth(self) -> i64
@@ -2253,7 +2315,7 @@ pub fn stack_depth(self) -> i64
 
 Returns the current navigation stack depth (including deep-link reconstructed entries).
 
-### `Router.scroll_x` · [L633](https://github.com/egoist/grace/blob/master/std/ui.grace#L633)
+### `Router.scroll_x`
 
 ```grace
 pub fn scroll_x(self) -> f64
@@ -2261,7 +2323,7 @@ pub fn scroll_x(self) -> f64
 
 Returns the restored horizontal scroll offset of the current history entry.
 
-### `Router.scroll_y` · [L635](https://github.com/egoist/grace/blob/master/std/ui.grace#L635)
+### `Router.scroll_y`
 
 ```grace
 pub fn scroll_y(self) -> f64
@@ -2269,7 +2331,7 @@ pub fn scroll_y(self) -> f64
 
 Returns the restored vertical scroll offset of the current history entry.
 
-### `Router.path` · [L637](https://github.com/egoist/grace/blob/master/std/ui.grace#L637)
+### `Router.path`
 
 ```grace
 pub fn path(self) -> str
@@ -2277,7 +2339,7 @@ pub fn path(self) -> str
 
 Returns the current normalized path without query or hash (e.g. `"/docs/tour"`), subscribing the active render pass.
 
-### `Router.peek_path` · [L639](https://github.com/egoist/grace/blob/master/std/ui.grace#L639)
+### `Router.peek_path`
 
 ```grace
 pub fn peek_path(self) -> str
@@ -2285,7 +2347,7 @@ pub fn peek_path(self) -> str
 
 Returns the current normalized path without subscribing the active render pass.
 
-### `Router.full_path` · [L641](https://github.com/egoist/grace/blob/master/std/ui.grace#L641)
+### `Router.full_path`
 
 ```grace
 pub fn full_path(self) -> str
@@ -2293,7 +2355,7 @@ pub fn full_path(self) -> str
 
 Returns the full current route including query and hash (e.g. `"/stdlib?q=tls#top"`), subscribing the active render pass.
 
-### `Router.query_raw` · [L643](https://github.com/egoist/grace/blob/master/std/ui.grace#L643)
+### `Router.query_raw`
 
 ```grace
 pub fn query_raw(self) -> str
@@ -2301,7 +2363,7 @@ pub fn query_raw(self) -> str
 
 Returns the raw query string without leading `?`, subscribing the active render pass.
 
-### `Router.query` · [L645](https://github.com/egoist/grace/blob/master/std/ui.grace#L645)
+### `Router.query`
 
 ```grace
 pub fn query(self, key: str) -> str
@@ -2309,7 +2371,7 @@ pub fn query(self, key: str) -> str
 
 Returns the URL-decoded value of query parameter `key` (or `""` if absent), subscribing the active render pass.
 
-### `Router.hash` · [L647](https://github.com/egoist/grace/blob/master/std/ui.grace#L647)
+### `Router.hash`
 
 ```grace
 pub fn hash(self) -> str
@@ -2317,7 +2379,7 @@ pub fn hash(self) -> str
 
 Returns the URL fragment without leading `#` (or `""`), subscribing the active render pass.
 
-### `Router.push` · [L649](https://github.com/egoist/grace/blob/master/std/ui.grace#L649)
+### `Router.push`
 
 ```grace
 pub fn push(mut self, url: str)
@@ -2325,7 +2387,7 @@ pub fn push(mut self, url: str)
 
 Navigates to `url`, pushing a new history entry and syncing `window.history.pushState` on Web.
 
-### `Router.replace` · [L651](https://github.com/egoist/grace/blob/master/std/ui.grace#L651)
+### `Router.replace`
 
 ```grace
 pub fn replace(mut self, url: str)
@@ -2333,7 +2395,7 @@ pub fn replace(mut self, url: str)
 
 Replaces the current route with `url` (`window.history.replaceState` on Web) without adding a history entry.
 
-### `Router.back` · [L653](https://github.com/egoist/grace/blob/master/std/ui.grace#L653)
+### `Router.back`
 
 ```grace
 pub fn back(mut self)
@@ -2341,7 +2403,7 @@ pub fn back(mut self)
 
 Navigates one step backward in history if possible.
 
-### `Router.forward` · [L655](https://github.com/egoist/grace/blob/master/std/ui.grace#L655)
+### `Router.forward`
 
 ```grace
 pub fn forward(mut self)
@@ -2349,7 +2411,7 @@ pub fn forward(mut self)
 
 Navigates one step forward in history if possible.
 
-### `Router.can_back` · [L657](https://github.com/egoist/grace/blob/master/std/ui.grace#L657)
+### `Router.can_back`
 
 ```grace
 pub fn can_back(self) -> bool
@@ -2357,7 +2419,7 @@ pub fn can_back(self) -> bool
 
 Returns `true` if `back()` can navigate to a previous entry.
 
-### `Router.can_forward` · [L659](https://github.com/egoist/grace/blob/master/std/ui.grace#L659)
+### `Router.can_forward`
 
 ```grace
 pub fn can_forward(self) -> bool
@@ -2365,7 +2427,7 @@ pub fn can_forward(self) -> bool
 
 Returns `true` if `forward()` can navigate to a next entry.
 
-### `Router.matches` · [L662](https://github.com/egoist/grace/blob/master/std/ui.grace#L662)
+### `Router.matches`
 
 ```grace
 pub fn matches(self, pattern: str) -> bool
@@ -2374,7 +2436,7 @@ pub fn matches(self, pattern: str) -> bool
 Returns `true` if the current path matches `pattern` (exact `"/stdlib"`, dynamic `"/docs/:slug"`,
 or wildcard `"/docs/*"`). Subscribes the active render pass.
 
-### `Router.param` · [L665](https://github.com/egoist/grace/blob/master/std/ui.grace#L665)
+### `Router.param`
 
 ```grace
 pub fn param(self, pattern: str, name: str) -> str
@@ -2383,7 +2445,7 @@ pub fn param(self, pattern: str, name: str) -> str
 Extracts URL-decoded dynamic segment `name` from the current path matched against `pattern`
 (e.g. `router.param("/docs/:slug", "slug")` -> `"tour"`), or `""` if unmatched. Subscribes the active render pass.
 
-### `Router.route` · [L667](https://github.com/egoist/grace/blob/master/std/ui.grace#L667)
+### `Router.route`
 
 ```grace
 pub fn route(mut self, path: str)
@@ -2391,7 +2453,7 @@ pub fn route(mut self, path: str)
 
 Registers a static route path for Static Site Generation (`grace web build` / `app.prerender`).
 
-### `Router.route_count` · [L669](https://github.com/egoist/grace/blob/master/std/ui.grace#L669)
+### `Router.route_count`
 
 ```grace
 pub fn route_count(self) -> i64
@@ -2399,7 +2461,7 @@ pub fn route_count(self) -> i64
 
 Returns the number of registered static prerender routes.
 
-### `Router.route_at` · [L671](https://github.com/egoist/grace/blob/master/std/ui.grace#L671)
+### `Router.route_at`
 
 ```grace
 pub fn route_at(self, idx: i64) -> str
@@ -2407,7 +2469,7 @@ pub fn route_at(self, idx: i64) -> str
 
 Returns the registered static prerender route at index `idx` (or `""`).
 
-### `Router.on_change` · [L673](https://github.com/egoist/grace/blob/master/std/ui.grace#L673)
+### `Router.on_change`
 
 ```grace
 pub fn on_change(mut self, cb: fn(str))
@@ -2415,7 +2477,7 @@ pub fn on_change(mut self, cb: fn(str))
 
 Registers a listener invoked with the new normalized path whenever navigation occurs.
 
-### `Signal.new` · [L681](https://github.com/egoist/grace/blob/master/std/ui.grace#L681)
+### `Signal.new`
 
 ```grace
 pub fn new(initial: i64) -> Signal
@@ -2423,7 +2485,7 @@ pub fn new(initial: i64) -> Signal
 
 Creates a reactive signal initialized with `initial`.
 
-### `Signal.from_f64` · [L683](https://github.com/egoist/grace/blob/master/std/ui.grace#L683)
+### `Signal.from_f64`
 
 ```grace
 pub fn from_f64(initial: f64) -> Signal
@@ -2431,7 +2493,7 @@ pub fn from_f64(initial: f64) -> Signal
 
 Creates a reactive floating-point signal initialized with `initial`.
 
-### `Signal.from_bool` · [L685](https://github.com/egoist/grace/blob/master/std/ui.grace#L685)
+### `Signal.from_bool`
 
 ```grace
 pub fn from_bool(initial: bool) -> Signal
@@ -2439,7 +2501,7 @@ pub fn from_bool(initial: bool) -> Signal
 
 Creates a reactive boolean signal initialized with `initial`.
 
-### `Signal.get` · [L687](https://github.com/egoist/grace/blob/master/std/ui.grace#L687)
+### `Signal.get`
 
 ```grace
 pub fn get(self) -> i64
@@ -2447,7 +2509,7 @@ pub fn get(self) -> i64
 
 Reads the signal's `i64` value and subscribes the active render pass.
 
-### `Signal.get_f64` · [L689](https://github.com/egoist/grace/blob/master/std/ui.grace#L689)
+### `Signal.get_f64`
 
 ```grace
 pub fn get_f64(self) -> f64
@@ -2455,7 +2517,7 @@ pub fn get_f64(self) -> f64
 
 Reads the signal's `f64` value and subscribes the active render pass.
 
-### `Signal.get_bool` · [L691](https://github.com/egoist/grace/blob/master/std/ui.grace#L691)
+### `Signal.get_bool`
 
 ```grace
 pub fn get_bool(self) -> bool
@@ -2463,7 +2525,7 @@ pub fn get_bool(self) -> bool
 
 Reads the signal's `bool` value and subscribes the active render pass.
 
-### `Signal.set` · [L693](https://github.com/egoist/grace/blob/master/std/ui.grace#L693)
+### `Signal.set`
 
 ```grace
 pub fn set(mut self, val: i64)
@@ -2471,7 +2533,7 @@ pub fn set(mut self, val: i64)
 
 Updates the `i64` value and schedules a batched UI update if changed.
 
-### `Signal.set_f64` · [L695](https://github.com/egoist/grace/blob/master/std/ui.grace#L695)
+### `Signal.set_f64`
 
 ```grace
 pub fn set_f64(mut self, val: f64)
@@ -2479,7 +2541,7 @@ pub fn set_f64(mut self, val: f64)
 
 Updates the `f64` value and schedules a batched UI update if changed.
 
-### `Signal.set_bool` · [L697](https://github.com/egoist/grace/blob/master/std/ui.grace#L697)
+### `Signal.set_bool`
 
 ```grace
 pub fn set_bool(mut self, val: bool)
@@ -2487,7 +2549,7 @@ pub fn set_bool(mut self, val: bool)
 
 Updates the `bool` value and schedules a batched UI update if changed.
 
-### `Signal.add` · [L699](https://github.com/egoist/grace/blob/master/std/ui.grace#L699)
+### `Signal.add`
 
 ```grace
 pub fn add(mut self, delta: i64) -> i64
@@ -2495,7 +2557,7 @@ pub fn add(mut self, delta: i64) -> i64
 
 Adds `delta` to the signal value, returning the new value.
 
-### `Signal.toggle` · [L701](https://github.com/egoist/grace/blob/master/std/ui.grace#L701)
+### `Signal.toggle`
 
 ```grace
 pub fn toggle(mut self) -> bool
@@ -2503,7 +2565,7 @@ pub fn toggle(mut self) -> bool
 
 Flips a boolean signal (`0 <-> 1`), returning the new boolean value.
 
-### `Signal.peek` · [L703](https://github.com/egoist/grace/blob/master/std/ui.grace#L703)
+### `Signal.peek`
 
 ```grace
 pub fn peek(self) -> i64
@@ -2511,7 +2573,7 @@ pub fn peek(self) -> i64
 
 Reads the `i64` value without registering a reactive subscription.
 
-### `Signal.on_change` · [L705](https://github.com/egoist/grace/blob/master/std/ui.grace#L705)
+### `Signal.on_change`
 
 ```grace
 pub fn on_change(mut self, cb: fn(i64))
@@ -2519,7 +2581,7 @@ pub fn on_change(mut self, cb: fn(i64))
 
 Registers a change listener invoked whenever the signal's value changes.
 
-### `StrSignal.new` · [L713](https://github.com/egoist/grace/blob/master/std/ui.grace#L713)
+### `StrSignal.new`
 
 ```grace
 pub fn new(initial: str) -> StrSignal
@@ -2527,7 +2589,7 @@ pub fn new(initial: str) -> StrSignal
 
 Creates a reactive string signal initialized with `initial`.
 
-### `StrSignal.get` · [L715](https://github.com/egoist/grace/blob/master/std/ui.grace#L715)
+### `StrSignal.get`
 
 ```grace
 pub fn get(self) -> str
@@ -2535,7 +2597,7 @@ pub fn get(self) -> str
 
 Reads the string value and subscribes the active render pass.
 
-### `StrSignal.set` · [L717](https://github.com/egoist/grace/blob/master/std/ui.grace#L717)
+### `StrSignal.set`
 
 ```grace
 pub fn set(mut self, val: str)
@@ -2543,7 +2605,7 @@ pub fn set(mut self, val: str)
 
 Updates the string value and schedules a batched UI update if changed.
 
-### `StrSignal.peek` · [L719](https://github.com/egoist/grace/blob/master/std/ui.grace#L719)
+### `StrSignal.peek`
 
 ```grace
 pub fn peek(self) -> str
@@ -2551,7 +2613,7 @@ pub fn peek(self) -> str
 
 Reads the string value without registering a reactive subscription.
 
-### `StrSignal.len` · [L721](https://github.com/egoist/grace/blob/master/std/ui.grace#L721)
+### `StrSignal.len`
 
 ```grace
 pub fn len(self) -> i64
@@ -2559,7 +2621,7 @@ pub fn len(self) -> i64
 
 Returns byte length of the current string value.
 
-### `StrSignal.on_change` · [L723](https://github.com/egoist/grace/blob/master/std/ui.grace#L723)
+### `StrSignal.on_change`
 
 ```grace
 pub fn on_change(mut self, cb: fn(str))
@@ -2567,7 +2629,7 @@ pub fn on_change(mut self, cb: fn(str))
 
 Registers a change listener invoked whenever the string changes.
 
-### `UiCanvas.width` · [L731](https://github.com/egoist/grace/blob/master/std/ui.grace#L731)
+### `UiCanvas.width`
 
 ```grace
 pub fn width(self) -> f64
@@ -2575,7 +2637,7 @@ pub fn width(self) -> f64
 
 Returns canvas logical width.
 
-### `UiCanvas.height` · [L733](https://github.com/egoist/grace/blob/master/std/ui.grace#L733)
+### `UiCanvas.height`
 
 ```grace
 pub fn height(self) -> f64
@@ -2583,7 +2645,7 @@ pub fn height(self) -> f64
 
 Returns canvas logical height.
 
-### `UiCanvas.clear` · [L735](https://github.com/egoist/grace/blob/master/std/ui.grace#L735)
+### `UiCanvas.clear`
 
 ```grace
 pub fn clear(mut self, color: Color)
@@ -2591,7 +2653,7 @@ pub fn clear(mut self, color: Color)
 
 Fills the entire canvas with `color`.
 
-### `UiCanvas.fill_rect` · [L737](https://github.com/egoist/grace/blob/master/std/ui.grace#L737)
+### `UiCanvas.fill_rect`
 
 ```grace
 pub fn fill_rect(mut self, x: f64, y: f64, w: f64, h: f64, color: Color)
@@ -2599,7 +2661,7 @@ pub fn fill_rect(mut self, x: f64, y: f64, w: f64, h: f64, color: Color)
 
 Draws a filled rectangle.
 
-### `UiCanvas.stroke_rect` · [L739](https://github.com/egoist/grace/blob/master/std/ui.grace#L739)
+### `UiCanvas.stroke_rect`
 
 ```grace
 pub fn stroke_rect(mut self, x: f64, y: f64, w: f64, h: f64, line_w: f64, color: Color)
@@ -2607,7 +2669,7 @@ pub fn stroke_rect(mut self, x: f64, y: f64, w: f64, h: f64, line_w: f64, color:
 
 Draws a stroked rectangle outline.
 
-### `UiCanvas.fill_rounded_rect` · [L741](https://github.com/egoist/grace/blob/master/std/ui.grace#L741)
+### `UiCanvas.fill_rounded_rect`
 
 ```grace
 pub fn fill_rounded_rect(mut self, x: f64, y: f64, w: f64, h: f64, radius: f64, color: Color)
@@ -2615,7 +2677,7 @@ pub fn fill_rounded_rect(mut self, x: f64, y: f64, w: f64, h: f64, radius: f64, 
 
 Draws a filled rounded rectangle.
 
-### `UiCanvas.stroke_rounded_rect` · [L743](https://github.com/egoist/grace/blob/master/std/ui.grace#L743)
+### `UiCanvas.stroke_rounded_rect`
 
 ```grace
 pub fn stroke_rounded_rect(mut self, x: f64, y: f64, w: f64, h: f64, radius: f64, line_w: f64, color: Color)
@@ -2623,7 +2685,7 @@ pub fn stroke_rounded_rect(mut self, x: f64, y: f64, w: f64, h: f64, radius: f64
 
 Draws a stroked rounded rectangle outline.
 
-### `UiCanvas.fill_circle` · [L745](https://github.com/egoist/grace/blob/master/std/ui.grace#L745)
+### `UiCanvas.fill_circle`
 
 ```grace
 pub fn fill_circle(mut self, cx: f64, cy: f64, r: f64, color: Color)
@@ -2631,7 +2693,7 @@ pub fn fill_circle(mut self, cx: f64, cy: f64, r: f64, color: Color)
 
 Draws a filled circle centered at `(cx, cy)`.
 
-### `UiCanvas.stroke_circle` · [L747](https://github.com/egoist/grace/blob/master/std/ui.grace#L747)
+### `UiCanvas.stroke_circle`
 
 ```grace
 pub fn stroke_circle(mut self, cx: f64, cy: f64, r: f64, line_w: f64, color: Color)
@@ -2639,7 +2701,7 @@ pub fn stroke_circle(mut self, cx: f64, cy: f64, r: f64, line_w: f64, color: Col
 
 Draws a stroked circle outline.
 
-### `UiCanvas.line` · [L749](https://github.com/egoist/grace/blob/master/std/ui.grace#L749)
+### `UiCanvas.line`
 
 ```grace
 pub fn line(mut self, x1: f64, y1: f64, x2: f64, y2: f64, line_w: f64, color: Color)
@@ -2647,7 +2709,7 @@ pub fn line(mut self, x1: f64, y1: f64, x2: f64, y2: f64, line_w: f64, color: Co
 
 Draws a line segment from `(x1, y1)` to `(x2, y2)`.
 
-### `UiCanvas.fill_gradient_rect` · [L751](https://github.com/egoist/grace/blob/master/std/ui.grace#L751)
+### `UiCanvas.fill_gradient_rect`
 
 ```grace
 pub fn fill_gradient_rect(mut self, x: f64, y: f64, w: f64, h: f64, radius: f64, c1: Color, c2: Color, angle_deg: f64)
@@ -2655,7 +2717,7 @@ pub fn fill_gradient_rect(mut self, x: f64, y: f64, w: f64, h: f64, radius: f64,
 
 Draws a rounded rectangle filled with a linear gradient from `c1` to `c2` at `angle_deg`.
 
-### `UiCanvas.fill_text` · [L753](https://github.com/egoist/grace/blob/master/std/ui.grace#L753)
+### `UiCanvas.fill_text`
 
 ```grace
 pub fn fill_text(mut self, x: f64, y: f64, text: str, font_size: f64, color: Color)
@@ -2663,7 +2725,7 @@ pub fn fill_text(mut self, x: f64, y: f64, text: str, font_size: f64, color: Col
 
 Draws anti-aliased text at `(x, y)` using the platform font engine (Pango / CoreText).
 
-### `UiCanvas.fill_text_mono` · [L755](https://github.com/egoist/grace/blob/master/std/ui.grace#L755)
+### `UiCanvas.fill_text_mono`
 
 ```grace
 pub fn fill_text_mono(mut self, x: f64, y: f64, text: str, font_size: f64, color: Color)
@@ -2671,7 +2733,7 @@ pub fn fill_text_mono(mut self, x: f64, y: f64, text: str, font_size: f64, color
 
 Draws bold monospace text left-aligned at `(x, y)`.
 
-### `UiCanvas.fill_text_mono_right` · [L757](https://github.com/egoist/grace/blob/master/std/ui.grace#L757)
+### `UiCanvas.fill_text_mono_right`
 
 ```grace
 pub fn fill_text_mono_right(mut self, x: f64, y: f64, text: str, font_size: f64, color: Color)
@@ -2679,7 +2741,7 @@ pub fn fill_text_mono_right(mut self, x: f64, y: f64, text: str, font_size: f64,
 
 Draws bold monospace text right-aligned with right edge at `(x, y)`.
 
-### `UiCanvas.begin_path` · [L759](https://github.com/egoist/grace/blob/master/std/ui.grace#L759)
+### `UiCanvas.begin_path`
 
 ```grace
 pub fn begin_path(mut self)
@@ -2687,7 +2749,7 @@ pub fn begin_path(mut self)
 
 Starts a new vector path.
 
-### `UiCanvas.move_to` · [L761](https://github.com/egoist/grace/blob/master/std/ui.grace#L761)
+### `UiCanvas.move_to`
 
 ```grace
 pub fn move_to(mut self, x: f64, y: f64)
@@ -2695,7 +2757,7 @@ pub fn move_to(mut self, x: f64, y: f64)
 
 Moves path cursor to `(x, y)`.
 
-### `UiCanvas.line_to` · [L763](https://github.com/egoist/grace/blob/master/std/ui.grace#L763)
+### `UiCanvas.line_to`
 
 ```grace
 pub fn line_to(mut self, x: f64, y: f64)
@@ -2703,7 +2765,7 @@ pub fn line_to(mut self, x: f64, y: f64)
 
 Adds a straight line segment to `(x, y)`.
 
-### `UiCanvas.close_path` · [L765](https://github.com/egoist/grace/blob/master/std/ui.grace#L765)
+### `UiCanvas.close_path`
 
 ```grace
 pub fn close_path(mut self)
@@ -2711,7 +2773,7 @@ pub fn close_path(mut self)
 
 Closes the current vector path.
 
-### `UiCanvas.fill_path` · [L767](https://github.com/egoist/grace/blob/master/std/ui.grace#L767)
+### `UiCanvas.fill_path`
 
 ```grace
 pub fn fill_path(mut self, color: Color)
@@ -2719,7 +2781,7 @@ pub fn fill_path(mut self, color: Color)
 
 Fills the current vector path with `color`.
 
-### `UiCanvas.stroke_path` · [L769](https://github.com/egoist/grace/blob/master/std/ui.grace#L769)
+### `UiCanvas.stroke_path`
 
 ```grace
 pub fn stroke_path(mut self, line_w: f64, color: Color)
@@ -2727,7 +2789,7 @@ pub fn stroke_path(mut self, line_w: f64, color: Color)
 
 Strokes the current vector path with `line_w` and `color`.
 
-### `UiCanvas.save` · [L771](https://github.com/egoist/grace/blob/master/std/ui.grace#L771)
+### `UiCanvas.save`
 
 ```grace
 pub fn save(mut self)
@@ -2735,7 +2797,7 @@ pub fn save(mut self)
 
 Pushes the current transform & clip state onto the canvas stack.
 
-### `UiCanvas.restore` · [L773](https://github.com/egoist/grace/blob/master/std/ui.grace#L773)
+### `UiCanvas.restore`
 
 ```grace
 pub fn restore(mut self)
@@ -2743,7 +2805,7 @@ pub fn restore(mut self)
 
 Restores the previously saved canvas state.
 
-### `UiCanvas.translate` · [L775](https://github.com/egoist/grace/blob/master/std/ui.grace#L775)
+### `UiCanvas.translate`
 
 ```grace
 pub fn translate(mut self, dx: f64, dy: f64)
@@ -2751,7 +2813,7 @@ pub fn translate(mut self, dx: f64, dy: f64)
 
 Translates the canvas coordinate origin by `(dx, dy)`.
 
-### `UiCanvas.scale` · [L777](https://github.com/egoist/grace/blob/master/std/ui.grace#L777)
+### `UiCanvas.scale`
 
 ```grace
 pub fn scale(mut self, sx: f64, sy: f64)
@@ -2759,7 +2821,7 @@ pub fn scale(mut self, sx: f64, sy: f64)
 
 Scales the canvas coordinate system by `(sx, sy)`.
 
-### `UiCanvas.rotate` · [L779](https://github.com/egoist/grace/blob/master/std/ui.grace#L779)
+### `UiCanvas.rotate`
 
 ```grace
 pub fn rotate(mut self, rad: f64)
@@ -2767,7 +2829,7 @@ pub fn rotate(mut self, rad: f64)
 
 Rotates the canvas coordinate system by `rad` radians.
 
-### `UiEvent.kind` · [L787](https://github.com/egoist/grace/blob/master/std/ui.grace#L787)
+### `UiEvent.kind`
 
 ```grace
 pub fn kind(self) -> str
@@ -2775,7 +2837,7 @@ pub fn kind(self) -> str
 
 Returns event kind (`"click"`, `"keydown"`, `"keyup"`, `"hover"`, `"scroll"`, `"change"`, `"submit"`, `"message"`).
 
-### `UiEvent.target_id` · [L789](https://github.com/egoist/grace/blob/master/std/ui.grace#L789)
+### `UiEvent.target_id`
 
 ```grace
 pub fn target_id(self) -> str
@@ -2783,7 +2845,7 @@ pub fn target_id(self) -> str
 
 Returns `#id` of the target element (or `""`).
 
-### `UiEvent.key` · [L791](https://github.com/egoist/grace/blob/master/std/ui.grace#L791)
+### `UiEvent.key`
 
 ```grace
 pub fn key(self) -> str
@@ -2791,7 +2853,7 @@ pub fn key(self) -> str
 
 Returns normalized key name (e.g. `"Enter"`, `"Escape"`, `"Tab"`, `"ArrowUp"`, `"a"`).
 
-### `UiEvent.text` · [L793](https://github.com/egoist/grace/blob/master/std/ui.grace#L793)
+### `UiEvent.text`
 
 ```grace
 pub fn text(self) -> str
@@ -2799,7 +2861,7 @@ pub fn text(self) -> str
 
 Returns text payload associated with the event (typed text, WebView message, etc.).
 
-### `UiEvent.x` · [L795](https://github.com/egoist/grace/blob/master/std/ui.grace#L795)
+### `UiEvent.x`
 
 ```grace
 pub fn x(self) -> f64
@@ -2807,7 +2869,7 @@ pub fn x(self) -> f64
 
 Returns pointer `x` coordinate in logical pixels.
 
-### `UiEvent.y` · [L797](https://github.com/egoist/grace/blob/master/std/ui.grace#L797)
+### `UiEvent.y`
 
 ```grace
 pub fn y(self) -> f64
@@ -2815,7 +2877,7 @@ pub fn y(self) -> f64
 
 Returns pointer `y` coordinate in logical pixels.
 
-### `UiEvent.dx` · [L799](https://github.com/egoist/grace/blob/master/std/ui.grace#L799)
+### `UiEvent.dx`
 
 ```grace
 pub fn dx(self) -> f64
@@ -2823,7 +2885,7 @@ pub fn dx(self) -> f64
 
 Returns horizontal delta (e.g. scroll wheel `dx`).
 
-### `UiEvent.dy` · [L801](https://github.com/egoist/grace/blob/master/std/ui.grace#L801)
+### `UiEvent.dy`
 
 ```grace
 pub fn dy(self) -> f64
@@ -2831,7 +2893,7 @@ pub fn dy(self) -> f64
 
 Returns vertical delta (e.g. scroll wheel `dy`).
 
-### `UiEvent.mods` · [L803](https://github.com/egoist/grace/blob/master/std/ui.grace#L803)
+### `UiEvent.mods`
 
 ```grace
 pub fn mods(self) -> i64
@@ -2839,7 +2901,7 @@ pub fn mods(self) -> i64
 
 Returns modifier key bitmask (`MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_META`).
 
-### `UiEvent.ctrl` · [L805](https://github.com/egoist/grace/blob/master/std/ui.grace#L805)
+### `UiEvent.ctrl`
 
 ```grace
 pub fn ctrl(self) -> bool
@@ -2847,7 +2909,7 @@ pub fn ctrl(self) -> bool
 
 Returns `true` if Control modifier is held.
 
-### `UiEvent.shift` · [L807](https://github.com/egoist/grace/blob/master/std/ui.grace#L807)
+### `UiEvent.shift`
 
 ```grace
 pub fn shift(self) -> bool
@@ -2855,7 +2917,7 @@ pub fn shift(self) -> bool
 
 Returns `true` if Shift modifier is held.
 
-### `UiEvent.alt` · [L809](https://github.com/egoist/grace/blob/master/std/ui.grace#L809)
+### `UiEvent.alt`
 
 ```grace
 pub fn alt(self) -> bool
@@ -2863,7 +2925,7 @@ pub fn alt(self) -> bool
 
 Returns `true` if Alt/Option modifier is held.
 
-### `UiEvent.meta` · [L811](https://github.com/egoist/grace/blob/master/std/ui.grace#L811)
+### `UiEvent.meta`
 
 ```grace
 pub fn meta(self) -> bool

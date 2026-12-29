@@ -1,7 +1,7 @@
-# `std.io`
+# `io`
 
 ```grace
-use std.io
+use io
 ```
 
 Grace Capability-Gated I/O (`std.io`).
@@ -9,11 +9,9 @@ Grace Capability-Gated I/O (`std.io`).
 Provides standard stream writing (`print`, `println`, `eprint`, `eprintln`, `flush`)
 and structured I/O error types (`IoKind`, `IoError`).
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/io.grace)
-
 ## Types & Structs
 
-### `IoError` · [L16](https://github.com/egoist/grace/blob/master/std/io.grace#L16)
+### `IoError`
 
 ```grace
 pub struct IoError {
@@ -26,7 +24,7 @@ Structured host I/O error pairing an `IoKind` with the offending file path.
 
 ## Enums
 
-### `IoKind` · [L7](https://github.com/egoist/grace/blob/master/std/io.grace#L7)
+### `IoKind`
 
 ```grace
 pub enum IoKind {
@@ -42,7 +40,7 @@ Categorized host I/O error kind.
 
 ## Functions
 
-### `print` · [L22](https://github.com/egoist/grace/blob/master/std/io.grace#L22)
+### `print`
 
 ```grace
 pub fn print(msg: str)
@@ -50,7 +48,7 @@ pub fn print(msg: str)
 
 Writes `msg` to stdout without a trailing newline.
 
-### `println` · [L27](https://github.com/egoist/grace/blob/master/std/io.grace#L27)
+### `println`
 
 ```grace
 pub fn println(msg: str)
@@ -58,7 +56,7 @@ pub fn println(msg: str)
 
 Writes `msg` followed by `\n` to stdout.
 
-### `eprintln` · [L32](https://github.com/egoist/grace/blob/master/std/io.grace#L32)
+### `eprintln`
 
 ```grace
 pub fn eprintln(msg: str)
@@ -66,7 +64,7 @@ pub fn eprintln(msg: str)
 
 Writes `msg` followed by `\n` to stderr.
 
-### `eprint` · [L37](https://github.com/egoist/grace/blob/master/std/io.grace#L37)
+### `eprint`
 
 ```grace
 pub fn eprint(msg: str)
@@ -74,7 +72,7 @@ pub fn eprint(msg: str)
 
 Writes `msg` to stderr without a trailing newline.
 
-### `flush` · [L42](https://github.com/egoist/grace/blob/master/std/io.grace#L42)
+### `flush`
 
 ```grace
 pub fn flush()

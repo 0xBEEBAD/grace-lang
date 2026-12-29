@@ -1,7 +1,7 @@
-# `std.ann`
+# `ann`
 
 ```grace
-use std.ann
+use ann
 ```
 
 Grace Pure-Grace SIMD Approximate Nearest Neighbor & Vector Search Engine (`std.ann`).
@@ -16,11 +16,9 @@ DBM-elided bounds checks and `@packed` cache-line structs:
 - **`IvfPqIndex`**: Inverted File + Residual Product Quantization (`16x–64x` compression)
   with k-means++ training, CSR contiguous inverted lists, L1-hot ADC LUT scan, and `.gann` I/O.
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/ann.grace)
-
 ## Types & Structs
 
-### `SearchHit` · [L32](https://github.com/egoist/grace/blob/master/std/ann.grace#L32)
+### `SearchHit`
 
 ```grace
 pub struct SearchHit {
@@ -31,7 +29,7 @@ pub struct SearchHit {
 
 8-byte `@packed` nearest-neighbor hit (8 hits per 64-byte CPU cache line).
 
-### `HnswNodeMeta` · [L39](https://github.com/egoist/grace/blob/master/std/ann.grace#L39)
+### `HnswNodeMeta`
 
 ```grace
 pub struct HnswNodeMeta {
@@ -46,7 +44,7 @@ pub struct HnswNodeMeta {
 
 16-byte `@packed` HNSW node metadata (4 nodes per 64-byte CPU cache line).
 
-### `AnnFileHeader` · [L50](https://github.com/egoist/grace/blob/master/std/ann.grace#L50)
+### `AnnFileHeader`
 
 ```grace
 pub struct AnnFileHeader {
@@ -64,7 +62,7 @@ pub struct AnnFileHeader {
 
 32-byte `@packed` binary index header for `.gann` persistence.
 
-### `HnswIndex` · [L730](https://github.com/egoist/grace/blob/master/std/ann.grace#L730)
+### `HnswIndex`
 
 ```grace
 pub struct HnswIndex {
@@ -100,7 +98,7 @@ Embeddable, flat-arena Hierarchical Navigable Small World (HNSW) vector index.
 Zero per-node heap allocation: all vectors, 16B `@packed` metadata, and adjacency lists
 reside in flat contiguous `Vec[T]` arenas, with reusable epoch-stamped search scratch.
 
-### `IvfPqIndex` · [L1927](https://github.com/egoist/grace/blob/master/std/ann.grace#L1927)
+### `IvfPqIndex`
 
 ```grace
 pub struct IvfPqIndex {
@@ -132,7 +130,7 @@ and L1-resident Asymmetric Distance Computation (ADC) lookup tables.
 
 ## Constants
 
-### `METRIC_L2` · [L19](https://github.com/egoist/grace/blob/master/std/ann.grace#L19)
+### `METRIC_L2`
 
 ```grace
 pub const METRIC_L2: i64     = 0
@@ -140,7 +138,7 @@ pub const METRIC_L2: i64     = 0
 
 Squared Euclidean distance (`sum((a_i - b_i)^2)`).
 
-### `METRIC_COSINE` · [L21](https://github.com/egoist/grace/blob/master/std/ann.grace#L21)
+### `METRIC_COSINE`
 
 ```grace
 pub const METRIC_COSINE: i64 = 1
@@ -148,7 +146,7 @@ pub const METRIC_COSINE: i64 = 1
 
 Cosine distance (`1.0 - dot(a, b) / (||a|| * ||b||)`).
 
-### `METRIC_DOT` · [L23](https://github.com/egoist/grace/blob/master/std/ann.grace#L23)
+### `METRIC_DOT`
 
 ```grace
 pub const METRIC_DOT: i64    = 2
@@ -156,7 +154,7 @@ pub const METRIC_DOT: i64    = 2
 
 Negative inner product (`-dot(a, b)`, so smaller = closer everywhere).
 
-### `GANN_MAGIC` · [L26](https://github.com/egoist/grace/blob/master/std/ann.grace#L26)
+### `GANN_MAGIC`
 
 ```grace
 pub const GANN_MAGIC: i64    = 0x4E4E4147
@@ -164,13 +162,13 @@ pub const GANN_MAGIC: i64    = 0x4E4E4147
 
 Magic header for `.gann` serialized indexes (`"GANN"` little-endian).
 
-### `GANN_KIND_HNSW` · [L27](https://github.com/egoist/grace/blob/master/std/ann.grace#L27)
+### `GANN_KIND_HNSW`
 
 ```grace
 pub const GANN_KIND_HNSW: i64  = 1
 ```
 
-### `GANN_KIND_IVFPQ` · [L28](https://github.com/egoist/grace/blob/master/std/ann.grace#L28)
+### `GANN_KIND_IVFPQ`
 
 ```grace
 pub const GANN_KIND_IVFPQ: i64 = 2
@@ -178,7 +176,7 @@ pub const GANN_KIND_IVFPQ: i64 = 2
 
 ## Functions
 
-### `dot_f32` · [L110](https://github.com/egoist/grace/blob/master/std/ann.grace#L110)
+### `dot_f32`
 
 ```grace
 pub fn dot_f32(a: Vec[f32], a_off: i64, b: Vec[f32], b_off: i64, dim: i64) -> f64
@@ -186,7 +184,7 @@ pub fn dot_f32(a: Vec[f32], a_off: i64, b: Vec[f32], b_off: i64, dim: i64) -> f6
 
 2x-unrolled `2x f32x16` (64 floats/iter, 4 YMM on AVX2 / 2 ZMM on AVX-512) FMA inner product (100% DBM-elided).
 
-### `l2_sq_f32` · [L197](https://github.com/egoist/grace/blob/master/std/ann.grace#L197)
+### `l2_sq_f32`
 
 ```grace
 pub fn l2_sq_f32(a: Vec[f32], a_off: i64, b: Vec[f32], b_off: i64, dim: i64) -> f64
@@ -194,7 +192,7 @@ pub fn l2_sq_f32(a: Vec[f32], a_off: i64, b: Vec[f32], b_off: i64, dim: i64) -> 
 
 2x-unrolled `2x f32x16` (64 floats/iter, 4 YMM on AVX2 / 2 ZMM on AVX-512) FMA squared L2 distance (100% DBM-elided).
 
-### `cosine_dist_f32` · [L240](https://github.com/egoist/grace/blob/master/std/ann.grace#L240)
+### `cosine_dist_f32`
 
 ```grace
 pub fn cosine_dist_f32(a: Vec[f32], a_off: i64, b: Vec[f32], b_off: i64, dim: i64) -> f64
@@ -202,7 +200,7 @@ pub fn cosine_dist_f32(a: Vec[f32], a_off: i64, b: Vec[f32], b_off: i64, dim: i6
 
 Single-pass `f32x8` FMA cosine distance `1.0 - dot(a, b) / (||a|| * ||b||)`.
 
-### `l2_norm_f32` · [L278](https://github.com/egoist/grace/blob/master/std/ann.grace#L278)
+### `l2_norm_f32`
 
 ```grace
 pub fn l2_norm_f32(v: Vec[f32], off: i64, dim: i64) -> f64
@@ -210,7 +208,7 @@ pub fn l2_norm_f32(v: Vec[f32], off: i64, dim: i64) -> f64
 
 Computes the Euclidean L2 norm of `v[off .. off + dim]`.
 
-### `l2_normalize_f32` · [L283](https://github.com/egoist/grace/blob/master/std/ann.grace#L283)
+### `l2_normalize_f32`
 
 ```grace
 pub fn l2_normalize_f32(mut v: Vec[f32], off: i64, dim: i64) -> f64
@@ -218,7 +216,7 @@ pub fn l2_normalize_f32(mut v: Vec[f32], off: i64, dim: i64) -> f64
 
 L2-normalizes `v[off .. off + dim]` in place using `f32x8` SIMD; returns the original norm.
 
-### `distance_f32` · [L305](https://github.com/egoist/grace/blob/master/std/ann.grace#L305)
+### `distance_f32`
 
 ```grace
 pub fn distance_f32(a: Vec[f32], a_off: i64, b: Vec[f32], b_off: i64, dim: i64, metric: i64) -> f64
@@ -226,7 +224,7 @@ pub fn distance_f32(a: Vec[f32], a_off: i64, b: Vec[f32], b_off: i64, dim: i64, 
 
 Computes distance under `metric` (`METRIC_L2`, `METRIC_COSINE`, or `METRIC_DOT`).
 
-### `quantize_sq8` · [L312](https://github.com/egoist/grace/blob/master/std/ann.grace#L312)
+### `quantize_sq8`
 
 ```grace
 pub fn quantize_sq8(src: Vec[f32], src_off: i64, dim: i64, mut dst: Bytes, dst_off: i64) -> f64
@@ -234,7 +232,7 @@ pub fn quantize_sq8(src: Vec[f32], src_off: i64, dim: i64, mut dst: Bytes, dst_o
 
 Symmetric SQ8 int8 quantization (`4x` RAM reduction): writes `dim` signed `i8` bytes into `dst` and returns `scale = amax / 127.0`.
 
-### `dot_sq8` · [L345](https://github.com/egoist/grace/blob/master/std/ann.grace#L345)
+### `dot_sq8`
 
 ```grace
 pub fn dot_sq8(a: Bytes, a_off: i64, b: Bytes, b_off: i64, dim: i64) -> i64
@@ -242,7 +240,7 @@ pub fn dot_sq8(a: Bytes, a_off: i64, b: Bytes, b_off: i64, dim: i64) -> i64
 
 Signed int8 dot product over `dim` bytes using `u8x32.dot_i8` (AVX2 `vpmaddwd` / NEON `sdot`).
 
-### `binarize_f32` · [L374](https://github.com/egoist/grace/blob/master/std/ann.grace#L374)
+### `binarize_f32`
 
 ```grace
 pub fn binarize_f32(src: Vec[f32], src_off: i64, dim: i64, mut dst: Vec[u64], dst_off: i64)
@@ -250,7 +248,7 @@ pub fn binarize_f32(src: Vec[f32], src_off: i64, dim: i64, mut dst: Vec[u64], ds
 
 Packs signs of `src[src_off .. src_off + dim]` into 1-bit binary codes (`32x` compression).
 
-### `hamming_u64` · [L394](https://github.com/egoist/grace/blob/master/std/ann.grace#L394)
+### `hamming_u64`
 
 ```grace
 pub fn hamming_u64(a: Vec[u64], a_off: i64, b: Vec[u64], b_off: i64, words: i64) -> i64
@@ -258,7 +256,7 @@ pub fn hamming_u64(a: Vec[u64], a_off: i64, b: Vec[u64], b_off: i64, words: i64)
 
 Hardware POPCNT Hamming distance over `words` 64-bit binary vector words.
 
-### `sort_hits_asc` · [L666](https://github.com/egoist/grace/blob/master/std/ann.grace#L666)
+### `sort_hits_asc`
 
 ```grace
 pub fn sort_hits_asc(mut h: Vec[SearchHit])
@@ -266,7 +264,7 @@ pub fn sort_hits_asc(mut h: Vec[SearchHit])
 
 Sorts a `Vec[SearchHit]` in ascending distance order (closest first).
 
-### `recall_at_k` · [L685](https://github.com/egoist/grace/blob/master/std/ann.grace#L685)
+### `recall_at_k`
 
 ```grace
 pub fn recall_at_k(approx: Vec[SearchHit], exact: Vec[SearchHit], k: i64) -> f64
@@ -276,7 +274,7 @@ Computes `Recall@k` of `approx` against exact ground-truth `exact` (`0.0..=1.0`)
 
 ## Methods
 
-### `HnswIndex.new` · [L772](https://github.com/egoist/grace/blob/master/std/ann.grace#L772)
+### `HnswIndex.new`
 
 ```grace
 pub fn new(dim: i64, metric: i64, m0_param: i64, ef_construction: i64) -> HnswIndex
@@ -284,7 +282,7 @@ pub fn new(dim: i64, metric: i64, m0_param: i64, ef_construction: i64) -> HnswIn
 
 Creates a new HNSW index (`m`: connections per layer, e.g. 16; `ef_construction`: build beam width, e.g. 100).
 
-### `HnswIndex.reserve` · [L821](https://github.com/egoist/grace/blob/master/std/ann.grace#L821)
+### `HnswIndex.reserve`
 
 ```grace
 pub fn reserve(mut self, cap: i64)
@@ -292,7 +290,7 @@ pub fn reserve(mut self, cap: i64)
 
 Pre-allocates arena capacity for `cap` vectors.
 
-### `HnswIndex.len` · [L829](https://github.com/egoist/grace/blob/master/std/ann.grace#L829)
+### `HnswIndex.len`
 
 ```grace
 pub fn len(self) -> i64
@@ -300,7 +298,7 @@ pub fn len(self) -> i64
 
 Returns the number of indexed vectors.
 
-### `HnswIndex.dim` · [L832](https://github.com/egoist/grace/blob/master/std/ann.grace#L832)
+### `HnswIndex.dim`
 
 ```grace
 pub fn dim(self) -> i64
@@ -308,7 +306,7 @@ pub fn dim(self) -> i64
 
 Returns vector dimensionality.
 
-### `HnswIndex.max_level` · [L835](https://github.com/egoist/grace/blob/master/std/ann.grace#L835)
+### `HnswIndex.max_level`
 
 ```grace
 pub fn max_level(self) -> i64
@@ -316,7 +314,7 @@ pub fn max_level(self) -> i64
 
 Returns the highest HNSW graph layer currently populated.
 
-### `HnswIndex.memory_bytes` · [L838](https://github.com/egoist/grace/blob/master/std/ann.grace#L838)
+### `HnswIndex.memory_bytes`
 
 ```grace
 pub fn memory_bytes(self) -> i64
@@ -324,7 +322,7 @@ pub fn memory_bytes(self) -> i64
 
 Returns approximate resident memory footprint in bytes.
 
-### `HnswIndex.add` · [L1545](https://github.com/egoist/grace/blob/master/std/ann.grace#L1545)
+### `HnswIndex.add`
 
 ```grace
 pub fn add(mut self, ext_id: i64, vec: Vec[f32], off: i64) -> i64
@@ -332,7 +330,7 @@ pub fn add(mut self, ext_id: i64, vec: Vec[f32], off: i64) -> i64
 
 Inserts vector `vec[off .. off + dim]` with external ID `ext_id`. Returns internal node index.
 
-### `HnswIndex.search` · [L1697](https://github.com/egoist/grace/blob/master/std/ann.grace#L1697)
+### `HnswIndex.search`
 
 ```grace
 pub fn search(mut self, query: Vec[f32], q_off: i64, k: i64, ef_search: i64) -> Vec[SearchHit]
@@ -341,7 +339,7 @@ pub fn search(mut self, query: Vec[f32], q_off: i64, k: i64, ef_search: i64) -> 
 Searches for the `k` nearest neighbors of `query[q_off .. q_off + dim]` with beam width `ef_search`.
 Uses zero-intermediate-allocation reusable scratch heaps and L1-hot u16 epoch-stamped visited tracking.
 
-### `HnswIndex.search_exact` · [L1777](https://github.com/egoist/grace/blob/master/std/ann.grace#L1777)
+### `HnswIndex.search_exact`
 
 ```grace
 pub fn search_exact(self, query: Vec[f32], q_off: i64, k: i64) -> Vec[SearchHit]
@@ -349,7 +347,7 @@ pub fn search_exact(self, query: Vec[f32], q_off: i64, k: i64) -> Vec[SearchHit]
 
 Exact SIMD brute-force linear scan over all indexed vectors (ground-truth Recall@k reference).
 
-### `HnswIndex.to_bytes` · [L1809](https://github.com/egoist/grace/blob/master/std/ann.grace#L1809)
+### `HnswIndex.to_bytes`
 
 ```grace
 pub fn to_bytes(self) -> Bytes
@@ -357,7 +355,7 @@ pub fn to_bytes(self) -> Bytes
 
 Serializes the complete HNSW index into a compact `.gann` binary buffer.
 
-### `HnswIndex.from_bytes` · [L1862](https://github.com/egoist/grace/blob/master/std/ann.grace#L1862)
+### `HnswIndex.from_bytes`
 
 ```grace
 pub fn from_bytes(buf: Bytes) -> HnswIndex
@@ -365,7 +363,7 @@ pub fn from_bytes(buf: Bytes) -> HnswIndex
 
 Loads an `HnswIndex` from a `.gann` binary buffer produced by `to_bytes()`.
 
-### `IvfPqIndex.new` · [L2114](https://github.com/egoist/grace/blob/master/std/ann.grace#L2114)
+### `IvfPqIndex.new`
 
 ```grace
 pub fn new(dim: i64, n_lists0: i64, pq_m0: i64, ksub0: i64) -> IvfPqIndex
@@ -373,25 +371,25 @@ pub fn new(dim: i64, n_lists0: i64, pq_m0: i64, ksub0: i64) -> IvfPqIndex
 
 Creates an IVF-PQ index (`dim` must be divisible by `pq_m`; `ksub <= 256` fits in 1 byte/subspace).
 
-### `IvfPqIndex.len` · [L2147](https://github.com/egoist/grace/blob/master/std/ann.grace#L2147)
+### `IvfPqIndex.len`
 
 ```grace
 pub fn len(self) -> i64
 ```
 
-### `IvfPqIndex.dim` · [L2148](https://github.com/egoist/grace/blob/master/std/ann.grace#L2148)
+### `IvfPqIndex.dim`
 
 ```grace
 pub fn dim(self) -> i64
 ```
 
-### `IvfPqIndex.is_trained` · [L2149](https://github.com/egoist/grace/blob/master/std/ann.grace#L2149)
+### `IvfPqIndex.is_trained`
 
 ```grace
 pub fn is_trained(self) -> bool
 ```
 
-### `IvfPqIndex.compression_ratio` · [L2152](https://github.com/egoist/grace/blob/master/std/ann.grace#L2152)
+### `IvfPqIndex.compression_ratio`
 
 ```grace
 pub fn compression_ratio(self) -> f64
@@ -399,7 +397,7 @@ pub fn compression_ratio(self) -> f64
 
 Theoretical compression ratio vs raw FP32 (`(dim * 4) / pq_m`, e.g., 128-dim PQ16 = `32.0x`).
 
-### `IvfPqIndex.memory_bytes` · [L2157](https://github.com/egoist/grace/blob/master/std/ann.grace#L2157)
+### `IvfPqIndex.memory_bytes`
 
 ```grace
 pub fn memory_bytes(self) -> i64
@@ -407,7 +405,7 @@ pub fn memory_bytes(self) -> i64
 
 Approximate resident memory bytes of compressed codes + codebooks.
 
-### `IvfPqIndex.train` · [L2162](https://github.com/egoist/grace/blob/master/std/ann.grace#L2162)
+### `IvfPqIndex.train`
 
 ```grace
 pub fn train(mut self, train_vecs: Vec[f32], n_train: i64, iters0: i64)
@@ -415,7 +413,7 @@ pub fn train(mut self, train_vecs: Vec[f32], n_train: i64, iters0: i64)
 
 Trains coarse Voronoi centroids and residual PQ subspace codebooks on `n_train` vectors.
 
-### `IvfPqIndex.add` · [L2213](https://github.com/egoist/grace/blob/master/std/ann.grace#L2213)
+### `IvfPqIndex.add`
 
 ```grace
 pub fn add(mut self, ext_id: i64, vec: Vec[f32], off: i64) -> i64
@@ -423,7 +421,7 @@ pub fn add(mut self, ext_id: i64, vec: Vec[f32], off: i64) -> i64
 
 Encodes and inserts `vec[off .. off + dim]` as a `pq_m`-byte compressed residual code.
 
-### `IvfPqIndex.add_batch` · [L2291](https://github.com/egoist/grace/blob/master/std/ann.grace#L2291)
+### `IvfPqIndex.add_batch`
 
 ```grace
 pub fn add_batch(mut self, vecs: Vec[f32], n_vecs: i64)
@@ -431,7 +429,7 @@ pub fn add_batch(mut self, vecs: Vec[f32], n_vecs: i64)
 
 Batch-encodes `n_vecs` contiguous vectors with IDs `0..n_vecs`.
 
-### `IvfPqIndex.compact` · [L2303](https://github.com/egoist/grace/blob/master/std/ann.grace#L2303)
+### `IvfPqIndex.compact`
 
 ```grace
 pub fn compact(mut self)
@@ -439,7 +437,7 @@ pub fn compact(mut self)
 
 Packs inverted lists into contiguous CSR memory layout for sequential L1-hot ADC scanning.
 
-### `IvfPqIndex.search` · [L2353](https://github.com/egoist/grace/blob/master/std/ann.grace#L2353)
+### `IvfPqIndex.search`
 
 ```grace
 pub fn search(mut self, query: Vec[f32], q_off: i64, k: i64, nprobe0: i64) -> Vec[SearchHit]
@@ -447,7 +445,7 @@ pub fn search(mut self, query: Vec[f32], q_off: i64, k: i64, nprobe0: i64) -> Ve
 
 Asymmetric Distance Computation (ADC) search over the top `nprobe` Voronoi cells.
 
-### `IvfPqIndex.search_rerank` · [L2523](https://github.com/egoist/grace/blob/master/std/ann.grace#L2523)
+### `IvfPqIndex.search_rerank`
 
 ```grace
 pub fn search_rerank(
@@ -457,7 +455,7 @@ pub fn search_rerank(
 
 Two-stage IVF-PQ search + exact `f32x8` rerank on top `rerank_k` candidates using `raw_vecs`.
 
-### `IvfPqIndex.to_bytes` · [L2545](https://github.com/egoist/grace/blob/master/std/ann.grace#L2545)
+### `IvfPqIndex.to_bytes`
 
 ```grace
 pub fn to_bytes(mut self) -> Bytes
@@ -465,7 +463,7 @@ pub fn to_bytes(mut self) -> Bytes
 
 Serializes the trained IVF-PQ index (centroids, codebooks, CSR codes & IDs) to `.gann` bytes.
 
-### `IvfPqIndex.from_bytes` · [L2577](https://github.com/egoist/grace/blob/master/std/ann.grace#L2577)
+### `IvfPqIndex.from_bytes`
 
 ```grace
 pub fn from_bytes(buf: Bytes) -> IvfPqIndex

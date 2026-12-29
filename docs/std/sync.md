@@ -1,7 +1,7 @@
-# `std.sync`
+# `sync`
 
 ```grace
-use std.sync
+use sync
 ```
 
 Grace Structured Concurrency & Atomic Primitives (`std.sync`).
@@ -10,11 +10,9 @@ Grace Structured Concurrency & Atomic Primitives (`std.sync`).
   (`AtomicI64.new(v)`, `load()`, `store(v)`, `fetch_add(d)`, `fetch_sub(d)`, `cas(exp, new)`)
 - Structured concurrency (`with task.deterministic(seed)`, `task.race`, `task.sleep`)
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/sync.grace)
-
 ## Types & Structs
 
-### `AtomicI64` · [L8](https://github.com/egoist/grace/blob/master/std/sync.grace#L8)
+### `AtomicI64`
 
 ```grace
 pub struct AtomicI64
@@ -24,7 +22,7 @@ Heap-allocated sequentially consistent 64-bit atomic integer (RAII-freed at scop
 
 ## Functions
 
-### `atomic_inc` · [L26](https://github.com/egoist/grace/blob/master/std/sync.grace#L26)
+### `atomic_inc`
 
 ```grace
 pub fn atomic_inc(a: AtomicI64) -> i64
@@ -32,7 +30,7 @@ pub fn atomic_inc(a: AtomicI64) -> i64
 
 Atomically increments `a` by 1 and returns its previous value.
 
-### `atomic_dec` · [L31](https://github.com/egoist/grace/blob/master/std/sync.grace#L31)
+### `atomic_dec`
 
 ```grace
 pub fn atomic_dec(a: AtomicI64) -> i64
@@ -42,7 +40,7 @@ Atomically decrements `a` by 1 and returns its previous value.
 
 ## Methods
 
-### `AtomicI64.new` · [L12](https://github.com/egoist/grace/blob/master/std/sync.grace#L12)
+### `AtomicI64.new`
 
 ```grace
 pub fn new(initial: i64) -> AtomicI64
@@ -50,7 +48,7 @@ pub fn new(initial: i64) -> AtomicI64
 
 Allocates a new atomic integer initialized to `initial`.
 
-### `AtomicI64.load` · [L14](https://github.com/egoist/grace/blob/master/std/sync.grace#L14)
+### `AtomicI64.load`
 
 ```grace
 pub fn load(self) -> i64
@@ -58,7 +56,7 @@ pub fn load(self) -> i64
 
 Atomically loads and returns the current value.
 
-### `AtomicI64.store` · [L16](https://github.com/egoist/grace/blob/master/std/sync.grace#L16)
+### `AtomicI64.store`
 
 ```grace
 pub fn store(self, val: i64)
@@ -66,7 +64,7 @@ pub fn store(self, val: i64)
 
 Atomically stores `val`.
 
-### `AtomicI64.fetch_add` · [L18](https://github.com/egoist/grace/blob/master/std/sync.grace#L18)
+### `AtomicI64.fetch_add`
 
 ```grace
 pub fn fetch_add(self, delta: i64) -> i64
@@ -74,7 +72,7 @@ pub fn fetch_add(self, delta: i64) -> i64
 
 Atomically adds `delta` and returns the previous value.
 
-### `AtomicI64.fetch_sub` · [L20](https://github.com/egoist/grace/blob/master/std/sync.grace#L20)
+### `AtomicI64.fetch_sub`
 
 ```grace
 pub fn fetch_sub(self, delta: i64) -> i64
@@ -82,7 +80,7 @@ pub fn fetch_sub(self, delta: i64) -> i64
 
 Atomically subtracts `delta` and returns the previous value.
 
-### `AtomicI64.cas` · [L22](https://github.com/egoist/grace/blob/master/std/sync.grace#L22)
+### `AtomicI64.cas`
 
 ```grace
 pub fn cas(self, expected: i64, new_val: i64) -> bool

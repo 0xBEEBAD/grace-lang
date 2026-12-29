@@ -7,23 +7,33 @@ use content.*
 use components.*
 
 pub fn build_spec_layout(vw: f64, st: i64) -> UiNode {
-    let wpx = calc_wrap_px(vw)
+    let mobile = vw < 640.0
+    let compact = vw < 768.0
+    let sticky_top: f64 = if mobile { 60.0 } else { 76.0 }
+    let bar_st = if mobile {
+        Style.new().w_full().py(10).sticky(sticky_top).z_index(40).bg(c_bg()).border_b(1, c_line()).justify("center").items("center").shrink(0)
+    } else {
+        Style.new().w_full().h(58).sticky(sticky_top).z_index(40).bg(c_bg()).border_b(1, c_line()).justify("center").items("center").shrink(0)
+    }
+    let tab_fs: f64 = if mobile { 11.5 } else { 13.0 }
     ui {
-        VStack(gap: 0, style: Style.new().flex(1).w_full().bg(c_bg())) {
-            HStack(style: Style.new().w_full().h(58).bg(c_bg()).border_b(1, c_line()).justify("center").items("center").shrink(0)) {
-                HStack(gap: 24, style: Style.new().w_full().max_w(1380).px(wpx).justify("between").items("center").wrap()) {
-                    HStack(gap: 32, style: Style.new().items("center").wrap()) {
-                        @underline_tab_link("spec-0", "ARCHITECTURE (DESIGN.MD)", "/spec",         st == 0, 13.0)
-                        @underline_tab_link("spec-1", "GRAMMAR (GRACE.MD)",       "/spec/grammar", st == 1, 13.0)
-                        @underline_tab_link("spec-2", "STDLIB (STDLIB.MD)",       "/spec/stdlib",  st == 2, 13.0)
+        VStack(gap: 0, style: Style.new().grow(1).w_full().bg(c_bg())) {
+            HStack(style: bar_st) {
+                HStack(gap: if mobile { 12 } else { 24 }, style: Style.new().w_full().max_w(1380).px_clamp(16.0, 4.0, 56.0).justify("between").items("center").wrap()) {
+                    HStack(gap: if mobile { 16 } else { 32 }, style: Style.new().items("center").wrap()) {
+                        @underline_tab_link("spec-0", if mobile { "DESIGN.MD" } else { "ARCHITECTURE (DESIGN.MD)" }, "/spec",         st == 0, tab_fs)
+                        @underline_tab_link("spec-1", if mobile { "GRACE.MD" }  else { "GRAMMAR (GRACE.MD)" },       "/spec/grammar", st == 1, tab_fs)
+                        @underline_tab_link("spec-2", if mobile { "STDLIB.MD" } else { "STDLIB (STDLIB.MD)" },       "/spec/stdlib",  st == 2, tab_fs)
                     }
-                    Text(style: Style.new().mono().font_size(12.5).color(c_ink3())) {
-                        "embedded via comptime include_str()"
+                    if !compact {
+                        Text(style: Style.new().mono().font_size(12.5).color(c_ink3())) {
+                            "embedded via comptime include_str()"
+                        }
                     }
                 }
             }
-            HStack(gap: 0, style: Style.new().flex(1).w_full().justify("center")) {
-                HStack(gap: 0, style: Style.new().flex(1).w_full().max_w(1380).h_full().px(wpx)) {
+            HStack(gap: 0, style: Style.new().grow(1).w_full().justify("center")) {
+                HStack(gap: 0, style: Style.new().w_full().max_w(1380).px_clamp(16.0, 4.0, 56.0)) {
                     Outlet
                 }
             }

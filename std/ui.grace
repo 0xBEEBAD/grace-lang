@@ -115,6 +115,18 @@ impl Style {
     pub fn mb(self, px: f64) -> Style
     /// Sets left outer margin in pixels.
     pub fn ml(self, px: f64) -> Style
+    /// Sets left outer margin in `em` units (scales cleanly with `font_size` in CSS and native).
+    pub fn ml_em(self, em: f64) -> Style
+    /// Sets fluid horizontal padding (`clamp(min_px, vw_pct * vw, max_px)`).
+    pub fn px_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+    /// Sets fluid top padding (`clamp(min_px, vw_pct * vw, max_px)`).
+    pub fn pt_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+    /// Sets fluid bottom padding (`clamp(min_px, vw_pct * vw, max_px)`).
+    pub fn pb_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+    /// Sets fluid gap (`clamp(min_px, vw_pct * vw, max_px)`).
+    pub fn gap_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
+    /// Makes this element sticky at `top_px` when scrolling on the web (no-op on desktop).
+    pub fn sticky(self, top_px: f64) -> Style
 
     // --- Layout, Flexbox & Positioning (No Scope Restrictions) ---
 
@@ -164,6 +176,8 @@ impl Style {
     pub fn overflow_hidden(self) -> Style
     /// Enables vertical scrolling with native overlay scrollbar.
     pub fn overflow_scroll(self) -> Style
+    /// Enables horizontal scrolling for wide code blocks and tables on mobile viewports.
+    pub fn overflow_x_scroll(self) -> Style
     /// Shows pointing-hand cursor on hover.
     pub fn cursor_pointer(self) -> Style
     /// Ignores pointer hit-testing on this element.
@@ -208,6 +222,8 @@ impl Style {
 
     /// Sets font size in logical pixels.
     pub fn font_size(self, px: f64) -> Style
+    /// Sets fluid font size (`clamp(min_px, vw_pct * vw, max_px)`).
+    pub fn font_size_clamp(self, min_px: f64, vw_pct: f64, max_px: f64) -> Style
     /// Sets numeric font weight (`100..900`, e.g. `400`, `500`, `600`, `700`, `800`, `900`).
     pub fn font_weight(self, w: i64) -> Style
     /// Shorthand for `font_weight(900)`.

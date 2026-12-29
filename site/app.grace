@@ -66,7 +66,7 @@ fn active_spec_from_path(p: str) -> i64 {
 pub fn main() -> i64 {
     let app = App.new("Grace")
     let win = app.window("Grace — A systems language that proves its own code", 1440, 960)
-    win.min_size(860, 560)
+    win.min_size(360, 520)
     win.set_theme("dark")
 
     let backend_name = app.backend()
@@ -90,6 +90,7 @@ pub fn main() -> i64 {
     let tour_copied   = Signal.from_bool(false)
     let cta_hover     = Signal.new(-1)
     let std_filter    = StrSignal.new("")
+    let mobile_nav    = Signal.from_bool(false)
 
     let router = Router.new("/")
 
@@ -174,7 +175,7 @@ pub fn main() -> i64 {
     }
 
     let docs_layout = Route.layout("/docs")
-        .view(|ctx| { docs.build_docs_layout(win.width() as f64, active_doc_from_path(ctx.path())) })
+        .view(|ctx| { docs.build_docs_layout(win.width() as f64, active_doc_from_path(ctx.path()), mobile_nav) })
         .child(
             Route.index()
                 .title(str.concat(content.doc_label(0), " · Grace Docs"))
@@ -210,7 +211,7 @@ pub fn main() -> i64 {
     }
 
     let std_layout = Route.layout("/std")
-        .view(|ctx| { std_docs.build_std_layout(win.width() as f64, active_std_from_path(ctx.path()), std_filter) })
+        .view(|ctx| { std_docs.build_std_layout(win.width() as f64, active_std_from_path(ctx.path()), std_filter, mobile_nav) })
         .child(
             Route.index()
                 .title("Standard Library (36 Modules) · Grace")
@@ -295,6 +296,7 @@ pub fn main() -> i64 {
         if !str.eq(last_path.peek(), cur_p) {
             last_path.set(cur_p)
             cta_hover.set(-1)
+            mobile_nav.set_bool(false)
         }
     })
 

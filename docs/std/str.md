@@ -1,7 +1,7 @@
-# `std.str`
+# `str`
 
 ```grace
-use std.str
+use str
 ```
 
 Grace UTF-8 Strings & Zero-Copy Text Utilities (`std.str`).
@@ -10,11 +10,9 @@ Provides fast UTF-8 validation (SWAR/SIMD ASCII fast path), substring search,
 ASCII case folding, integer/float parsing & formatting, and `StringBuilder`
 for zero-churn string assembly.
 
-[View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/str.grace)
-
 ## Functions
 
-### `len` · [L8](https://github.com/egoist/grace/blob/master/std/str.grace#L8)
+### `len`
 
 ```grace
 pub fn len(s: str) -> i64
@@ -22,7 +20,7 @@ pub fn len(s: str) -> i64
 
 Returns byte length of `s`.
 
-### `eq` · [L13](https://github.com/egoist/grace/blob/master/std/str.grace#L13)
+### `eq`
 
 ```grace
 pub fn eq(a: str, b: str) -> bool
@@ -30,7 +28,7 @@ pub fn eq(a: str, b: str) -> bool
 
 Returns `true` if `a` and `b` are byte-identical UTF-8 strings.
 
-### `cmp` · [L18](https://github.com/egoist/grace/blob/master/std/str.grace#L18)
+### `cmp`
 
 ```grace
 pub fn cmp(a: str, b: str) -> i64
@@ -38,7 +36,7 @@ pub fn cmp(a: str, b: str) -> i64
 
 Lexicographical comparison: `< 0`, `0`, or `> 0`.
 
-### `find` · [L23](https://github.com/egoist/grace/blob/master/std/str.grace#L23)
+### `find`
 
 ```grace
 pub fn find(haystack: str, needle: str) -> i64
@@ -46,7 +44,7 @@ pub fn find(haystack: str, needle: str) -> i64
 
 Returns index of first occurrence of `needle` in `haystack`, or `-1`.
 
-### `find_from` · [L28](https://github.com/egoist/grace/blob/master/std/str.grace#L28)
+### `find_from`
 
 ```grace
 pub fn find_from(haystack: str, needle: str, from: i64) -> i64
@@ -54,7 +52,7 @@ pub fn find_from(haystack: str, needle: str, from: i64) -> i64
 
 Returns index of `needle` in `haystack` starting from `from`, or `-1`.
 
-### `rfind` · [L33](https://github.com/egoist/grace/blob/master/std/str.grace#L33)
+### `rfind`
 
 ```grace
 pub fn rfind(haystack: str, needle: str) -> i64
@@ -62,7 +60,7 @@ pub fn rfind(haystack: str, needle: str) -> i64
 
 Returns index of the last occurrence of `needle` in `haystack`, or `-1`.
 
-### `contains` · [L38](https://github.com/egoist/grace/blob/master/std/str.grace#L38)
+### `contains`
 
 ```grace
 pub fn contains(haystack: str, needle: str) -> bool
@@ -70,7 +68,7 @@ pub fn contains(haystack: str, needle: str) -> bool
 
 Returns `true` if `haystack` contains `needle`.
 
-### `starts_with` · [L43](https://github.com/egoist/grace/blob/master/std/str.grace#L43)
+### `starts_with`
 
 ```grace
 pub fn starts_with(s: str, prefix: str) -> bool
@@ -78,7 +76,7 @@ pub fn starts_with(s: str, prefix: str) -> bool
 
 Returns `true` if `s` starts with `prefix`.
 
-### `ends_with` · [L48](https://github.com/egoist/grace/blob/master/std/str.grace#L48)
+### `ends_with`
 
 ```grace
 pub fn ends_with(s: str, suffix: str) -> bool
@@ -86,7 +84,7 @@ pub fn ends_with(s: str, suffix: str) -> bool
 
 Returns `true` if `s` ends with `suffix`.
 
-### `count_byte` · [L53](https://github.com/egoist/grace/blob/master/std/str.grace#L53)
+### `count_byte`
 
 ```grace
 pub fn count_byte(s: str, ch: i64) -> i64
@@ -94,7 +92,7 @@ pub fn count_byte(s: str, ch: i64) -> i64
 
 Counts occurrences of ASCII byte `ch` in `s` (AVX2-accelerated).
 
-### `is_valid_utf8` · [L58](https://github.com/egoist/grace/blob/master/std/str.grace#L58)
+### `is_valid_utf8`
 
 ```grace
 pub fn is_valid_utf8(s: str) -> bool
@@ -102,7 +100,7 @@ pub fn is_valid_utf8(s: str) -> bool
 
 Validates strict RFC 3629 UTF-8 with an 8-byte SWAR / AVX2 ASCII fast path.
 
-### `is_empty` · [L63](https://github.com/egoist/grace/blob/master/std/str.grace#L63)
+### `is_empty`
 
 ```grace
 pub fn is_empty(s: str) -> bool
@@ -110,7 +108,7 @@ pub fn is_empty(s: str) -> bool
 
 Returns `true` if `s` has zero length.
 
-### `parse_i64_or` · [L68](https://github.com/egoist/grace/blob/master/std/str.grace#L68)
+### `parse_i64_or`
 
 ```grace
 pub fn parse_i64_or(s: str, default_val: i64) -> i64
@@ -118,7 +116,7 @@ pub fn parse_i64_or(s: str, default_val: i64) -> i64
 
 Parses a signed base-10 integer from `s` (returns `default_val` if invalid).
 
-### `parse_f64_or` · [L73](https://github.com/egoist/grace/blob/master/std/str.grace#L73)
+### `parse_f64_or`
 
 ```grace
 pub fn parse_f64_or(s: str, default_val: f64) -> f64
@@ -126,7 +124,7 @@ pub fn parse_f64_or(s: str, default_val: f64) -> f64
 
 Parses an `f64` from `s`, returning `default_val` if invalid.
 
-### `parse_f64_bits` · [L78](https://github.com/egoist/grace/blob/master/std/str.grace#L78)
+### `parse_f64_bits`
 
 ```grace
 pub fn parse_f64_bits(s: str) -> i64
@@ -134,7 +132,7 @@ pub fn parse_f64_bits(s: str) -> i64
 
 Parses a decimal float string to its IEEE-754 f64 bit pattern as `i64`.
 
-### `trim` · [L83](https://github.com/egoist/grace/blob/master/std/str.grace#L83)
+### `trim`
 
 ```grace
 pub fn trim(s: str) -> str
@@ -142,7 +140,7 @@ pub fn trim(s: str) -> str
 
 Trims leading and trailing ASCII whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`).
 
-### `to_lower` · [L88](https://github.com/egoist/grace/blob/master/std/str.grace#L88)
+### `to_lower`
 
 ```grace
 pub fn to_lower(s: str) -> str
@@ -150,7 +148,7 @@ pub fn to_lower(s: str) -> str
 
 Returns an ASCII-lowercased copy of `s`.
 
-### `to_upper` · [L93](https://github.com/egoist/grace/blob/master/std/str.grace#L93)
+### `to_upper`
 
 ```grace
 pub fn to_upper(s: str) -> str
@@ -158,7 +156,7 @@ pub fn to_upper(s: str) -> str
 
 Returns an ASCII-uppercased copy of `s`.
 
-### `from_i64` · [L98](https://github.com/egoist/grace/blob/master/std/str.grace#L98)
+### `from_i64`
 
 ```grace
 pub fn from_i64(n: i64) -> str
@@ -166,7 +164,7 @@ pub fn from_i64(n: i64) -> str
 
 Formats `n` as a decimal string.
 
-### `from_f64` · [L103](https://github.com/egoist/grace/blob/master/std/str.grace#L103)
+### `from_f64`
 
 ```grace
 pub fn from_f64(x: f64, prec: i64) -> str
@@ -174,7 +172,7 @@ pub fn from_f64(x: f64, prec: i64) -> str
 
 Formats an `f64` value with `prec` decimal digits (or compact precision if `prec < 0`).
 
-### `from_byte` · [L108](https://github.com/egoist/grace/blob/master/std/str.grace#L108)
+### `from_byte`
 
 ```grace
 pub fn from_byte(b: i64) -> str
@@ -182,7 +180,7 @@ pub fn from_byte(b: i64) -> str
 
 Returns a 1-byte string containing ASCII byte `b`.
 
-### `byte_at` · [L113](https://github.com/egoist/grace/blob/master/std/str.grace#L113)
+### `byte_at`
 
 ```grace
 pub fn byte_at(s: str, idx: i64) -> i64
@@ -190,7 +188,7 @@ pub fn byte_at(s: str, idx: i64) -> i64
 
 Returns byte value (`0..255`) at `idx` in `s`, or `-1`.
 
-### `slice` · [L118](https://github.com/egoist/grace/blob/master/std/str.grace#L118)
+### `slice`
 
 ```grace
 pub fn slice(s: str, start: i64, end: i64) -> str
@@ -198,7 +196,7 @@ pub fn slice(s: str, start: i64, end: i64) -> str
 
 Returns substring slice `s[start..end]`.
 
-### `concat` · [L123](https://github.com/egoist/grace/blob/master/std/str.grace#L123)
+### `concat`
 
 ```grace
 pub fn concat(a: str, b: str) -> str
@@ -206,7 +204,7 @@ pub fn concat(a: str, b: str) -> str
 
 Concatenates two UTF-8 strings `a` and `b`.
 
-### `replace_all` · [L128](https://github.com/egoist/grace/blob/master/std/str.grace#L128)
+### `replace_all`
 
 ```grace
 pub fn replace_all(s: str, from: str, to: str) -> str
@@ -214,7 +212,7 @@ pub fn replace_all(s: str, from: str, to: str) -> str
 
 Replaces all occurrences of `from` with `to` in `s`.
 
-### `split` · [L133](https://github.com/egoist/grace/blob/master/std/str.grace#L133)
+### `split`
 
 ```grace
 pub fn split(s: str, delim: str) -> StrVec
@@ -222,7 +220,7 @@ pub fn split(s: str, delim: str) -> StrVec
 
 Splits `s` by `delim` into an owned `StrVec`.
 
-### `lines` · [L138](https://github.com/egoist/grace/blob/master/std/str.grace#L138)
+### `lines`
 
 ```grace
 pub fn lines(s: str) -> StrVec
@@ -230,7 +228,7 @@ pub fn lines(s: str) -> StrVec
 
 Splits `s` into lines (handling `\n` and `\r\n`, omitting trailing empty newline).
 
-### `repeat` · [L143](https://github.com/egoist/grace/blob/master/std/str.grace#L143)
+### `repeat`
 
 ```grace
 pub fn repeat(s: str, count: i64) -> str
@@ -238,7 +236,7 @@ pub fn repeat(s: str, count: i64) -> str
 
 Repeats `s` `count` times.
 
-### `pad_left` · [L148](https://github.com/egoist/grace/blob/master/std/str.grace#L148)
+### `pad_left`
 
 ```grace
 pub fn pad_left(s: str, width: i64, pad: str) -> str
@@ -246,7 +244,7 @@ pub fn pad_left(s: str, width: i64, pad: str) -> str
 
 Pads `s` on the left with `pad` up to `width` bytes.
 
-### `pad_right` · [L153](https://github.com/egoist/grace/blob/master/std/str.grace#L153)
+### `pad_right`
 
 ```grace
 pub fn pad_right(s: str, width: i64, pad: str) -> str
@@ -254,7 +252,7 @@ pub fn pad_right(s: str, width: i64, pad: str) -> str
 
 Pads `s` on the right with `pad` up to `width` bytes.
 
-### `strip_prefix` · [L158](https://github.com/egoist/grace/blob/master/std/str.grace#L158)
+### `strip_prefix`
 
 ```grace
 pub fn strip_prefix(s: str, prefix: str) -> str
@@ -262,7 +260,7 @@ pub fn strip_prefix(s: str, prefix: str) -> str
 
 Strips `prefix` from `s` if present, otherwise returns a copy of `s`.
 
-### `strip_suffix` · [L163](https://github.com/egoist/grace/blob/master/std/str.grace#L163)
+### `strip_suffix`
 
 ```grace
 pub fn strip_suffix(s: str, suffix: str) -> str
