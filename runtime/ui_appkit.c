@@ -455,8 +455,14 @@ static void nui_mac_paint_canvas(NuiElem *el, void *cg) {
             }
             case NUI_COP_FILL_TEXT:
                 if (c->text && c->text[0]) {
-                    NuiId astr = nui_mac_make_attr_str(c->text, c->c > 0.0 ? c->c : 13.0, 500, 0, c->col1, NUI_TEXT_LEFT, 0);
-                    NuiCGRect tr = { { c->a, c->b }, { nui_fmaxd(20.0, el->w - c->a), 64.0 } };
+                    int tflags = (int)(c->d + 0.5);
+                    int is_mono = (tflags & 1) != 0;
+                    int is_right = (tflags & 2) != 0;
+                    int wgt = is_mono ? (is_right ? 700 : 600) : 500;
+                    NuiId astr = nui_mac_make_attr_str(c->text, c->c > 0.0 ? c->c : 13.0, wgt, is_mono, c->col1, is_right ? NUI_TEXT_RIGHT : NUI_TEXT_LEFT, 0);
+                    NuiCGRect tr = is_right
+                        ? (NuiCGRect){ { 0.0, c->b }, { nui_fmaxd(20.0, c->a), 64.0 } }
+                        : (NuiCGRect){ { c->a, c->b }, { nui_fmaxd(20.0, el->w - c->a), 64.0 } };
                     msg_void_rect(astr, "drawInRect:", tr);
                     msg_void(astr, "release");
                 }
@@ -902,6 +908,10 @@ static void mac_win_did_resize(NuiId self, NuiSel _cmd, NuiId notif) {
     NuiWindow *win = *(NuiWindow **)((char *)self + g_mac_iv_win_d);
     if (!win || !win->plat_view) return;
     NuiCGRect b = msg_rect(win->plat_view, "bounds");
+    if ((b.size.width > 0 && win->width != (int64_t)b.size.width) ||
+        (b.size.height > 0 && win->height != (int64_t)b.size.height)) {
+        win->dirty = 1;
+    }
     if (b.size.width > 0) win->width = (int64_t)b.size.width;
     if (b.size.height > 0) win->height = (int64_t)b.size.height;
     win->scale = msg_f64(win->plat_win, "backingScaleFactor");
@@ -1469,8 +1479,8 @@ static void nui_plat_destroy_native(NuiWindow *win, NuiElem *el) {
     }
 }
 
-static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double max_w, double *out_w, double *out_h) {
-    (void)win;
+static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double letter_spacing, double line_height, double max_w, double *out_w, double *out_h) {
+    (void)win; (void)letter_spacing; (void)line_height;
     if (!nui_mac_load_libs()) return;
     void *pool = g_mac.objc_autoreleasePoolPush();
     NuiId astr = nui_mac_make_attr_str(text ? text : "", font_size, weight, mono, nui_rgba_f(1, 1, 1, 1), NUI_TEXT_LEFT, 0);

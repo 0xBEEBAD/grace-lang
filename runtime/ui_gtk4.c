@@ -630,16 +630,26 @@ static void nui_gtk_paint_canvas(NuiElem *el, void *snapshot) {
             }
             case NUI_COP_FILL_TEXT:
                 if (c->text && g_gtk.pango_cairo_create_layout) {
+                    int tflags = (int)(c->d + 0.5);
+                    int is_mono = (tflags & 1) != 0;
+                    int is_right = (tflags & 2) != 0;
                     void *pl = g_gtk.pango_cairo_create_layout(cr);
                     void *desc = g_gtk.pango_font_description_new();
-                    g_gtk.pango_font_description_set_family(desc, "sans-serif");
+                    g_gtk.pango_font_description_set_family(desc, is_mono ? "monospace" : "sans-serif");
+                    if (is_mono) g_gtk.pango_font_description_set_weight(desc, is_right ? 700 : 600);
                     g_gtk.pango_font_description_set_absolute_size(desc, (c->c > 0.0 ? c->c : 13.0) * (double)NUI_PANGO_SCALE);
                     g_gtk.pango_layout_set_font_description(pl, desc);
                     g_gtk.pango_font_description_free(desc);
                     g_gtk.pango_layout_set_text(pl, c->text, -1);
+                    double draw_x = c->a;
+                    if (is_right) {
+                        int pw = 0, ph = 0;
+                        g_gtk.pango_layout_get_pixel_size(pl, &pw, &ph);
+                        draw_x = c->a - (double)pw;
+                    }
                     g_gtk.cairo_save(cr);
                     g_gtk.cairo_set_source_rgba(cr, c->col1.r, c->col1.g, c->col1.b, c->col1.a);
-                    g_gtk.cairo_move_to(cr, c->a, c->b);
+                    g_gtk.cairo_move_to(cr, draw_x, c->b);
                     g_gtk.pango_cairo_show_layout(cr, pl);
                     g_gtk.cairo_restore(cr);
                     g_gtk.g_object_unref(pl);
@@ -1164,6 +1174,9 @@ static void nui_gtk_root_size_allocate(void *widget, int width, int height, int 
     (void)baseline;
     NuiWindow *win = (NuiWindow *)g_gtk.g_object_get_data(widget, "grace-win");
     if (!win) return;
+    if ((width > 0 && win->width != width) || (height > 0 && win->height != height)) {
+        win->dirty = 1;
+    }
     if (width > 0) win->width = width;
     if (height > 0) win->height = height;
     if (g_gtk.gtk_widget_get_scale_factor) {
@@ -1559,7 +1572,8 @@ static void nui_plat_destroy_native(NuiWindow *win, NuiElem *el) {
     }
 }
 
-static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double max_w, double *out_w, double *out_h) {
+static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double letter_spacing, double line_height, double max_w, double *out_w, double *out_h) {
+    (void)letter_spacing; (void)line_height;
     if (!win || !win->plat_view || !g_gtk.ok || !g_gtk.gtk_widget_create_pango_layout) return;
     void *pl = nui_gtk_make_pango_layout(win->plat_view, text, font_size, weight, mono, max_w, NUI_TEXT_LEFT, 0);
     if (!pl) return;

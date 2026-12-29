@@ -3,8 +3,8 @@
 (function () {
   "use strict";
 
-  const SANS = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
-  const MONO = "ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace";
+  const SANS = "'Inter', 'Helvetica Neue', 'Neue Haas Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  const MONO = "'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace";
 
   const K_BOX = 0, K_TEXT = 1, K_BUTTON = 2, K_SCROLL = 3, K_INPUT = 4, K_TEXTAREA = 5;
   const K_CHECKBOX = 6, K_SWITCH = 7, K_SLIDER = 8, K_PROGRESS = 9, K_IMAGE = 10;
@@ -53,15 +53,25 @@
     }
   }
 
-  function measureText(text, fontSize, weight, mono, maxW) {
-    const lhMul = fontSize >= 48 ? 1.04 : 1.35;
+  function measureText(text, fontSize, weight, mono, letterSpacing, lineHeight, maxW) {
+    const lhMul = lineHeight > 0 ? lineHeight : (fontSize >= 48 ? 1.04 : 1.35);
     if (!text) return [0, fontSize * lhMul];
-    const cacheKey = weight + "|" + fontSize + "|" + mono + "|" + Math.round(maxW) + "|" + text;
+    const lsKey = letterSpacing ? letterSpacing.toFixed(4) : "0";
+    const lhKey = lhMul.toFixed(3);
+    const cacheKey = weight + "|" + fontSize + "|" + mono + "|" + lsKey + "|" + lhKey + "|" + Math.round(maxW) + "|" + text;
     const hit = measureCache.get(cacheKey);
     if (hit) return hit;
 
     const fam = mono ? MONO : SANS;
     measureCtx.font = weight + " " + fontSize + "px " + fam;
+    const lsPx = letterSpacing ? (letterSpacing * fontSize) : 0;
+    const hasNativeLs = "letterSpacing" in measureCtx;
+    if (hasNativeLs) measureCtx.letterSpacing = lsPx ? (lsPx.toFixed(3) + "px") : "0px";
+    const measW = (str) => {
+      const w = measureCtx.measureText(str).width;
+      return (!hasNativeLs && lsPx && str.length > 0) ? Math.max(0, w + str.length * lsPx) : w;
+    };
+
     const lineH = fontSize * lhMul;
     const rawLines = text.split("\n");
     let maxLineW = 0;
@@ -70,7 +80,7 @@
     for (let li = 0; li < rawLines.length; li++) {
       const line = rawLines[li];
       if (!line) { totalLines++; continue; }
-      const fullW = measureCtx.measureText(line).width;
+      const fullW = measW(line);
       if (maxW <= 0 || fullW <= maxW + 0.5) {
         if (fullW > maxLineW) maxLineW = fullW;
         totalLines++;
@@ -83,12 +93,12 @@
       for (let wi = 0; wi < words.length; wi++) {
         const word = words[wi];
         const piece = cur ? (" " + word) : word;
-        const pw = measureCtx.measureText(piece).width;
+        const pw = measW(piece);
         if (cur && curW + pw > maxW + 0.5) {
           if (curW > maxLineW) maxLineW = curW;
           totalLines++;
           cur = word;
-          curW = measureCtx.measureText(word).width;
+          curW = measW(word);
         } else {
           cur += piece;
           curW += pw;
@@ -98,7 +108,11 @@
       totalLines++;
     }
 
-    const res = [Math.ceil(maxLineW) + 1.5, Math.max(1, totalLines) * lineH];
+    if (hasNativeLs && lsPx) measureCtx.letterSpacing = "0px";
+    const resW = (mono && totalLines === 1 && (maxW <= 0 || maxLineW + 2 < maxW))
+      ? (maxLineW + 0.25)
+      : (Math.ceil(maxLineW) + 1.0);
+    const res = [resW, Math.max(1, totalLines) * lineH];
     if (measureCache.size > 4096) measureCache.clear();
     measureCache.set(cacheKey, res);
     return res;
@@ -201,12 +215,19 @@
           ctx.fill();
           break;
         }
-        case 9: // FILL_TEXT
-          ctx.font = "500 " + c.c + "px " + SANS;
+        case 9: { // FILL_TEXT
+          const tFlags = Math.round(c.d || 0);
+          const isMono = (tFlags & 1) !== 0;
+          const isRight = (tFlags & 2) !== 0;
+          const wgt = isMono ? (isRight ? "700 " : "600 ") : "500 ";
+          ctx.font = wgt + c.c + "px " + (isMono ? MONO : SANS);
           ctx.fillStyle = rgbaCss(c.c1[0], c.c1[1], c.c1[2], c.c1[3]);
           ctx.textBaseline = "top";
+          ctx.textAlign = isRight ? "right" : "left";
           ctx.fillText(c.text || "", c.a, c.b);
+          ctx.textAlign = "left";
           break;
+        }
         case 10: ctx.beginPath(); break;
         case 11: ctx.moveTo(c.a, c.b); break;
         case 12: ctx.lineTo(c.a, c.b); break;
@@ -428,7 +449,7 @@
       const shX = f32(), shY = f32(), shBlur = f32();
       const shR = f32(), shG = f32(), shB = f32(), shA = f32();
       const opacity = f32(), scale = f32(), tx = f32(), ty = f32(), rot = f32();
-      const radius = f32(), thumbVal = f32(), fontSize = f32();
+      const radius = f32(), thumbVal = f32(), fontSize = f32(), letterSpacing = f32(), lineHeight = f32();
 
       const id = str();
       const text = str();
@@ -613,7 +634,7 @@
       // Borders (for elements other than checkbox/switch/slider which draw their own)
       if (kind !== K_CHECKBOX && kind !== K_SWITCH && kind !== K_SLIDER) {
         if (bt > 0 || br > 0 || bb > 0 || bl > 0) {
-          const bcol = bdA > 0.001 ? rgbaCss(bdR, bdG, bdB, bdA) : (currentDark ? "#27272a" : "#e4e4e7");
+          const bcol = rgbaCss(bdR, bdG, bdB, bdA);
           s.borderTop = bt > 0 ? (bt + "px solid " + bcol) : "0";
           s.borderRight = br > 0 ? (br + "px solid " + bcol) : "0";
           s.borderBottom = bb > 0 ? (bb + "px solid " + bcol) : "0";
@@ -637,7 +658,8 @@
         s.fontSize = fontSize + "px";
         s.fontWeight = String(fontWeight || 400);
         s.fontFamily = fontMono ? MONO : SANS;
-        s.lineHeight = fontSize >= 48 ? "1.04" : "1.35";
+        s.letterSpacing = Math.abs(letterSpacing) > 0.0001 ? letterSpacing.toFixed(4) + "em" : "";
+        s.lineHeight = String(lineHeight > 0 ? lineHeight : (fontSize >= 48 ? 1.04 : 1.35));
         s.padding = pt + "px " + pr + "px " + pb + "px " + pl + "px";
         s.textAlign = textAlign === 1 ? "center" : (textAlign === 2 ? "right" : "left");
       }
@@ -845,8 +867,8 @@
       flush(ptr, len) { flushBinary(ptr, len); },
       request_frame() { scheduleFrame(); },
       set_title(ptr, len) { document.title = readStr(ptr, len); },
-      measure_text(ptr, len, fontSize, weight, mono, maxW, outWPtr, outHPtr) {
-        const [mw, mh] = measureText(readStr(ptr, len), fontSize, weight, mono, maxW);
+      measure_text(ptr, len, fontSize, weight, mono, letterSpacing, lineHeight, maxW, outWPtr, outHPtr) {
+        const [mw, mh] = measureText(readStr(ptr, len), fontSize, weight, mono, letterSpacing, lineHeight, maxW);
         const dv = new DataView(mem.buffer);
         dv.setFloat64(outWPtr, mw, true);
         dv.setFloat64(outHPtr, mh, true);
@@ -945,6 +967,12 @@
     mem = wasm.memory;
     if (wasm._initialize) wasm._initialize();
     wasm.grace_web_start();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        measureCache.clear();
+        if (wasm) wasm.grace_web_resize(window.innerWidth || 1080, window.innerHeight || 720, window.devicePixelRatio || 1);
+      });
+    }
     // Expose thin debug hook for automated browser inspection & testing
     window.__graceWeb = { wasm, nodes };
   };

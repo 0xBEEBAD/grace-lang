@@ -208,14 +208,22 @@ impl Style {
 
     /// Sets font size in logical pixels.
     pub fn font_size(self, px: f64) -> Style
-    /// Sets numeric font weight (`100..900`, e.g. `400`, `500`, `600`, `700`).
+    /// Sets numeric font weight (`100..900`, e.g. `400`, `500`, `600`, `700`, `800`, `900`).
     pub fn font_weight(self, w: i64) -> Style
+    /// Shorthand for `font_weight(900)`.
+    pub fn black(self) -> Style
+    /// Shorthand for `font_weight(800)`.
+    pub fn extrabold(self) -> Style
     /// Shorthand for `font_weight(700)`.
     pub fn bold(self) -> Style
     /// Shorthand for `font_weight(600)`.
     pub fn semibold(self) -> Style
     /// Shorthand for `font_weight(500)`.
     pub fn medium(self) -> Style
+    /// Sets letter spacing in `em` units (e.g. `-0.05` for tight display tracking, `0.08` for kickers).
+    pub fn letter_spacing(self, em: f64) -> Style
+    /// Sets line height multiplier (e.g. `0.85` for monumental display type, `1.65` for body copy).
+    pub fn line_height(self, mul: f64) -> Style
     /// Selects the platform monospace font family.
     pub fn mono(self) -> Style
     /// Selects the platform sans-serif UI font family.
@@ -474,6 +482,10 @@ impl UiCanvas {
     pub fn fill_gradient_rect(mut self, x: f64, y: f64, w: f64, h: f64, radius: f64, c1: Color, c2: Color, angle_deg: f64)
     /// Draws anti-aliased text at `(x, y)` using the platform font engine (Pango / CoreText).
     pub fn fill_text(mut self, x: f64, y: f64, text: str, font_size: f64, color: Color)
+    /// Draws bold monospace text left-aligned at `(x, y)`.
+    pub fn fill_text_mono(mut self, x: f64, y: f64, text: str, font_size: f64, color: Color)
+    /// Draws bold monospace text right-aligned with right edge at `(x, y)`.
+    pub fn fill_text_mono_right(mut self, x: f64, y: f64, text: str, font_size: f64, color: Color)
     /// Starts a new vector path.
     pub fn begin_path(mut self)
     /// Moves path cursor to `(x, y)`.

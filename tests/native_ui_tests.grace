@@ -365,3 +365,26 @@ test "hover/dark/light style overrides, textarea, and keyed reconciliation" {
     win.step(16)
     assert win.box_y("k2") < win.box_y("k1")
 }
+
+test "display typography (letter_spacing, line_height, black/extrabold) and mono canvas text" {
+    let app = App.new("TypoTest")
+    let win = app.window("TypoTest", 900, 500)
+    win.render(|| {
+        ui {
+            VStack#root(gap: 12, style: Style.new().fill().p(24).items("start").bg(Color.hex(0x050505))) {
+                Text#tight(style: Style.new().font_size(80).black().line_height(0.80).letter_spacing(-0.068).color(Color.hex(0xf5f3ee))) { "GRACE." }
+                Text#loose(style: Style.new().font_size(80).extrabold().line_height(1.20).letter_spacing(0.08).color(Color.hex(0xf5f3ee))) { "GRACE." }
+                Canvas#mono-cv(style: Style.new().w_full().h(80), on_draw: |ctx| {
+                    ctx.clear(Color.hex(0x050505))
+                    ctx.fill_text_mono(0.0, 8.0, "SCOPED ARENA", 16.0, Color.hex(0xf5f3ee))
+                    ctx.fill_text_mono_right(ctx.width(), 8.0, "135 ms", 16.0, Color.hex(0x00e599))
+                })
+            }
+        }
+    })
+    win.mount_headless()
+
+    assert win.box_w("tight") < win.box_w("loose")
+    assert win.box_h("tight") < win.box_h("loose")
+    assert win.box_h("mono-cv") == 80.0
+}

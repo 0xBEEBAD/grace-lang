@@ -326,6 +326,9 @@ typedef struct NuiStyle {
     int text_align;
     int text_align_set;
     double line_height;
+    int line_height_set;
+    double letter_spacing;
+    int letter_spacing_set;
     int truncate;
 
     double transition_ms;
@@ -391,7 +394,9 @@ enum {
     NUI_SB_TRANSLATE     = 51,
     NUI_SB_ROTATE        = 52,
     NUI_SB_TRANSITION    = 53,
-    NUI_SB_SPRING        = 54
+    NUI_SB_SPRING        = 54,
+    NUI_SB_LETTER_SPACING = 55,
+    NUI_SB_LINE_HEIGHT   = 56
 };
 
 #define NUI_SM(b) ((uint64_t)1ULL << (b))
@@ -445,6 +450,8 @@ typedef struct NuiStyleBase {
     float radius;
     float shadow_x, shadow_y, shadow_blur;
     float font_size;
+    float letter_spacing;
+    float line_height;
     float opacity;
     float scale;
     float translate_x, translate_y;
@@ -541,6 +548,8 @@ static void nui_style_base_merge(NuiStyleBase *dst, const NuiStyleBase *src) {
     if (m & NUI_SM(NUI_SB_FONT_SIZE))    dst->font_size = src->font_size;
     if (m & NUI_SM(NUI_SB_FONT_WEIGHT))  dst->font_weight = src->font_weight;
     if (m & NUI_SM(NUI_SB_FONT_MONO))    dst->font_mono = src->font_mono;
+    if (m & NUI_SM(NUI_SB_LETTER_SPACING)) dst->letter_spacing = src->letter_spacing;
+    if (m & NUI_SM(NUI_SB_LINE_HEIGHT))  dst->line_height = src->line_height;
     if (m & NUI_SM(NUI_SB_TEXT_ALIGN))   dst->text_align = src->text_align;
     if (m & NUI_SM(NUI_SB_TRUNCATE))     dst->truncate = src->truncate;
     if (m & NUI_SM(NUI_SB_OPACITY))      dst->opacity = src->opacity;
@@ -922,7 +931,7 @@ static void nui_plat_win_ensure_anim(NuiWindow *win);
 static void nui_plat_win_close(NuiWindow *win);
 static void nui_plat_win_sync_natives(NuiWindow *win);
 static void nui_plat_destroy_native(NuiWindow *win, NuiElem *el);
-static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double max_w, double *out_w, double *out_h);
+static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double letter_spacing, double line_height, double max_w, double *out_w, double *out_h);
 static void nui_plat_webview_cmd(NuiWindow *win, NuiElem *el, int cmd, const char *a, const char *b);
 static char *nui_plat_file_dialog(NuiWindow *win, int save_mode, const char *title, const char *arg);
 static int nui_plat_win_screenshot(NuiWindow *win, const char *path);
@@ -946,8 +955,8 @@ static void nui_plat_win_ensure_anim(NuiWindow *win) { (void)win; }
 static void nui_plat_win_close(NuiWindow *win) { (void)win; }
 static void nui_plat_win_sync_natives(NuiWindow *win) { (void)win; }
 static void nui_plat_destroy_native(NuiWindow *win, NuiElem *el) { (void)win; (void)el; }
-static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double max_w, double *out_w, double *out_h) {
-    (void)win; (void)text; (void)font_size; (void)weight; (void)mono; (void)max_w;
+static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double letter_spacing, double line_height, double max_w, double *out_w, double *out_h) {
+    (void)win; (void)text; (void)font_size; (void)weight; (void)mono; (void)letter_spacing; (void)line_height; (void)max_w;
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
 }
@@ -991,7 +1000,8 @@ static void nui_style_init_defaults(NuiStyle *st, const char *tag, NuiKind kind,
     st->flex_shrink = 1.0;
     st->opacity = 1.0;
     st->scale = 1.0;
-    st->line_height = 1.35;
+    st->line_height = 0.0;
+    st->letter_spacing = 0.0;
     st->spring_stiffness = 280.0;
     st->spring_damping = 24.0;
     st->grad_angle = 135.0;
@@ -1228,9 +1238,11 @@ static void nui_style_apply_base(NuiStyle *st, const NuiStyleBase *src, int is_d
             st->shadow_color = c.set ? c : nui_rgba_f(0, 0, 0, is_dark ? 0.50f : 0.16f);
         }
     }
-    if (m & NUI_SM(NUI_SB_FONT_SIZE))   { st->font_size = src->font_size; st->font_size_set = 1; }
-    if (m & NUI_SM(NUI_SB_FONT_WEIGHT)) { st->font_weight = src->font_weight; st->font_weight_set = 1; }
-    if (m & NUI_SM(NUI_SB_FONT_MONO))   { st->font_mono = src->font_mono; st->font_mono_set = 1; }
+    if (m & NUI_SM(NUI_SB_FONT_SIZE))      { st->font_size = src->font_size; st->font_size_set = 1; }
+    if (m & NUI_SM(NUI_SB_FONT_WEIGHT))    { st->font_weight = src->font_weight; st->font_weight_set = 1; }
+    if (m & NUI_SM(NUI_SB_FONT_MONO))      { st->font_mono = src->font_mono; st->font_mono_set = 1; }
+    if (m & NUI_SM(NUI_SB_LETTER_SPACING)) { st->letter_spacing = src->letter_spacing; st->letter_spacing_set = 1; }
+    if (m & NUI_SM(NUI_SB_LINE_HEIGHT))    { st->line_height = src->line_height; st->line_height_set = 1; }
     if (m & NUI_SM(NUI_SB_TEXT_ALIGN))  { st->text_align = src->text_align; st->text_align_set = 1; }
     if (m & NUI_SM(NUI_SB_TRUNCATE))    st->truncate = src->truncate;
     if (m & NUI_SM(NUI_SB_OPACITY))     st->opacity = nui_clampd(src->opacity, 0.0, 1.0);
@@ -1588,14 +1600,15 @@ static NuiElem *nui_reconcile(NuiWindow *win, NuiElem *old_el, GraceUiNode *node
 
 /* ---------- Text Measurement (Platform Pango/CoreText + Headless Fallback) ---------- */
 
-static void nui_measure_text_fallback(const char *text, double font_size, int weight, int mono, double max_w, double *out_w, double *out_h) {
-    double lh_mul = font_size >= 48.0 ? 1.04 : 1.35;
+static void nui_measure_text_fallback(const char *text, double font_size, int weight, int mono, double letter_spacing, double line_height, double max_w, double *out_w, double *out_h) {
+    double lh_mul = line_height > 0.0 ? line_height : (font_size >= 48.0 ? 1.04 : 1.35);
     if (!text || !text[0]) {
         if (out_w) *out_w = 0.0;
         if (out_h) *out_h = font_size * lh_mul;
         return;
     }
     double avg_cw = font_size * (mono ? 0.60 : (weight >= 600 ? 0.56 : 0.53));
+    double ls_px = letter_spacing * font_size;
     double line_h = font_size * lh_mul;
     double cur_w = 0.0, max_line_w = 0.0;
     int lines = 1;
@@ -1619,6 +1632,7 @@ static void nui_measure_text_fallback(const char *text, double font_size, int we
         else if ((*p & 0xF0) == 0xE0) { cw = font_size * 0.95; p += 3; } /* CJK/symbols */
         else if ((*p & 0xF8) == 0xF0) { cw = font_size * 1.05; p += 4; } /* Emoji */
         else { p++; }
+        cw = nui_fmaxd(1.0, cw + ls_px);
 
         if (max_w > 0.0 && cur_w > 0.0 && cur_w + cw > max_w) {
             if (cur_w > max_line_w) max_line_w = cur_w;
@@ -1633,13 +1647,13 @@ static void nui_measure_text_fallback(const char *text, double font_size, int we
     if (out_h) *out_h = (double)lines * line_h;
 }
 
-static void nui_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double max_w, double *out_w, double *out_h) {
+static void nui_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double letter_spacing, double line_height, double max_w, double *out_w, double *out_h) {
     double w = 0.0, h = 0.0;
     if (win && !win->headless) {
-        nui_plat_measure_text(win, text, font_size, weight, mono, max_w, &w, &h);
+        nui_plat_measure_text(win, text, font_size, weight, mono, letter_spacing, line_height, max_w, &w, &h);
     }
     if (w <= 0.0 && h <= 0.0) {
-        nui_measure_text_fallback(text, font_size, weight, mono, max_w, &w, &h);
+        nui_measure_text_fallback(text, font_size, weight, mono, letter_spacing, line_height, max_w, &w, &h);
     }
     if (out_w) *out_w = w;
     if (out_h) *out_h = h;
@@ -1683,7 +1697,7 @@ static void nui_measure_intrinsic(NuiWindow *win, NuiElem *el, double avail_w, d
         else if (st->max_w.kind != NUI_DIM_AUTO) max_tw = nui_fmaxd(0.0, nui_resolve_dim(st->max_w, avail_w, avail_w) - pad_h - bdr_h);
         else if (avail_w > 0.0) max_tw = nui_fmaxd(0.0, avail_w - pad_h - bdr_h);
         double tw = 0.0, th = 0.0;
-        nui_measure_text(win, el->text, st->font_size, st->font_weight, st->font_mono, st->truncate ? -1.0 : max_tw, &tw, &th);
+        nui_measure_text(win, el->text, st->font_size, st->font_weight, st->font_mono, st->letter_spacing, st->line_height, st->truncate ? -1.0 : max_tw, &tw, &th);
         el->text_w = tw;
         el->text_h = th;
         double w = explicit_w >= 0.0 ? explicit_w : (tw + pad_h + bdr_h);
@@ -1695,7 +1709,7 @@ static void nui_measure_intrinsic(NuiWindow *win, NuiElem *el, double avail_w, d
 
     if (el->kind == NUI_KIND_BUTTON && el->child_len == 0) {
         double tw = 0.0, th = 0.0;
-        nui_measure_text(win, el->text, st->font_size, st->font_weight, st->font_mono, -1.0, &tw, &th);
+        nui_measure_text(win, el->text, st->font_size, st->font_weight, st->font_mono, st->letter_spacing, st->line_height, -1.0, &tw, &th);
         el->text_w = tw;
         el->text_h = th;
         double w = explicit_w >= 0.0 ? explicit_w : (tw + pad_h + bdr_h);
@@ -1841,6 +1855,7 @@ static void nui_layout_elem(NuiWindow *win, NuiElem *el, double x, double y, dou
 
     if (el->kind == NUI_KIND_TEXT || (el->kind == NUI_KIND_BUTTON && el->child_len == 0)) {
         nui_measure_text(win, el->text, st->font_size, st->font_weight, st->font_mono,
+                         st->letter_spacing, st->line_height,
                          st->truncate ? -1.0 : inner_w, &el->text_w, &el->text_h);
         el->content_w = el->text_w + pad_l + pad_r;
         el->content_h = el->text_h + pad_t + pad_b;
@@ -2050,7 +2065,7 @@ static void nui_layout_elem(NuiWindow *win, NuiElem *el, double x, double y, dou
                     if (c->kind == NUI_KIND_TEXT) {
                         double tw = 0, th = 0;
                         double inner_tw = nui_fmaxd(0.0, final_main[k] - c->style.pad[1] - c->style.pad[3]);
-                        nui_measure_text(win, c->text, c->style.font_size, c->style.font_weight, c->style.font_mono, inner_tw, &tw, &th);
+                        nui_measure_text(win, c->text, c->style.font_size, c->style.font_weight, c->style.font_mono, c->style.letter_spacing, c->style.line_height, inner_tw, &tw, &th);
                         cc = th + c->style.pad[0] + c->style.pad[2];
                         base_cross[line_start + k] = cc;
                     } else if (c->child_len > 0 && nui_fabsd(final_main[k] - base_main[line_start + k]) > 1.0) {
@@ -3102,6 +3117,20 @@ void *grace_nui_style_font_mono(void *sp, int64_t mono) {
     return out;
 }
 
+void *grace_nui_style_letter_spacing(void *sp, int64_t em_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.letter_spacing = (float)nui_bits_to_f64(em_bits);
+    out->base.mask |= NUI_SM(NUI_SB_LETTER_SPACING);
+    return out;
+}
+
+void *grace_nui_style_line_height(void *sp, int64_t mul_bits) {
+    NuiStyleSpec *out = nui_style_clone(sp);
+    out->base.line_height = (float)nui_bits_to_f64(mul_bits);
+    out->base.mask |= NUI_SM(NUI_SB_LINE_HEIGHT);
+    return out;
+}
+
 void *grace_nui_style_text_align(void *sp, const char *align) {
     NuiStyleSpec *out = nui_style_clone(sp);
     if (align && strcmp(align, "center") == 0) out->base.text_align = NUI_TEXT_CENTER;
@@ -3942,6 +3971,29 @@ void grace_nui_canvas_fill_text(void *cp, int64_t x, int64_t y, const char *text
     NuiCanvasCmd *cmd = nui_canvas_push(cv, NUI_COP_FILL_TEXT);
     cmd->a = nui_bits_to_f64(x); cmd->b = nui_bits_to_f64(y);
     cmd->c = nui_bits_to_f64(fs);
+    cmd->d = 0.0;
+    cmd->text = nui_strdup(text);
+    cmd->col1 = nui_color_unpack(color);
+}
+
+void grace_nui_canvas_fill_text_mono(void *cp, int64_t x, int64_t y, const char *text, int64_t fs, int64_t color) {
+    NuiCanvas *cv = (NuiCanvas *)cp;
+    if (!cv) return;
+    NuiCanvasCmd *cmd = nui_canvas_push(cv, NUI_COP_FILL_TEXT);
+    cmd->a = nui_bits_to_f64(x); cmd->b = nui_bits_to_f64(y);
+    cmd->c = nui_bits_to_f64(fs);
+    cmd->d = 1.0;
+    cmd->text = nui_strdup(text);
+    cmd->col1 = nui_color_unpack(color);
+}
+
+void grace_nui_canvas_fill_text_mono_right(void *cp, int64_t x, int64_t y, const char *text, int64_t fs, int64_t color) {
+    NuiCanvas *cv = (NuiCanvas *)cp;
+    if (!cv) return;
+    NuiCanvasCmd *cmd = nui_canvas_push(cv, NUI_COP_FILL_TEXT);
+    cmd->a = nui_bits_to_f64(x); cmd->b = nui_bits_to_f64(y);
+    cmd->c = nui_bits_to_f64(fs);
+    cmd->d = 3.0;
     cmd->text = nui_strdup(text);
     cmd->col1 = nui_color_unpack(color);
 }

@@ -474,7 +474,7 @@ pub fn request(method: str, url: str, body: str, headers_raw: str, tls_cfg: TlsC
     sb.push_str("Host: "); sb.push_str(u.host_hdr); sb.push_str("\r\n")
     sb.push_str("Accept: text/event-stream\r\n")
     sb.push_str("Cache-Control: no-cache\r\n")
-    sb.push_str("User-Agent: Grace/0.2.14\r\n")
+    sb.push_str("User-Agent: Grace/0.2.15\r\n")
     sb.push_str("Connection: close\r\n")
     if str.len(body) > 0 {
         if !str.contains(str.to_lower(headers_raw), "content-type:") {

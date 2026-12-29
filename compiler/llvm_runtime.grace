@@ -1061,6 +1061,8 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare ptr @grace_nui_style_font_size(ptr, i64)\n")
     h.push_str("declare ptr @grace_nui_style_font_weight(ptr, i64)\n")
     h.push_str("declare ptr @grace_nui_style_font_mono(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_letter_spacing(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_style_line_height(ptr, i64)\n")
     h.push_str("declare ptr @grace_nui_style_text_align(ptr, ptr)\n")
     h.push_str("declare ptr @grace_nui_style_truncate(ptr)\n")
     h.push_str("declare ptr @grace_nui_style_opacity(ptr, i64)\n")
@@ -1159,6 +1161,8 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare void @grace_nui_canvas_line(ptr, i64, i64, i64, i64, i64, i64)\n")
     h.push_str("declare void @grace_nui_canvas_fill_grad_rect(ptr, i64, i64, i64, i64, i64, i64, i64, i64)\n")
     h.push_str("declare void @grace_nui_canvas_fill_text(ptr, i64, i64, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_text_mono(ptr, i64, i64, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_nui_canvas_fill_text_mono_right(ptr, i64, i64, ptr, i64, i64)\n")
     h.push_str("declare void @grace_nui_canvas_begin_path(ptr)\n")
     h.push_str("declare void @grace_nui_canvas_move_to(ptr, i64, i64)\n")
     h.push_str("declare void @grace_nui_canvas_line_to(ptr, i64, i64)\n")
@@ -2571,6 +2575,8 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "line") { return emit_rt_call("@grace_nui_canvas_line", 0, "piiiiii", all) }
         if str.eq(method, "fill_gradient_rect") { return emit_rt_call("@grace_nui_canvas_fill_grad_rect", 0, "piiiiiiii", all) }
         if str.eq(method, "fill_text") { return emit_rt_call("@grace_nui_canvas_fill_text", 0, "piipii", all) }
+        if str.eq(method, "fill_text_mono") { return emit_rt_call("@grace_nui_canvas_fill_text_mono", 0, "piipii", all) }
+        if str.eq(method, "fill_text_mono_right") { return emit_rt_call("@grace_nui_canvas_fill_text_mono_right", 0, "piipii", all) }
         if str.eq(method, "begin_path") { return emit_rt_call("@grace_nui_canvas_begin_path", 0, "p", all) }
         if str.eq(method, "move_to") { return emit_rt_call("@grace_nui_canvas_move_to", 0, "pii", all) }
         if str.eq(method, "line_to") { return emit_rt_call("@grace_nui_canvas_line_to", 0, "pii", all) }
@@ -2681,9 +2687,13 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "shadow_lg") { all.push("3"); return emit_rt_call("@grace_nui_style_shadow_preset", 2, "pi", all) }
         if str.eq(method, "font_size") { return emit_rt_call("@grace_nui_style_font_size", 2, "pi", all) }
         if str.eq(method, "font_weight") { return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "black") { all.push("900"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "extrabold") { all.push("800"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
         if str.eq(method, "bold") { all.push("700"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
         if str.eq(method, "semibold") { all.push("600"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
         if str.eq(method, "medium") { all.push("500"); return emit_rt_call("@grace_nui_style_font_weight", 2, "pi", all) }
+        if str.eq(method, "letter_spacing") { return emit_rt_call("@grace_nui_style_letter_spacing", 2, "pi", all) }
+        if str.eq(method, "line_height") { return emit_rt_call("@grace_nui_style_line_height", 2, "pi", all) }
         if str.eq(method, "mono") { all.push("1"); return emit_rt_call("@grace_nui_style_font_mono", 2, "pi", all) }
         if str.eq(method, "sans") { all.push("0"); return emit_rt_call("@grace_nui_style_font_mono", 2, "pi", all) }
         if str.eq(method, "text_align") { return emit_rt_call("@grace_nui_style_text_align", 2, "pp", all) }

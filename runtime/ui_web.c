@@ -26,6 +26,7 @@ extern void grace_web_js_set_title(const char *ptr, int32_t len);
 __attribute__((import_module("grace_web"), import_name("measure_text")))
 extern void grace_web_js_measure_text(
     const char *ptr, int32_t len, double font_size, int32_t weight, int32_t mono,
+    double letter_spacing, double line_height,
     double max_w, double *out_w, double *out_h
 );
 
@@ -136,7 +137,7 @@ static NuiElem *nui_web_find_by_uid(NuiElem *el, uint64_t uid) {
     return NULL;
 }
 
-static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_idx) {
+static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_idx, int dark_now) {
     if (!el) return;
     const NuiStyle *st = &el->style;
 
@@ -196,10 +197,12 @@ static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_
     float bg_a = (float)(el->a_bg_a.inited ? el->a_bg_a.cur : (st->bg.set ? st->bg.a : 0.0f));
     nui_wb_f32(bg_r); nui_wb_f32(bg_g); nui_wb_f32(bg_b); nui_wb_f32(bg_a);
 
-    float bd_r = (float)(el->a_bd_r.inited ? el->a_bd_r.cur : (st->border_color.set ? st->border_color.r : 0.0f));
-    float bd_g = (float)(el->a_bd_g.inited ? el->a_bd_g.cur : (st->border_color.set ? st->border_color.g : 0.0f));
-    float bd_b = (float)(el->a_bd_b.inited ? el->a_bd_b.cur : (st->border_color.set ? st->border_color.b : 0.0f));
-    float bd_a = (float)(el->a_bd_a.inited ? el->a_bd_a.cur : (st->border_color.set ? st->border_color.a : 0.0f));
+    float def_bd = dark_now ? (39.0f / 255.0f) : (228.0f / 255.0f);
+    float def_bd_b = dark_now ? (42.0f / 255.0f) : (231.0f / 255.0f);
+    float bd_r = (float)(el->a_bd_r.inited ? el->a_bd_r.cur : (st->border_color.set ? st->border_color.r : def_bd));
+    float bd_g = (float)(el->a_bd_g.inited ? el->a_bd_g.cur : (st->border_color.set ? st->border_color.g : def_bd));
+    float bd_b = (float)(el->a_bd_b.inited ? el->a_bd_b.cur : (st->border_color.set ? st->border_color.b : def_bd_b));
+    float bd_a = (float)(el->a_bd_a.inited ? el->a_bd_a.cur : (st->border_color.set ? st->border_color.a : 1.0f));
     nui_wb_f32(bd_r); nui_wb_f32(bd_g); nui_wb_f32(bd_b); nui_wb_f32(bd_a);
 
     float fg_r = (float)(el->a_fg_r.inited ? el->a_fg_r.cur : (st->color.set ? st->color.r : 1.0f));
@@ -228,6 +231,8 @@ static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_
     nui_wb_f32((float)(el->a_radius.inited  ? el->a_radius.cur  : st->radius));
     nui_wb_f32((float)(el->a_thumb.inited   ? el->a_thumb.cur   : 0.0));
     nui_wb_f32((float)st->font_size);
+    nui_wb_f32((float)st->letter_spacing);
+    nui_wb_f32((float)st->line_height);
 
     /* Strings */
     nui_wb_str(el->id);
@@ -259,7 +264,7 @@ static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_
     }
 
     for (int i = 0; i < el->child_len; i++) {
-        nui_web_write_elem(el->children[i], el->uid, (uint32_t)i);
+        nui_web_write_elem(el->children[i], el->uid, (uint32_t)i, dark_now);
     }
 }
 
@@ -269,14 +274,15 @@ static void nui_web_flush_window(NuiWindow *win) {
     g_web_needs_flush = 0;
     if (!win->root) return;
 
+    int dark_now = nui_win_effective_dark(win) ? 1 : 0;
     g_web_buf.len = 0;
     g_web_frame_gen++;
     nui_wb_u32(g_web_frame_gen);
     nui_wb_u64(win->root->uid);
-    nui_wb_u8(nui_win_effective_dark(win) ? 1 : 0);
+    nui_wb_u8((uint8_t)dark_now);
     nui_wb_u8(0); nui_wb_u8(0); nui_wb_u8(0);
 
-    nui_web_write_elem(win->root, 0, 0);
+    nui_web_write_elem(win->root, 0, 0, dark_now);
     nui_wb_u8(0); /* OP_END */
 
     grace_web_js_flush(g_web_buf.data, (int32_t)g_web_buf.len);
@@ -384,15 +390,16 @@ static void nui_plat_destroy_native(NuiWindow *win, NuiElem *el) {
     (void)win; (void)el;
 }
 
-static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double max_w, double *out_w, double *out_h) {
+static void nui_plat_measure_text(NuiWindow *win, const char *text, double font_size, int weight, int mono, double letter_spacing, double line_height, double max_w, double *out_w, double *out_h) {
     (void)win;
     if (!text || !text[0]) {
+        double lh_mul = line_height > 0.0 ? line_height : (font_size >= 48.0 ? 1.04 : 1.35);
         if (out_w) *out_w = 0.0;
-        if (out_h) *out_h = font_size * 1.35;
+        if (out_h) *out_h = font_size * lh_mul;
         return;
     }
     double w = 0.0, h = 0.0;
-    grace_web_js_measure_text(text, (int32_t)strlen(text), font_size, (int32_t)weight, mono ? 1 : 0, max_w, &w, &h);
+    grace_web_js_measure_text(text, (int32_t)strlen(text), font_size, (int32_t)weight, mono ? 1 : 0, letter_spacing, line_height, max_w, &w, &h);
     if (out_w) *out_w = w;
     if (out_h) *out_h = h;
 }
@@ -466,6 +473,9 @@ void grace_web_resize(int32_t w, int32_t h, double dpr) {
     if (dpr > 0.0) g_web_viewport_dpr = dpr;
     NuiWindow *win = nui_web_primary_win();
     if (!win) return;
+    if (win->width != g_web_viewport_w || win->height != g_web_viewport_h) {
+        win->dirty = 1;
+    }
     win->width = g_web_viewport_w;
     win->height = g_web_viewport_h;
     win->scale = g_web_viewport_dpr;
