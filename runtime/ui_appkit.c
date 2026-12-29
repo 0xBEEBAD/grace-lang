@@ -696,18 +696,18 @@ static void nui_mac_paint_elem(NuiWindow *win, NuiElem *el, void *cg, void *cs, 
         g_mac.CGContextClip(cg);
         nui_mac_paint_canvas(el, cg);
         g_mac.CGContextRestoreGState(cg);
-    } else if ((el->kind == NUI_KIND_TEXT || (el->kind == NUI_KIND_BUTTON && el->child_len == 0)) && el->text && el->text[0]) {
+    } else if ((el->kind == NUI_KIND_TEXT || ((el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) && el->child_len == 0)) && el->text && el->text[0]) {
         double inner_w = nui_fmaxd(1.0, el->w - st->pad[1] - st->pad[3]);
         double inner_h = nui_fmaxd(1.0, el->h - st->pad[0] - st->pad[2]);
         int align = st->text_align;
-        if (el->kind == NUI_KIND_BUTTON && !st->text_align_set) {
+        if ((el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) && !st->text_align_set) {
             if (st->justify == NUI_JUSTIFY_START) align = NUI_TEXT_LEFT;
             else if (st->justify == NUI_JUSTIFY_END) align = NUI_TEXT_RIGHT;
             else align = NUI_TEXT_CENTER;
         }
         NuiId astr = nui_mac_make_attr_str(el->text, st->font_size, st->font_weight, st->font_mono, fg, align, st->truncate);
         double ty_off = st->pad[0];
-        if (el->kind == NUI_KIND_BUTTON) {
+        if (el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) {
             ty_off = st->pad[0] + nui_fmaxd(0.0, (inner_h - el->text_h) * 0.5);
         }
         NuiCGRect tr = { { st->pad[3], ty_off }, { inner_w, nui_fmaxd(inner_h, el->text_h + 4.0) } };

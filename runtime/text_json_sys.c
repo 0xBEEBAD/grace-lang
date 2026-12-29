@@ -400,6 +400,7 @@ static const char *j_parse_iterative(GraceJsonDoc *doc, const char *p, const cha
             J_PARSE_STR(so, sl);
             J_PUSH(jt_pack_str(so, sl));
         } else if ((uint8_t)(c - '0') <= 9u || c == '-') {
+            const char *num_start = p;
             int neg = 0;
             if (c == '-') { neg = 1; p++; }
             uint64_t uv = 0;
@@ -427,7 +428,9 @@ static const char *j_parse_iterative(GraceJsonDoc *doc, const char *p, const cha
                 while ((uint8_t)(*p - '0') <= 9u) p++;
             }
             if (is_float) {
-                J_PUSH(((uint64_t)J_FLOAT << 60));
+                uint64_t foff = (uint64_t)(num_start - base);
+                uint64_t flen = (uint64_t)(p - num_start);
+                J_PUSH(((uint64_t)J_FLOAT << 60) | ((foff & 0xFFFFFFFFFULL) << 24) | (flen & 0xFFFFFFULL));
             } else {
                 int64_t ival = neg ? -(int64_t)uv : (int64_t)uv;
                 J_PUSH(jt_pack_int(ival));
@@ -598,6 +601,35 @@ int64_t grace_json_get_i64(GraceJsonDoc *doc, const char *key) {
     if (k == J_INT) return jt_int_val(t);
     if (k == J_BOOL) return (int64_t)(t & 1ULL);
     return 0;
+}
+
+static int64_t grace_json_node_to_f64_bits(GraceJsonDoc *doc, int32_t idx) {
+    double v = 0.0;
+    if (doc && idx >= 0 && (uint32_t)idx < doc->count) {
+        uint64_t t = doc->tape[idx];
+        uint32_t k = jt_kind(t);
+        if (k == J_INT) {
+            v = (double)jt_int_val(t);
+        } else if (k == J_FLOAT) {
+            uint32_t off = jt_str_off(t);
+            uint32_t len = jt_str_len(t);
+            char tmp[128];
+            size_t clen = len < sizeof(tmp) - 1 ? len : sizeof(tmp) - 1;
+            if (doc->src && off + clen <= doc->src_len) {
+                memcpy(tmp, doc->src + off, clen);
+                tmp[clen] = '\0';
+                v = strtod(tmp, NULL);
+            }
+        }
+    }
+    int64_t bits = 0;
+    memcpy(&bits, &v, 8);
+    return bits;
+}
+
+int64_t grace_json_get_f64(GraceJsonDoc *doc, const char *key) {
+    int32_t idx = grace_json_find_key_idx(doc, key);
+    return grace_json_node_to_f64_bits(doc, idx);
 }
 
 int64_t grace_json_get_bool(GraceJsonDoc *doc, const char *key) {
@@ -772,6 +804,17 @@ int64_t grace_json_at_i64(GraceJsonDoc *doc, int64_t idx) {
     if (n < 0) return 0;
     uint64_t t = doc->tape[n];
     return jt_kind(t) == J_INT ? jt_int_val(t) : (jt_kind(t) == J_BOOL ? (int64_t)(t & 1ULL) : 0);
+}
+
+int64_t grace_json_at_f64(GraceJsonDoc *doc, int64_t idx) {
+    int32_t n = grace_json_arr_elem_idx(doc, idx);
+    return grace_json_node_to_f64_bits(doc, n);
+}
+
+int64_t grace_json_at_bool(GraceJsonDoc *doc, int64_t idx) {
+    int32_t n = grace_json_arr_elem_idx(doc, idx);
+    if (n < 0 || jt_kind(doc->tape[n]) != J_BOOL) return 0;
+    return (int64_t)(doc->tape[n] & 1ULL);
 }
 
 char *grace_json_at_str(GraceJsonDoc *doc, int64_t idx) {

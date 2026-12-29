@@ -51,6 +51,97 @@ extern void grace_web_js_clipboard_set(const char *ptr, int32_t len);
 __attribute__((import_module("grace_web"), import_name("open_url")))
 extern int32_t grace_web_js_open_url(const char *ptr, int32_t len);
 
+__attribute__((import_module("grace_web"), import_name("get_location")))
+extern int32_t grace_web_js_get_location(char *buf, int32_t cap);
+
+__attribute__((import_module("grace_web"), import_name("history_push")))
+extern void grace_web_js_history_push(const char *ptr, int32_t len);
+
+__attribute__((import_module("grace_web"), import_name("history_replace")))
+extern void grace_web_js_history_replace(const char *ptr, int32_t len);
+
+__attribute__((import_module("grace_web"), import_name("history_go")))
+extern void grace_web_js_history_go(int32_t delta);
+
+__attribute__((import_module("grace_web"), import_name("set_meta")))
+extern void grace_web_js_set_meta(const char *nptr, int32_t nlen, const char *vptr, int32_t vlen);
+
+__attribute__((import_module("grace_web"), import_name("fetch")))
+extern void grace_web_js_fetch(
+    int32_t req_id,
+    const char *mptr, int32_t mlen,
+    const char *uptr, int32_t ulen,
+    const char *bptr, int32_t blen,
+    const char *cptr, int32_t clen
+);
+
+__attribute__((import_module("grace_web"), import_name("get_ssr_data")))
+extern int32_t grace_web_js_get_ssr_data(const char *kptr, int32_t klen, char *buf, int32_t cap);
+
+__attribute__((import_module("grace_web"), import_name("has_ssr_data")))
+extern int32_t grace_web_js_has_ssr_data(const char *kptr, int32_t klen);
+
+static char *nui_web_get_location(void) {
+    char buf[2048];
+    int32_t n = grace_web_js_get_location(buf, (int32_t)sizeof(buf));
+    if (n <= 0) return nui_strdup("/");
+    if (n >= (int32_t)sizeof(buf)) n = (int32_t)sizeof(buf) - 1;
+    buf[n] = '\0';
+    return nui_strdup(buf);
+}
+
+static void nui_web_history_push(const char *url) {
+    if (!url || !url[0]) url = "/";
+    grace_web_js_history_push(url, (int32_t)strlen(url));
+}
+
+static void nui_web_history_replace(const char *url) {
+    if (!url || !url[0]) url = "/";
+    grace_web_js_history_replace(url, (int32_t)strlen(url));
+}
+
+static void nui_web_history_go(int delta) {
+    grace_web_js_history_go((int32_t)delta);
+}
+
+static void nui_web_set_meta(const char *name, const char *val) {
+    if (!name || !name[0]) return;
+    if (!val) val = "";
+    grace_web_js_set_meta(name, (int32_t)strlen(name), val, (int32_t)strlen(val));
+}
+
+static void nui_web_fetch(int32_t req_id, const char *method, const char *url, const char *body, const char *ctype) {
+    if (!method || !method[0]) method = "GET";
+    if (!url) url = "/";
+    if (!body) body = "";
+    if (!ctype) ctype = "";
+    grace_web_js_fetch(
+        req_id,
+        method, (int32_t)strlen(method),
+        url, (int32_t)strlen(url),
+        body, (int32_t)strlen(body),
+        ctype, (int32_t)strlen(ctype)
+    );
+}
+
+static char *nui_web_get_ssr_data(const char *key) {
+    if (!key || !key[0]) return nui_strdup("");
+    int32_t need = grace_web_js_get_ssr_data(key, (int32_t)strlen(key), NULL, 0);
+    if (need <= 0) return nui_strdup("");
+    char *buf = (char *)malloc((size_t)need + 1);
+    if (!buf) return nui_strdup("");
+    int32_t n = grace_web_js_get_ssr_data(key, (int32_t)strlen(key), buf, need + 1);
+    if (n < 0) n = 0;
+    if (n > need) n = need;
+    buf[n] = '\0';
+    return buf;
+}
+
+static int nui_web_has_ssr_data(const char *key) {
+    if (!key || !key[0]) return 0;
+    return grace_web_js_has_ssr_data(key, (int32_t)strlen(key)) ? 1 : 0;
+}
+
 extern int32_t main(int32_t argc, char **argv);
 
 /* ---------- Binary Patch Stream Writer ---------- */
@@ -244,6 +335,13 @@ static void nui_web_write_elem(NuiElem *el, uint64_t parent_uid, uint32_t child_
     nui_wb_str(el->src);
     nui_wb_str(el->aria_label);
 
+    /* Optional Link metadata (`href`, `target`, `is_external`) */
+    if (el->kind == NUI_KIND_LINK) {
+        nui_wb_u8((uint8_t)(el->is_external ? 1 : 0));
+        nui_wb_str(el->href);
+        nui_wb_str(el->target);
+    }
+
     /* Optional 2D Vector Canvas draw list */
     if (el->kind == NUI_KIND_CANVAS) {
         nui_record_canvas(el);
@@ -316,6 +414,9 @@ static void nui_plat_win_create(NuiWindow *win) {
     if (win->title && win->title[0]) {
         grace_web_js_set_title(win->title, (int32_t)strlen(win->title));
     }
+    if (win->description && win->description[0]) {
+        nui_web_set_meta("description", win->description);
+    }
 }
 
 static int nui_plat_app_run(NuiApp *app) {
@@ -362,6 +463,9 @@ static void nui_plat_win_update_meta(NuiWindow *win) {
     if (!win) return;
     if (win->title && win->title[0]) {
         grace_web_js_set_title(win->title, (int32_t)strlen(win->title));
+    }
+    if (win->description && win->description[0]) {
+        nui_web_set_meta("description", win->description);
     }
     g_web_needs_flush = 1;
     grace_web_js_request_frame();
@@ -631,6 +735,54 @@ void grace_web_theme_changed(int32_t is_dark) {
         if (win->root) nui_resolve_tree_styles(win, win->root, NULL);
         nui_web_flush_window(win);
     }
+}
+
+__attribute__((export_name("grace_web_popstate")))
+void grace_web_popstate(const char *ptr, int32_t len) {
+    NuiWindow *win = nui_web_primary_win();
+    NuiRouter *r = (win && win->router) ? win->router : (g_web_app && g_web_app->router ? g_web_app->router : g_nui_active_router);
+    if (!r) return;
+    size_t n = len > 0 ? (size_t)len : 0;
+    char *s = (char *)malloc(n + 1);
+    if (n > 0 && ptr) memcpy(s, ptr, n);
+    s[n] = '\0';
+    nui_router_apply(r, s, 0);
+    free(s);
+    if (win && (g_web_needs_flush || win->dirty || win->layout_dirty)) {
+        nui_web_flush_window(win);
+    }
+    if (win && nui_count_active_anims(win->root) > 0) grace_web_js_request_frame();
+}
+
+__attribute__((export_name("grace_web_click_uid")))
+void grace_web_click_uid(uint32_t uid_lo, uint32_t uid_hi) {
+    NuiWindow *win = nui_web_primary_win();
+    if (!win || !win->root) return;
+    uint64_t uid = ((uint64_t)uid_hi << 32) | (uint64_t)uid_lo;
+    NuiElem *el = nui_web_find_by_uid(win->root, uid);
+    if (!el) return;
+    double cx = el->abs_x + el->w * 0.5;
+    double cy = el->abs_y + el->h * 0.5;
+    (void)nui_dispatch_activate_target(win, el, cx, cy);
+    if (g_web_needs_flush || win->dirty || win->layout_dirty) {
+        nui_web_flush_window(win);
+    }
+    if (nui_count_active_anims(win->root) > 0) grace_web_js_request_frame();
+}
+
+__attribute__((export_name("grace_web_fetch_done")))
+void grace_web_fetch_done(int32_t req_id, int32_t status, const char *ptr, int32_t len) {
+    size_t n = len > 0 ? (size_t)len : 0;
+    char *body = (char *)malloc(n + 1);
+    if (n > 0 && ptr) memcpy(body, ptr, n);
+    body[n] = '\0';
+    nui_app_deliver_fetch(g_web_app ? g_web_app : g_nui_active_app, (int64_t)req_id, (int64_t)status, body);
+    free(body);
+    NuiWindow *win = nui_web_primary_win();
+    if (win && (g_web_needs_flush || win->dirty || win->layout_dirty)) {
+        nui_web_flush_window(win);
+    }
+    if (win && nui_count_active_anims(win->root) > 0) grace_web_js_request_frame();
 }
 
 #endif /* __wasm__ */

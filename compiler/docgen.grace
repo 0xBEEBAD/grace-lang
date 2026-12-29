@@ -313,13 +313,13 @@ fn doc_extract_items(
 // ---------------------------------------------------------------------------
 fn doc_css() -> str {
     var s = StringBuilder.with_capacity(4096)
-    s.push_str(":root{--bg:#050505;--surface:#0c0c0c;--surface-2:#121212;--ink:#f4f4f0;--ink-2:#b6b6ae;--ink-3:#73736b;--line:#1d1d1a;--line-2:#2c2c27;--accent:#ff2e17;--ok:#34d399;--warn:#f59e0b;--sans:'Inter',system-ui,-apple-system,sans-serif;--mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace}")
-    s.push_str("*{box-sizing:border-box;margin:0;padding:0}html{background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;scroll-behavior:smooth}body{min-height:100vh;line-height:1.6}a{color:inherit;text-decoration:none}code,pre{font-family:var(--mono)}")
-    s.push_str(".top-bar{position:sticky;top:0;z-index:40;background:rgba(5,5,5,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}.top-inner{max-width:1320px;margin:0 auto;padding:0 clamp(18px,3vw,40px);min-height:68px;display:flex;align-items:center;justify-content:space-between;gap:20px}")
-    s.push_str(".brand{display:inline-flex;align-items:baseline;gap:10px;font-weight:900;font-size:18px;letter-spacing:-.04em}.dot{color:var(--accent)}.brand-ver{font-family:var(--mono);font-size:12px;color:var(--ink-3);font-weight:500}")
-    s.push_str(".nav-links{display:flex;align-items:center;gap:26px;font-family:var(--mono);font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-2)}.nav-links a:hover{color:var(--ink)}")
-    s.push_str(".doc-shell{max-width:1320px;margin:0 auto;padding:0 clamp(18px,3vw,40px);display:grid;grid-template-columns:256px minmax(0,1fr);gap:clamp(28px,4vw,56px);align-items:start}")
-    s.push_str(".doc-sidebar{position:sticky;top:68px;max-height:calc(100vh - 68px);overflow-y:auto;padding:32px 0 48px;border-right:1px solid var(--line);padding-right:24px}")
+    s.push_str(":root{--bg:#050505;--surface:#0d0d0d;--surface-2:#141414;--ink:#f5f3ee;--ink-2:#d4d1c9;--ink-3:#8c8982;--line:#222222;--line-2:#3a3a3a;--accent:#ff3b1f;--ok:#00e599;--warn:#f59e0b;--sans:'Inter','Helvetica Neue','Neue Haas Grotesk',-apple-system,BlinkMacSystemFont,sans-serif;--mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace}")
+    s.push_str("*{box-sizing:border-box;margin:0;padding:0}html{background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;scroll-behavior:smooth}body{min-height:100vh;line-height:1.6}a{color:inherit;text-decoration:none}code,pre{font-family:var(--mono)}::selection{background:#ff3b1f;color:#050505}")
+    s.push_str(".top-bar{position:sticky;top:0;z-index:40;height:76px;background:var(--bg);border-bottom:1px solid var(--line)}.top-inner{max-width:1380px;height:100%;margin:0 auto;padding:0 clamp(20px,4vw,56px);display:flex;align-items:center;justify-content:space-between;gap:24px}")
+    s.push_str(".brand{display:inline-flex;align-items:flex-end;gap:12px;font-weight:800;font-size:17px;letter-spacing:-.02em;color:var(--ink)}.dot{color:var(--accent)}.brand-ver{font-family:var(--mono);font-size:13px;color:var(--ink-3);font-weight:500;letter-spacing:.02em}")
+    s.push_str(".nav-links{display:flex;align-items:center;gap:clamp(16px,2.8vw,40px);font-family:var(--sans);font-size:15px;font-weight:600;letter-spacing:-.01em}.nav-links a{padding:6px 0;color:var(--ink-2);border-bottom:2px solid transparent;transition:color .14s,border-color .14s}.nav-links a:hover,.nav-links a.active{color:var(--ink);border-bottom-color:var(--accent)}")
+    s.push_str(".doc-shell{max-width:1380px;margin:0 auto;padding:0 clamp(20px,4vw,56px);display:grid;grid-template-columns:256px minmax(0,1fr);gap:clamp(28px,4vw,56px);align-items:start}")
+    s.push_str(".doc-sidebar{position:sticky;top:76px;max-height:calc(100vh - 76px);overflow-y:auto;padding:32px 0 48px;border-right:1px solid var(--line);padding-right:24px}")
     s.push_str(".sb-search{width:100%;background:var(--surface);border:1px solid var(--line-2);color:var(--ink);font-family:var(--mono);font-size:13px;padding:10px 12px;outline:none;margin-bottom:24px}.sb-search:focus{border-color:var(--accent)}")
     s.push_str(".sb-head{font-family:var(--mono);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:var(--ink-3);margin:22px 0 10px}.sb-head:first-of-type{margin-top:0}")
     s.push_str(".sb-list{list-style:none;display:flex;flex-direction:column;gap:2px}.sb-list a{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;font-family:var(--mono);font-size:13px;color:var(--ink-2);border-left:2px solid transparent}.sb-list a:hover{color:var(--ink);background:var(--surface)}.sb-list a.active{color:var(--ink);border-left-color:var(--accent);background:var(--surface);font-weight:700}")
@@ -342,12 +342,12 @@ fn doc_css() -> str {
     s.push_str(".tok-kw{color:var(--accent);font-weight:700}.tok-ty{color:var(--ok);font-weight:600}.tok-fn{color:#fff;font-weight:600}.tok-str{color:#e2d9a8}.tok-num{color:#9ec4ff}.tok-cm{color:#74716b;font-style:italic}.tok-at{color:#d6a8ff}")
     s.push_str(".doc-src-details{margin-top:48px;border:1px solid var(--line-2);background:var(--surface)}.doc-src-details summary{cursor:pointer;padding:14px 18px;font-family:var(--mono);font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-2);list-style:none;display:flex;justify-content:space-between;align-items:center}.doc-src-details summary:hover{color:var(--ink)}.doc-src-details pre.gr-code{margin:0;padding:18px 20px;border-top:1px solid var(--line);overflow-x:auto;font-size:13.5px;line-height:1.65;background:#080808}")
     s.push_str(".doc-pager{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-top:48px;padding-top:24px;border-top:1px solid var(--line);font-family:var(--mono);font-size:13.5px;color:var(--ink-2)}.doc-pager a:hover{color:var(--accent)}")
-    s.push_str(".idx-wrap{max-width:1160px;margin:0 auto;padding:clamp(44px,7vh,84px) clamp(18px,3vw,40px) 100px}")
+    s.push_str(".idx-wrap{max-width:1380px;margin:0 auto;padding:clamp(44px,7vh,84px) clamp(20px,4vw,56px) 100px}")
     s.push_str(".idx-stats{font-family:var(--mono);font-size:13px;color:var(--ink-3);margin-bottom:28px;text-transform:uppercase;letter-spacing:.06em}")
     s.push_str(".idx-search{width:100%;max-width:640px;background:var(--surface);border:1px solid var(--line-2);color:var(--ink);font-family:var(--mono);font-size:15px;padding:14px 16px;outline:none;margin-bottom:28px}.idx-search:focus{border-color:var(--accent)}")
     s.push_str(".sr-list{display:none;flex-direction:column;gap:10px;margin-bottom:44px}.sr-list.open{display:flex}.sr-hit{display:block;background:var(--surface);border:1px solid var(--line-2);padding:14px 18px}.sr-hit:hover{border-color:var(--accent)}.sr-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;font-family:var(--mono);font-size:14px}.sr-mod{color:var(--ink-3);font-size:12.5px}.sr-sig{font-family:var(--mono);font-size:12.5px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sr-doc{font-size:13.5px;color:var(--ink-3);margin-top:4px}")
     s.push_str(".mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:16px}.mod-card{display:flex;flex-direction:column;justify-content:space-between;background:var(--surface);border:1px solid var(--line);padding:20px 22px;transition:border-color .15s}.mod-card:hover{border-color:var(--accent)}.mod-card-name{font-family:var(--mono);font-size:17px;font-weight:700;color:var(--ink);margin-bottom:8px}.mod-card:hover .mod-card-name{color:var(--accent)}.mod-card-desc{font-size:14px;color:var(--ink-2);line-height:1.55;margin-bottom:16px}.mod-card-meta{font-family:var(--mono);font-size:11.5px;color:var(--ink-3);text-transform:uppercase;letter-spacing:.05em}")
-    s.push_str(".colophon{max-width:1320px;margin:0 auto;padding:28px clamp(18px,3vw,40px) 48px;border-top:1px solid var(--line);font-family:var(--mono);font-size:12.5px;color:var(--ink-3);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.colophon a:hover{color:var(--ink)}")
+    s.push_str(".colophon{max-width:1380px;margin:0 auto;padding:28px clamp(20px,4vw,56px) 48px;border-top:1px solid var(--line);font-family:var(--mono);font-size:12.5px;color:var(--ink-3);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}.colophon a:hover{color:var(--ink)}")
     s.push_str("@media(max-width:900px){.doc-shell{grid-template-columns:1fr}.doc-sidebar{position:static;max-height:none;border-right:0;border-bottom:1px solid var(--line);padding:20px 0}}")
     web.minify_css(s.finish())
 }
@@ -366,9 +366,10 @@ fn doc_top_bar(site_home: str, site_back: str, in_site: bool) -> str {
                 }
                 nav.nav-links {
                     if in_site {
-                        a(href: idx_href) { "Stdlib" }
-                        a(href: "./index.html") { "API Index" }
-                        a(href: "../spec.html") { "Spec" }
+                        a(href: "/docs") { "Docs" }
+                        a(href: "/docs/tour") { "Tour" }
+                        a.active(href: idx_href) { "Stdlib" }
+                        a(href: "/spec") { "Spec" }
                         a(href: "https://github.com/egoist/grace", target: "_blank", rel: "noopener") { "GitHub" }
                     } else {
                         a(href: "./index.html") { "Modules" }
@@ -503,7 +504,7 @@ fn doc_render_module_html(
     }
     var back_href: str = "./index.html"
     var back_lbl: str = "← All Modules"
-    if str.len(site_back) > 0 {
+    if str.len(site_back) > 0 && !str.eq(site_back, "./index.html") {
         back_href = site_back
         back_lbl = "← Stdlib Overview"
     }
@@ -601,6 +602,9 @@ fn doc_render_module_html(
                 if in_site {
                     link(rel: "icon", type: "image/svg+xml", href: fav_href)
                 }
+                link(rel: "preconnect", href: "https://fonts.googleapis.com")
+                link(rel: "preconnect", href: "https://fonts.gstatic.com")
+                link(rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap")
                 title { {page_title} }
                 meta(name: "description", content: meta_desc)
                 style { @raw(css_min) }
@@ -739,6 +743,9 @@ fn doc_render_index_html(
                 if in_site {
                     link(rel: "icon", type: "image/svg+xml", href: "../favicon.svg")
                 }
+                link(rel: "preconnect", href: "https://fonts.googleapis.com")
+                link(rel: "preconnect", href: "https://fonts.gstatic.com")
+                link(rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap")
                 title { {page_title} }
                 meta(name: "description", content: stats_str)
                 style { @raw(css_min) }
@@ -746,7 +753,7 @@ fn doc_render_index_html(
             body {
                 @doc_top_bar(site_home, site_back, in_site)
                 main.idx-wrap {
-                    if str.len(site_back) > 0 {
+                    if str.len(site_back) > 0 && !str.eq(site_back, "./index.html") {
                         .doc-crumb {
                             a(href: site_back) { "← Stdlib Overview & Benchmarks" }
                         }
@@ -778,41 +785,153 @@ fn doc_render_index_html(
 // ---------------------------------------------------------------------------
 // Markdown Renderer (`--format md`)
 // ---------------------------------------------------------------------------
-fn doc_render_module_md(
-    mod_name: str, mod_doc: str,
-    kinds: StrVec, names: StrVec, sigs: StrVec, docs: StrVec, effs: StrVec
+fn doc_md_section(
+    heading: str,
+    want_kind: str,
+    want_kind2: str,
+    kinds: StrVec, names: StrVec, sigs: StrVec, docs: StrVec, effs: StrVec,
+    lines: Vec, repo_file_url: str
 ) -> str {
-    var sb = StringBuilder.with_capacity(2048)
-    sb.push_str("# `")
-    sb.push_str(mod_name)
-    sb.push_str("`\n\n")
-    if str.len(mod_doc) > 0 {
-        sb.push_str(mod_doc)
-        sb.push_str("\n\n")
-    }
+    var count: i64 = 0
     var i: i64 = 0
-    while i < names.len() {
-        sb.push_str("## `")
-        sb.push_str(kinds.get(i))
-        sb.push_byte(32)
-        sb.push_str(names.get(i))
-        sb.push_str("`\n\n```grace\n")
-        sb.push_str(sigs.get(i))
-        sb.push_str("\n```\n\n")
-        let ef = effs.get(i)
-        if str.len(ef) > 0 {
-            sb.push_str("**Effects:** `with ")
-            sb.push_str(ef.replace(",", " + "))
-            sb.push_str("`\n\n")
-        }
-        let d = docs.get(i)
-        if str.len(d) > 0 {
-            sb.push_str(d)
-            sb.push_str("\n\n")
+    while i < kinds.len() {
+        let k = kinds.get(i)
+        if str.eq(k, want_kind) || (str.len(want_kind2) > 0 && str.eq(k, want_kind2)) { count += 1 }
+        i += 1
+    }
+    if count == 0 { return "" }
+    var sb = StringBuilder.with_capacity(count * 160)
+    sb.push_str("## ")
+    sb.push_str(heading)
+    sb.push_str("\n\n")
+    i = 0
+    while i < kinds.len() {
+        let k = kinds.get(i)
+        if str.eq(k, want_kind) || (str.len(want_kind2) > 0 && str.eq(k, want_kind2)) {
+            sb.push_str("### `")
+            sb.push_str(names.get(i))
+            sb.push_str("`")
+            if str.len(repo_file_url) > 0 {
+                let ln: i64 = lines[i]
+                sb.push_str(" · [L")
+                sb.push_i64(ln)
+                sb.push_str("](")
+                sb.push_str(repo_file_url)
+                sb.push_str("#L")
+                sb.push_i64(ln)
+                sb.push_str(")")
+            }
+            sb.push_str("\n\n```grace\n")
+            sb.push_str(sigs.get(i))
+            sb.push_str("\n```\n\n")
+            let ef = effs.get(i)
+            if str.len(ef) > 0 {
+                sb.push_str("**Effects:** `with ")
+                sb.push_str(ef.replace(",", " + "))
+                sb.push_str("`\n\n")
+            }
+            let d = docs.get(i)
+            if str.len(d) > 0 {
+                sb.push_str(d)
+                sb.push_str("\n\n")
+            }
         }
         i += 1
     }
     sb.finish()
+}
+
+fn doc_render_module_md(
+    mod_name: str, slug: str, mod_doc: str,
+    kinds: StrVec, names: StrVec, sigs: StrVec, docs: StrVec, effs: StrVec,
+    lines: Vec, repo_base: str
+) -> str {
+    var repo_file_url: str = ""
+    if str.len(repo_base) > 0 {
+        repo_file_url = str.concat(repo_base, str.concat("/", str.concat(slug, ".grace")))
+    }
+    var sb = StringBuilder.with_capacity(4096)
+    sb.push_str("# `")
+    sb.push_str(mod_name)
+    sb.push_str("`\n\n```grace\nuse ")
+    sb.push_str(mod_name)
+    sb.push_str("\n```\n\n")
+    if str.len(mod_doc) > 0 {
+        sb.push_str(mod_doc)
+        sb.push_str("\n\n")
+    }
+    if str.len(repo_file_url) > 0 {
+        sb.push_str("[View source on GitHub ↗](")
+        sb.push_str(repo_file_url)
+        sb.push_str(")\n\n")
+    }
+    sb.push_str(doc_md_section("Effects", "effect", "", kinds, names, sigs, docs, effs, lines, repo_file_url))
+    sb.push_str(doc_md_section("Traits", "trait", "", kinds, names, sigs, docs, effs, lines, repo_file_url))
+    sb.push_str(doc_md_section("Types & Structs", "struct", "type", kinds, names, sigs, docs, effs, lines, repo_file_url))
+    sb.push_str(doc_md_section("Enums", "enum", "", kinds, names, sigs, docs, effs, lines, repo_file_url))
+    sb.push_str(doc_md_section("Constants", "const", "static", kinds, names, sigs, docs, effs, lines, repo_file_url))
+    sb.push_str(doc_md_section("Functions", "fn", "", kinds, names, sigs, docs, effs, lines, repo_file_url))
+    sb.push_str(doc_md_section("Methods", "method", "", kinds, names, sigs, docs, effs, lines, repo_file_url))
+    sb.finish()
+}
+
+pub fn doc_generate_md_dir(
+    target_path: str, out_dir: str, prefix: str, title: str, repo_base: str
+) -> i64 with fs.Read + fs.Write {
+    if !fs.is_dir(target_path) { return 1 }
+    if !fs.mkdir_all(out_dir) { return 1 }
+    let walked = fs.walk_dir(target_path)
+    var files = StrVec.with_capacity(36)
+    var rels = StrVec.with_capacity(36)
+    var wi: i64 = 0
+    while wi < walked.len() {
+        let fp = walked.get(wi)
+        if str.ends_with(fp, ".grace") {
+            files.push(fp)
+            rels.push(doc_strip_root(target_path, fp))
+        }
+        wi += 1
+    }
+    if files.len() == 0 { return 1 }
+
+    var idx_md = StringBuilder.with_capacity(4096)
+    idx_md.push_str("# ")
+    idx_md.push_str(title)
+    idx_md.push_str("\n\nZero-dependency standard library embedded directly in the Grace compiler.\n\n")
+    idx_md.push_str("| Module | Items | Summary |\n|---|---:|---|\n")
+    var mi: i64 = 0
+    while mi < files.len() {
+        let fp = files.get(mi)
+        let rel = rels.get(mi)
+        let src = fs.read_text(fp)
+        let mname = doc_mod_name_from_rel(rel, prefix)
+        let slug = doc_slug_from_rel(rel)
+        let mdoc = doc_extract_mod_doc(src)
+        let msum = doc_first_summary(mdoc)
+        var kinds = StrVec.with_capacity(16)
+        var names = StrVec.with_capacity(16)
+        var owners = StrVec.with_capacity(16)
+        var sigs = StrVec.with_capacity(16)
+        var docs = StrVec.with_capacity(16)
+        var effs = StrVec.with_capacity(16)
+        var flags = Vec.with_capacity(16)
+        var lines = Vec.with_capacity(16)
+        doc_extract_items(fp, src, false, mut kinds, mut names, mut owners, mut sigs, mut docs, mut effs, mut flags, mut lines)
+        let md_txt = doc_render_module_md(mname, slug, mdoc, kinds, names, sigs, docs, effs, lines, repo_base)
+        let _ = fs.write_text(fs.path_join(out_dir, str.concat(slug, ".md")), md_txt)
+        idx_md.push_str("| [`")
+        idx_md.push_str(mname)
+        idx_md.push_str("`](")
+        idx_md.push_str(slug)
+        idx_md.push_str(".md) | ")
+        idx_md.push_i64(names.len())
+        idx_md.push_str(" | ")
+        idx_md.push_str(msum)
+        idx_md.push_str(" |\n")
+        mi += 1
+    }
+    let _ = fs.write_text(fs.path_join(out_dir, "INDEX.md"), idx_md.finish())
+    0
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,7 +1161,7 @@ pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             var flags = Vec.with_capacity(16)
             var lines = Vec.with_capacity(16)
             doc_extract_items(fp, src, include_private, mut kinds, mut names, mut owners, mut sigs, mut docs, mut effs, mut flags, mut lines)
-            let md_txt = doc_render_module_md(mname, mod_docs.get(mi), kinds, names, sigs, docs, effs)
+            let md_txt = doc_render_module_md(mname, slug, mod_docs.get(mi), kinds, names, sigs, docs, effs, lines, repo_base)
             let _ = fs.write_text(fs.path_join(out_dir, str.concat(slug, ".md")), md_txt)
             idx_md.push_str("| [`")
             idx_md.push_str(mname)

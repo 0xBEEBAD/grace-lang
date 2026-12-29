@@ -7,8 +7,9 @@
 // and JSON layout inspection — all running headlessly in milliseconds!
 
 use std.str
+use std.fs
 use std.ui
-use std.ui.{App, Window, Signal, StrSignal, Color, Style, UiCanvas, UiEvent}
+use std.ui.{App, Window, Router, Route, RouteCtx, Signal, StrSignal, Color, Style, UiCanvas, UiEvent}
 use std.web.{UiNode}
 
 test "immutable style composition, order independence, and dynamic values" {
@@ -387,4 +388,850 @@ test "display typography (letter_spacing, line_height, black/extrabold) and mono
     assert win.box_w("tight") < win.box_w("loose")
     assert win.box_h("tight") < win.box_h("loose")
     assert win.box_h("mono-cv") == 80.0
+}
+
+test "router url matching, params, query decoding, hash, and history stack" {
+    let r = Router.new("/docs/tour/?tab=2&q=hello%20world#intro")
+    assert str.eq(r.path(), "/docs/tour")
+    assert str.eq(r.peek_path(), "/docs/tour")
+    assert str.eq(r.full_path(), "/docs/tour?tab=2&q=hello%20world#intro")
+    assert str.eq(r.query_raw(), "tab=2&q=hello%20world")
+    assert str.eq(r.query("tab"), "2")
+    assert str.eq(r.query("q"), "hello world")
+    assert str.eq(r.query("missing"), "")
+    assert str.eq(r.hash(), "intro")
+
+    // Exact, :param, and *wildcard pattern matching
+    assert r.matches("/docs/tour")
+    assert !r.matches("/docs")
+    assert r.matches("/docs/:slug")
+    assert str.eq(r.param("/docs/:slug", "slug"), "tour")
+    assert r.matches("/docs/*rest")
+    assert str.eq(r.param("/docs/*rest", "rest"), "tour")
+    assert !r.matches("/stdlib/:mod")
+
+    // Normalization of /index.html and trailing slashes
+    let changes = Signal.new(0)
+    let last_path = StrSignal.new("")
+    r.on_change(|p| {
+        let _ = changes.add(1)
+        last_path.set(p)
+    })
+
+    r.push("/docs/index.html")
+    assert str.eq(r.path(), "/docs")
+    assert changes.get() == 1
+    assert str.eq(last_path.get(), "/docs")
+    assert r.can_back()
+    assert !r.can_forward()
+
+    r.push("/posts/42/comments?sort=top#c9")
+    assert r.matches("/posts/:id/:section")
+    assert str.eq(r.param("/posts/:id/:section", "id"), "42")
+    assert str.eq(r.param("/posts/:id/:section", "section"), "comments")
+    assert str.eq(r.query("sort"), "top")
+    assert str.eq(r.hash(), "c9")
+
+    // History back / forward / replace
+    r.back()
+    assert str.eq(r.path(), "/docs")
+    assert r.can_back()
+    assert r.can_forward()
+
+    r.forward()
+    assert str.eq(r.path(), "/posts/42/comments")
+    assert !r.can_forward()
+
+    r.replace("/stdlib?q=tls")
+    assert str.eq(r.path(), "/stdlib")
+    assert str.eq(r.query("q"), "tls")
+    r.back()
+    assert str.eq(r.path(), "/docs")
+
+    // Static route manifest registration for SSG
+    r.route("/")
+    r.route("/docs/")
+    r.route("/docs/tour")
+    r.route("/docs/tour") // deduplicated
+    assert r.route_count() == 3
+    assert str.eq(r.route_at(0), "/")
+    assert str.eq(r.route_at(1), "/docs")
+    assert str.eq(r.route_at(2), "/docs/tour")
+}
+
+test "Link element auto-routing, reactive re-render, and custom on_click" {
+    let app = App.new("LinkTest")
+    let win = app.window("LinkTest", 800, 500)
+    let router = Router.new("/")
+    win.set_router(router)
+    let custom_hits = Signal.new(0)
+
+    win.render(|| {
+        let p = router.path()
+        let post_id = if router.matches("/posts/:id") { router.param("/posts/:id", "id") } else { "none" }
+        ui {
+            VStack#root(gap: 12, style: Style.new().fill().p(20)) {
+                Text#loc { "path=$p id=$post_id" }
+                HStack(gap: 12) {
+                    Link#to-post(href: "/posts/42", style: Style.new().size(140, 36)) { "Open Post 42" }
+                    Link#custom-nav(
+                        href: "/posts/99",
+                        style: Style.new().size(140, 36),
+                        on_click: || {
+                            let _ = custom_hits.add(1)
+                            router.push("/override")
+                        }
+                    ) { "Override" }
+                    Link#ext-link(href: "https://grace.egoist.dev", external: true, style: Style.new().size(140, 36)) { "External" }
+                }
+            }
+        }
+    })
+    win.mount_headless()
+    assert str.eq(win.node_text("loc"), "path=/ id=none")
+
+    // Clicking internal Link automatically pushes href and re-renders!
+    assert win.click_id("to-post")
+    assert str.eq(router.path(), "/posts/42")
+    assert str.eq(win.node_text("loc"), "path=/posts/42 id=42")
+
+    // Custom on_click that navigates prevents duplicate push of href
+    assert win.click_id("custom-nav")
+    assert custom_hits.get() == 1
+    assert str.eq(router.path(), "/override")
+    assert str.eq(win.node_text("loc"), "path=/override id=none")
+
+    // Back returns directly to /posts/42 (no duplicate /posts/99 entry)
+    router.back()
+    win.step(16)
+    assert str.eq(router.path(), "/posts/42")
+    assert str.eq(win.node_text("loc"), "path=/posts/42 id=42")
+}
+
+test "server-side rendering (render_ssr, render_ssr_document) and static site prerendering" {
+    let app = App.new("SsrTest")
+    let win = app.window("SsrTest", 1024, 640)
+    let router = Router.new("/")
+    win.set_router(router)
+    router.route("/")
+    router.route("/docs/tour")
+    router.route("/about")
+
+    let sync_meta = || {
+        let p = router.peek_path()
+        if str.eq(p, "/docs/tour") {
+            win.set_title("Tour · SsrTest")
+            win.set_description("Language tour static page.")
+        } else if str.eq(p, "/about") {
+            win.set_title("About · SsrTest")
+            win.set_description("About SsrTest static page.")
+        } else {
+            win.set_title("Home · SsrTest")
+            win.set_description("Home static landing page.")
+        }
+    }
+    sync_meta()
+    router.on_change(|_| { sync_meta() })
+
+    let link_st = Style.new().px(12).py(6).color(Color.hex(0xf5f3ee)).hover(Style.new().color(Color.hex(0xff3b1f)))
+    let sample_doc = "<!DOCTYPE html><html><head><style>:root{--ink:#fff}body{color:var(--ink)}</style></head><body><h1>Tour Heading</h1><p>Zero JS static HTML.</p><script>window.__xss=1;</script></body></html>"
+
+    win.render(|| {
+        let p = router.path()
+        ui {
+            VStack#root(gap: 16, style: Style.new().fill().bg(Color.hex(0x050505)).color(Color.hex(0xf5f3ee))) {
+                HStack(gap: 16) {
+                    Link#nav-home(href: "/", style: link_st) { "Home" }
+                    Link#nav-docs(href: "/docs/tour", style: link_st) { "Tour" }
+                    Link#nav-about(href: "/about", style: link_st) { "About" }
+                }
+                if str.eq(p, "/docs/tour") {
+                    WebView#doc-wv(html: sample_doc, style: Style.new().flex(1).w_full())
+                } else if str.eq(p, "/about") {
+                    Text#about-body { "Built with Grace SSR." }
+                } else {
+                    VStack(gap: 12) {
+                        H1#hero-title(style: Style.new().font_size(48).black()) { "Static Grace." }
+                        Canvas#chart(style: Style.new().w(400).h(120), on_draw: |ctx| {
+                            ctx.clear(Color.hex(0x050505))
+                            ctx.fill_rect(10.0, 10.0, 120.0, 24.0, Color.hex(0x00e599))
+                            ctx.fill_text_mono(16.0, 48.0, "SCOPED ARENA", 14.0, Color.hex(0xf5f3ee))
+                        })
+                    }
+                }
+            }
+        }
+    })
+
+    // 1. Fragment SSR on home route (inline SVG canvas + real <a href> + :hover CSS + semantic <h1>)
+    let frag = win.render_ssr()
+    assert str.contains(frag, "<a id=\"nav-docs\"")
+    assert str.contains(frag, "href=\"/docs/tour\"")
+    assert str.contains(frag, "<h1 id=\"hero-title\"")
+    assert str.contains(frag, "Static Grace.</h1>")
+    assert str.contains(frag, "<svg id=\"chart\"")
+    assert str.contains(frag, "fill=\"#00e599\"")
+    assert str.contains(frag, "SCOPED ARENA")
+    assert str.contains(frag, ":hover{color:#ff3b1f!important;}")
+
+    // 2. Full HTML5 document SSR with hydration boot script
+    let doc_html = win.render_ssr_document("/grace_web.js", "/app.wasm")
+    assert str.contains(doc_html, "<!doctype html>")
+    assert str.contains(doc_html, "<title>Home · SsrTest</title>")
+    assert str.contains(doc_html, "<meta name=\"description\" content=\"Home static landing page.\">")
+    assert str.contains(doc_html, "data-grace-ssr=\"1\"")
+    assert str.contains(doc_html, "<script src=\"/grace_web.js\"></script>")
+    assert str.contains(doc_html, "window.__graceBootWeb({wasmUrl:\"/app.wasm\"});")
+
+    // 3. Multi-route static site prerendering (`app.prerender`) including Declarative Shadow DOM WebView!
+    let tmp_dir = "/tmp/grace_ssr_test_out"
+    let _ = fs.remove_all(tmp_dir)
+    let n_written = app.prerender(tmp_dir, "/grace_web.js", "/app.wasm")
+    assert n_written == 3
+
+    let home_f = fs.read_text(str.concat(tmp_dir, "/index.html"))
+    let tour_f = fs.read_text(str.concat(tmp_dir, "/docs/tour/index.html"))
+    let about_f = fs.read_text(str.concat(tmp_dir, "/about/index.html"))
+
+    assert str.contains(home_f, "<title>Home · SsrTest</title>")
+    assert str.contains(home_f, "<svg id=\"chart\"")
+
+    assert str.contains(tour_f, "<title>Tour · SsrTest</title>")
+    assert str.contains(tour_f, "<meta name=\"description\" content=\"Language tour static page.\">")
+    assert str.contains(tour_f, "<template shadowrootmode=\"open\">")
+    assert str.contains(tour_f, ":host{--ink:#fff}")
+    assert str.contains(tour_f, ".grace-wv-body{color:var(--ink)}")
+    assert str.contains(tour_f, "<h1>Tour Heading</h1>")
+    assert !str.contains(tour_f, "window.__xss")
+
+    assert str.contains(about_f, "<title>About · SsrTest</title>")
+    assert str.contains(about_f, "Built with Grace SSR.")
+
+    let _ = fs.remove_all(tmp_dir)
+}
+
+static mut g_test_rpc_store: str = "init"
+static mut g_test_rpc_void_hits: i64 = 0
+
+@server
+fn srv_echo_quote(author: str, msg: str) -> str {
+    str.concat(author, str.concat(": ", msg))
+}
+
+@server
+fn srv_compute_score(base: i64, mul: f64, bonus: bool) -> f64 {
+    var out = (base as f64) * mul
+    if bonus { out = out + 2.5 }
+    out
+}
+
+@server
+fn srv_is_even(n: i64) -> bool {
+    (n % 2) == 0
+}
+
+@server
+fn srv_bump_void(delta: i64) {
+    g_test_rpc_void_hits += delta
+}
+
+@server
+fn srv_append_item(item: str) -> str {
+    g_test_rpc_store = str.concat(g_test_rpc_store, str.concat(",", item))
+    g_test_rpc_store
+}
+
+@server
+fn srv_get_items() -> str {
+    g_test_rpc_store
+}
+
+test "@server fn typed RPC (.rpc and .rpc_with_status) across str, i64, f64, bool, void" {
+    let app = App.new("RpcUnitTest")
+    let win = app.window("RpcUnitTest", 640, 400)
+    let echoed = StrSignal.new("")
+    let score_sig = Signal.from_f64(0.0)
+    let even_sig = Signal.from_bool(false)
+    let status_sig = Signal.new(0)
+    let void_done = Signal.from_bool(false)
+
+    win.render(|| {
+        let e = echoed.get()
+        ui {
+            VStack#root(gap: 8, style: Style.new().fill().p(16)) {
+                Text#echo-out { "$e" }
+                Button#b-str(style: Style.new().size(120, 32), on_click: || {
+                    srv_echo_quote.rpc("alice", "say \"hi\"\nline2", |res| {
+                        echoed.set(res)
+                    })
+                }) { "Str RPC" }
+                Button#b-num(style: Style.new().size(120, 32), on_click: || {
+                    srv_compute_score.rpc_with_status(4, 2.5, true, |st, val| {
+                        status_sig.set(st)
+                        score_sig.set_f64(val)
+                    })
+                }) { "Float RPC" }
+                Button#b-bool(style: Style.new().size(120, 32), on_click: || {
+                    srv_is_even.rpc(42, |ok| { even_sig.set_bool(ok) })
+                }) { "Bool RPC" }
+                Button#b-void(style: Style.new().size(120, 32), on_click: || {
+                    srv_bump_void.rpc(7, || { void_done.set_bool(true) })
+                }) { "Void RPC" }
+            }
+        }
+    })
+    win.mount_headless()
+
+    assert win.click_id("b-str")
+    assert str.eq(echoed.get(), "alice: say \"hi\"\nline2")
+    assert str.eq(win.node_text("echo-out"), "alice: say \"hi\"\nline2")
+
+    assert win.click_id("b-num")
+    assert status_sig.get() == 200
+    assert score_sig.get_f64() == 12.5
+
+    assert win.click_id("b-bool")
+    assert even_sig.get_bool()
+
+    g_test_rpc_void_hits = 0
+    assert win.click_id("b-void")
+    assert void_done.get_bool()
+    assert g_test_rpc_void_hits == 7
+}
+
+test "live full-stack SSR+RPC HTTP server (start_server_bg, on_ssr, __grace-state, 404, remote fetch/rpc)" {
+    g_test_rpc_store = "alpha"
+    let app = App.new("FullStackHttpTest")
+    let win = app.window("FullStackHttpTest", 800, 500)
+    let router = Router.new("/")
+    win.set_router(router)
+    let items_sig = StrSignal.new("")
+
+    app.on_ssr(|_| {
+        let cur = srv_get_items()
+        app.set_ssr_data("items", cur)
+        app.set_ssr_data("xss", "</script><evil>")
+        items_sig.set(cur)
+    })
+
+    win.render(|| {
+        let p = router.path()
+        let it = items_sig.get()
+        if str.eq(p, "/") {
+            win.set_title("Home · FullStack")
+            win.set_status(200)
+        } else {
+            win.set_title("404 · FullStack")
+            win.set_status(404)
+        }
+        ui {
+            VStack#root(gap: 10, style: Style.new().fill().p(16)) {
+                Text#items-out { "items=$it" }
+                Button#add-remote(style: Style.new().size(140, 36), on_click: || {
+                    srv_append_item.rpc("beta", |updated| {
+                        items_sig.set(updated)
+                    })
+                }) { "Add Beta" }
+            }
+        }
+    })
+    win.mount_headless()
+
+    let port = app.start_server_bg(0, "")
+    assert port > 0
+    let base = str.concat("http://127.0.0.1:", str.from_i64(port))
+    app.set_api_base(base)
+
+    // 1. Live SSR GET / over real loopback TCP HTTP
+    let home_st = Signal.new(0)
+    let home_body = StrSignal.new("")
+    app.fetch_get("/", |st, body| {
+        home_st.set(st)
+        home_body.set(body)
+    })
+    assert home_st.get() == 200
+    assert str.contains(home_body.get(), "<title>Home · FullStack</title>")
+    assert str.contains(home_body.get(), "items=alpha")
+    assert str.contains(home_body.get(), "<script id=\"__grace-state\" type=\"application/json\">")
+    assert str.contains(home_body.get(), "<\\/script><evil>")
+
+    // 2. Live SSR 404 status code on unknown route
+    let nf_st = Signal.new(0)
+    app.fetch_get("/does-not-exist", |st, _| { nf_st.set(st) })
+    assert nf_st.get() == 404
+
+    // 3. Click #add-remote -> executes POST http://127.0.0.1:<port>/_rpc/srv_append_item over real TCP!
+    assert win.click_id("add-remote")
+    assert str.eq(items_sig.get(), "alpha,beta")
+    assert str.eq(win.node_text("items-out"), "items=alpha,beta")
+
+    // 4. Subsequent GET / live SSR now renders the updated server state!
+    let home_body2 = StrSignal.new("")
+    app.fetch_get("/", |_, body| { home_body2.set(body) })
+    assert str.contains(home_body2.get(), "items=alpha,beta")
+
+    app.stop_server()
+}
+
+test "declarative route tree, nested layouts, Outlet, specificity, typed params/search, and dynamic meta" {
+    let app = App.new("DeclRouteTest")
+    let win = app.window("DeclRouteTest", 900, 600)
+
+    let docs = Route.layout("/docs")
+        .view(|ctx| {
+            // Test explicit `@ctx.outlet()` inside nested layout
+            ui {
+                HStack#docs-shell(gap: 8, style: Style.new().flex(1).w_full()) {
+                    Text#docs-nav { "DOCS_SIDEBAR" }
+                    @ctx.outlet()
+                }
+            }
+        })
+        .child(
+            Route.index()
+                .title("Docs Home")
+                .view(|_| { ui { Text#docs-body { "DOCS_INDEX" } } })
+        )
+        .child(
+            Route.screen("/new")
+                .title("New Doc")
+                .view(|_| { ui { Text#docs-body { "DOCS_STATIC_NEW" } } })
+        )
+        .child(
+            Route.screen("/:slug")
+                .title_fn(|ctx| { str.concat("Doc: ", ctx.param("slug")) })
+                .description_fn(|ctx| { str.concat("Guide for ", ctx.param("slug")) })
+                .view(|ctx| {
+                    let s = ctx.param("slug")
+                    ui { Text#docs-body { "DOC_SLUG=$s" } }
+                })
+        )
+        .child(
+            Route.screen("/*rest")
+                .title("CatchAll")
+                .view(|ctx| {
+                    let r = ctx.param("rest")
+                    ui { Text#docs-body { "DOC_WILD=$r" } }
+                })
+        )
+
+    let typed_screen = Route.screen("/items/:id/:price/:active")
+        .title("Typed Item")
+        .view(|ctx| {
+            let id = ctx.param_i64("id", -1)
+            let price = ctx.param_f64("price", 0.0)
+            let act = ctx.param_bool("active", false)
+            let q = ctx.search_or("q", "none")
+            let page = ctx.search_i64("page", 1)
+            let draft = ctx.search_bool("draft", false)
+            let h = ctx.hash()
+            let p10 = (price * 10.0) as i64
+            let a_i: i64 = if act { 1 } else { 0 }
+            let d_i: i64 = if draft { 1 } else { 0 }
+            ui {
+                Text#typed-out { "id=$id|p10=$p10|act=$a_i|q=$q|pg=$page|dr=$d_i|h=$h" }
+            }
+        })
+
+    let root = Route.layout("/")
+        .view(|ctx| {
+            let p = ctx.path()
+            ui {
+                VStack#app-shell(gap: 0, style: Style.new().fill()) {
+                    Text#top-bar { "SHELL:$p" }
+                    Outlet
+                }
+            }
+        })
+        .not_found(|ctx| {
+            let bad = ctx.path()
+            ui { Text#nf-view { "CUSTOM_404:$bad" } }
+        })
+        .child(
+            Route.index()
+                .title("Root Home")
+                .description("Welcome home")
+                .view(|_| { ui { Text#home-body { "HOME_INDEX" } } })
+        )
+        .child(docs)
+        .child(typed_screen)
+
+    let router = Router.from_routes(root)
+    win.mount_router(router)
+    win.mount_headless()
+
+    assert str.eq(win.node_text("top-bar"), "SHELL:/")
+    assert str.eq(win.node_text("home-body"), "HOME_INDEX")
+
+    // Nested layout index
+    router.push("/docs")
+    win.step(16.0)
+    assert str.eq(win.node_text("docs-nav"), "DOCS_SIDEBAR")
+    assert str.eq(win.node_text("docs-body"), "DOCS_INDEX")
+
+    // Route specificity: static `/docs/new` beats `/:slug`
+    router.push("/docs/new")
+    win.step(16.0)
+    assert str.eq(win.node_text("docs-body"), "DOCS_STATIC_NEW")
+
+    // Dynamic param `/:slug` + dynamic `title_fn` & `description_fn`
+    router.push("/docs/ownership")
+    win.step(16.0)
+    assert str.eq(win.node_text("docs-body"), "DOC_SLUG=ownership")
+    let doc_html = win.render_ssr_document("/grace_web.js", "/app.wasm")
+    assert str.contains(doc_html, "<title>Doc: ownership</title>")
+    assert str.contains(doc_html, "content=\"Guide for ownership\"")
+
+    // Wildcard `/*rest` beats nothing above it and catches multi-segment remainder
+    router.push("/docs/a/b/c")
+    win.step(16.0)
+    assert str.eq(win.node_text("docs-body"), "DOC_WILD=a/b/c")
+
+    // Typed params, search params, and hash
+    router.push("/items/42/3.5/true?q=grace&page=7&draft=yes#sec2")
+    win.step(16.0)
+    assert str.eq(win.node_text("typed-out"), "id=42|p10=35|act=1|q=grace|pg=7|dr=1|h=sec2")
+
+    // 404 renders `.not_found` INSIDE the root layout shell
+    router.push("/no/such/page")
+    win.step(16.0)
+    assert str.eq(win.node_text("top-bar"), "SHELL:/no/such/page")
+    assert str.eq(win.node_text("nf-view"), "CUSTOM_404:/no/such/page")
+}
+
+test "route before_load guards, client redirect, and live HTTP 302 redirect" {
+    let app = App.new("GuardTest")
+    let win = app.window("GuardTest", 640, 400)
+    let logged_in = Signal.from_bool(false)
+
+    let root = Route.layout("/")
+        .view(|_| { ui { VStack#shell(style: Style.new().fill()) { Outlet } } })
+        .child(
+            Route.index().title("Public").view(|_| { ui { Text#page { "PUBLIC" } } })
+        )
+        .child(
+            Route.screen("/login").title("Login").view(|_| { ui { Text#page { "LOGIN_FORM" } } })
+        )
+        .child(
+            Route.screen("/admin")
+                .title("Admin")
+                .before_load(|ctx| {
+                    if !logged_in.get_bool() {
+                        ctx.redirect("/login")
+                    }
+                })
+                .view(|_| { ui { Text#page { "SECRET_ADMIN" } } })
+        )
+
+    let router = Router.from_routes(root)
+    win.mount_router(router)
+    win.mount_headless()
+
+    assert str.eq(win.node_text("page"), "PUBLIC")
+
+    // Client-side navigation to /admin while logged out redirects to /login
+    router.push("/admin")
+    win.step(16.0)
+    assert str.eq(router.path(), "/login")
+    assert str.eq(win.node_text("page"), "LOGIN_FORM")
+
+    // Live HTTP server returns real HTTP 302 on /admin while logged out
+    let port = app.start_server_bg(0, "")
+    assert port > 0
+    app.set_api_base(str.concat("http://127.0.0.1:", str.from_i64(port)))
+    let st_admin = Signal.new(0)
+    app.fetch_get("/admin", |st, _| { st_admin.set(st) })
+    assert st_admin.get() == 302
+
+    // Once logged in, /admin succeeds on both HTTP (200) and client navigation
+    logged_in.set_bool(true)
+    let st_ok = Signal.new(0)
+    let body_ok = StrSignal.new("")
+    app.fetch_get("/admin", |st, body| {
+        st_ok.set(st)
+        body_ok.set(body)
+    })
+    assert st_ok.get() == 200
+    assert str.contains(body_ok.get(), "SECRET_ADMIN")
+
+    app.stop_server()
+}
+
+test "route loaders, pending/error boundaries, SWR cache, hover intent preload, and SSR state hydration" {
+    let app = App.new("LoaderTest")
+    let win = app.window("LoaderTest", 800, 500)
+    let load_calls = Signal.new(0)
+    let fail_mode = Signal.from_bool(false)
+    let preload_calls = Signal.new(0)
+    let async_mode = Signal.from_bool(true)
+
+    let root = Route.layout("/")
+        .view(|_| {
+            ui {
+                VStack#shell(gap: 8, style: Style.new().fill().p(12)) {
+                    Link#lnk-pre(href: "/prefetched", style: Style.new().size(180, 36)) { "Prefetch Me" }
+                    Outlet
+                }
+            }
+        })
+        .error_view(|ctx| {
+            let e = ctx.error()
+            ui { Text#err-box { "INHERITED_ERR:$e" } }
+        })
+        .child(
+            Route.index().view(|_| { ui { Text#body { "HOME" } } })
+        )
+        .child(
+            Route.screen("/data")
+                .id("data-route")
+                .stale_ms(60000)
+                .loader(|ctx| {
+                    let c = load_calls.add(1)
+                    if fail_mode.get_bool() {
+                        ctx.set_error("db_offline")
+                    } else if ctx.is_ssr() || !async_mode.get_bool() {
+                        ctx.set_data(str.concat("loaded_", str.from_i64(c)))
+                    } else {
+                        // Leave pending on first call until timer resolves!
+                        let _ = app.after(20, || {
+                            ctx.set_data(str.concat("async_", str.from_i64(c)))
+                        })
+                    }
+                })
+                .pending(|_| { ui { Text#pending-box { "LOADING_SPINNER" } } })
+                .view(|ctx| {
+                    let d = ctx.data()
+                    ui { Text#data-box { "DATA:$d" } }
+                })
+        )
+        .child(
+            Route.screen("/prefetched")
+                .id("pre-route")
+                .stale_ms(60000)
+                .loader(|ctx| {
+                    let n = preload_calls.add(1)
+                    ctx.set_data(str.concat("pre_", str.from_i64(n)))
+                })
+                .view(|ctx| {
+                    let d = ctx.data()
+                    ui { Text#pre-box { "PRE:$d" } }
+                })
+        )
+
+    let router = Router.from_routes(root)
+    win.mount_router(router)
+    win.mount_headless()
+
+    // 1. Hovering `<Link href="/prefetched">` triggers intent preload BEFORE click!
+    assert preload_calls.get() == 0
+    win.hover_at(50.0, 24.0)
+    assert preload_calls.get() == 1
+    // Navigating to `/prefetched` now hits the warm SWR cache (still 1 call, instant data!)
+    router.push("/prefetched")
+    win.step(16.0)
+    assert preload_calls.get() == 1
+    assert str.eq(win.node_text("pre-box"), "PRE:pre_1")
+
+    // 2. Async loader displays `.pending` first, then swaps to `.view` when timer resolves
+    router.push("/data")
+    win.step(16.0)
+    assert str.eq(win.node_text("pending-box"), "LOADING_SPINNER")
+    let _ = app.run_frames(2, 20)
+    assert str.eq(win.node_text("data-box"), "DATA:async_1")
+    assert load_calls.get() == 1
+
+    // 3. SWR cache hit: navigate away and back -> still 1 load call while within stale_ms!
+    router.push("/")
+    win.step(16.0)
+    router.push("/data")
+    win.step(16.0)
+    assert load_calls.get() == 1
+    assert str.eq(win.node_text("data-box"), "DATA:async_1")
+
+    // 4. `router.invalidate()` bypasses SWR cache and triggers fresh load
+    async_mode.set_bool(false)
+    router.invalidate()
+    win.step(16.0)
+    assert load_calls.get() == 2
+    assert str.eq(win.node_text("data-box"), "DATA:loaded_2")
+
+    // 5. Loader error bubbles to parent `.error_view`
+    fail_mode.set_bool(true)
+    router.invalidate()
+    win.step(16.0)
+    assert str.eq(win.node_text("err-box"), "INHERITED_ERR:db_offline")
+
+    // 6. SSR automatically writes route loader output into `#__grace-state` under `__r:<id>|<path>`
+    fail_mode.set_bool(false)
+    router.invalidate()
+    let ssr_doc = win.render_ssr_document("/grace_web.js", "/app.wasm")
+    assert str.contains(ssr_doc, "id=\"__grace-state\"")
+    assert str.contains(ssr_doc, "__r:data-route|/data")
+}
+
+test "native tabs multi-stack, deep-link pop reconstruction, modal/sheet overlay, scroll restoration, and auto SSG" {
+    let app = App.new("MobileNavTest")
+    let win = app.window("MobileNavTest", 800, 600)
+
+    let feed_stack = Route.stack("/feed")
+        .child(
+            Route.index().title("Feed").view(|_| {
+                ui {
+                    ScrollView#feed-scroll(style: Style.new().size(760, 200)) {
+                        VStack(gap: 8, style: Style.new().w_full()) {
+                            for i in 0..20 {
+                                Box(style: Style.new().w_full().h(40)) {
+                                    Text { "Feed Row $i" }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        )
+        .child(
+            Route.screen("/:id")
+                .prerender_param("alpha")
+                .prerender_param("beta")
+                .title_fn(|ctx| { str.concat("Post ", ctx.param("id")) })
+                .view(|ctx| {
+                    let id = ctx.param("id")
+                    let dep = ctx.stack_depth()
+                    ui { Text#feed-detail { "POST=$id|DEPTH=$dep" } }
+                })
+        )
+
+    let search_stack = Route.stack("/search")
+        .child(
+            Route.index().title("Search").view(|_| { ui { Text#search-home { "SEARCH_ROOT" } } })
+        )
+        .child(
+            Route.screen("/:q").view(|ctx| {
+                let q = ctx.param("q")
+                ui { Text#search-detail { "QUERY=$q" } }
+            })
+        )
+
+    let tabs = Route.tabs("/app")
+        .view(|ctx| {
+            let act = ctx.active_tab()
+            let cnt = ctx.tab_count()
+            let lbl0 = ctx.tab_label(0)
+            let href1 = ctx.tab_href(1)
+            ui {
+                VStack#tabs-shell(gap: 0, style: Style.new().fill()) {
+                    Text#tab-status { "TAB=$act|CNT=$cnt|L0=$lbl0|H1=$href1" }
+                    Outlet
+                }
+            }
+        })
+        .tab("feed", "Feed", "F", feed_stack)
+        .tab("search", "Search", "S", search_stack)
+
+    let compose_sheet = Route.screen("/compose")
+        .presentation("sheet")
+        .title("Compose Sheet")
+        .view(|ctx| {
+            let m: i64 = if ctx.is_modal() { 1 } else { 0 }
+            let pr = ctx.presentation()
+            ui {
+                VStack#sheet-inner(gap: 8, style: Style.new().p(16)) {
+                    Text#sheet-info { "MODAL=$m|PRES=$pr" }
+                    Button#sheet-close(style: Style.new().size(120, 36), on_click: || { ctx.dismiss() }) { "Close" }
+                }
+            }
+        })
+
+    let root = Route.layout("/")
+        .view(|_| { ui { VStack#root(style: Style.new().fill()) { Outlet } } })
+        .child(Route.index().title("Landing").view(|_| { ui { Text#landing { "LANDING" } } }))
+        .child(tabs)
+        .child(compose_sheet)
+
+    let router = Router.from_routes(root)
+    win.mount_router(router)
+    win.mount_headless()
+
+    // 1. Multi-stack Tabs: preserve per-tab stack & tap active tab to pop to root
+    router.push("/app/feed")
+    win.step(16.0)
+    assert str.eq(router.active_tab(), "feed")
+    assert str.eq(win.node_text("tab-status"), "TAB=feed|CNT=2|L0=Feed|H1=/app/search")
+
+    // Scroll the Feed ScrollView before pushing detail, to verify scroll restoration on back()
+    win.scroll_to("feed-scroll", 0.0, 220.0)
+    assert router.scroll_y() > 200.0
+
+    router.push("/app/feed/42")
+    win.step(16.0)
+    assert str.eq(win.node_text("feed-detail"), "POST=42|DEPTH=2")
+
+    // Switch to Search tab, push deep search screen
+    router.select_tab("search")
+    win.step(16.0)
+    assert str.eq(router.path(), "/app/search")
+    assert str.eq(router.active_tab(), "search")
+    router.push("/app/search/grace")
+    win.step(16.0)
+    assert str.eq(win.node_text("search-detail"), "QUERY=grace")
+
+    // Switch back to Feed tab -> restores `/app/feed/42`!
+    router.select_tab("feed")
+    win.step(16.0)
+    assert str.eq(router.path(), "/app/feed/42")
+    assert str.eq(win.node_text("feed-detail"), "POST=42|DEPTH=2")
+
+    // Select active Feed tab AGAIN -> pops to tab root `/app/feed`!
+    router.select_tab("feed")
+    win.step(16.0)
+    assert str.eq(router.path(), "/app/feed")
+
+    // 2. Modal / Sheet overlay renders ON TOP of background route & dismisses cleanly
+    router.push("/app/feed/42")
+    win.step(16.0)
+    router.push("/compose")
+    win.step(16.0)
+    assert router.is_modal()
+    assert str.eq(win.node_text("sheet-info"), "MODAL=1|PRES=sheet")
+    // Background post stays mounted behind the sheet!
+    assert str.eq(win.node_text("feed-detail"), "POST=42|DEPTH=2")
+    assert win.click_id("sheet-close")
+    win.step(16.0)
+    assert !router.is_modal()
+    assert str.eq(router.path(), "/app/feed/42")
+
+    // 3. Per-history-entry scroll restoration on `back()`
+    router.push("/app/feed")
+    win.step(16.0)
+    win.scroll_to("feed-scroll", 0.0, 240.0)
+    router.push("/app/search")
+    win.step(16.0)
+    router.back()
+    win.step(16.0)
+    assert str.eq(router.path(), "/app/feed")
+    assert router.scroll_y() >= 230.0
+
+    // 4. Cold deep-link stack reconstruction: fresh router directly at `/app/feed/99` (`can_back == false`)
+    let cold_router = Router.new("/app/feed/99")
+    cold_router.set_root(root)
+    assert !cold_router.can_back()
+    assert cold_router.stack_depth() == 2
+    cold_router.pop()
+    assert str.eq(cold_router.path(), "/app/feed")
+    assert cold_router.stack_depth() == 1
+
+    // 5. Automatic SSG discovery from declarative Route tree (ZERO manual `router.route(...)` calls!)
+    let ssg_dir = "/tmp/grace_decl_ssg_test"
+    let n_written = app.prerender(ssg_dir, "/grace_web.js", "/app.wasm")
+    // Expect: /, /app/feed, /app/feed/alpha, /app/feed/beta, /app/search (sheet /compose excluded!)
+    assert n_written == 5
+    assert fs.exists(str.concat(ssg_dir, "/index.html"))
+    assert fs.exists(str.concat(ssg_dir, "/app/feed/index.html"))
+    assert fs.exists(str.concat(ssg_dir, "/app/feed/alpha/index.html"))
+    assert fs.exists(str.concat(ssg_dir, "/app/feed/beta/index.html"))
+    assert fs.exists(str.concat(ssg_dir, "/app/search/index.html"))
+    assert !fs.exists(str.concat(ssg_dir, "/compose/index.html"))
+    let alpha_html = fs.read_text(str.concat(ssg_dir, "/app/feed/alpha/index.html"))
+    assert str.contains(alpha_html, "<title>Post alpha</title>")
+    assert str.contains(alpha_html, "POST=alpha|DEPTH=2")
 }

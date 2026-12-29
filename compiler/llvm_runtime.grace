@@ -79,6 +79,9 @@ pub const LK_UI_CANVAS: i64        = 64
 pub const LK_UI_EVENT: i64         = 65
 pub const LK_UI_COLOR: i64         = 66
 pub const LK_UI_STYLE: i64         = 67
+pub const LK_UI_ROUTER: i64        = 68
+pub const LK_UI_ROUTE: i64         = 69
+pub const LK_UI_ROUTE_CTX: i64     = 70
 
 pub fn lk_is_bytes(k: i64) -> bool { k == LK_BYTES || k == LK_STACK_BYTES }
 pub fn lk_is_vec(k: i64) -> bool { k == LK_VEC || k == LK_STACK_VEC }
@@ -263,6 +266,9 @@ pub fn lk_from_type_name(name: str) -> i64 {
     if str.eq(name, "UiEvent")     { return LK_UI_EVENT }
     if str.eq(name, "Color")       { return LK_UI_COLOR }
     if str.eq(name, "Style")       { return LK_UI_STYLE }
+    if str.eq(name, "Router")      { return LK_UI_ROUTER }
+    if str.eq(name, "Route")       { return LK_UI_ROUTE }
+    if str.eq(name, "RouteCtx")    { return LK_UI_ROUTE_CTX }
     if str.eq(name, "HttpServer")  { return LK_HTTP }
     if str.eq(name, "JsonDoc")     { return LK_JSON }
     if str.eq(name, "TomlDoc")     { return LK_TOML }
@@ -320,6 +326,8 @@ pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
     if str.eq(tname, "App") && str.eq(mth, "new") { return LK_UI_APP }
     if str.eq(tname, "Signal") && (str.eq(mth, "new") || str.eq(mth, "from_f64") || str.eq(mth, "from_bool")) { return LK_UI_SIGNAL }
     if str.eq(tname, "StrSignal") && str.eq(mth, "new") { return LK_UI_STR_SIGNAL }
+    if str.eq(tname, "Router") && (str.eq(mth, "new") || str.eq(mth, "from_routes")) { return LK_UI_ROUTER }
+    if str.eq(tname, "Route") { return LK_UI_ROUTE }
     if str.eq(tname, "Style") && str.eq(mth, "new") { return LK_UI_STYLE }
     if str.eq(tname, "Color") && (str.eq(mth, "hex") || str.eq(mth, "hexa") || str.eq(mth, "rgb") || str.eq(mth, "rgba") || str.eq(mth, "parse") || str.eq(mth, "white") || str.eq(mth, "black") || str.eq(mth, "transparent")) { return LK_UI_COLOR }
     LK_SCALAR
@@ -727,12 +735,15 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @grace_json_len(ptr)\n")
     h.push_str("declare i64 @grace_json_count_nodes(ptr)\n")
     h.push_str("declare i64 @grace_json_get_i64(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_json_get_f64(ptr, ptr)\n")
     h.push_str("declare i64 @grace_json_get_bool(ptr, ptr)\n")
     h.push_str("declare ptr @grace_json_get_str(ptr, ptr)\n")
     h.push_str("declare i64 @grace_json_has_key(ptr, ptr)\n")
     h.push_str("declare ptr @grace_json_get_path(ptr, ptr)\n")
     h.push_str("declare i64 @grace_json_get_path_i64(ptr, ptr)\n")
     h.push_str("declare i64 @grace_json_at_i64(ptr, i64)\n")
+    h.push_str("declare i64 @grace_json_at_f64(ptr, i64)\n")
+    h.push_str("declare i64 @grace_json_at_bool(ptr, i64)\n")
     h.push_str("declare ptr @grace_json_at_str(ptr, i64)\n")
     h.push_str("declare void @grace_json_free(ptr)\n")
     h.push_str("declare i64 @grace_json_validate(ptr)\n")
@@ -1080,14 +1091,35 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare void @grace_nui_app_clipboard_set(ptr, ptr)\n")
     h.push_str("declare i64 @grace_nui_app_open_url(ptr, ptr)\n")
     h.push_str("declare ptr @grace_nui_app_backend(ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_is_ssr(ptr)\n")
     h.push_str("declare i64 @grace_nui_app_is_webview_available(ptr)\n")
     h.push_str("declare i64 @grace_nui_app_on_interval(ptr, i64, i64)\n")
     h.push_str("declare i64 @grace_nui_app_after(ptr, i64, i64)\n")
     h.push_str("declare void @grace_nui_app_cancel_timer(ptr, i64)\n")
     h.push_str("declare i64 @grace_nui_app_run(ptr)\n")
     h.push_str("declare i64 @grace_nui_app_run_frames(ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_nui_app_prerender(ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_app_set_api_base(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_app_fetch(ptr, ptr, ptr, ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_nui_app_fetch_get(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_nui_app_fetch_post(ptr, ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_nui_app_set_ssr_data(ptr, ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_app_get_ssr_data(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_has_ssr_data(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_app_clear_ssr_data(ptr)\n")
+    h.push_str("declare void @grace_nui_app_on_ssr(ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_app_serve(ptr, i64, ptr)\n")
+    h.push_str("declare i64 @grace_nui_app_start_server_bg(ptr, i64, ptr)\n")
+    h.push_str("declare void @grace_nui_app_stop_server(ptr)\n")
+    h.push_str("declare void @grace_nui_rpc_call(ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_rpc_register(ptr, ptr)\n")
+    h.push_str("declare void @grace_rpc_warn_client_direct(ptr)\n")
     h.push_str("declare void @grace_nui_app_quit(ptr)\n")
     h.push_str("declare void @grace_nui_win_set_title(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_description(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_set_status(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_win_set_router(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_win_mount_router(ptr, ptr)\n")
     h.push_str("declare void @grace_nui_win_set_size(ptr, i64, i64)\n")
     h.push_str("declare void @grace_nui_win_min_size(ptr, i64, i64)\n")
     h.push_str("declare void @grace_nui_win_max_size(ptr, i64, i64)\n")
@@ -1135,6 +1167,97 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @grace_nui_win_render_count(ptr)\n")
     h.push_str("declare i64 @grace_nui_win_active_animations(ptr)\n")
     h.push_str("declare ptr @grace_nui_win_layout_json(ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_render_ssr(ptr)\n")
+    h.push_str("declare ptr @grace_nui_win_render_ssr_document(ptr, ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_router_new(ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_router_from_routes(ptr)\n")
+    h.push_str("declare void @grace_nui_router_set_root(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_render_view(ptr)\n")
+    h.push_str("declare void @grace_nui_router_preload(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_router_set_preload(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_router_invalidate(ptr)\n")
+    h.push_str("declare void @grace_nui_router_select_tab(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_active_tab(ptr)\n")
+    h.push_str("declare void @grace_nui_router_pop(ptr)\n")
+    h.push_str("declare void @grace_nui_router_dismiss(ptr)\n")
+    h.push_str("declare i64 @grace_nui_router_is_modal(ptr)\n")
+    h.push_str("declare i64 @grace_nui_router_stack_depth(ptr)\n")
+    h.push_str("declare i64 @grace_nui_router_scroll_x(ptr)\n")
+    h.push_str("declare i64 @grace_nui_router_scroll_y(ptr)\n")
+    h.push_str("declare noalias ptr @grace_nui_route_new(i64, ptr)\n")
+    h.push_str("declare ptr @grace_nui_route_child(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_route_tab(ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_route_id(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_route_title(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_route_title_fn(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_description(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_route_description_fn(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_status(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_presentation(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_route_view(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_pending(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_error_view(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_not_found(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_before_load(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_loader(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_stale_ms(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_route_prerender_param(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_route_prerender_path(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_path(ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_full_path(ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_param(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_rctx_param_i64(ptr, ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_rctx_param_f64(ptr, ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_rctx_param_bool(ptr, ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_rctx_search(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_search_or(ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_rctx_search_i64(ptr, ptr, i64)\n")
+    h.push_str("declare i64 @grace_nui_rctx_search_bool(ptr, ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_rctx_hash(ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_data(ptr)\n")
+    h.push_str("declare i64 @grace_nui_rctx_is_pending(ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_error(ptr)\n")
+    h.push_str("declare i64 @grace_nui_rctx_is_ssr(ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_outlet(ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_router(ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_set_data(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_set_error(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_redirect(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_navigate(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_dismiss(ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_set_title(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_set_description(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_set_status(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_rctx_active_tab(ptr)\n")
+    h.push_str("declare i64 @grace_nui_rctx_tab_count(ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_tab_id(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_rctx_tab_label(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_rctx_tab_icon(ptr, i64)\n")
+    h.push_str("declare ptr @grace_nui_rctx_tab_href(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_rctx_select_tab(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_rctx_stack_depth(ptr)\n")
+    h.push_str("declare i64 @grace_nui_rctx_can_pop(ptr)\n")
+    h.push_str("declare void @grace_nui_rctx_pop(ptr)\n")
+    h.push_str("declare i64 @grace_nui_rctx_is_modal(ptr)\n")
+    h.push_str("declare ptr @grace_nui_rctx_presentation(ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_path(ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_peek_path(ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_full_path(ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_query_raw(ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_query(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_hash(ptr)\n")
+    h.push_str("declare void @grace_nui_router_push(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_router_replace(ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_router_back(ptr)\n")
+    h.push_str("declare void @grace_nui_router_forward(ptr)\n")
+    h.push_str("declare i64 @grace_nui_router_can_back(ptr)\n")
+    h.push_str("declare i64 @grace_nui_router_can_forward(ptr)\n")
+    h.push_str("declare i64 @grace_nui_router_matches(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_param(ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_nui_router_route(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_nui_router_route_count(ptr)\n")
+    h.push_str("declare ptr @grace_nui_router_route_at(ptr, i64)\n")
+    h.push_str("declare void @grace_nui_router_on_change(ptr, i64)\n")
     h.push_str("declare noalias ptr @grace_nui_sig_new(i64)\n")
     h.push_str("declare i64 @grace_nui_sig_get(ptr)\n")
     h.push_str("declare i64 @grace_nui_sig_get_bool(ptr)\n")
@@ -1534,6 +1657,30 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         }
     } else if str.eq(m, "StrSignal") {
         if str.eq(method, "new") { return emit_rt_call("@grace_nui_strsig_new", 2, "p", av) }
+    } else if str.eq(m, "Router") {
+        if str.eq(method, "new") { return emit_rt_call("@grace_nui_router_new", 2, "p", av) }
+        if str.eq(method, "from_routes") { return emit_rt_call("@grace_nui_router_from_routes", 2, "p", av) }
+    } else if str.eq(m, "Route") {
+        if str.eq(method, "layout") {
+            var a2 = StrVec.with_capacity(2); a2.push("0"); a2.push(av.get(0))
+            return emit_rt_call("@grace_nui_route_new", 2, "ip", a2)
+        }
+        if str.eq(method, "index") {
+            var a2 = StrVec.with_capacity(2); a2.push("1"); a2.push("0")
+            return emit_rt_call("@grace_nui_route_new", 2, "ip", a2)
+        }
+        if str.eq(method, "screen") || str.eq(method, "page") {
+            var a2 = StrVec.with_capacity(2); a2.push("2"); a2.push(av.get(0))
+            return emit_rt_call("@grace_nui_route_new", 2, "ip", a2)
+        }
+        if str.eq(method, "tabs") {
+            var a2 = StrVec.with_capacity(2); a2.push("3"); a2.push(av.get(0))
+            return emit_rt_call("@grace_nui_route_new", 2, "ip", a2)
+        }
+        if str.eq(method, "stack") {
+            var a2 = StrVec.with_capacity(2); a2.push("4"); a2.push(av.get(0))
+            return emit_rt_call("@grace_nui_route_new", 2, "ip", a2)
+        }
     } else if str.eq(m, "Style") {
         if str.eq(method, "new") { return emit_rt_call("@grace_nui_style_new", 2, "", av) }
     } else if str.eq(m, "Color") {
@@ -2490,15 +2637,33 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "clipboard_set") { return emit_rt_call("@grace_nui_app_clipboard_set", 0, "pp", all) }
         if str.eq(method, "open_url") { return emit_rt_call("@grace_nui_app_open_url", 1, "pp", all) }
         if str.eq(method, "backend") { return emit_rt_call("@grace_nui_app_backend", 2, "p", all) }
+        if str.eq(method, "is_ssr") { return emit_rt_call("@grace_nui_app_is_ssr", 1, "p", all) }
         if str.eq(method, "is_webview_available") { return emit_rt_call("@grace_nui_app_is_webview_available", 1, "p", all) }
         if str.eq(method, "on_interval") { return emit_rt_call("@grace_nui_app_on_interval", 1, "pii", all) }
         if str.eq(method, "after") { return emit_rt_call("@grace_nui_app_after", 1, "pii", all) }
         if str.eq(method, "cancel_timer") { return emit_rt_call("@grace_nui_app_cancel_timer", 0, "pi", all) }
         if str.eq(method, "run") { return emit_rt_call("@grace_nui_app_run", 1, "p", all) }
         if str.eq(method, "run_frames") { return emit_rt_call("@grace_nui_app_run_frames", 1, "pii", all) }
+        if str.eq(method, "prerender") { return emit_rt_call("@grace_nui_app_prerender", 1, "pppp", all) }
+        if str.eq(method, "set_api_base") { return emit_rt_call("@grace_nui_app_set_api_base", 0, "pp", all) }
+        if str.eq(method, "fetch") { return emit_rt_call("@grace_nui_app_fetch", 0, "pppppi", all) }
+        if str.eq(method, "fetch_get") { return emit_rt_call("@grace_nui_app_fetch_get", 0, "ppi", all) }
+        if str.eq(method, "fetch_post") { return emit_rt_call("@grace_nui_app_fetch_post", 0, "pppi", all) }
+        if str.eq(method, "set_ssr_data") { return emit_rt_call("@grace_nui_app_set_ssr_data", 0, "ppp", all) }
+        if str.eq(method, "get_ssr_data") { return emit_rt_call("@grace_nui_app_get_ssr_data", 2, "pp", all) }
+        if str.eq(method, "has_ssr_data") { return emit_rt_call("@grace_nui_app_has_ssr_data", 1, "pp", all) }
+        if str.eq(method, "clear_ssr_data") { return emit_rt_call("@grace_nui_app_clear_ssr_data", 0, "p", all) }
+        if str.eq(method, "on_ssr") { return emit_rt_call("@grace_nui_app_on_ssr", 0, "pi", all) }
+        if str.eq(method, "serve") { return emit_rt_call("@grace_nui_app_serve", 1, "pip", all) }
+        if str.eq(method, "start_server_bg") { return emit_rt_call("@grace_nui_app_start_server_bg", 1, "pip", all) }
+        if str.eq(method, "stop_server") { return emit_rt_call("@grace_nui_app_stop_server", 0, "p", all) }
         if str.eq(method, "quit") { return emit_rt_call("@grace_nui_app_quit", 0, "p", all) }
     } else if rk == LK_UI_WINDOW {
         if str.eq(method, "set_title") { return emit_rt_call("@grace_nui_win_set_title", 0, "pp", all) }
+        if str.eq(method, "set_description") { return emit_rt_call("@grace_nui_win_set_description", 0, "pp", all) }
+        if str.eq(method, "set_status") { return emit_rt_call("@grace_nui_win_set_status", 0, "pi", all) }
+        if str.eq(method, "set_router") { return emit_rt_call("@grace_nui_win_set_router", 0, "pp", all) }
+        if str.eq(method, "mount_router") { return emit_rt_call("@grace_nui_win_mount_router", 0, "pp", all) }
         if str.eq(method, "set_size") { return emit_rt_call("@grace_nui_win_set_size", 0, "pii", all) }
         if str.eq(method, "min_size") { return emit_rt_call("@grace_nui_win_min_size", 0, "pii", all) }
         if str.eq(method, "max_size") { return emit_rt_call("@grace_nui_win_max_size", 0, "pii", all) }
@@ -2546,6 +2711,97 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "render_count") { return emit_rt_call("@grace_nui_win_render_count", 1, "p", all) }
         if str.eq(method, "active_animations") { return emit_rt_call("@grace_nui_win_active_animations", 1, "p", all) }
         if str.eq(method, "layout_json") { return emit_rt_call("@grace_nui_win_layout_json", 2, "p", all) }
+        if str.eq(method, "render_ssr") { return emit_rt_call("@grace_nui_win_render_ssr", 2, "p", all) }
+        if str.eq(method, "render_ssr_document") { return emit_rt_call("@grace_nui_win_render_ssr_document", 2, "ppp", all) }
+    } else if rk == LK_UI_ROUTER {
+        if str.eq(method, "path") { return emit_rt_call("@grace_nui_router_path", 2, "p", all) }
+        if str.eq(method, "peek_path") { return emit_rt_call("@grace_nui_router_peek_path", 2, "p", all) }
+        if str.eq(method, "full_path") { return emit_rt_call("@grace_nui_router_full_path", 2, "p", all) }
+        if str.eq(method, "query_raw") { return emit_rt_call("@grace_nui_router_query_raw", 2, "p", all) }
+        if str.eq(method, "query") { return emit_rt_call("@grace_nui_router_query", 2, "pp", all) }
+        if str.eq(method, "hash") { return emit_rt_call("@grace_nui_router_hash", 2, "p", all) }
+        if str.eq(method, "push") { return emit_rt_call("@grace_nui_router_push", 0, "pp", all) }
+        if str.eq(method, "replace") { return emit_rt_call("@grace_nui_router_replace", 0, "pp", all) }
+        if str.eq(method, "back") { return emit_rt_call("@grace_nui_router_back", 0, "p", all) }
+        if str.eq(method, "forward") { return emit_rt_call("@grace_nui_router_forward", 0, "p", all) }
+        if str.eq(method, "can_back") { return emit_rt_call("@grace_nui_router_can_back", 1, "p", all) }
+        if str.eq(method, "can_forward") { return emit_rt_call("@grace_nui_router_can_forward", 1, "p", all) }
+        if str.eq(method, "matches") { return emit_rt_call("@grace_nui_router_matches", 1, "pp", all) }
+        if str.eq(method, "param") { return emit_rt_call("@grace_nui_router_param", 2, "ppp", all) }
+        if str.eq(method, "route") { return emit_rt_call("@grace_nui_router_route", 0, "pp", all) }
+        if str.eq(method, "route_count") { return emit_rt_call("@grace_nui_router_route_count", 1, "p", all) }
+        if str.eq(method, "route_at") { return emit_rt_call("@grace_nui_router_route_at", 2, "pi", all) }
+        if str.eq(method, "on_change") { return emit_rt_call("@grace_nui_router_on_change", 0, "pi", all) }
+        if str.eq(method, "set_root") { return emit_rt_call("@grace_nui_router_set_root", 0, "pp", all) }
+        if str.eq(method, "render_view") { return emit_rt_call("@grace_nui_router_render_view", 2, "p", all) }
+        if str.eq(method, "preload") { return emit_rt_call("@grace_nui_router_preload", 0, "pp", all) }
+        if str.eq(method, "set_preload") { return emit_rt_call("@grace_nui_router_set_preload", 0, "pp", all) }
+        if str.eq(method, "invalidate") { return emit_rt_call("@grace_nui_router_invalidate", 0, "p", all) }
+        if str.eq(method, "select_tab") { return emit_rt_call("@grace_nui_router_select_tab", 0, "pp", all) }
+        if str.eq(method, "active_tab") { return emit_rt_call("@grace_nui_router_active_tab", 2, "p", all) }
+        if str.eq(method, "pop") { return emit_rt_call("@grace_nui_router_pop", 0, "p", all) }
+        if str.eq(method, "dismiss") { return emit_rt_call("@grace_nui_router_dismiss", 0, "p", all) }
+        if str.eq(method, "is_modal") { return emit_rt_call("@grace_nui_router_is_modal", 1, "p", all) }
+        if str.eq(method, "stack_depth") { return emit_rt_call("@grace_nui_router_stack_depth", 1, "p", all) }
+        if str.eq(method, "scroll_x") { return emit_rt_call("@grace_nui_router_scroll_x", 1, "p", all) }
+        if str.eq(method, "scroll_y") { return emit_rt_call("@grace_nui_router_scroll_y", 1, "p", all) }
+    } else if rk == LK_UI_ROUTE {
+        if str.eq(method, "child") { return emit_rt_call("@grace_nui_route_child", 2, "pp", all) }
+        if str.eq(method, "tab") { return emit_rt_call("@grace_nui_route_tab", 2, "ppppp", all) }
+        if str.eq(method, "id") { return emit_rt_call("@grace_nui_route_id", 2, "pp", all) }
+        if str.eq(method, "title") { return emit_rt_call("@grace_nui_route_title", 2, "pp", all) }
+        if str.eq(method, "title_fn") { return emit_rt_call("@grace_nui_route_title_fn", 2, "pi", all) }
+        if str.eq(method, "description") { return emit_rt_call("@grace_nui_route_description", 2, "pp", all) }
+        if str.eq(method, "description_fn") { return emit_rt_call("@grace_nui_route_description_fn", 2, "pi", all) }
+        if str.eq(method, "status") { return emit_rt_call("@grace_nui_route_status", 2, "pi", all) }
+        if str.eq(method, "presentation") { return emit_rt_call("@grace_nui_route_presentation", 2, "pp", all) }
+        if str.eq(method, "view") { return emit_rt_call("@grace_nui_route_view", 2, "pi", all) }
+        if str.eq(method, "pending") { return emit_rt_call("@grace_nui_route_pending", 2, "pi", all) }
+        if str.eq(method, "error_view") { return emit_rt_call("@grace_nui_route_error_view", 2, "pi", all) }
+        if str.eq(method, "not_found") { return emit_rt_call("@grace_nui_route_not_found", 2, "pi", all) }
+        if str.eq(method, "before_load") { return emit_rt_call("@grace_nui_route_before_load", 2, "pi", all) }
+        if str.eq(method, "loader") { return emit_rt_call("@grace_nui_route_loader", 2, "pi", all) }
+        if str.eq(method, "stale_ms") { return emit_rt_call("@grace_nui_route_stale_ms", 2, "pi", all) }
+        if str.eq(method, "prerender_param") { return emit_rt_call("@grace_nui_route_prerender_param", 2, "pp", all) }
+        if str.eq(method, "prerender_path") { return emit_rt_call("@grace_nui_route_prerender_path", 2, "pp", all) }
+    } else if rk == LK_UI_ROUTE_CTX {
+        if str.eq(method, "path") { return emit_rt_call("@grace_nui_rctx_path", 2, "p", all) }
+        if str.eq(method, "full_path") { return emit_rt_call("@grace_nui_rctx_full_path", 2, "p", all) }
+        if str.eq(method, "param") { return emit_rt_call("@grace_nui_rctx_param", 2, "pp", all) }
+        if str.eq(method, "param_i64") { return emit_rt_call("@grace_nui_rctx_param_i64", 1, "ppi", all) }
+        if str.eq(method, "param_f64") { return emit_rt_call("@grace_nui_rctx_param_f64", 1, "ppi", all) }
+        if str.eq(method, "param_bool") { return emit_rt_call("@grace_nui_rctx_param_bool", 1, "ppi", all) }
+        if str.eq(method, "search") { return emit_rt_call("@grace_nui_rctx_search", 2, "pp", all) }
+        if str.eq(method, "search_or") { return emit_rt_call("@grace_nui_rctx_search_or", 2, "ppp", all) }
+        if str.eq(method, "search_i64") { return emit_rt_call("@grace_nui_rctx_search_i64", 1, "ppi", all) }
+        if str.eq(method, "search_bool") { return emit_rt_call("@grace_nui_rctx_search_bool", 1, "ppi", all) }
+        if str.eq(method, "hash") { return emit_rt_call("@grace_nui_rctx_hash", 2, "p", all) }
+        if str.eq(method, "data") { return emit_rt_call("@grace_nui_rctx_data", 2, "p", all) }
+        if str.eq(method, "is_pending") { return emit_rt_call("@grace_nui_rctx_is_pending", 1, "p", all) }
+        if str.eq(method, "error") { return emit_rt_call("@grace_nui_rctx_error", 2, "p", all) }
+        if str.eq(method, "is_ssr") { return emit_rt_call("@grace_nui_rctx_is_ssr", 1, "p", all) }
+        if str.eq(method, "outlet") { return emit_rt_call("@grace_nui_rctx_outlet", 2, "p", all) }
+        if str.eq(method, "router") { return emit_rt_call("@grace_nui_rctx_router", 2, "p", all) }
+        if str.eq(method, "set_data") { return emit_rt_call("@grace_nui_rctx_set_data", 0, "pp", all) }
+        if str.eq(method, "set_error") { return emit_rt_call("@grace_nui_rctx_set_error", 0, "pp", all) }
+        if str.eq(method, "redirect") { return emit_rt_call("@grace_nui_rctx_redirect", 0, "pp", all) }
+        if str.eq(method, "navigate") { return emit_rt_call("@grace_nui_rctx_navigate", 0, "pp", all) }
+        if str.eq(method, "dismiss") { return emit_rt_call("@grace_nui_rctx_dismiss", 0, "p", all) }
+        if str.eq(method, "set_title") { return emit_rt_call("@grace_nui_rctx_set_title", 0, "pp", all) }
+        if str.eq(method, "set_description") { return emit_rt_call("@grace_nui_rctx_set_description", 0, "pp", all) }
+        if str.eq(method, "set_status") { return emit_rt_call("@grace_nui_rctx_set_status", 0, "pi", all) }
+        if str.eq(method, "active_tab") { return emit_rt_call("@grace_nui_rctx_active_tab", 2, "p", all) }
+        if str.eq(method, "tab_count") { return emit_rt_call("@grace_nui_rctx_tab_count", 1, "p", all) }
+        if str.eq(method, "tab_id") { return emit_rt_call("@grace_nui_rctx_tab_id", 2, "pi", all) }
+        if str.eq(method, "tab_label") { return emit_rt_call("@grace_nui_rctx_tab_label", 2, "pi", all) }
+        if str.eq(method, "tab_icon") { return emit_rt_call("@grace_nui_rctx_tab_icon", 2, "pi", all) }
+        if str.eq(method, "tab_href") { return emit_rt_call("@grace_nui_rctx_tab_href", 2, "pi", all) }
+        if str.eq(method, "select_tab") { return emit_rt_call("@grace_nui_rctx_select_tab", 0, "pp", all) }
+        if str.eq(method, "stack_depth") { return emit_rt_call("@grace_nui_rctx_stack_depth", 1, "p", all) }
+        if str.eq(method, "can_pop") { return emit_rt_call("@grace_nui_rctx_can_pop", 1, "p", all) }
+        if str.eq(method, "pop") { return emit_rt_call("@grace_nui_rctx_pop", 0, "p", all) }
+        if str.eq(method, "is_modal") { return emit_rt_call("@grace_nui_rctx_is_modal", 1, "p", all) }
+        if str.eq(method, "presentation") { return emit_rt_call("@grace_nui_rctx_presentation", 2, "p", all) }
     } else if rk == LK_UI_SIGNAL {
         if str.eq(method, "get") || str.eq(method, "get_f64") { return emit_rt_call("@grace_nui_sig_get", 1, "p", all) }
         if str.eq(method, "get_bool") { return emit_rt_call("@grace_nui_sig_get_bool", 1, "p", all) }
@@ -2786,12 +3042,15 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "len") { return emit_rt_call("@grace_json_len", 1, "p", all) }
         if str.eq(method, "count_nodes") { return emit_rt_call("@grace_json_count_nodes", 1, "p", all) }
         if str.eq(method, "get_i64") { return emit_rt_call("@grace_json_get_i64", 1, "pp", all) }
+        if str.eq(method, "get_f64") { return emit_rt_call("@grace_json_get_f64", 1, "pp", all) }
         if str.eq(method, "get_bool") { return emit_rt_call("@grace_json_get_bool", 1, "pp", all) }
         if str.eq(method, "get_str") { return emit_rt_call("@grace_json_get_str", 2, "pp", all) }
         if str.eq(method, "has_key") { return emit_rt_call("@grace_json_has_key", 1, "pp", all) }
         if str.eq(method, "get_path") { return emit_rt_call("@grace_json_get_path", 2, "pp", all) }
         if str.eq(method, "get_path_i64") { return emit_rt_call("@grace_json_get_path_i64", 1, "pp", all) }
         if str.eq(method, "at_i64") { return emit_rt_call("@grace_json_at_i64", 1, "pi", all) }
+        if str.eq(method, "at_f64") { return emit_rt_call("@grace_json_at_f64", 1, "pi", all) }
+        if str.eq(method, "at_bool") { return emit_rt_call("@grace_json_at_bool", 1, "pi", all) }
         if str.eq(method, "at_str") { return emit_rt_call("@grace_json_at_str", 2, "pi", all) }
     } else if rk == LK_JSON_BUILDER {
         if str.eq(method, "begin_obj") { return emit_rt_call("@grace_jb_begin_obj", 0, "p", all) }

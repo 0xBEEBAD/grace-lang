@@ -908,11 +908,11 @@ static void nui_gtk_snapshot_elem(NuiWindow *win, void *root_widget, NuiElem *el
                 g_gtk.g_object_unref(pl);
             }
         }
-    } else if ((el->kind == NUI_KIND_TEXT || (el->kind == NUI_KIND_BUTTON && el->child_len == 0)) && el->text && el->text[0]) {
+    } else if ((el->kind == NUI_KIND_TEXT || ((el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) && el->child_len == 0)) && el->text && el->text[0]) {
         double inner_w = nui_fmaxd(1.0, el->w - st->pad[1] - st->pad[3]);
         double inner_h = nui_fmaxd(1.0, el->h - st->pad[0] - st->pad[2]);
         int align = st->text_align;
-        if (el->kind == NUI_KIND_BUTTON && !st->text_align_set) {
+        if ((el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) && !st->text_align_set) {
             if (st->justify == NUI_JUSTIFY_START) align = NUI_TEXT_LEFT;
             else if (st->justify == NUI_JUSTIFY_END) align = NUI_TEXT_RIGHT;
             else align = NUI_TEXT_CENTER;
@@ -923,7 +923,7 @@ static void nui_gtk_snapshot_elem(NuiWindow *win, void *root_widget, NuiElem *el
             g_gtk.pango_layout_get_pixel_size(pl, &pw, &ph);
             float tx_off = (float)st->pad[3];
             float ty_off = (float)st->pad[0];
-            if (el->kind == NUI_KIND_BUTTON) ty_off = (float)(st->pad[0] + nui_fmaxd(0.0, (inner_h - (double)ph) * 0.5));
+            if (el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) ty_off = (float)(st->pad[0] + nui_fmaxd(0.0, (inner_h - (double)ph) * 0.5));
             g_gtk.gtk_snapshot_save(snapshot);
             NuiGskPoint tp = { tx_off, ty_off };
             g_gtk.gtk_snapshot_translate(snapshot, &tp);

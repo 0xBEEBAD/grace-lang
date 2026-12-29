@@ -1400,7 +1400,7 @@ fn bp_web_html_shell(title: str, inline_js: bool, wasm_b64: str) -> str {
     sb.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
     sb.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n")
     sb.push_str("<meta name=\"theme-color\" content=\"#050505\">\n")
-    sb.push_str("<link rel=\"icon\" type=\"image/svg+xml\" href=\"./favicon.svg\">\n")
+    sb.push_str("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n")
     sb.push_str("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n")
     sb.push_str("<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n")
     sb.push_str("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap\">\n")
@@ -1422,8 +1422,8 @@ fn bp_web_html_shell(title: str, inline_js: bool, wasm_b64: str) -> str {
         sb.push_str(wasm_b64)
         sb.push_str("\"});\n</script>\n")
     } else {
-        sb.push_str("<script src=\"./grace_web.js\"></script>\n")
-        sb.push_str("<script>window.__graceBootWeb({wasmUrl:\"./app.wasm\"});</script>\n")
+        sb.push_str("<script src=\"/grace_web.js\"></script>\n")
+        sb.push_str("<script>window.__graceBootWeb({wasmUrl:\"/app.wasm\"});</script>\n")
     }
     sb.push_str("</body>\n</html>\n")
     sb.finish()
@@ -1467,10 +1467,39 @@ pub fn bp_write_web_bundle(cached_wasm: str, out_path: str, title: str) -> bool 
     true
 }
 
+/// Injects inline `grace_web.js` + base64-encoded `cached_wasm` into a prerendered SSR HTML file,
+/// producing a single self-contained standalone `.html` file with both instant SSR and WASM hydration.
+pub fn bp_inject_inline_web_into_ssr(ssr_html: str, cached_wasm: str, out_path: str) -> bool with fs.Read + fs.Write {
+    let parent = fs.path_parent(out_path)
+    if str.len(parent) > 0 { let _ = fs.mkdir_all(parent) }
+    let wbytes = fs.read_bytes(cached_wasm)
+    let b64 = enc.base64_encode_bytes(wbytes)
+    var boot = StringBuilder.with_capacity(16384 + str.len(b64))
+    boot.push_str("<script>\n")
+    boot.push_str(embedded_ui_web_host_js())
+    boot.push_str("\nwindow.__graceBootWeb({wasmBase64:\"")
+    boot.push_str(b64)
+    boot.push_str("\"});\n</script>\n")
+    let boot_str = boot.finish()
+    let pos = str.rfind(ssr_html, "</body>")
+    var final_html: str = ""
+    if pos >= 0 {
+        final_html = str.concat(str.slice(ssr_html, 0, pos), str.concat(boot_str, str.slice(ssr_html, pos, str.len(ssr_html))))
+    } else {
+        final_html = str.concat(ssr_html, boot_str)
+    }
+    if !fs.write_text(out_path, final_html) {
+        g_bp_err = str.concat("failed to write standalone SSR HTML ", out_path)
+        return false
+    }
+    true
+}
+
 /// Returns a cache directory ready to serve a live web app via `grace run --target web`.
 pub fn bp_web_dev_bundle_dir(cached_wasm: str, title: str) -> str with fs.Read + fs.Write {
     let cache_dir = bp_cache_dir()
     let dev_dir = fs.path_join(cache_dir, "web_dev")
+    let _ = fs.remove_all(dev_dir)
     let _ = fs.mkdir_all(dev_dir)
     if !bp_write_web_bundle(cached_wasm, dev_dir, title) { return "" }
     dev_dir

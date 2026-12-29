@@ -324,7 +324,8 @@ fn gmeta_build_fn_stub(
 ) -> i64 {
     var flags: i64 = 0
     if is_pub != 0 { flags = flags | FN_PUB }
-    if is_must != 0 { flags = flags | FN_MUST }
+    if (is_must & 1) != 0 { flags = flags | FN_MUST }
+    if (is_must & 2) != 0 { flags = flags | FN_SERVER }
     let rty_node = gmeta_stub_ty_node(ret_ty)
     var thr_node: i64 = -1
     if is_thr != 0 { thr_node = 0 }

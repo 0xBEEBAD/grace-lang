@@ -56,9 +56,11 @@ fn print_help() {
     println("    --emit-ir                Write LLVM IR (.ll) instead of linking")
     println("    --portable-ir            Omit target triple for cross-platform bootstrap")
     println("    --checked-arith          Enable signed integer overflow traps")
+    println("    --no-ssr                 Skip static HTML SSR prerendering for `--target web`")
+    println("    --server                 Emit native live SSR + `@server` RPC server binary (`--target web`)")
     println("    -o <path>                Output path")
-    println("  web build <dir> [-o out] Build Grace static website & Wasm32 browser islands")
-    println("  web dev <dir> [--port N] Build & serve Grace website locally")
+    println("  web build <dir> [-o out] Build Grace static or full-stack SSR+RPC website")
+    println("  web dev <dir> [--port N] Build & serve Grace website locally (static or live SSR+RPC)")
     println("  doc [path] [flags]       Generate API docs from `//!` & `///` comments (HTML/MD/JSON)")
     println("    -o <dir>                 Output directory (default: docs)")
     println("    --format <html|md|json>  Output format (default: html)")
@@ -155,6 +157,73 @@ fn cmd_test(path: str) -> i64 with fs.Read + fs.Write {
     sys.exec_argv(argv)
 }
 
+fn mod_server_fn_count(mod_node: i64) -> i64 {
+    var cnt: i64 = 0
+    let n = ast_clen(mod_node)
+    var i: i64 = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        if g_n_kind[it] == NK_FN && (g_n_i0[it] & FN_SERVER) != 0 {
+            cnt += 1
+        }
+        i += 1
+    }
+    cnt
+}
+
+fn web_compile_native_server_bin(entry_path: str, opt_level: i64, checked_arith: bool) -> str with fs.Read + fs.Write {
+    bp_set_cross_opts("native", "", "")
+    bp_set_cpu_native(false)
+    let src = fs.read_text(entry_path)
+    let use_sep = !sys.has_env("GRACE_MONOLITHIC")
+    var mod_node: i64 = 0
+    if use_sep { mod_node = parse_program_cached(entry_path, src, bp_mode_key(opt_level, checked_arith)) }
+    else { mod_node = parse_program(entry_path, src) }
+    let errs = check_module(mod_node)
+    if errs > 0 {
+        io.eprint(diag_render_all(src, entry_path))
+        return ""
+    }
+    if use_sep && g_mod_count >= 2 {
+        return bp_compile_separate_to_cached_bin(mod_node, opt_level, checked_arith, false)
+    }
+    let ir = cg_emit_module(mod_node, false, checked_arith)
+    bp_compile_ir_to_cached_bin(ir, opt_level, checked_arith)
+}
+
+fn web_ssr_prerender(entry_path: str, out_dir: str, js_url: str, wasm_url: str) -> i64 with fs.Read + fs.Write {
+    let bin = web_compile_native_server_bin(entry_path, 0, false)
+    if str.len(bin) == 0 {
+        if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
+        return -1
+    }
+    let _ = sys.set_env("GRACE_SSR_OUT", out_dir)
+    let _ = sys.set_env("GRACE_SSR_JS", js_url)
+    let _ = sys.set_env("GRACE_SSR_WASM", wasm_url)
+    let _ = sys.set_env("GRACE_SSR_REPORT", "1")
+    var argv = StrVec.with_capacity(1)
+    argv.push(bin)
+    let rc = sys.exec_capture(argv)
+    let out = sys.last_stdout()
+    let err = sys.last_stderr()
+    let _ = sys.unset_env("GRACE_SSR_OUT")
+    let _ = sys.unset_env("GRACE_SSR_JS")
+    let _ = sys.unset_env("GRACE_SSR_WASM")
+    let _ = sys.unset_env("GRACE_SSR_REPORT")
+    if rc != 0 {
+        if str.len(err) > 0 { io.eprint(err) }
+        return -1
+    }
+    let idx = str.find(out, "GRACE_SSR_PAGES=")
+    if idx >= 0 {
+        let tail = str.trim(str.slice(out, idx + 16, str.len(out)))
+        let nl = str.find(tail, "\n")
+        let num_s = if nl >= 0 { str.slice(tail, 0, nl) } else { tail }
+        return str.parse_i64_or(num_s, 1)
+    }
+    1
+}
+
 fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
     let t0 = time.now_ns()
     var path: str = ""
@@ -163,6 +232,7 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
     var opt_level: i64 = 0
     var checked_arith = false
     var cpu_native = false
+    var force_server = false
     var prog_args = StrVec.with_capacity(8)
     var pass_through = false
 
@@ -177,6 +247,8 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             if i + 1 < argc { i += 1; raw_target = sys.arg(i) }
         } else if str.eq(a, "--port") {
             if i + 1 < argc { i += 1; web_port = str.parse_i64_or(sys.arg(i), 8080) }
+        } else if str.eq(a, "--server") {
+            force_server = true
         } else if str.eq(a, "--release") || str.eq(a, "-O3") {
             opt_level = 3
         } else if str.eq(a, "--dev") || str.eq(a, "-O0") || str.eq(a, "--native") {
@@ -218,6 +290,7 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
         if str.len(rendered) > 0 { io.eprint(rendered) }
         if errs > 0 { return 1 }
 
+        let srv_fns = mod_server_fn_count(mod_node)
         let ir = cg_emit_module(mod_node, false, checked_arith)
         let cached_wasm = bp_compile_ir_to_cached_web_wasm(ir, opt_level, checked_arith)
         if str.len(cached_wasm) == 0 {
@@ -230,12 +303,47 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             io.eprintln(bp_last_error())
             return 1
         }
+        if srv_fns > 0 || force_server {
+            let srv_bin = web_compile_native_server_bin(path, opt_level, checked_arith)
+            if str.len(srv_bin) == 0 {
+                if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
+                return 1
+            }
+            let wsz = fs.file_size(cached_wasm)
+            let dt = time.now_ns() - t0
+            var sb = StringBuilder.with_capacity(160)
+            sb.push_str("built full-stack web app (")
+            sb.push_i64(wsz / 1024)
+            sb.push_str(" KB wasm, ")
+            sb.push_i64(srv_fns)
+            sb.push_str(" @server RPC")
+            if srv_fns != 1 { sb.push_str("s") }
+            sb.push_str(", live SSR) in ")
+            sb.push_str(format_ms_tenths(dt))
+            sb.push_str(" -> http://127.0.0.1:")
+            sb.push_i64(web_port)
+            sb.push_str("/")
+            println(sb.finish())
+            let _ = sys.set_env("GRACE_SERVER_PORT", str.from_i64(web_port))
+            let _ = sys.set_env("GRACE_SERVER_STATIC", dev_dir)
+            var sargv = StrVec.with_capacity(1)
+            sargv.push(srv_bin)
+            return sys.exec_argv(sargv)
+        }
+        let ssr_pages = web_ssr_prerender(path, dev_dir, "/grace_web.js", "/app.wasm")
         let wsz = fs.file_size(cached_wasm)
         let dt = time.now_ns() - t0
-        var sb = StringBuilder.with_capacity(128)
+        var sb = StringBuilder.with_capacity(160)
         sb.push_str("built web app (")
         sb.push_i64(wsz / 1024)
-        sb.push_str(" KB wasm) in ")
+        sb.push_str(" KB wasm")
+        if ssr_pages > 0 {
+            sb.push_str(", ")
+            sb.push_i64(ssr_pages)
+            sb.push_str(" SSR route")
+            if ssr_pages != 1 { sb.push_str("s") }
+        }
+        sb.push_str(") in ")
         sb.push_str(format_ms_tenths(dt))
         sb.push_str(" -> http://127.0.0.1:")
         sb.push_i64(web_port)
@@ -291,6 +399,8 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     var checked_arith = false
     var cpu_native = false
     var supercompile = false
+    var no_ssr = false
+    var force_server = false
 
     var i: i64 = 2
     while i < argc {
@@ -303,6 +413,8 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         else if str.eq(a, "--portable-ir") { portable_ir = true }
         else if str.eq(a, "--checked-arith") { checked_arith = true }
         else if str.eq(a, "--cpu=native") { cpu_native = true }
+        else if str.eq(a, "--no-ssr") { no_ssr = true }
+        else if str.eq(a, "--server") { force_server = true }
         else if str.eq(a, "--supercompile") || str.eq(a, "--pe") { supercompile = true; opt_level = 3 }
         else if str.eq(a, "-o") || str.eq(a, "--output") {
             if i + 1 < argc { i += 1; out_path = sys.arg(i) }
@@ -361,6 +473,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
 
     // Full Native UI Web Backend (`--target web` -> Wasm32 + zero-dependency Browser DOM host)
     if is_web && !emit_ir {
+        let srv_fns = mod_server_fn_count(mod_node)
         let ir = cg_emit_module(mod_node, false, checked_arith)
         let cached_wasm = bp_compile_ir_to_cached_web_wasm(ir, opt_level, checked_arith)
         if str.len(cached_wasm) == 0 {
@@ -371,18 +484,85 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         if str.len(out_path) == 0 {
             out_path = str.concat(stem, "-web")
         }
+        let is_single_html = str.ends_with(out_path, ".html") || str.ends_with(out_path, ".htm")
+        let want_server = (force_server || srv_fns > 0) && !is_single_html
+        if want_server {
+            let pub_dir = fs.path_join(out_path, "public")
+            if !bp_write_web_bundle(cached_wasm, pub_dir, stem) {
+                io.eprintln(bp_last_error())
+                return 1
+            }
+            let srv_bin = web_compile_native_server_bin(path, opt_level, checked_arith)
+            if str.len(srv_bin) == 0 {
+                if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
+                return 1
+            }
+            let out_srv = fs.path_join(out_path, "server")
+            if !fs.copy_file(srv_bin, out_srv) {
+                io.eprintln(str.concat("error: cannot write ", out_srv))
+                return 1
+            }
+            let _ = fs.chmod_exec(out_srv)
+            let wsz = fs.file_size(cached_wasm)
+            let dt = time.now_ns() - t0
+            var sb = StringBuilder.with_capacity(192)
+            sb.push_str("built full-stack web app -> ")
+            sb.push_str(out_srv)
+            sb.push_str(" + ")
+            sb.push_str(pub_dir)
+            sb.push_str("/ (")
+            sb.push_i64(wsz / 1024)
+            sb.push_str(" KB wasm, ")
+            sb.push_i64(srv_fns)
+            sb.push_str(" @server RPC")
+            if srv_fns != 1 { sb.push_str("s") }
+            sb.push_str(", live SSR in ")
+            sb.push_str(format_ms_tenths(dt))
+            sb.push_str(")")
+            println(sb.finish())
+            return 0
+        }
         if !bp_write_web_bundle(cached_wasm, out_path, stem) {
             io.eprintln(bp_last_error())
             return 1
         }
+        var ssr_pages: i64 = 0
+        if !no_ssr {
+            if str.ends_with(out_path, ".html") || str.ends_with(out_path, ".htm") {
+                let tmp_ssr = fs.path_join(sys.temp_dir(), str.concat("grace-ssr-", str.from_i64(sys.pid())))
+                let _ = fs.remove_all(tmp_ssr)
+                let _ = fs.mkdir_all(tmp_ssr)
+                let n = web_ssr_prerender(path, tmp_ssr, "", "")
+                if n > 0 {
+                    let ssr_idx = fs.path_join(tmp_ssr, "index.html")
+                    if fs.is_file(ssr_idx) {
+                        let ssr_html = fs.read_text(ssr_idx)
+                        if bp_inject_inline_web_into_ssr(ssr_html, cached_wasm, out_path) {
+                            ssr_pages = 1
+                        }
+                    }
+                }
+                let _ = fs.remove_all(tmp_ssr)
+            } else {
+                let n = web_ssr_prerender(path, out_path, "/grace_web.js", "/app.wasm")
+                if n > 0 { ssr_pages = n }
+            }
+        }
         let wsz = fs.file_size(cached_wasm)
         let dt = time.now_ns() - t0
-        var sb = StringBuilder.with_capacity(128)
+        var sb = StringBuilder.with_capacity(160)
         sb.push_str("built web bundle -> ")
         sb.push_str(out_path)
         sb.push_str(" (")
         sb.push_i64(wsz / 1024)
-        sb.push_str(" KB wasm in ")
+        sb.push_str(" KB wasm")
+        if ssr_pages > 0 {
+            sb.push_str(", ")
+            sb.push_i64(ssr_pages)
+            sb.push_str(" SSR route")
+            if ssr_pages != 1 { sb.push_str("s") }
+        }
+        sb.push_str(" in ")
         sb.push_str(format_ms_tenths(dt))
         sb.push_str(")")
         println(sb.finish())
@@ -543,16 +723,33 @@ fn copy_dir_recursive(src_dir: str, dst_dir: str) -> i64 with fs.Read + fs.Write
     count
 }
 
-fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
+fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs.Read + fs.Write {
     let t0 = time.now_ns()
     if !fs.mkdir_all(out_dir) {
         io.eprintln(str.concat("error: cannot create ", out_dir))
         return 1
     }
 
+    // 0. If building the official Grace site, auto-refresh Markdown stdlib API docs (`docs/std/*.md`)
+    //    so `site/pages/std_docs.grace` embeds up-to-date API docs directly into the unified `std.ui` app.
+    if str.eq(site_dir, "site") && fs.is_dir("std") {
+        let _ = doc_generate_md_dir(
+            "std",
+            "docs/std",
+            "std.",
+            "Grace Standard Library",
+            "https://github.com/egoist/grace/blob/master/std"
+        )
+    }
+
     // 1. If `<site_dir>/app.grace` exists, build the full `std.ui` WebAssembly app (`--target web --release`)
+    //    and either emit a live SSR+RPC server (`<out>/server` + `<out>/public/`) if `@server fn`s / `--server`
+    //    are present, or prerender all registered static routes to real HTML (SSG).
     let app_entry = fs.path_join(site_dir, "app.grace")
     var app_wasm_bytes: i64 = 0
+    var ssr_route_count: i64 = 0
+    var srv_fn_count: i64 = 0
+    var is_fullstack = false
     if fs.is_file(app_entry) {
         bp_set_cross_opts("wasm32-unknown-wasi", "", "")
         bp_set_cpu_native(false)
@@ -562,6 +759,8 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
         let arendered = diag_render_all(asrc, app_entry)
         if str.len(arendered) > 0 { io.eprint(arendered) }
         if aerrs > 0 { return 1 }
+        srv_fn_count = mod_server_fn_count(amod)
+        is_fullstack = force_server || srv_fn_count > 0
         let air = cg_emit_module(amod, false, false)
         let cached_wasm = bp_compile_ir_to_cached_web_wasm(air, 3, false)
         if str.len(cached_wasm) == 0 {
@@ -573,7 +772,8 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
         } else {
             fs.path_stem(app_entry)
         }
-        if !bp_write_web_bundle(cached_wasm, out_dir, app_title) {
+        let bundle_out = if is_fullstack { fs.path_join(out_dir, "public") } else { out_dir }
+        if !bp_write_web_bundle(cached_wasm, bundle_out, app_title) {
             io.eprintln(bp_last_error())
             return 1
         }
@@ -582,11 +782,49 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
         ln.push_str("  ui app  ")
         ln.push_str(app_entry)
         ln.push_str(" -> ")
-        ln.push_str(out_dir)
+        ln.push_str(bundle_out)
         ln.push_str("/app.wasm (")
         ln.push_i64(app_wasm_bytes / 1024)
         ln.push_str(" KB)")
         println(ln.finish())
+
+        if is_fullstack {
+            let srv_bin = web_compile_native_server_bin(app_entry, 3, false)
+            if str.len(srv_bin) == 0 {
+                if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
+                return 1
+            }
+            let out_srv = fs.path_join(out_dir, "server")
+            if !fs.copy_file(srv_bin, out_srv) {
+                io.eprintln(str.concat("error: cannot write ", out_srv))
+                return 1
+            }
+            let _ = fs.chmod_exec(out_srv)
+            var fln = StringBuilder.with_capacity(96)
+            fln.push_str("  server  ")
+            fln.push_str(out_srv)
+            fln.push_str(" (")
+            fln.push_i64(srv_fn_count)
+            fln.push_str(" @server RPC")
+            if srv_fn_count != 1 { fln.push_str("s") }
+            fln.push_str(", live SSR)")
+            println(fln.finish())
+        } else {
+            // 1b. Static Site Generation (SSR): prerender every route registered on `Router` to real static HTML!
+            ssr_route_count = web_ssr_prerender(app_entry, out_dir, "/grace_web.js", "/app.wasm")
+            if ssr_route_count < 0 {
+                io.eprintln("error: static SSR prerendering failed")
+                return 1
+            }
+            var sln = StringBuilder.with_capacity(96)
+            sln.push_str("  ssr     ")
+            sln.push_i64(ssr_route_count)
+            sln.push_str(" static HTML route")
+            if ssr_route_count != 1 { sln.push_str("s") }
+            sln.push_str(" prerendered -> ")
+            sln.push_str(out_dir)
+            println(sln.finish())
+        }
     }
 
     // 2. Compile any Wasm32 browser islands with direct pure-Grace Wasm emitter (zero clang/wasm-ld!)
@@ -638,7 +876,8 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
     }
 
     // 3. Copy static assets from `<site_dir>/public/`
-    let copied = copy_dir_recursive(fs.path_join(site_dir, "public"), out_dir)
+    let pub_dest = if is_fullstack { fs.path_join(out_dir, "public") } else { out_dir }
+    let copied = copy_dir_recursive(fs.path_join(site_dir, "public"), pub_dest)
 
     // 4. Compile & execute `<site_dir>/site.grace` if present (static companion pages / API docs / sitemap)
     let site_entry = fs.path_join(site_dir, "site.grace")
@@ -696,6 +935,10 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
         sum.push_str("std.ui web app = ")
         sum.push_i64(app_wasm_bytes / 1024)
         sum.push_str(" KB wasm, ")
+        if ssr_route_count > 0 {
+            sum.push_i64(ssr_route_count)
+            sum.push_str(" SSR HTML routes, ")
+        }
     }
     if island_count > 0 {
         sum.push_i64(island_count)
@@ -711,13 +954,14 @@ fn cmd_web_build(site_dir: str, out_dir: str) -> i64 with fs.Read + fs.Write {
 
 fn cmd_web(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
     if argc < 3 {
-        io.eprintln("usage: grace web <build|dev> [dir] [-o out_dir] [--port N]")
+        io.eprintln("usage: grace web <build|dev> [dir] [-o out_dir] [--port N] [--server]")
         return 1
     }
     let sub = sys.arg(2)
     var site_dir: str = "site"
     var out_dir: str = ""
     var port: i64 = 3000
+    var force_server = false
 
     var i: i64 = 3
     while i < argc {
@@ -726,6 +970,8 @@ fn cmd_web(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             if i + 1 < argc { i += 1; out_dir = sys.arg(i) }
         } else if str.eq(a, "--port") || str.eq(a, "-p") {
             if i + 1 < argc { i += 1; port = str.parse_i64_or(sys.arg(i), 3000) }
+        } else if str.eq(a, "--server") {
+            force_server = true
         } else if !str.starts_with(a, "-") {
             site_dir = a
         }
@@ -734,11 +980,24 @@ fn cmd_web(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
     if str.len(out_dir) == 0 { out_dir = fs.path_join(site_dir, "dist") }
 
     if str.eq(sub, "build") {
-        return cmd_web_build(site_dir, out_dir)
+        return cmd_web_build(site_dir, out_dir, force_server)
     }
     if str.eq(sub, "dev") {
-        let rc = cmd_web_build(site_dir, out_dir)
+        let rc = cmd_web_build(site_dir, out_dir, force_server)
         if rc != 0 { return rc }
+        let srv_bin = fs.path_join(out_dir, "server")
+        let pub_dir = fs.path_join(out_dir, "public")
+        if fs.is_file(srv_bin) && fs.is_dir(pub_dir) {
+            var msg = StringBuilder.with_capacity(96)
+            msg.push_str("serving live SSR+RPC app on http://127.0.0.1:")
+            msg.push_i64(port)
+            println(msg.finish())
+            let _ = sys.set_env("GRACE_SERVER_PORT", str.from_i64(port))
+            let _ = sys.set_env("GRACE_SERVER_STATIC", pub_dir)
+            var sargv = StrVec.with_capacity(1)
+            sargv.push(srv_bin)
+            return sys.exec_argv(sargv)
+        }
         var msg = StringBuilder.with_capacity(64)
         msg.push_str("serving ")
         msg.push_str(out_dir)

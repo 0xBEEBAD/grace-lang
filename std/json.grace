@@ -20,6 +20,8 @@ impl JsonDoc {
     pub fn count_nodes(self) -> i64
     /// Returns integer value for top-level object key `key` (or `0`).
     pub fn get_i64(self, key: str) -> i64
+    /// Returns floating-point value for top-level object key `key` (or `0.0`).
+    pub fn get_f64(self, key: str) -> f64
     /// Returns boolean value for top-level object key `key`.
     pub fn get_bool(self, key: str) -> bool
     /// Returns unescaped string value for top-level object key `key` (or `""`).
@@ -32,6 +34,10 @@ impl JsonDoc {
     pub fn get_path_i64(self, path: str) -> i64
     /// Returns integer element at index `idx` of a root JSON array.
     pub fn at_i64(self, idx: i64) -> i64
+    /// Returns floating-point element at index `idx` of a root JSON array.
+    pub fn at_f64(self, idx: i64) -> f64
+    /// Returns boolean element at index `idx` of a root JSON array.
+    pub fn at_bool(self, idx: i64) -> bool
     /// Returns string element at index `idx` of a root JSON array.
     pub fn at_str(self, idx: i64) -> str
 }

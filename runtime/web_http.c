@@ -1868,6 +1868,8 @@ static void grace_http_route_analyze(GraceHttpRoute *r) {
 struct GraceHttpWorker;
 struct GraceStreamPool;
 
+typedef GraceHttpResp *(*GraceHttpUiHookFn)(void *ctx, GraceHttpReq *req);
+
 typedef struct GraceHttpServer {
     GraceHttpRoute *routes;
     size_t rlen;
@@ -1879,6 +1881,9 @@ typedef struct GraceHttpServer {
     int64_t num_workers; /* 0 = auto */
     GraceClosure *tls_handler;
     int64_t tls_cfg_ptr;
+    GraceHttpUiHookFn ui_rpc_fn;
+    GraceHttpUiHookFn ui_ssr_fn;
+    void *ui_ctx;
     grace_sock_t listen_fd;
     int64_t bound_port;
     atomic_int stop_flag;
@@ -1901,6 +1906,13 @@ GraceHttpServer *grace_http_new(void) {
     if (!s) grace_trap("oom", "failed to allocate HttpServer");
     s->listen_fd = GRACE_INVALID_SOCK;
     return s;
+}
+
+void grace_http_set_ui_hooks(GraceHttpServer *s, GraceHttpUiHookFn rpc_fn, GraceHttpUiHookFn ssr_fn, void *ctx) {
+    if (!s) return;
+    s->ui_rpc_fn = rpc_fn;
+    s->ui_ssr_fn = ssr_fn;
+    s->ui_ctx = ctx;
 }
 
 static GraceHttpRoute *grace_http_alloc_route(GraceHttpServer *s) {
@@ -2318,26 +2330,68 @@ static GraceHttpResp *grace_http_dispatch_req(GraceHttpServer *s, GraceHttpReq *
                 break;
             }
         }
+        if (!resp && s->ui_rpc_fn && req->path_len > 6 && memcmp(req->path, "/_rpc/", 6) == 0) {
+            resp = s->ui_rpc_fn(s->ui_ctx, req);
+        }
         if (!resp && s->static_dir && (strcmp(req->method, "GET") == 0 || head_only)) {
+            char clean_path[1024];
+            size_t rlen = strlen(req->path);
+            if (rlen >= sizeof(clean_path)) rlen = sizeof(clean_path) - 1;
+            memcpy(clean_path, req->path, rlen);
+            clean_path[rlen] = '\0';
+            while (rlen > 1 && clean_path[rlen - 1] == '/') clean_path[--rlen] = '\0';
+
             char full[2048];
-            if (strcmp(req->path, "/") == 0) {
-                snprintf(full, sizeof(full), "%s/index.html", s->static_dir);
+            if (s->ui_ssr_fn) {
+                /* Live SSR server mode: serve exact static asset files (`/app.wasm`, `/grace_web.js`, etc.)
+                 * while routing `/` and clean document paths through live per-request SSR! */
+                if (strcmp(clean_path, "/") != 0) {
+                    snprintf(full, sizeof(full), "%s%s", s->static_dir, clean_path);
+                    struct stat st;
+                    if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+                        resp = grace_http_load_static_resp(full, 200);
+                    }
+                }
             } else {
-                snprintf(full, sizeof(full), "%s%s", s->static_dir, req->path);
-            }
-            struct stat st;
-            if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
-                size_t fl = strlen(full);
-                snprintf(full + fl, sizeof(full) - fl, "/index.html");
-            }
-            if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
-                resp = grace_http_load_static_resp(full, 200);
-            } else {
-                snprintf(full, sizeof(full), "%s/404.html", s->static_dir);
+                if (strcmp(clean_path, "/") == 0) {
+                    snprintf(full, sizeof(full), "%s/index.html", s->static_dir);
+                } else {
+                    snprintf(full, sizeof(full), "%s%s", s->static_dir, clean_path);
+                }
+                struct stat st;
+                if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+                    size_t fl = strlen(full);
+                    snprintf(full + fl, sizeof(full) - fl, "/index.html");
+                }
                 if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
-                    resp = grace_http_load_static_resp(full, 404);
+                    resp = grace_http_load_static_resp(full, 200);
+                } else if (strcmp(clean_path, "/") != 0) {
+                    /* Clean URL fallback: `/foo` -> `<dir>/foo.html` */
+                    snprintf(full, sizeof(full), "%s%s.html", s->static_dir, clean_path);
+                    if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+                        resp = grace_http_load_static_resp(full, 200);
+                    }
+                }
+                if (!resp) {
+                    snprintf(full, sizeof(full), "%s/404.html", s->static_dir);
+                    if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+                        resp = grace_http_load_static_resp(full, 404);
+                    } else {
+                        /* Dev SPA fallback when no 404.html is present and request has no file extension */
+                        const char *slash = strrchr(clean_path, '/');
+                        const char *base = slash ? slash + 1 : clean_path;
+                        if (!strchr(base, '.')) {
+                            snprintf(full, sizeof(full), "%s/index.html", s->static_dir);
+                            if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+                                resp = grace_http_load_static_resp(full, 200);
+                            }
+                        }
+                    }
                 }
             }
+        }
+        if (!resp && s->ui_ssr_fn && (strcmp(req->method, "GET") == 0 || head_only)) {
+            resp = s->ui_ssr_fn(s->ui_ctx, req);
         }
         if (!resp) {
             resp = grace_http_resp_new(404, "text/plain; charset=utf-8", "404 Not Found\n");
@@ -2609,7 +2663,7 @@ static void grace_http_bake_static_routes(GraceHttpServer *s) {
             grace_sb_push_str(sb, rt->ctype ? rt->ctype : "text/plain; charset=utf-8");
             grace_sb_push_str(sb, "\r\nContent-Length: ");
             grace_sb_push_i64(sb, (int64_t)rt->blen);
-            grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.15\r\n");
+            grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.16\r\n");
             if (s->cors_origin && s->cors_origin[0]) {
                 grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
                 grace_sb_push_str(sb, s->cors_origin);
@@ -3031,11 +3085,11 @@ static inline size_t grace_http_format_resp_fast(
         }
         pos += grace_http_u64_to_dec(out + pos, (uint64_t)blen);
         if (keep_alive) {
-            static const char SFX_KA[] = "\r\nX-Powered-By: Grace/0.2.15\r\nConnection: keep-alive\r\n\r\n";
+            static const char SFX_KA[] = "\r\nX-Powered-By: Grace/0.2.16\r\nConnection: keep-alive\r\n\r\n";
             memcpy(out + pos, SFX_KA, sizeof(SFX_KA) - 1);
             pos += sizeof(SFX_KA) - 1;
         } else {
-            static const char SFX_CL[] = "\r\nX-Powered-By: Grace/0.2.15\r\nConnection: close\r\n\r\n";
+            static const char SFX_CL[] = "\r\nX-Powered-By: Grace/0.2.16\r\nConnection: close\r\n\r\n";
             memcpy(out + pos, SFX_CL, sizeof(SFX_CL) - 1);
             pos += sizeof(SFX_CL) - 1;
         }
@@ -3066,7 +3120,7 @@ static inline size_t grace_http_format_resp_fast(
     }
     memcpy(out + pos, "Content-Length: ", 16); pos += 16;
     pos += grace_http_u64_to_dec(out + pos, (uint64_t)blen);
-    static const char XPOW[] = "\r\nX-Powered-By: Grace/0.2.15\r\n";
+    static const char XPOW[] = "\r\nX-Powered-By: Grace/0.2.16\r\n";
     memcpy(out + pos, XPOW, sizeof(XPOW) - 1); pos += sizeof(XPOW) - 1;
 
     if (cors_len > 0) {
@@ -3242,7 +3296,7 @@ int64_t grace_http_eval_h1_wire(GraceHttpServer *s, GraceBytes *rx, const char *
         }
         grace_sb_push_str(sb, "Content-Length: ");
         grace_sb_push_i64(sb, (int64_t)resp->body_len);
-        grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.15\r\n");
+        grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.16\r\n");
         if (s->cors_origin && s->cors_origin[0]) {
             grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
             grace_sb_push_str(sb, s->cors_origin);
@@ -3322,7 +3376,7 @@ static int grace_worker_send_resp(
     }
     grace_sb_push_str(sb, "Content-Length: ");
     grace_sb_push_i64(sb, (int64_t)blen);
-    grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.15\r\n");
+    grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.16\r\n");
     if (cors_origin && cors_origin[0]) {
         grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
         grace_sb_push_str(sb, cors_origin);

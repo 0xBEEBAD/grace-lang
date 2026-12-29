@@ -47,6 +47,7 @@ pub const FN_INLINE: i64     = 64
 pub const FN_NOINLINE: i64   = 128
 pub const FN_COLD: i64       = 256
 pub const FN_HOT: i64        = 512
+pub const FN_SERVER: i64     = 1024
 
 // Struct flags (bitmask in NK_STRUCT.i0; bit 0 remains is_pub)
 pub const STRUCT_PUB: i64    = 1

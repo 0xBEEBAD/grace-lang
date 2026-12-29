@@ -72,6 +72,9 @@ static mut g_cur_fn_effs: StrVec = 0
 static mut g_active_with_effs: StrVec = 0
 static mut g_loop_starts: Vec = 0
 static mut g_chk_fn_count: i64 = 0
+static mut g_chk_cl_hint_p0: i64 = 0
+static mut g_chk_cl_hint_p1: i64 = 0
+static mut g_chk_cl_hint_tn0: str = ""
 
 fn chk_init() {
     if g_chk_inited == 1 {
@@ -99,6 +102,9 @@ fn chk_init() {
         g_active_with_effs.clear()
         g_loop_starts.clear()
         g_chk_fn_count = 0
+        g_chk_cl_hint_p0 = TY_ANY
+        g_chk_cl_hint_p1 = TY_ANY
+        g_chk_cl_hint_tn0 = ""
         g_cur_mod = 0
         g_cur_fn_body = -1
         g_cur_fn_ret_ty = TY_ANY
@@ -128,6 +134,9 @@ fn chk_init() {
     g_active_with_effs = StrVec.with_capacity(16)
     g_loop_starts = Vec.with_capacity(16)
     g_chk_fn_count = 0
+    g_chk_cl_hint_p0 = TY_ANY
+    g_chk_cl_hint_p1 = TY_ANY
+    g_chk_cl_hint_tn0 = ""
     g_cur_mod = 0
     g_cur_fn_body = -1
     g_cur_fn_ret_ty = TY_ANY
@@ -259,8 +268,9 @@ fn chk_is_module_owned_rt_type(name: str) -> bool {
         str.eq(name, "StrMap") || str.eq(name, "Dict") || str.eq(name, "Deque") ||
         str.eq(name, "BinaryHeap") || str.eq(name, "BitSet") || str.eq(name, "Html") ||
         str.eq(name, "UiNode") || str.eq(name, "App") || str.eq(name, "Window") ||
-        str.eq(name, "Signal") || str.eq(name, "StrSignal") || str.eq(name, "UiCanvas") ||
-        str.eq(name, "UiEvent") || str.eq(name, "Color") || str.eq(name, "Style") ||
+        str.eq(name, "Signal") || str.eq(name, "StrSignal") || str.eq(name, "Router") ||
+        str.eq(name, "Route") || str.eq(name, "RouteCtx") ||
+        str.eq(name, "UiCanvas") || str.eq(name, "UiEvent") || str.eq(name, "Color") || str.eq(name, "Style") ||
         str.eq(name, "HttpServer") || str.eq(name, "Request") ||
         str.eq(name, "Response") || str.eq(name, "HttpResp") || str.eq(name, "JsonDoc") ||
         str.eq(name, "JsonBuilder") || str.eq(name, "TomlDoc") || str.eq(name, "TomlBuilder") ||
@@ -427,6 +437,7 @@ fn chk_infer_expr_tname(e: i64) -> str {
             let rn = g_n_s0.get(r)
             if chk_is_simd_type_name(rn) { return rn }
             if str.eq(rn, "App") || str.eq(rn, "Signal") || str.eq(rn, "StrSignal") ||
+                str.eq(rn, "Router") || str.eq(rn, "Route") || str.eq(rn, "RouteCtx") ||
                 str.eq(rn, "Color") || str.eq(rn, "Style")
             {
                 return rn
@@ -443,7 +454,10 @@ fn chk_infer_expr_tname(e: i64) -> str {
         }
         let rt_rec = chk_infer_expr_tname(r)
         if str.eq(mth, "window") && str.eq(rt_rec, "App") { return "Window" }
-        if str.eq(rt_rec, "Style") || str.eq(rt_rec, "Color") { return rt_rec }
+        if str.eq(mth, "router") && str.eq(rt_rec, "RouteCtx") { return "Router" }
+        if str.eq(mth, "outlet") && str.eq(rt_rec, "RouteCtx") { return "UiNode" }
+        if str.eq(mth, "render_view") && str.eq(rt_rec, "Router") { return "UiNode" }
+        if str.eq(rt_rec, "Style") || str.eq(rt_rec, "Color") || str.eq(rt_rec, "Route") { return rt_rec }
         if chk_is_simd_type_name(rt_rec) {
             if str.eq(mth, "to_f32x8") { return "f32x8" }
             if str.eq(mth, "to_f32x16") { return "f32x16" }
@@ -560,6 +574,29 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
                 }
             }
         }
+        let rtn = chk_infer_expr_tname(r)
+        if str.eq(rtn, "RouteCtx") {
+            if str.eq(mth, "param_i64") || str.eq(mth, "search_i64") || str.eq(mth, "tab_count") || str.eq(mth, "stack_depth") { return TY_INT }
+            if str.eq(mth, "param_f64") { return TY_FLOAT }
+            if str.eq(mth, "param_bool") || str.eq(mth, "search_bool") || str.eq(mth, "is_pending") ||
+                str.eq(mth, "is_ssr") || str.eq(mth, "can_pop") || str.eq(mth, "is_modal")
+            { return TY_BOOL }
+            if str.eq(mth, "path") || str.eq(mth, "full_path") || str.eq(mth, "param") ||
+                str.eq(mth, "search") || str.eq(mth, "search_or") || str.eq(mth, "hash") ||
+                str.eq(mth, "data") || str.eq(mth, "error") || str.eq(mth, "active_tab") ||
+                str.eq(mth, "tab_id") || str.eq(mth, "tab_label") || str.eq(mth, "tab_icon") ||
+                str.eq(mth, "tab_href") || str.eq(mth, "presentation")
+            { return TY_STR }
+        }
+        if str.eq(rtn, "Router") {
+            if str.eq(mth, "stack_depth") || str.eq(mth, "route_count") { return TY_INT }
+            if str.eq(mth, "scroll_x") || str.eq(mth, "scroll_y") { return TY_FLOAT }
+            if str.eq(mth, "can_back") || str.eq(mth, "can_forward") || str.eq(mth, "matches") || str.eq(mth, "is_modal") { return TY_BOOL }
+            if str.eq(mth, "path") || str.eq(mth, "peek_path") || str.eq(mth, "full_path") ||
+                str.eq(mth, "query_raw") || str.eq(mth, "query") || str.eq(mth, "hash") ||
+                str.eq(mth, "param") || str.eq(mth, "route_at") || str.eq(mth, "active_tab")
+            { return TY_STR }
+        }
         let rt = chk_infer_expr_ty(r)
         if rt == TY_SIMD {
             if str.eq(mth, "any") || str.eq(mth, "all") || str.eq(mth, "none") { return TY_BOOL }
@@ -571,7 +608,8 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         if str.eq(mth, "len") || str.eq(mth, "find") || str.eq(mth, "rfind") ||
             str.eq(mth, "byte_at") || str.eq(mth, "parse_i64") || str.eq(mth, "parse_i64_or") ||
             str.eq(mth, "get_i64") || str.eq(mth, "get_path_i64") || str.eq(mth, "status") ||
-            str.eq(mth, "pos_count") || str.eq(mth, "child_count") || str.eq(mth, "diff_count")
+            str.eq(mth, "pos_count") || str.eq(mth, "child_count") || str.eq(mth, "diff_count") ||
+            str.eq(mth, "serve") || str.eq(mth, "start_server_bg")
         {
             if str.eq(mth, "status") && r >= 0 && g_n_kind[r] == NK_PATH && str.eq(g_n_s0.get(r), "Response") { return TY_NAMED }
             return TY_INT
@@ -580,7 +618,9 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
             str.eq(mth, "ends_with") || str.eq(mth, "is_valid") || str.eq(mth, "is_match") ||
             str.eq(mth, "has_key") || str.eq(mth, "has") || str.eq(mth, "ok") ||
             str.eq(mth, "wants_help") || str.eq(mth, "wants_version") || str.eq(mth, "get_bool") ||
-            str.eq(mth, "has_prop")
+            str.eq(mth, "at_bool") || str.eq(mth, "has_prop") || str.eq(mth, "matches") ||
+            str.eq(mth, "can_back") || str.eq(mth, "can_forward") || str.eq(mth, "is_ssr") ||
+            str.eq(mth, "has_ssr_data")
         {
             return TY_BOOL
         }
@@ -589,11 +629,16 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
             str.eq(mth, "strip_suffix") || str.eq(mth, "repeat") || str.eq(mth, "finish") ||
             str.eq(mth, "join") || str.eq(mth, "get_str") || str.eq(mth, "get_path") ||
             str.eq(mth, "to_str") || str.eq(mth, "body") || str.eq(mth, "param") ||
-            str.eq(mth, "query") || str.eq(mth, "query_or") || str.eq(mth, "help_text")
+            str.eq(mth, "query") || str.eq(mth, "query_or") || str.eq(mth, "help_text") ||
+            str.eq(mth, "get_ssr_data")
         {
             return TY_STR
         }
-        if str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or") || str.eq(mth, "read_f32_le") || str.eq(mth, "read_f64_le") { return TY_FLOAT }
+        if str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or") || str.eq(mth, "read_f32_le") ||
+            str.eq(mth, "read_f64_le") || str.eq(mth, "get_f64") || str.eq(mth, "at_f64")
+        {
+            return TY_FLOAT
+        }
         return TY_ANY
     }
     if k == NK_IF {
@@ -2188,6 +2233,105 @@ fn check_expr(e: i64, discarded: bool) {
         let recv: i64 = g_n_i0[e]
         let mname = g_n_s0.get(e)
         let nargs = ast_clen(e)
+
+        // First-class typed `@server fn` RPC call: `my_fn.rpc(args..., |res| { ... })` / `.rpc_with_status(args..., |st, res| { ... })`
+        if str.eq(mname, "rpc") || str.eq(mname, "rpc_with_status") {
+            var sfn: i64 = -1
+            if recv >= 0 && g_n_kind[recv] == NK_PATH {
+                let rname = g_n_s0.get(recv)
+                if loc_find(rname) < 0 {
+                    let sym = mod_resolve_local(g_cur_mod, rname)
+                    if sym >= 0 && g_n_kind[sym] == NK_FN { sfn = sym }
+                }
+            } else if recv >= 0 && g_n_kind[recv] == NK_FIELD_ACCESS {
+                let base: i64 = g_n_i0[recv]
+                let fname = g_n_s0.get(recv)
+                if base >= 0 && g_n_kind[base] == NK_PATH && loc_find(g_n_s0.get(base)) < 0 {
+                    let tmod = mod_resolve_alias(g_cur_mod, g_n_s0.get(base))
+                    if tmod >= 0 {
+                        let sym = mod_resolve_member(tmod, fname)
+                        if sym >= 0 && g_n_kind[sym] == NK_FN {
+                            if tmod != g_cur_mod && g_res_pub == 0 {
+                                diag_error("private_item", str.concat("item `", str.concat(fname, "` is private")), st, en, "mark it `pub`")
+                            }
+                            sfn = sym
+                        }
+                    }
+                }
+            }
+            if sfn >= 0 {
+                let sname = g_n_s0.get(sfn)
+                if (g_n_i0[sfn] & FN_SERVER) == 0 {
+                    diag_error(
+                        "not_server_fn",
+                        str.concat("function `", str.concat(sname, "` is not a `@server` function and cannot be called via `.rpc(...)`")),
+                        st, en,
+                        "annotate the function with `@server`"
+                    )
+                }
+                var expected_params: i64 = 0
+                var pi: i64 = 0
+                let fcl = ast_clen(sfn)
+                while pi < fcl {
+                    if g_n_kind[ast_child(sfn, pi)] == NK_PARAM { expected_params += 1 }
+                    pi += 1
+                }
+                let ret_ty = chk_ty_from_type_node(g_n_i1[sfn])
+                let allow_no_cb = str.eq(mname, "rpc") && g_n_i1[sfn] < 0
+                if nargs != expected_params + 1 && !(allow_no_cb && nargs == expected_params) {
+                    diag_error(
+                        "arity_mismatch",
+                        str.concat("RPC call `", str.concat(sname, str.concat(".", str.concat(mname, str.concat("` expects ", str.concat(str.from_i64(expected_params), str.concat(" argument(s) plus a callback closure, got ", str.from_i64(nargs)))))))),
+                        st, en, ""
+                    )
+                }
+                var ai: i64 = 0
+                while ai < nargs {
+                    let arg = ast_child(e, ai)
+                    let aval: i64 = g_n_i0[arg]
+                    if ai < expected_params {
+                        var pcnt: i64 = 0
+                        var pty: i64 = TY_ANY
+                        var pj: i64 = 0
+                        while pj < fcl {
+                            let ch = ast_child(sfn, pj)
+                            if g_n_kind[ch] == NK_PARAM {
+                                if pcnt == ai { pty = chk_ty_from_type_node(g_n_i1[ch]); break }
+                                pcnt += 1
+                            }
+                            pj += 1
+                        }
+                        check_expr(aval, false)
+                        if pty != TY_ANY {
+                            let aty = chk_infer_expr_ty(aval)
+                            if aty != TY_ANY && !chk_types_compat(pty, aty) {
+                                diag_error(
+                                    "type_mismatch",
+                                    str.concat("RPC argument type mismatch for `", str.concat(sname, str.concat("`: expected `", str.concat(chk_ty_label(pty), str.concat("`, found `", str.concat(chk_ty_label(aty), "`")))))),
+                                    g_n_start[aval], g_n_end[aval], ""
+                                )
+                            }
+                        }
+                    } else {
+                        let sh0 = g_chk_cl_hint_p0
+                        let sh1 = g_chk_cl_hint_p1
+                        if str.eq(mname, "rpc_with_status") {
+                            g_chk_cl_hint_p0 = TY_INT
+                            g_chk_cl_hint_p1 = ret_ty
+                        } else {
+                            g_chk_cl_hint_p0 = ret_ty
+                            g_chk_cl_hint_p1 = TY_ANY
+                        }
+                        check_expr(aval, false)
+                        g_chk_cl_hint_p0 = sh0
+                        g_chk_cl_hint_p1 = sh1
+                    }
+                    ai += 1
+                }
+                return
+            }
+        }
+
         check_expr(recv, false)
         var mod_fn_node: i64 = -1
         var mod_call_label: str = mname
@@ -2264,9 +2408,10 @@ fn check_expr(e: i64, discarded: bool) {
         var is_ui_handle = false
         if !is_mod_call {
             let r_tn = chk_infer_expr_tname(recv)
-            if str.eq(r_tn, "Signal") || str.eq(r_tn, "StrSignal") || str.eq(r_tn, "App") ||
-                str.eq(r_tn, "Window") || str.eq(r_tn, "UiCanvas") || str.eq(r_tn, "UiEvent") ||
-                str.eq(r_tn, "Color") || str.eq(r_tn, "Style")
+            if str.eq(r_tn, "Signal") || str.eq(r_tn, "StrSignal") || str.eq(r_tn, "Router") ||
+                str.eq(r_tn, "Route") || str.eq(r_tn, "RouteCtx") ||
+                str.eq(r_tn, "App") || str.eq(r_tn, "Window") || str.eq(r_tn, "UiCanvas") ||
+                str.eq(r_tn, "UiEvent") || str.eq(r_tn, "Color") || str.eq(r_tn, "Style")
             {
                 is_ui_handle = true
             }
@@ -2332,7 +2477,31 @@ fn check_expr(e: i64, discarded: bool) {
                     pi += 1
                 }
             }
+            let sh0 = g_chk_cl_hint_p0
+            let sh1 = g_chk_cl_hint_p1
+            let stn0 = g_chk_cl_hint_tn0
+            if is_ui_handle && i == nargs - 1 {
+                if str.eq(mname, "fetch") || str.eq(mname, "fetch_get") || str.eq(mname, "fetch_post") {
+                    g_chk_cl_hint_p0 = TY_INT
+                    g_chk_cl_hint_p1 = TY_STR
+                    g_chk_cl_hint_tn0 = ""
+                } else if str.eq(mname, "on_ssr") || str.eq(mname, "on_change") {
+                    g_chk_cl_hint_p0 = TY_STR
+                    g_chk_cl_hint_p1 = TY_ANY
+                    g_chk_cl_hint_tn0 = ""
+                } else if str.eq(mname, "view") || str.eq(mname, "pending") || str.eq(mname, "error_view") ||
+                    str.eq(mname, "not_found") || str.eq(mname, "loader") || str.eq(mname, "before_load") ||
+                    str.eq(mname, "title_fn") || str.eq(mname, "description_fn")
+                {
+                    g_chk_cl_hint_p0 = TY_NAMED
+                    g_chk_cl_hint_p1 = TY_ANY
+                    g_chk_cl_hint_tn0 = "RouteCtx"
+                }
+            }
             check_expr(aval, false)
+            g_chk_cl_hint_p0 = sh0
+            g_chk_cl_hint_p1 = sh1
+            g_chk_cl_hint_tn0 = stn0
             if param_ty != TY_ANY {
                 let aty = chk_infer_expr_ty(aval)
                 if aty != TY_ANY && !chk_types_compat(param_ty, aty) {
@@ -2734,6 +2903,12 @@ fn check_expr(e: i64, discarded: bool) {
     if k == NK_CLOSURE {
         let mark = g_loc_flags.len()
         let saved_ret_ty = g_cur_fn_ret_ty
+        let hp0 = g_chk_cl_hint_p0
+        let hp1 = g_chk_cl_hint_p1
+        let htn0 = g_chk_cl_hint_tn0
+        g_chk_cl_hint_p0 = TY_ANY
+        g_chk_cl_hint_p1 = TY_ANY
+        g_chk_cl_hint_tn0 = ""
         g_cur_fn_ret_ty = TY_ANY
         let n = ast_clen(e)
         var i: i64 = 0
@@ -2743,7 +2918,14 @@ fn check_expr(e: i64, discarded: bool) {
             if g_n_i0[p] == PM_MUT { fl = fl | LF_MUT }
             let pty: i64 = g_n_i1[p]
             check_type_node(pty)
-            loc_push_ty(g_n_s0.get(p), fl, "", "", "", 0, chk_ty_from_type_node(pty), chk_tname_from_type_node(pty))
+            var cty = chk_ty_from_type_node(pty)
+            var ctn = chk_tname_from_type_node(pty)
+            if cty == TY_ANY {
+                if i == 0 && hp0 != TY_ANY { cty = hp0 }
+                else if i == 1 && hp1 != TY_ANY { cty = hp1 }
+            }
+            if str.len(ctn) == 0 && i == 0 && str.len(htn0) > 0 { ctn = htn0 }
+            loc_push_ty(g_n_s0.get(p), fl, "", "", "", 0, cty, ctn)
             i += 1
         }
         check_expr(g_n_i0[e], false)

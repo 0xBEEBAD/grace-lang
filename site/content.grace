@@ -1,0 +1,215 @@
+// site/content.grace — Embedded Documentation, Specifications & Editorial HTML Wrapper
+
+use std.str
+use std.web
+
+pub const DOC_COUNT: i64 = 15
+
+pub fn doc_slug(idx: i64) -> str {
+    if idx == 0  { return "index" }
+    if idx == 1  { return "tour" }
+    if idx == 2  { return "comptime" }
+    if idx == 3  { return "ownership" }
+    if idx == 4  { return "verification" }
+    if idx == 5  { return "effects" }
+    if idx == 6  { return "systems" }
+    if idx == 7  { return "guide-native-ui" }
+    if idx == 8  { return "guide-packages" }
+    if idx == 9  { return "guide-data" }
+    if idx == 10 { return "guide-cli" }
+    if idx == 11 { return "guide-http" }
+    if idx == 12 { return "guide-web-ui" }
+    if idx == 13 { return "guide-testing" }
+    "guide-build"
+}
+
+pub fn doc_label(idx: i64) -> str {
+    if idx == 0  { return "Overview & Install" }
+    if idx == 1  { return "Language Tour" }
+    if idx == 2  { return "Comptime & Metaprogramming" }
+    if idx == 3  { return "Ownership, Borrows & Arenas" }
+    if idx == 4  { return "Static Verification & DBM" }
+    if idx == 5  { return "Effects & Concurrency" }
+    if idx == 6  { return "Tail Calls, Traits & FFI" }
+    if idx == 7  { return "Native & Web UI (std.ui)" }
+    if idx == 8  { return "Packages & Dependencies" }
+    if idx == 9  { return "JSON, TOML, YAML & SIMD" }
+    if idx == 10 { return "Building CLI Tools" }
+    if idx == 11 { return "HTTP/1.1, JSON & Clients" }
+    if idx == 12 { return "HTML / UI DSL & Islands" }
+    if idx == 13 { return "Testing, Tooling & Docs" }
+    "Builds, Cache & Cross-Compile"
+}
+
+pub fn doc_kicker(idx: i64) -> str {
+    if idx == 0  { return "GETTING STARTED" }
+    if idx == 1  { return "LANGUAGE TOUR" }
+    if idx == 2  { return "CORE · COMPTIME" }
+    if idx == 3  { return "CORE · MEMORY & BORROWS" }
+    if idx == 4  { return "CORE · STATIC PROOFS" }
+    if idx == 5  { return "CORE · EFFECTS & ASYNC" }
+    if idx == 6  { return "CORE · SYSTEMS & WASM" }
+    if idx == 7  { return "GUIDE · NATIVE & WEB UI" }
+    if idx == 8  { return "GUIDE · PACKAGES" }
+    if idx == 9  { return "GUIDE · DATA & SIMD" }
+    if idx == 10 { return "GUIDE · CLI TOOLS" }
+    if idx == 11 { return "GUIDE · HTTP & JSON" }
+    if idx == 12 { return "GUIDE · WEB & UI DSL" }
+    if idx == 13 { return "GUIDE · TOOLING & DOCS" }
+    "GUIDE · BUILD & CROSS"
+}
+
+pub fn doc_md(idx: i64) -> str {
+    if idx == 0  { return include_str("docs/index.md") }
+    if idx == 1  { return include_str("docs/tour.md") }
+    if idx == 2  { return include_str("docs/comptime.md") }
+    if idx == 3  { return include_str("docs/ownership.md") }
+    if idx == 4  { return include_str("docs/verification.md") }
+    if idx == 5  { return include_str("docs/effects.md") }
+    if idx == 6  { return include_str("docs/systems.md") }
+    if idx == 7  { return include_str("docs/guide-native-ui.md") }
+    if idx == 8  { return include_str("docs/guide-packages.md") }
+    if idx == 9  { return include_str("docs/guide-data.md") }
+    if idx == 10 { return include_str("docs/guide-cli.md") }
+    if idx == 11 { return include_str("docs/guide-http.md") }
+    if idx == 12 { return include_str("docs/guide-web-ui.md") }
+    if idx == 13 { return include_str("docs/guide-testing.md") }
+    include_str("docs/guide-build.md")
+}
+
+pub fn doc_path(idx: i64) -> str {
+    if idx <= 0 { return "/docs" }
+    str.concat("/docs/", doc_slug(idx))
+}
+
+pub fn find_doc_index(slug: str) -> i64 {
+    var i: i64 = 0
+    while i < DOC_COUNT {
+        if str.eq(doc_slug(i), slug) { return i }
+        i += 1
+    }
+    -1
+}
+
+pub fn spec_md(tab: i64) -> str {
+    if tab == 0 { return include_str("DESIGN.md") }
+    if tab == 1 { return include_str("GRACE.md") }
+    include_str("STDLIB.md")
+}
+
+fn rewrite_editorial_links(html: str) -> str {
+    var out = html
+    out = str.replace_all(out, "href=\"../std/index.html\"", "href=\"/std\"")
+    out = str.replace_all(out, "href=\"../std/\"", "href=\"/std\"")
+    out = str.replace_all(out, "href=\"../std/", "href=\"/std/")
+    out = str.replace_all(out, "href=\"std/\"", "href=\"/std\"")
+    out = str.replace_all(out, "href=\"std/", "href=\"/std/")
+    out = str.replace_all(out, "href=\"../tests/", "href=\"https://github.com/egoist/grace/blob/main/tests/")
+    out = str.replace_all(out, "href=\"../examples/", "href=\"https://github.com/egoist/grace/tree/main/examples/")
+    out = str.replace_all(out, "href=\"examples/", "href=\"https://github.com/egoist/grace/tree/main/examples/")
+    out = str.replace_all(out, "href=\"../kampfer.html", "href=\"/vs-kampfer")
+    out = str.replace_all(out, "href=\"../ichor.html", "href=\"/vs-ichor")
+    out = str.replace_all(out, "href=\"../stdlib.html", "href=\"/std")
+    out = str.replace_all(out, "href=\"../spec.html", "href=\"/spec")
+    out = str.replace_all(out, "href=\"../grammar.html", "href=\"/spec/grammar")
+    out = str.replace_all(out, "href=\"../index.html", "href=\"/")
+    out = str.replace_all(out, "href=\"./index.html", "href=\"/docs")
+    var i: i64 = 1
+    while i < DOC_COUNT {
+        let sl = doc_slug(i)
+        out = str.replace_all(out, str.concat("href=\"./", str.concat(sl, ".html")), str.concat("href=\"/docs/", sl))
+        i += 1
+    }
+    out
+}
+
+fn build_toc_rail_html(md: str) -> str {
+    let lines = str.lines(md)
+    var headings = StrVec.with_capacity(24)
+    var in_fence = false
+    var i: i64 = 0
+    while i < lines.len() {
+        let tr = str.trim(lines.get(i))
+        if str.starts_with(tr, "```") {
+            in_fence = !in_fence
+        } else if !in_fence && str.starts_with(tr, "## ") {
+            let h = str.trim(str.slice(tr, 3, tr.len()))
+            if h.len() > 0 { headings.push(h) }
+        }
+        i += 1
+    }
+    if headings.len() < 2 { return "" }
+    var sb = StringBuilder.with_capacity(1024)
+    sb.push_str("<aside class=\"toc-rail\" aria-label=\"On this page\"><div class=\"toc-label\">ON THIS PAGE</div><ul class=\"toc-list\">")
+    var j: i64 = 0
+    while j < headings.len() {
+        let h = headings.get(j)
+        let slug = web.slugify(h)
+        let clean = str.replace_all(h, "`", "")
+        sb.push_str("<li><a href=\"#")
+        sb.push_str(slug)
+        sb.push_str("\">")
+        sb.push_str(clean)
+        sb.push_str("</a></li>")
+        j += 1
+    }
+    sb.push_str("</ul></aside>")
+    sb.finish()
+}
+
+pub fn wrap_editorial_html(
+    kicker_prefix: str,
+    kicker: str,
+    md: str,
+    prev_href: str,
+    prev_label: str,
+    next_href: str,
+    next_label: str
+) -> str {
+    let body_html = rewrite_editorial_links(web.markdown_to_html(md))
+    let toc_html = build_toc_rail_html(md)
+    let has_toc = toc_html.len() > 0
+
+    let css = ":root{color-scheme:dark;--bg:#050505;--surface:#0d0d0d;--ink:#f5f3ee;--ink2:#d4d1c9;--ink3:#8c8982;--line:#222;--line2:#3a3a3a;--accent:#ff3b1f;--ok:#00e599;--sans:'Inter','Helvetica Neue','Neue Haas Grotesk',-apple-system,BlinkMacSystemFont,sans-serif;--mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace}*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track{background:#050505}::-webkit-scrollbar-thumb{background:#2b2b2b;border-radius:9999px}::-webkit-scrollbar-thumb:hover{background:#444}::selection{background:#ff3b1f;color:#050505}html{scroll-behavior:smooth;background:#050505;color:#f5f3ee;font-size:16px}body{background:#050505;color:#d4d1c9;font-family:var(--sans);font-size:17.5px;line-height:1.65;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.shell{display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:48px;align-items:start;padding:0 0 0 48px}.shell.no-toc{grid-template-columns:minmax(0,1fr);max-width:960px;margin:0 auto;padding:0 36px}article{max-width:820px;min-width:0;padding:44px 0 96px}.kicker{font-family:var(--mono);font-size:12.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink3);margin:0 0 16px}.kicker span{color:var(--accent);margin:0 8px}h1{font-family:var(--sans);font-size:clamp(2rem,3.6vw,3.5rem);font-weight:900;letter-spacing:-.045em;line-height:1.04;margin:0 0 28px;color:var(--ink);text-wrap:balance;overflow-wrap:break-word}h2{font-family:var(--sans);font-size:clamp(1.45rem,2.3vw,2.05rem);font-weight:800;letter-spacing:-.035em;line-height:1.15;margin:64px 0 18px;padding-top:32px;border-top:1px solid var(--line);color:var(--ink);overflow-wrap:break-word}h3{font-family:var(--sans);font-size:clamp(1.2rem,1.9vw,1.5rem);font-weight:700;letter-spacing:-.025em;margin:36px 0 12px;color:var(--ink)}h4{font-size:17px;font-weight:700;margin:24px 0 10px;color:var(--ink)}p{color:var(--ink2);margin:14px 0;font-size:17.5px;line-height:1.65}strong{color:var(--ink);font-weight:700}ul,ol{margin:14px 0 22px 24px;color:var(--ink2);font-size:17px;line-height:1.65}li{margin:8px 0}blockquote{border-left:3px solid var(--accent);padding:6px 22px;margin:24px 0;color:var(--ink2)}code{font-family:var(--mono);font-size:.88em;color:var(--ink);background:#141414;padding:2px 6px}h1 code,h2 code,h3 code{background:none;padding:0;color:var(--accent);font-size:.9em}pre{position:relative;background:var(--surface);border-left:3px solid var(--accent);padding:20px 24px;margin:22px 0;overflow-x:auto;font-family:var(--mono);font-size:14.5px;line-height:1.72;color:var(--ink)}pre code{background:none;padding:0;font-size:inherit;color:inherit}.tok-kw{color:#ff3b1f;font-weight:700}.tok-ty{color:#00e599;font-weight:600}.tok-fn{color:#ffffff;font-weight:600}.tok-str{color:#e2d9a8}.tok-num{color:#9ec4ff}.tok-cm{color:#74716b;font-style:italic}.tok-at{color:#d6a8ff}.copy-btn{position:absolute;top:10px;right:10px;padding:4px 10px;border:1px solid var(--line2);background:var(--bg);color:var(--ink3);font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;opacity:0;transition:opacity .14s,color .14s,border-color .14s}pre:hover .copy-btn,.copy-btn:focus,.copy-btn.ok{opacity:1}.copy-btn:hover{color:var(--ink);border-color:var(--ink)}.copy-btn.ok{color:var(--ok);border-color:var(--ok)}a{color:var(--ink);text-decoration:none;border-bottom:1.5px solid var(--accent);transition:color .14s}a:hover{color:var(--accent)}hr{border:0;border-top:1px solid var(--line);margin:44px 0}.gr-table-wrap{overflow-x:auto;margin:24px 0}table{width:100%;border-collapse:collapse;font-size:15px;margin:24px 0}th,td{text-align:left;padding:13px 16px 13px 0;border-bottom:1px solid var(--line);vertical-align:top}th{font-family:var(--mono);font-size:12.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink3);font-weight:700}.toc-rail{position:sticky;top:24px;padding:44px 0 64px 20px;border-left:1px solid var(--line);max-height:calc(100vh - 32px);overflow-y:auto;scrollbar-width:thin}.toc-label{font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink3);margin-bottom:12px}.toc-list{list-style:none;margin:0;padding:0}.toc-list li{margin:2px 0}.toc-list a{display:block;padding:5px 0;font-size:13.5px;line-height:1.4;color:var(--ink3);border-bottom:0}.toc-list a:hover{color:var(--ink)}.docs-pager{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:64px;padding-top:32px;border-top:1px solid var(--line)}.docs-pager a{display:flex;flex-direction:column;gap:6px;padding:18px 20px;border:1px solid var(--line);background:var(--surface);border-bottom:1px solid var(--line);transition:border-color .15s}.docs-pager a:hover{border-color:var(--accent)}.docs-pager a.next{text-align:right;grid-column:2}.pg-dir{font-family:var(--mono);font-size:11.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink3)}.pg-title{font-size:16px;font-weight:700;color:var(--ink);letter-spacing:-.02em}.docs-pager a:hover .pg-title{color:var(--accent)}@media(max-width:960px){.shell{grid-template-columns:minmax(0,1fr);padding:0 24px}.toc-rail{display:none}.docs-pager{grid-template-columns:1fr}.docs-pager a.next{grid-column:1;text-align:left}}"
+
+    let js = "document.querySelectorAll('pre').forEach(p=>{const c=p.querySelector('code');if(!c)return;const b=document.createElement('button');b.type='button';b.className='copy-btn';b.textContent='copy';b.onclick=()=>{const t=c.textContent||'';if(window.grace)window.grace.postMessage('copy:'+t);if(navigator.clipboard)navigator.clipboard.writeText(t).catch(()=>{});b.textContent='copied';b.classList.add('ok');setTimeout(()=>{b.textContent='copy';b.classList.remove('ok');},1100);};p.appendChild(b);});document.addEventListener('click',e=>{const a=e.target&&e.target.closest?e.target.closest('a'):null;if(!a)return;const h=a.getAttribute('href')||'';if(!h)return;if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;if(h.startsWith('#')){e.preventDefault();const id=h.slice(1);if(!id){window.scrollTo({top:0,behavior:'smooth'});return;}let t=document.getElementById(id);if(!t){try{t=document.getElementById(decodeURIComponent(id));}catch(_){}}if(t&&t.scrollIntoView)t.scrollIntoView({behavior:'smooth',block:'start'});return;}if(h.startsWith('http://')||h.startsWith('https://')){e.preventDefault();if(window.grace)window.grace.postMessage('open:'+h);return;}e.preventDefault();if(window.grace)window.grace.postMessage('nav:'+h);});"
+
+    var sb = StringBuilder.with_capacity(body_html.len() + 5200)
+    sb.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">")
+    sb.push_str("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>")
+    sb.push_str("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap\">")
+    sb.push_str("<style>")
+    sb.push_str(css)
+    sb.push_str("</style></head><body><div class=\"shell")
+    if !has_toc { sb.push_str(" no-toc") }
+    sb.push_str("\"><article><div class=\"kicker\">")
+    sb.push_str(kicker_prefix)
+    sb.push_str("<span>/</span>")
+    sb.push_str(kicker)
+    sb.push_str("</div>")
+    sb.push_str(body_html)
+    if prev_href.len() > 0 || next_href.len() > 0 {
+        sb.push_str("<nav class=\"docs-pager\" aria-label=\"Page navigation\">")
+        if prev_href.len() > 0 {
+            sb.push_str("<a class=\"prev\" href=\"")
+            sb.push_str(prev_href)
+            sb.push_str("\"><span class=\"pg-dir\">← Previous</span><span class=\"pg-title\">")
+            sb.push_str(prev_label)
+            sb.push_str("</span></a>")
+        }
+        if next_href.len() > 0 {
+            sb.push_str("<a class=\"next\" href=\"")
+            sb.push_str(next_href)
+            sb.push_str("\"><span class=\"pg-dir\">Next →</span><span class=\"pg-title\">")
+            sb.push_str(next_label)
+            sb.push_str("</span></a>")
+        }
+        sb.push_str("</nav>")
+    }
+    sb.push_str("</article>")
+    if has_toc { sb.push_str(toc_html) }
+    sb.push_str("</div><script>")
+    sb.push_str(js)
+    sb.push_str("</script></body></html>")
+    sb.finish()
+}

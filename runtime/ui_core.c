@@ -71,6 +71,7 @@ static int nui_starts_with(const char *s, const char *pfx) {
 
 typedef int64_t (*NuiFn0)(void *env);
 typedef int64_t (*NuiFn1)(void *env, int64_t a0);
+typedef int64_t (*NuiFn2)(void *env, int64_t a0, int64_t a1);
 
 static int64_t nui_call_closure0(GraceClosure *cl) {
     if (!cl || !cl->fn) return 0;
@@ -80,6 +81,11 @@ static int64_t nui_call_closure0(GraceClosure *cl) {
 static int64_t nui_call_closure1(GraceClosure *cl, int64_t a0) {
     if (!cl || !cl->fn) return 0;
     return ((NuiFn1)cl->fn)(cl->env, a0);
+}
+
+static int64_t nui_call_closure2(GraceClosure *cl, int64_t a0, int64_t a1) {
+    if (!cl || !cl->fn) return 0;
+    return ((NuiFn2)cl->fn)(cl->env, a0, a1);
 }
 
 static int64_t nui_call_fn_prop(GraceUiNode *node, const char *key, int64_t a0) {
@@ -575,7 +581,8 @@ typedef enum NuiKind {
     NUI_KIND_IMAGE,
     NUI_KIND_CANVAS,
     NUI_KIND_WEBVIEW,
-    NUI_KIND_DIVIDER
+    NUI_KIND_DIVIDER,
+    NUI_KIND_LINK
 } NuiKind;
 
 /* ---------- Canvas 2D Vector Draw Command List ---------- */
@@ -620,7 +627,6 @@ typedef struct NuiCanvas {
     int cmd_cap;
 } NuiCanvas;
 
-#if defined(__linux__) || defined(__APPLE__) || defined(__wasm__)
 static void nui_canvas_reset(NuiCanvas *cv, double w, double h) {
     for (int i = 0; i < cv->cmd_len; i++) {
         free(cv->cmds[i].text);
@@ -629,7 +635,6 @@ static void nui_canvas_reset(NuiCanvas *cv, double w, double h) {
     cv->width = w;
     cv->height = h;
 }
-#endif
 
 static void nui_canvas_destroy(NuiCanvas *cv) {
     for (int i = 0; i < cv->cmd_len; i++) free(cv->cmds[i].text);
@@ -739,6 +744,7 @@ static int nui_anim_step(NuiAnimVal *av, double dt_ms) {
 
 typedef struct NuiWindow NuiWindow;
 typedef struct NuiApp NuiApp;
+typedef struct NuiRouter NuiRouter;
 
 typedef struct NuiElem {
     uint64_t uid;
@@ -753,10 +759,13 @@ typedef struct NuiElem {
     char *html;
     char *src;
     char *aria_label;
+    char *href;
+    char *target;
 
     int disabled;
     int checked;
     int is_password;
+    int is_external;
     int webview_nav_gen;
     char *last_loaded_url;
     char *last_loaded_html;
@@ -836,9 +845,181 @@ typedef struct NuiTimer {
     void *plat_handle;
 } NuiTimer;
 
+/* ---------- Declarative Universal Route Tree Structures ---------- */
+
+enum {
+    NUI_RK_LAYOUT = 0,
+    NUI_RK_INDEX  = 1,
+    NUI_RK_SCREEN = 2,
+    NUI_RK_TABS   = 3,
+    NUI_RK_STACK  = 4
+};
+
+enum {
+    NUI_PRES_PUSH    = 0,
+    NUI_PRES_REPLACE = 1,
+    NUI_PRES_MODAL   = 2,
+    NUI_PRES_SHEET   = 3
+};
+
+#define NUI_ROUTE_MAX_DEPTH  32
+#define NUI_ROUTE_MAX_PARAMS 32
+
+typedef struct NuiRoute {
+    int kind;
+    char *id;
+    char *path;
+    char *title;
+    GraceClosure *title_fn;
+    char *description;
+    GraceClosure *description_fn;
+    int64_t status;
+    int presentation;
+
+    GraceClosure *view_cb;
+    GraceClosure *pending_cb;
+    GraceClosure *error_cb;
+    GraceClosure *not_found_cb;
+    GraceClosure *before_load_cb;
+    GraceClosure *loader_cb;
+    int64_t stale_ms;
+
+    char **prerender_params;
+    int prerender_param_len;
+    int prerender_param_cap;
+
+    char **prerender_paths;
+    int prerender_path_len;
+    int prerender_path_cap;
+
+    /* Tab metadata when attached via `.tab(id, label, icon, child)` */
+    char *tab_id;
+    char *tab_label;
+    char *tab_icon;
+
+    struct NuiRoute *parent;
+    struct NuiRoute **children;
+    int child_len;
+    int child_cap;
+} NuiRoute;
+
+typedef struct NuiRouteParam {
+    char *key;
+    char *val;
+} NuiRouteParam;
+
+typedef struct NuiRouteMatch {
+    NuiRoute *chain[NUI_ROUTE_MAX_DEPTH];
+    int depth;
+    int matched;
+    NuiRouteParam params[NUI_ROUTE_MAX_PARAMS];
+    int param_len;
+} NuiRouteMatch;
+
+typedef struct NuiLoaderEntry {
+    NuiRoute *route;
+    char *cache_key;
+    char *data;
+    char *error;
+    int state;        /* 0=idle, 1=pending, 2=ready, 3=error */
+    int hydrated_once;
+    int64_t updated_ms;
+    uint64_t load_gen;
+} NuiLoaderEntry;
+
+typedef struct NuiTabState {
+    NuiRoute *tab_route;
+    char *tab_id;
+    char *last_url;
+} NuiTabState;
+
+typedef struct NuiRouteCtx {
+    NuiRouter *router;
+    NuiRoute *route;
+    int level;
+    NuiRouteMatch *match;
+    int is_bg_render;
+
+    char *path;
+    char *full_path;
+    char *query;
+    char *hash;
+    NuiRouteParam params[NUI_ROUTE_MAX_PARAMS];
+    int param_len;
+
+    char *cache_key;
+    char *override_error;
+    uint64_t load_gen;
+    int allow_redirect;
+    char *redirect_url;
+    int is_loader_ctx;
+    int is_preload;
+} NuiRouteCtx;
+
+struct NuiRouter {
+    char *full_url;
+    char *path;
+    char *query;
+    char *hash;
+
+    char **history;
+    double *hist_sx;
+    double *hist_sy;
+    int hist_len;
+    int hist_cap;
+    int hist_idx;
+
+    char **routes;
+    int route_len;
+    int route_cap;
+
+    NuiSignalSub *subs;
+    int sub_len;
+    int sub_cap;
+
+    uint64_t nav_gen;
+    uint64_t load_gen;
+
+    /* Declarative route tree state */
+    NuiRoute *root_route;
+    NuiWindow *attached_win;
+    GraceClosure mount_cl;
+    GraceClosure dismiss_cl;
+    GraceClosure noop_cl;
+
+    NuiRouteMatch cur_match;
+    NuiRouteMatch bg_match;
+    char *bg_full_url;
+    int modal_opened_via_push;
+    char *active_tab_id;
+    char *last_redirect_url;
+
+    int preload_mode; /* 0=off, 1=intent */
+    int ssg_collected;
+
+    int pending_scroll_restore;
+    double pending_scroll_x;
+    double pending_scroll_y;
+
+    NuiLoaderEntry *loaders;
+    int loader_len;
+    int loader_cap;
+
+    NuiTabState *tab_states;
+    int tab_state_len;
+    int tab_state_cap;
+
+    NuiRouteCtx **live_ctxs;
+    int live_ctx_len;
+    int live_ctx_cap;
+};
+
 struct NuiWindow {
     NuiApp *app;
     char *title;
+    char *description;
+    int64_t http_status;
+    NuiRouter *router;
     int64_t width;
     int64_t height;
     int64_t min_w, min_h;
@@ -874,6 +1055,20 @@ struct NuiWindow {
     int frame_style_cap;
 };
 
+typedef struct NuiFetchReq {
+    int64_t id;
+    GraceClosure *cb;
+    int done;
+    int dispatched;
+    int64_t status;
+    char *body;
+    NuiApp *app;
+    char *method;
+    char *url;
+    char *req_body;
+    char *ctype;
+} NuiFetchReq;
+
 struct NuiApp {
     char *name;
     int theme_override; /* 0=system, 1=dark, 2=light */
@@ -890,7 +1085,24 @@ struct NuiApp {
     int timer_len;
     int timer_cap;
 
+    char **ssr_keys;
+    char **ssr_vals;
+    int ssr_len;
+    int ssr_cap;
+    GraceClosure *on_ssr_cb;
+
+    char *api_base;
+    void *active_server;
+
+    NuiFetchReq **fetches;
+    int fetch_len;
+    int fetch_cap;
+    int64_t next_fetch_id;
+    int64_t fetch_drain_timer_id;
+    GraceClosure fetch_drain_cl;
+
     char *headless_clipboard;
+    NuiRouter *router;
     void *plat_app;
 };
 
@@ -901,6 +1113,38 @@ static int g_nui_batch_depth = 0;
 static int g_nui_batch_dirty = 0;
 static uint64_t g_nui_next_uid = 1;
 static NuiApp *g_nui_active_app = NULL;
+static NuiRouter *g_nui_active_router = NULL;
+static int g_nui_ssr_active = 0;
+
+static void nui_router_apply(NuiRouter *r, const char *raw_url, int mode);
+static int nui_is_ssr_mode(void);
+static void nui_app_deliver_fetch(NuiApp *app, int64_t req_id, int64_t status, const char *body);
+static void nui_app_flush_dirty_windows(NuiApp *app);
+void grace_nui_app_set_ssr_data(void *app_p, const char *key, const char *val);
+char *grace_nui_app_get_ssr_data(void *app_p, const char *key);
+int64_t grace_nui_app_has_ssr_data(void *app_p, const char *key);
+void grace_nui_app_clear_ssr_data(void *app_p);
+void *grace_nui_router_render_view(void *rp);
+void grace_nui_router_preload(void *rp, const char *url);
+void grace_nui_router_dismiss(void *rp);
+static void nui_router_sync_route_tree(NuiRouter *r, int allow_loaders, int nav_mode, const char *prev_full_url, int prev_was_modal);
+static void nui_router_sync_meta(NuiRouter *r);
+static void nui_router_collect_ssg_routes(NuiRouter *r);
+static void nui_router_clear_loader_cache(NuiRouter *r);
+static NuiElem *nui_find_primary_scroll(NuiElem *el);
+int64_t grace_nui_app_prerender(void *app_p, const char *out_dir, const char *js_url, const char *wasm_url);
+int64_t grace_nui_app_serve(void *app_p, int64_t port, const char *static_dir);
+
+#ifdef __wasm__
+static char *nui_web_get_location(void);
+static void nui_web_history_push(const char *url);
+static void nui_web_history_replace(const char *url);
+static void nui_web_history_go(int delta);
+static void nui_web_set_meta(const char *name, const char *val);
+static void nui_web_fetch(int32_t req_id, const char *method, const char *url, const char *body, const char *ctype);
+static char *nui_web_get_ssr_data(const char *key);
+static int nui_web_has_ssr_data(const char *key);
+#endif
 
 /* ---------- Platform Backend Forward Hooks ---------- */
 
@@ -976,6 +1220,7 @@ static NuiKind nui_kind_from_tag(const char *tag) {
         strcmp(tag, "P") == 0 || strcmp(tag, "Span") == 0 || strcmp(tag, "Code") == 0)
         return NUI_KIND_TEXT;
     if (strcmp(tag, "Button") == 0) return NUI_KIND_BUTTON;
+    if (strcmp(tag, "Link") == 0 || strcmp(tag, "A") == 0) return NUI_KIND_LINK;
     if (strcmp(tag, "ScrollView") == 0) return NUI_KIND_SCROLL;
     if (strcmp(tag, "Input") == 0 || strcmp(tag, "TextField") == 0 || strcmp(tag, "PasswordInput") == 0)
         return NUI_KIND_INPUT;
@@ -1065,6 +1310,13 @@ static void nui_style_init_defaults(NuiStyle *st, const char *tag, NuiKind kind,
         st->pad[1] = st->pad[3] = 14.0;
         st->radius = 8.0;
         st->font_weight = 500;
+        st->transition_ms = 120.0;
+        st->flex_shrink = 0.0;
+    } else if (kind == NUI_KIND_LINK) {
+        st->dir = NUI_DIR_ROW;
+        st->justify = NUI_JUSTIFY_START;
+        st->align_items = NUI_ALIGN_CENTER;
+        st->cursor_pointer = 1;
         st->transition_ms = 120.0;
         st->flex_shrink = 0.0;
     } else if (kind == NUI_KIND_SCROLL) {
@@ -1364,6 +1616,8 @@ static void nui_elem_destroy(NuiWindow *win, NuiElem *el) {
     free(el->html);
     free(el->src);
     free(el->aria_label);
+    free(el->href);
+    free(el->target);
     free(el->last_loaded_url);
     free(el->last_loaded_html);
     free(el);
@@ -1502,6 +1756,14 @@ static NuiElem *nui_reconcile(NuiWindow *win, NuiElem *old_el, GraceUiNode *node
     nui_set_str(&el->src, nui_node_prop_ref(node, "src"));
     nui_set_str(&el->url, nui_node_prop_ref(node, "url"));
     nui_set_str(&el->html, nui_node_prop_ref(node, "html"));
+    nui_set_str(&el->href, nui_node_prop_ref(node, "href"));
+    nui_set_str(&el->target, nui_node_prop_ref(node, "target"));
+
+    const char *ext_p = nui_node_prop_ref(node, "external");
+    el->is_external = (ext_p && (strcmp(ext_p, "true") == 0 || strcmp(ext_p, "1") == 0)) ||
+        (el->target && strcmp(el->target, "_blank") == 0) ||
+        (el->href && (nui_starts_with(el->href, "http://") || nui_starts_with(el->href, "https://") ||
+                      nui_starts_with(el->href, "mailto:") || nui_starts_with(el->href, "tel:"))) ? 1 : 0;
 
     const char *val_p = nui_node_prop_ref(node, "value");
     if (val_p) nui_set_str(&el->value, val_p);
@@ -1545,7 +1807,7 @@ static NuiElem *nui_reconcile(NuiWindow *win, NuiElem *old_el, GraceUiNode *node
     for (int64_t i = 0; i < node->child_len; i++) {
         if (strcmp(node->children[i]->tag, "#text") != 0) { has_elem_children = 1; break; }
     }
-    if (el->kind == NUI_KIND_TEXT || (el->kind == NUI_KIND_BUTTON && !has_elem_children)) {
+    if (el->kind == NUI_KIND_TEXT || ((el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) && !has_elem_children)) {
         char *txt = grace_ui_text(node);
         nui_set_str(&el->text, txt);
         free(txt);
@@ -1557,7 +1819,7 @@ static NuiElem *nui_reconcile(NuiWindow *win, NuiElem *old_el, GraceUiNode *node
     nui_resolve_elem_style(win, el, parent_st);
 
     /* Reconcile children (for non-leaf elements) */
-    int want_children = (!has_elem_children && (el->kind == NUI_KIND_TEXT || el->kind == NUI_KIND_BUTTON)) ? 0 : (int)node->child_len;
+    int want_children = (!has_elem_children && (el->kind == NUI_KIND_TEXT || el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK)) ? 0 : (int)node->child_len;
 
     NuiElem **old_kids = el->children;
     int old_n = el->child_len;
@@ -1707,7 +1969,7 @@ static void nui_measure_intrinsic(NuiWindow *win, NuiElem *el, double avail_w, d
         return;
     }
 
-    if (el->kind == NUI_KIND_BUTTON && el->child_len == 0) {
+    if ((el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) && el->child_len == 0) {
         double tw = 0.0, th = 0.0;
         nui_measure_text(win, el->text, st->font_size, st->font_weight, st->font_mono, st->letter_spacing, st->line_height, -1.0, &tw, &th);
         el->text_w = tw;
@@ -1801,6 +2063,36 @@ static void nui_measure_intrinsic(NuiWindow *win, NuiElem *el, double avail_w, d
                 }
             }
         }
+    } else if (st->dir == NUI_DIR_ROW && st->wrap && inner_avail_w > 0.0) {
+        double cur_x = 0.0, cur_row_h = 0.0, max_row_w = 0.0;
+        int row_items = 0;
+        for (int i = 0; i < el->child_len; i++) {
+            NuiElem *c = el->children[i];
+            if (c->style.display == NUI_DISPLAY_NONE || c->style.position == NUI_POS_ABSOLUTE) continue;
+            double mw = 0, mh = 0;
+            nui_measure_intrinsic(win, c, inner_avail_w, inner_avail_h, &mw, &mh);
+            mw += c->style.margin[1] + c->style.margin[3];
+            mh += c->style.margin[0] + c->style.margin[2];
+            double needed = (row_items > 0 ? st->gap_x : 0.0) + mw;
+            if (row_items > 0 && cur_x + needed > inner_avail_w + 0.5) {
+                if (cur_x > max_row_w) max_row_w = cur_x;
+                if (ch > 0.0) ch += st->gap_y;
+                ch += cur_row_h;
+                cur_x = mw;
+                cur_row_h = mh;
+                row_items = 1;
+            } else {
+                cur_x += needed;
+                if (mh > cur_row_h) cur_row_h = mh;
+                row_items++;
+            }
+        }
+        if (row_items > 0) {
+            if (cur_x > max_row_w) max_row_w = cur_x;
+            if (ch > 0.0) ch += st->gap_y;
+            ch += cur_row_h;
+        }
+        cw = max_row_w;
     } else {
         int flow_count = 0;
         for (int i = 0; i < el->child_len; i++) {
@@ -1853,7 +2145,7 @@ static void nui_layout_elem(NuiWindow *win, NuiElem *el, double x, double y, dou
     double inner_w = nui_fmaxd(0.0, el->w - pad_l - pad_r);
     double inner_h = nui_fmaxd(0.0, el->h - pad_t - pad_b);
 
-    if (el->kind == NUI_KIND_TEXT || (el->kind == NUI_KIND_BUTTON && el->child_len == 0)) {
+    if (el->kind == NUI_KIND_TEXT || ((el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK) && el->child_len == 0)) {
         nui_measure_text(win, el->text, st->font_size, st->font_weight, st->font_mono,
                          st->letter_spacing, st->line_height,
                          st->truncate ? -1.0 : inner_w, &el->text_w, &el->text_h);
@@ -2215,6 +2507,18 @@ static void nui_win_rebuild(NuiWindow *win) {
     if (tree) grace_ui_free(tree);
     nui_win_sweep_frame_styles(win, style_mark);
     nui_win_perform_layout(win);
+    if (win->router && win->router->pending_scroll_restore) {
+        NuiElem *sc = nui_find_primary_scroll(win->root);
+        if (sc) {
+            double max_sx = nui_fmaxd(0.0, sc->content_w - sc->w);
+            double max_sy = nui_fmaxd(0.0, sc->content_h - sc->h);
+            sc->scroll_x = nui_clampd(win->router->pending_scroll_x, 0.0, max_sx);
+            sc->scroll_y = nui_clampd(win->router->pending_scroll_y, 0.0, max_sy);
+            sc->scroll_gen++;
+            nui_win_perform_layout(win);
+        }
+        win->router->pending_scroll_restore = 0;
+    }
     if (!win->headless) {
         if (nui_count_active_anims(win->root) > 0) nui_plat_win_ensure_anim(win);
         nui_plat_win_request_redraw(win);
@@ -2271,7 +2575,6 @@ static int64_t nui_count_nodes(NuiElem *el) {
     return c;
 }
 
-#if defined(__linux__) || defined(__APPLE__) || defined(__wasm__)
 static void nui_record_canvas(NuiElem *el) {
     if (!el || el->kind != NUI_KIND_CANVAS) return;
     nui_canvas_reset(&el->canvas, el->w, el->h);
@@ -2279,7 +2582,6 @@ static void nui_record_canvas(NuiElem *el) {
         nui_call_fn_prop(el->source, "on_draw", (int64_t)(uintptr_t)&el->canvas);
     }
 }
-#endif
 
 /* ---------- Hit Testing & Input Dispatch ---------- */
 
@@ -2308,7 +2610,7 @@ static NuiElem *nui_hit_test_rec(NuiElem *el, double x, double y) {
 static NuiElem *nui_find_clickable(NuiElem *el) {
     while (el) {
         if (el->disabled) return NULL;
-        if (el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_SWITCH ||
+        if (el->kind == NUI_KIND_BUTTON || el->kind == NUI_KIND_LINK || el->kind == NUI_KIND_SWITCH ||
             el->kind == NUI_KIND_CHECKBOX || el->kind == NUI_KIND_SLIDER ||
             el->kind == NUI_KIND_INPUT || el->kind == NUI_KIND_TEXTAREA ||
             (el->source && (nui_has_fn_prop(el->source, "on_click") || nui_has_fn_prop(el->source, "on_press") ||
@@ -2360,6 +2662,15 @@ static void nui_dispatch_hover(NuiWindow *win, double x, double y) {
             if (target->source && nui_has_fn_prop(target->source, "on_hover")) {
                 nui_call_fn_prop(target->source, "on_hover", 1);
             }
+            if (target->kind == NUI_KIND_LINK && !target->is_external && target->href && target->href[0]) {
+                NuiRouter *lr = win->router ? win->router : (win->app && win->app->router ? win->app->router : g_nui_active_router);
+                if (lr && lr->root_route && lr->preload_mode == 1) {
+                    const char *pl = target->source ? nui_node_prop_ref(target->source, "preload") : NULL;
+                    if (!pl || strcmp(pl, "off") != 0) {
+                        grace_nui_router_preload(lr, target->href);
+                    }
+                }
+            }
         }
         if (!win->headless) {
             if (nui_count_active_anims(win->root) > 0) nui_plat_win_ensure_anim(win);
@@ -2388,22 +2699,8 @@ static void nui_dispatch_pointer_down(NuiWindow *win, double x, double y) {
     }
 }
 
-static int nui_dispatch_pointer_up(NuiWindow *win, double x, double y) {
-    if (!win || !win->root) return 0;
-    win->dragging_slider = NULL;
-    NuiElem *pressed = win->pressed_el;
-    win->pressed_el = NULL;
-    if (pressed) {
-        pressed->pressed = 0;
-        nui_resolve_elem_style(win, pressed, pressed->parent ? &pressed->parent->style : NULL);
-    }
-
-    NuiElem *hit = nui_hit_test_rec(win->root, x, y);
-    NuiElem *target = nui_find_clickable(hit);
-    if (!target || (pressed && pressed != target)) {
-        if (!win->headless) nui_plat_win_request_redraw(win);
-        return 0;
-    }
+static int nui_dispatch_activate_target(NuiWindow *win, NuiElem *target, double x, double y) {
+    if (!win || !target || target->disabled) return 0;
 
     /* Update focus */
     if (win->focused_el != target) {
@@ -2432,10 +2729,26 @@ static int nui_dispatch_pointer_up(NuiWindow *win, double x, double y) {
     ev.x = x;
     ev.y = y;
 
+    NuiRouter *link_router = (target->kind == NUI_KIND_LINK)
+        ? (win->router ? win->router : (win->app && win->app->router ? win->app->router : g_nui_active_router))
+        : NULL;
+    uint64_t link_gen_before = link_router ? link_router->nav_gen : 0;
+    int link_had_cb = 0;
+
     if (target->source && nui_has_fn_prop(target->source, "on_click")) {
+        link_had_cb = 1;
         nui_call_fn_prop(target->source, "on_click", (int64_t)(uintptr_t)&ev);
     } else if (target->source && nui_has_fn_prop(target->source, "on_press")) {
+        link_had_cb = 1;
         nui_call_fn_prop(target->source, "on_press", (int64_t)(uintptr_t)&ev);
+    }
+
+    if (target->kind == NUI_KIND_LINK && target->href && target->href[0]) {
+        if (target->is_external) {
+            if (!link_had_cb) (void)nui_plat_open_url(target->href);
+        } else if (link_router && link_router->nav_gen == link_gen_before) {
+            nui_router_apply(link_router, target->href, 1);
+        }
     }
 
     if (win->dirty && win->render_cb) nui_win_rebuild(win);
@@ -2444,6 +2757,26 @@ static int nui_dispatch_pointer_up(NuiWindow *win, double x, double y) {
         nui_plat_win_request_redraw(win);
     }
     return 1;
+}
+
+static int nui_dispatch_pointer_up(NuiWindow *win, double x, double y) {
+    if (!win || !win->root) return 0;
+    win->dragging_slider = NULL;
+    NuiElem *pressed = win->pressed_el;
+    win->pressed_el = NULL;
+    if (pressed) {
+        pressed->pressed = 0;
+        nui_resolve_elem_style(win, pressed, pressed->parent ? &pressed->parent->style : NULL);
+    }
+
+    NuiElem *hit = nui_hit_test_rec(win->root, x, y);
+    NuiElem *target = nui_find_clickable(hit);
+    if (!target || (pressed && pressed != target)) {
+        if (!win->headless) nui_plat_win_request_redraw(win);
+        return 0;
+    }
+
+    return nui_dispatch_activate_target(win, target, x, y);
 }
 
 static void nui_dispatch_scroll(NuiWindow *win, double x, double y, double dx, double dy) {
@@ -3225,6 +3558,7 @@ void *grace_nui_app_window(void *app_p, const char *title, int64_t w, int64_t h)
     NuiWindow *win = (NuiWindow *)calloc(1, sizeof(NuiWindow));
     win->app = app;
     win->title = nui_strdup(title && title[0] ? title : app->name);
+    win->http_status = 200;
     win->width = w > 0 ? w : 960;
     win->height = h > 0 ? h : 640;
     win->scale = 1.0;
@@ -3284,12 +3618,19 @@ int64_t grace_nui_app_open_url(void *app_p, const char *url) {
 
 char *grace_nui_app_backend(void *app_p) {
     NuiApp *app = (NuiApp *)app_p;
+    if (nui_is_ssr_mode()) return nui_strdup("ssr");
     if (app && app->headless_only) return nui_strdup("headless");
     return nui_strdup(nui_plat_name());
 }
 
+int64_t grace_nui_app_is_ssr(void *app_p) {
+    (void)app_p;
+    return nui_is_ssr_mode() ? 1 : 0;
+}
+
 int64_t grace_nui_app_is_webview_available(void *app_p) {
     (void)app_p;
+    if (nui_is_ssr_mode()) return 1;
     return nui_plat_webview_available() ? 1 : 0;
 }
 
@@ -3329,9 +3670,75 @@ void grace_nui_app_cancel_timer(void *app_p, int64_t id) {
     }
 }
 
+static int nui_detect_bundled_public_dir(char *out, size_t cap) {
+#ifndef __wasm__
+    char *arg0 = grace_sys_arg(0);
+    if (arg0 && arg0[0]) {
+        const char *sl = strrchr(arg0, '/');
+        if (sl) {
+            size_t dlen = (size_t)(sl - arg0);
+            if (dlen > 0 && dlen + 20 < cap) {
+                memcpy(out, arg0, dlen);
+                snprintf(out + dlen, cap - dlen, "/public");
+                char probe[2048];
+                snprintf(probe, sizeof(probe), "%s/app.wasm", out);
+                struct stat st;
+                if (stat(probe, &st) == 0 && S_ISREG(st.st_mode)) {
+                    free(arg0);
+                    return 1;
+                }
+            }
+        }
+        free(arg0);
+    }
+    if (getenv("PORT")) {
+        struct stat st;
+        if (stat("public/app.wasm", &st) == 0 && S_ISREG(st.st_mode)) {
+            snprintf(out, cap, "public");
+            return 1;
+        }
+    }
+#else
+    (void)out; (void)cap;
+#endif
+    return 0;
+}
+
 int64_t grace_nui_app_run(void *app_p) {
     NuiApp *app = (NuiApp *)app_p;
     if (!app) return 1;
+    const char *ssr_out = getenv("GRACE_SSR_OUT");
+    if (ssr_out && ssr_out[0]) {
+        const char *js_url = getenv("GRACE_SSR_JS");
+        const char *wasm_url = getenv("GRACE_SSR_WASM");
+        if (!js_url) js_url = "/grace_web.js";
+        if (!wasm_url) wasm_url = "/app.wasm";
+        int64_t n = grace_nui_app_prerender(app_p, ssr_out, js_url, wasm_url);
+        if (getenv("GRACE_SSR_REPORT")) {
+            printf("GRACE_SSR_PAGES=%lld\n", (long long)n);
+            fflush(stdout);
+        }
+        return n > 0 ? 0 : 1;
+    }
+#ifndef __wasm__
+    const char *srv_port_env = getenv("GRACE_SERVER_PORT");
+    if (srv_port_env && srv_port_env[0]) {
+        int64_t port = (int64_t)strtoll(srv_port_env, NULL, 10);
+        if (port <= 0) port = 3000;
+        const char *st_dir = getenv("GRACE_SERVER_STATIC");
+        if (!st_dir || !st_dir[0]) st_dir = "public";
+        return grace_nui_app_serve(app_p, port, st_dir);
+    }
+    char bundled_pub[1024];
+    if (nui_detect_bundled_public_dir(bundled_pub, sizeof(bundled_pub))) {
+        const char *port_env = getenv("PORT");
+        int64_t port = (port_env && port_env[0]) ? (int64_t)strtoll(port_env, NULL, 10) : 3000;
+        if (port <= 0) port = 3000;
+        printf("serving Grace full-stack app on http://127.0.0.1:%lld/ (static: %s)\n", (long long)port, bundled_pub);
+        fflush(stdout);
+        return grace_nui_app_serve(app_p, port, bundled_pub);
+    }
+#endif
     app->running = 1;
     if (!app->plat_inited) {
         if (!nui_plat_app_init(app)) {
@@ -3401,6 +3808,65 @@ void grace_nui_win_set_title(void *win_p, const char *title) {
     if (!win) return;
     nui_set_str(&win->title, title);
     if (!win->headless && win->plat_win) nui_plat_win_update_meta(win);
+}
+
+void grace_nui_win_set_description(void *win_p, const char *desc) {
+    NuiWindow *win = (NuiWindow *)win_p;
+    if (!win) return;
+    nui_set_str(&win->description, desc);
+#ifdef __wasm__
+    if (!win->headless && win->plat_win) nui_web_set_meta("description", win->description ? win->description : "");
+#endif
+}
+
+void grace_nui_win_set_status(void *win_p, int64_t code) {
+    NuiWindow *win = (NuiWindow *)win_p;
+    if (!win) return;
+    win->http_status = (code >= 100 && code <= 599) ? code : 200;
+}
+
+void grace_nui_win_set_router(void *win_p, void *router_p) {
+    NuiWindow *win = (NuiWindow *)win_p;
+    if (!win) return;
+    NuiRouter *r = (NuiRouter *)router_p;
+    win->router = r;
+    if (win->app && r) win->app->router = r;
+    if (r) {
+        r->attached_win = win;
+        if (r->root_route) nui_router_sync_meta(r);
+    }
+}
+
+static int64_t nui_router_mount_render_trampoline(void *env) {
+    return (int64_t)(uintptr_t)grace_nui_router_render_view(env);
+}
+
+void grace_nui_win_mount_router(void *win_p, void *router_p) {
+    NuiWindow *win = (NuiWindow *)win_p;
+    NuiRouter *r = (NuiRouter *)router_p;
+    if (!win || !r) return;
+    grace_nui_win_set_router(win_p, router_p);
+    /* Subscribe window to router updates */
+    int found = 0;
+    for (int i = 0; i < r->sub_len; i++) {
+        if (r->subs[i].win == win) { found = 1; break; }
+    }
+    if (!found) {
+        if (r->sub_len >= r->sub_cap) {
+            r->sub_cap = r->sub_cap ? r->sub_cap * 2 : 4;
+            r->subs = (NuiSignalSub *)realloc(r->subs, (size_t)r->sub_cap * sizeof(NuiSignalSub));
+        }
+        r->subs[r->sub_len].win = win;
+        r->subs[r->sub_len].cb = NULL;
+        r->subs[r->sub_len].is_str = 1;
+        r->sub_len++;
+    }
+    r->mount_cl.fn = (void *)nui_router_mount_render_trampoline;
+    r->mount_cl.env = r;
+    win->render_cb = &r->mount_cl;
+    win->dirty = 1;
+    if (r->root_route) nui_router_sync_meta(r);
+    if (!win->headless && win->plat_win) nui_plat_win_request_redraw(win);
 }
 
 void grace_nui_win_set_size(void *win_p, int64_t w, int64_t h) {
@@ -4061,3 +4527,3957 @@ int64_t grace_nui_ev_ctrl(void *ep)    { return ep && (((NuiEvent *)ep)->mods & 
 int64_t grace_nui_ev_shift(void *ep)   { return ep && (((NuiEvent *)ep)->mods & 1) ? 1 : 0; }
 int64_t grace_nui_ev_alt(void *ep)     { return ep && (((NuiEvent *)ep)->mods & 4) ? 1 : 0; }
 int64_t grace_nui_ev_meta(void *ep)    { return ep && (((NuiEvent *)ep)->mods & 8) ? 1 : 0; }
+
+
+/* ==========================================================================
+ * Reactive Cross-Platform Router (`Router`) & Server-Side Rendering / SSG
+ * ========================================================================== */
+
+static int nui_is_ssr_mode(void) {
+    if (g_nui_ssr_active > 0) return 1;
+    const char *env = getenv("GRACE_SSR_OUT");
+    return (env && env[0]) ? 1 : 0;
+}
+
+static char *nui_url_decode(const char *s, size_t n, int plus_as_space) {
+    char *out = (char *)malloc(n + 1);
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (plus_as_space && s[i] == '+') {
+            out[o++] = ' ';
+        } else if (s[i] == '%' && i + 2 < n) {
+            int hi = nui_hex_nibble(s[i + 1]);
+            int lo = nui_hex_nibble(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out[o++] = (char)((hi << 4) | lo);
+                i += 2;
+            } else {
+                out[o++] = s[i];
+            }
+        } else {
+            out[o++] = s[i];
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
+
+static void nui_router_parse_url(const char *raw, char **out_full, char **out_path, char **out_query, char **out_hash) {
+    if (!raw || !raw[0]) raw = "/";
+    const char *hash_p = strchr(raw, '#');
+    size_t before_hash = hash_p ? (size_t)(hash_p - raw) : strlen(raw);
+    const char *q_p = NULL;
+    for (size_t i = 0; i < before_hash; i++) {
+        if (raw[i] == '?') { q_p = raw + i; break; }
+    }
+    size_t raw_path_len = q_p ? (size_t)(q_p - raw) : before_hash;
+
+    /* Normalize path: ensure leading '/', collapse '//', strip trailing '/index.html' & trailing '/' */
+    char *pbuf = (char *)malloc(raw_path_len + 2);
+    size_t po = 0;
+    if (raw_path_len == 0 || raw[0] != '/') pbuf[po++] = '/';
+    for (size_t i = 0; i < raw_path_len; i++) {
+        char c = raw[i];
+        if (c == '/' && po > 0 && pbuf[po - 1] == '/') continue;
+        pbuf[po++] = c;
+    }
+    pbuf[po] = '\0';
+
+    if (po >= 11 && strcmp(pbuf + po - 11, "/index.html") == 0) {
+        po -= 10; /* keep leading '/' */
+        pbuf[po] = '\0';
+    }
+    while (po > 1 && pbuf[po - 1] == '/') {
+        pbuf[--po] = '\0';
+    }
+
+    char *qstr = NULL;
+    if (q_p) {
+        size_t qlen = before_hash - (size_t)((q_p + 1) - raw);
+        qstr = (char *)malloc(qlen + 1);
+        memcpy(qstr, q_p + 1, qlen);
+        qstr[qlen] = '\0';
+    } else {
+        qstr = nui_strdup("");
+    }
+
+    char *hstr = hash_p ? nui_strdup(hash_p + 1) : nui_strdup("");
+
+    size_t flen = po + (qstr[0] ? 1 + strlen(qstr) : 0) + (hstr[0] ? 1 + strlen(hstr) : 0);
+    char *full = (char *)malloc(flen + 1);
+    size_t fo = 0;
+    memcpy(full + fo, pbuf, po); fo += po;
+    if (qstr[0]) { full[fo++] = '?'; size_t ql = strlen(qstr); memcpy(full + fo, qstr, ql); fo += ql; }
+    if (hstr[0]) { full[fo++] = '#'; size_t hl = strlen(hstr); memcpy(full + fo, hstr, hl); fo += hl; }
+    full[fo] = '\0';
+
+    if (out_full) *out_full = full; else free(full);
+    if (out_path) *out_path = pbuf; else free(pbuf);
+    if (out_query) *out_query = qstr; else free(qstr);
+    if (out_hash) *out_hash = hstr; else free(hstr);
+}
+
+static int nui_router_match_pattern(const char *pattern, const char *path, const char *want_param, char **out_val) {
+    if (out_val) *out_val = NULL;
+    if (!pattern || !path) return 0;
+
+    char *np = NULL;
+    nui_router_parse_url(pattern, NULL, &np, NULL, NULL);
+    const char *p = np;
+    const char *s = path;
+
+    if (*p == '/') p++;
+    if (*s == '/') s++;
+
+    /* Root exact match */
+    if (*p == '\0') {
+        int ok = (*s == '\0');
+        free(np);
+        return ok;
+    }
+
+    while (*p) {
+        const char *p_end = strchr(p, '/');
+        size_t p_len = p_end ? (size_t)(p_end - p) : strlen(p);
+
+        if (p_len > 0 && p[0] == '*') {
+            if (*s == '\0') { free(np); return 0; }
+            if (want_param && out_val) {
+                const char *pname = (p_len > 1) ? (p + 1) : "*";
+                size_t pnlen = (p_len > 1) ? (p_len - 1) : 1;
+                if (strlen(want_param) == pnlen && memcmp(want_param, pname, pnlen) == 0) {
+                    *out_val = nui_url_decode(s, strlen(s), 0);
+                }
+            }
+            free(np);
+            return 1;
+        }
+
+        if (*s == '\0') { free(np); return 0; }
+        const char *s_end = strchr(s, '/');
+        size_t s_len = s_end ? (size_t)(s_end - s) : strlen(s);
+        if (s_len == 0) { free(np); return 0; }
+
+        if (p_len > 1 && p[0] == ':') {
+            if (want_param && out_val && strlen(want_param) == p_len - 1 && memcmp(want_param, p + 1, p_len - 1) == 0) {
+                *out_val = nui_url_decode(s, s_len, 0);
+            }
+        } else {
+            if (p_len != s_len || memcmp(p, s, p_len) != 0) {
+                free(np);
+                return 0;
+            }
+        }
+
+        p = p_end ? (p_end + 1) : (p + p_len);
+        s = s_end ? (s_end + 1) : (s + s_len);
+    }
+
+    int ok = (*s == '\0');
+    free(np);
+    return ok;
+}
+
+static char *nui_router_query_param(const char *query, const char *key) {
+    if (!query || !query[0] || !key || !key[0]) return nui_strdup("");
+    const char *p = query;
+    while (*p) {
+        const char *amp = strchr(p, '&');
+        size_t pair_len = amp ? (size_t)(amp - p) : strlen(p);
+        const char *eq = NULL;
+        for (size_t i = 0; i < pair_len; i++) {
+            if (p[i] == '=') { eq = p + i; break; }
+        }
+        size_t klen = eq ? (size_t)(eq - p) : pair_len;
+        char *dk = nui_url_decode(p, klen, 1);
+        int match = (strcmp(dk, key) == 0);
+        free(dk);
+        if (match) {
+            if (!eq) return nui_strdup("");
+            size_t vlen = pair_len - klen - 1;
+            return nui_url_decode(eq + 1, vlen, 1);
+        }
+        if (!amp) break;
+        p = amp + 1;
+    }
+    return nui_strdup("");
+}
+
+static void nui_router_subscribe_active(NuiRouter *r) {
+    if (!r || !g_nui_tracking_win) return;
+    for (int i = 0; i < r->sub_len; i++) {
+        if (r->subs[i].win == g_nui_tracking_win) return;
+    }
+    if (r->sub_len >= r->sub_cap) {
+        r->sub_cap = r->sub_cap ? r->sub_cap * 2 : 4;
+        r->subs = (NuiSignalSub *)realloc(r->subs, (size_t)r->sub_cap * sizeof(NuiSignalSub));
+    }
+    r->subs[r->sub_len].win = g_nui_tracking_win;
+    r->subs[r->sub_len].cb = NULL;
+    r->subs[r->sub_len].is_str = 1;
+    r->sub_len++;
+}
+
+static void nui_router_notify(NuiRouter *r) {
+    if (!r) return;
+    for (int i = 0; i < r->sub_len; i++) {
+        if (r->subs[i].win) nui_win_mark_dirty(r->subs[i].win);
+        if (r->subs[i].cb) {
+            nui_call_closure1(r->subs[i].cb, (int64_t)(uintptr_t)(r->path ? r->path : "/"));
+        }
+    }
+}
+
+static NuiElem *nui_find_primary_scroll(NuiElem *el) {
+    if (!el) return NULL;
+    NuiElem *first_scroll = NULL;
+    if (el->kind == NUI_KIND_SCROLL) {
+        if (el->content_h > el->h + 1.0 || el->content_w > el->w + 1.0) return el;
+        first_scroll = el;
+    }
+    for (int i = 0; i < el->child_len; i++) {
+        NuiElem *f = nui_find_primary_scroll(el->children[i]);
+        if (f) {
+            if (f->content_h > f->h + 1.0 || f->content_w > f->w + 1.0) return f;
+            if (!first_scroll) first_scroll = f;
+        }
+    }
+    return first_scroll;
+}
+
+static void nui_router_save_scroll(NuiRouter *r) {
+    if (!r || r->hist_idx < 0 || r->hist_idx >= r->hist_len) return;
+    NuiWindow *win = r->attached_win;
+    if (!win && g_nui_active_app && g_nui_active_app->win_len > 0) win = g_nui_active_app->windows[0];
+    if (!win || !win->root) return;
+    NuiElem *sc = nui_find_primary_scroll(win->root);
+    if (sc) {
+        r->hist_sx[r->hist_idx] = sc->scroll_x;
+        r->hist_sy[r->hist_idx] = sc->scroll_y;
+    }
+}
+
+static int nui_route_match_effective_pres(const NuiRouteMatch *m) {
+    if (!m || m->depth <= 0) return NUI_PRES_PUSH;
+    for (int i = m->depth - 1; i >= 0; i--) {
+        if (m->chain[i] && m->chain[i]->presentation != NUI_PRES_PUSH) {
+            return m->chain[i]->presentation;
+        }
+    }
+    return NUI_PRES_PUSH;
+}
+
+static int nui_pres_is_modal(int pres) {
+    return pres == NUI_PRES_MODAL || pres == NUI_PRES_SHEET;
+}
+
+/* mode: 0 = popstate/SSR/internal, 1 = push, 2 = replace, 3 = history back/forward */
+static void nui_router_apply(NuiRouter *r, const char *raw_url, int mode) {
+    if (!r) return;
+    char *nf = NULL, *np = NULL, *nq = NULL, *nh = NULL;
+    nui_router_parse_url(raw_url, &nf, &np, &nq, &nh);
+
+    if (mode == 1 && r->full_url && strcmp(r->full_url, nf) == 0) {
+        free(nf); free(np); free(nq); free(nh);
+        return;
+    }
+
+    if (mode == 1 || mode == 2) {
+        nui_router_save_scroll(r);
+    }
+
+    char *prev_full = nui_strdup(r->full_url ? r->full_url : "/");
+    int prev_was_modal = nui_pres_is_modal(nui_route_match_effective_pres(&r->cur_match));
+
+    /* Check if target route requests `replace` presentation on a push */
+    int eff_mode = mode;
+
+    free(r->full_url); r->full_url = nf;
+    free(r->path);     r->path = np;
+    free(r->query);    r->query = nq;
+    free(r->hash);     r->hash = nh;
+    r->nav_gen++;
+
+    if (r->root_route) {
+        nui_router_sync_route_tree(r, 1, eff_mode, prev_full, prev_was_modal);
+        if (eff_mode == 1 && nui_route_match_effective_pres(&r->cur_match) == NUI_PRES_REPLACE) {
+            eff_mode = 2;
+        }
+    }
+
+    if (eff_mode == 1) {
+        /* Truncate any forward history entries after hist_idx */
+        for (int i = r->hist_idx + 1; i < r->hist_len; i++) free(r->history[i]);
+        r->hist_len = r->hist_idx + 1;
+        if (r->hist_len >= r->hist_cap) {
+            r->hist_cap = r->hist_cap ? r->hist_cap * 2 : 16;
+            r->history = (char **)realloc(r->history, (size_t)r->hist_cap * sizeof(char *));
+            r->hist_sx = (double *)realloc(r->hist_sx, (size_t)r->hist_cap * sizeof(double));
+            r->hist_sy = (double *)realloc(r->hist_sy, (size_t)r->hist_cap * sizeof(double));
+        }
+        r->history[r->hist_len] = nui_strdup(r->full_url);
+        r->hist_sx[r->hist_len] = 0.0;
+        r->hist_sy[r->hist_len] = 0.0;
+        r->hist_len++;
+        r->hist_idx = r->hist_len - 1;
+        if (!nui_pres_is_modal(nui_route_match_effective_pres(&r->cur_match))) {
+            r->pending_scroll_restore = 1;
+            r->pending_scroll_x = 0.0;
+            r->pending_scroll_y = 0.0;
+        }
+#ifdef __wasm__
+        nui_web_history_push(r->full_url);
+#endif
+    } else if (eff_mode == 2) {
+        if (r->hist_len > 0 && r->hist_idx >= 0 && r->hist_idx < r->hist_len) {
+            free(r->history[r->hist_idx]);
+            r->history[r->hist_idx] = nui_strdup(r->full_url);
+        }
+#ifdef __wasm__
+        nui_web_history_replace(r->full_url);
+#endif
+    } else if (eff_mode == 3) {
+        if (r->hist_idx >= 0 && r->hist_idx < r->hist_len) {
+            r->pending_scroll_restore = 1;
+            r->pending_scroll_x = r->hist_sx[r->hist_idx];
+            r->pending_scroll_y = r->hist_sy[r->hist_idx];
+        }
+    }
+
+    free(prev_full);
+    nui_router_notify(r);
+}
+
+void *grace_nui_router_new(const char *initial_path) {
+    NuiRouter *r = (NuiRouter *)calloc(1, sizeof(NuiRouter));
+    char *init = NULL;
+#ifdef __wasm__
+    init = nui_web_get_location();
+    if (!init || !init[0]) {
+        free(init);
+        init = nui_strdup(initial_path && initial_path[0] ? initial_path : "/");
+    }
+#else
+    const char *env_p = getenv("GRACE_SSR_PATH");
+    if (env_p && env_p[0]) {
+        init = nui_strdup(env_p);
+    } else {
+        init = nui_strdup(initial_path && initial_path[0] ? initial_path : "/");
+    }
+#endif
+    nui_router_parse_url(init, &r->full_url, &r->path, &r->query, &r->hash);
+    free(init);
+
+    r->hist_cap = 16;
+    r->history = (char **)malloc((size_t)r->hist_cap * sizeof(char *));
+    r->hist_sx = (double *)calloc((size_t)r->hist_cap, sizeof(double));
+    r->hist_sy = (double *)calloc((size_t)r->hist_cap, sizeof(double));
+    r->history[0] = nui_strdup(r->full_url);
+    r->hist_len = 1;
+    r->hist_idx = 0;
+    r->preload_mode = 1;
+
+    g_nui_active_router = r;
+    if (g_nui_active_app && !g_nui_active_app->router) {
+        g_nui_active_app->router = r;
+    }
+    return r;
+}
+
+char *grace_nui_router_path(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_strdup("/");
+    nui_router_subscribe_active(r);
+    return nui_strdup(r->path ? r->path : "/");
+}
+
+char *grace_nui_router_peek_path(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    return nui_strdup(r && r->path ? r->path : "/");
+}
+
+char *grace_nui_router_full_path(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_strdup("/");
+    nui_router_subscribe_active(r);
+    return nui_strdup(r->full_url ? r->full_url : "/");
+}
+
+char *grace_nui_router_query_raw(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_strdup("");
+    nui_router_subscribe_active(r);
+    return nui_strdup(r->query ? r->query : "");
+}
+
+char *grace_nui_router_query(void *rp, const char *key) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_strdup("");
+    nui_router_subscribe_active(r);
+    return nui_router_query_param(r->query, key);
+}
+
+char *grace_nui_router_hash(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_strdup("");
+    nui_router_subscribe_active(r);
+    return nui_strdup(r->hash ? r->hash : "");
+}
+
+void grace_nui_router_push(void *rp, const char *url) {
+    nui_router_apply((NuiRouter *)rp, url, 1);
+}
+
+void grace_nui_router_replace(void *rp, const char *url) {
+    nui_router_apply((NuiRouter *)rp, url, 2);
+}
+
+void grace_nui_router_back(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return;
+    nui_router_save_scroll(r);
+#ifdef __wasm__
+    if (r->hist_idx > 0) {
+        r->hist_idx--;
+        r->pending_scroll_restore = 1;
+        r->pending_scroll_x = r->hist_sx[r->hist_idx];
+        r->pending_scroll_y = r->hist_sy[r->hist_idx];
+    }
+    nui_web_history_go(-1);
+#else
+    if (r->hist_idx <= 0) return;
+    r->hist_idx--;
+    nui_router_apply(r, r->history[r->hist_idx], 3);
+#endif
+}
+
+void grace_nui_router_forward(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return;
+    nui_router_save_scroll(r);
+#ifdef __wasm__
+    if (r->hist_idx + 1 < r->hist_len) {
+        r->hist_idx++;
+        r->pending_scroll_restore = 1;
+        r->pending_scroll_x = r->hist_sx[r->hist_idx];
+        r->pending_scroll_y = r->hist_sy[r->hist_idx];
+    }
+    nui_web_history_go(1);
+#else
+    if (r->hist_idx + 1 >= r->hist_len) return;
+    r->hist_idx++;
+    nui_router_apply(r, r->history[r->hist_idx], 3);
+#endif
+}
+
+int64_t grace_nui_router_can_back(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return 0;
+    nui_router_subscribe_active(r);
+    return r->hist_idx > 0 ? 1 : 0;
+}
+
+int64_t grace_nui_router_can_forward(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return 0;
+    nui_router_subscribe_active(r);
+    return (r->hist_idx + 1 < r->hist_len) ? 1 : 0;
+}
+
+int64_t grace_nui_router_matches(void *rp, const char *pattern) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return 0;
+    nui_router_subscribe_active(r);
+    return nui_router_match_pattern(pattern, r->path ? r->path : "/", NULL, NULL) ? 1 : 0;
+}
+
+char *grace_nui_router_param(void *rp, const char *pattern, const char *name) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r || !name || !name[0]) return nui_strdup("");
+    nui_router_subscribe_active(r);
+    char *val = NULL;
+    if (nui_router_match_pattern(pattern, r->path ? r->path : "/", name, &val) && val) {
+        return val;
+    }
+    free(val);
+    return nui_strdup("");
+}
+
+void grace_nui_router_route(void *rp, const char *path) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return;
+    char *np = NULL;
+    nui_router_parse_url(path, NULL, &np, NULL, NULL);
+    for (int i = 0; i < r->route_len; i++) {
+        if (strcmp(r->routes[i], np) == 0) { free(np); return; }
+    }
+    if (r->route_len >= r->route_cap) {
+        r->route_cap = r->route_cap ? r->route_cap * 2 : 16;
+        r->routes = (char **)realloc(r->routes, (size_t)r->route_cap * sizeof(char *));
+    }
+    r->routes[r->route_len++] = np;
+}
+
+int64_t grace_nui_router_route_count(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return 0;
+    if (r->root_route && !r->ssg_collected) nui_router_collect_ssg_routes(r);
+    return (int64_t)r->route_len;
+}
+
+char *grace_nui_router_route_at(void *rp, int64_t idx) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_strdup("");
+    if (r->root_route && !r->ssg_collected) nui_router_collect_ssg_routes(r);
+    if (idx < 0 || idx >= r->route_len) return nui_strdup("");
+    return nui_strdup(r->routes[idx]);
+}
+
+void grace_nui_router_on_change(void *rp, int64_t cb_i64) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r || !cb_i64) return;
+    if (r->sub_len >= r->sub_cap) {
+        r->sub_cap = r->sub_cap ? r->sub_cap * 2 : 4;
+        r->subs = (NuiSignalSub *)realloc(r->subs, (size_t)r->sub_cap * sizeof(NuiSignalSub));
+    }
+    r->subs[r->sub_len].win = NULL;
+    r->subs[r->sub_len].cb = (GraceClosure *)(uintptr_t)cb_i64;
+    r->subs[r->sub_len].is_str = 1;
+    r->sub_len++;
+}
+
+/* ==========================================================================
+ * Declarative Universal Route Tree Engine (TanStack Router + iOS/Android)
+ * ========================================================================== */
+
+static int64_t nui_now_ms(void) {
+    int64_t ms = grace_time_now_ns() / 1000000LL;
+    return ms > 0 ? ms : 1;
+}
+
+static void nui_route_match_clear(NuiRouteMatch *m) {
+    if (!m) return;
+    for (int i = 0; i < m->param_len; i++) {
+        free(m->params[i].key);
+        free(m->params[i].val);
+    }
+    memset(m, 0, sizeof(*m));
+}
+
+static void nui_route_match_copy(NuiRouteMatch *dst, const NuiRouteMatch *src) {
+    nui_route_match_clear(dst);
+    if (!src) return;
+    dst->depth = src->depth;
+    dst->matched = src->matched;
+    for (int i = 0; i < src->depth && i < NUI_ROUTE_MAX_DEPTH; i++) {
+        dst->chain[i] = src->chain[i];
+    }
+    dst->param_len = src->param_len;
+    for (int i = 0; i < src->param_len && i < NUI_ROUTE_MAX_PARAMS; i++) {
+        dst->params[i].key = nui_strdup(src->params[i].key);
+        dst->params[i].val = nui_strdup(src->params[i].val);
+    }
+}
+
+static void nui_route_match_trim_params(NuiRouteMatch *m, int target_len) {
+    while (m->param_len > target_len) {
+        m->param_len--;
+        free(m->params[m->param_len].key);
+        free(m->params[m->param_len].val);
+        m->params[m->param_len].key = NULL;
+        m->params[m->param_len].val = NULL;
+    }
+}
+
+static void nui_route_match_add_param(NuiRouteMatch *m, const char *key, const char *val) {
+    if (!m || !key || !key[0]) return;
+    for (int i = 0; i < m->param_len; i++) {
+        if (strcmp(m->params[i].key, key) == 0) {
+            nui_set_str(&m->params[i].val, val ? val : "");
+            return;
+        }
+    }
+    if (m->param_len < NUI_ROUTE_MAX_PARAMS) {
+        m->params[m->param_len].key = nui_strdup(key);
+        m->params[m->param_len].val = nui_strdup(val ? val : "");
+        m->param_len++;
+    }
+}
+
+static int nui_split_path_segs(const char *path, char **out_segs, int max_segs) {
+    if (!path || !path[0]) return 0;
+    int n = 0;
+    const char *p = path;
+    while (*p && n < max_segs) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *e = strchr(p, '/');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        char *seg = (char *)malloc(len + 1);
+        memcpy(seg, p, len);
+        seg[len] = '\0';
+        out_segs[n++] = seg;
+        p = e ? e + 1 : p + len;
+    }
+    return n;
+}
+
+static void nui_free_path_segs(char **segs, int n) {
+    for (int i = 0; i < n; i++) free(segs[i]);
+}
+
+static int nui_route_child_priority(NuiRoute *ch) {
+    if (!ch) return 5;
+    if (ch->kind == NUI_RK_INDEX) return 0;
+    const char *p = ch->path ? ch->path : "";
+    while (*p == '/') p++;
+    if (!*p) return 2; /* pathless container (layout / tabs / stack) */
+    if (*p == ':') return 3;
+    if (*p == '*') return 4;
+    return 1; /* static segment */
+}
+
+static int nui_route_match_rec(
+    NuiRoute *node,
+    char **url_segs, int url_seg_len, int seg_pos,
+    NuiRouteMatch *cur, int depth,
+    NuiRouteMatch *best_partial
+) {
+    if (!node || depth >= NUI_ROUTE_MAX_DEPTH) return 0;
+    int saved_params = cur->param_len;
+    int next_pos = seg_pos;
+
+    if (node->kind == NUI_RK_INDEX) {
+        if (seg_pos != url_seg_len) return 0;
+    } else {
+        char *psegs[64];
+        int plen = nui_split_path_segs(node->path, psegs, 64);
+        int ok = 1;
+        for (int i = 0; i < plen; i++) {
+            const char *ps = psegs[i];
+            if (ps[0] == '*') {
+                if (next_pos >= url_seg_len) { ok = 0; break; }
+                GraceStrBuilder *sb = grace_sb_with_capacity(64);
+                for (int k = next_pos; k < url_seg_len; k++) {
+                    if (k > next_pos) grace_sb_push_byte(sb, '/');
+                    char *dec = nui_url_decode(url_segs[k], strlen(url_segs[k]), 0);
+                    grace_sb_push_str(sb, dec);
+                    free(dec);
+                }
+                char *joined = grace_sb_finish(sb);
+                grace_sb_free(sb);
+                const char *pname = (ps[1] != '\0') ? (ps + 1) : "*";
+                nui_route_match_add_param(cur, pname, joined);
+                free(joined);
+                next_pos = url_seg_len;
+                break;
+            }
+            if (next_pos >= url_seg_len) { ok = 0; break; }
+            if (ps[0] == ':' && ps[1] != '\0') {
+                char *dec = nui_url_decode(url_segs[next_pos], strlen(url_segs[next_pos]), 0);
+                nui_route_match_add_param(cur, ps + 1, dec);
+                free(dec);
+                next_pos++;
+            } else {
+                if (strcmp(ps, url_segs[next_pos]) != 0) { ok = 0; break; }
+                next_pos++;
+            }
+        }
+        nui_free_path_segs(psegs, plen);
+        if (!ok) {
+            nui_route_match_trim_params(cur, saved_params);
+            return 0;
+        }
+    }
+
+    cur->chain[depth] = node;
+    cur->depth = depth + 1;
+
+    /* Record deepest matched container layout for 404 fallback */
+    if (best_partial && (node->kind == NUI_RK_LAYOUT || node->kind == NUI_RK_TABS || node->kind == NUI_RK_STACK || node->not_found_cb)) {
+        if (cur->depth > best_partial->depth || (cur->depth == best_partial->depth && node->not_found_cb)) {
+            nui_route_match_copy(best_partial, cur);
+            best_partial->matched = 0;
+        }
+    }
+
+    if (node->child_len == 0) {
+        if (next_pos == url_seg_len) {
+            cur->matched = 1;
+            return 1;
+        }
+        nui_route_match_trim_params(cur, saved_params);
+        cur->depth = depth;
+        return 0;
+    }
+
+    /* 5-pass specificity: 0=index, 1=static, 2=pathless container, 3=:param, 4=*wildcard */
+    for (int pass = 0; pass <= 4; pass++) {
+        for (int i = 0; i < node->child_len; i++) {
+            NuiRoute *ch = node->children[i];
+            if (nui_route_child_priority(ch) != pass) continue;
+            int sp = cur->param_len;
+            if (nui_route_match_rec(ch, url_segs, url_seg_len, next_pos, cur, depth + 1, best_partial)) {
+                return 1;
+            }
+            nui_route_match_trim_params(cur, sp);
+            cur->depth = depth + 1;
+        }
+    }
+
+    /* If a non-layout screen with children matches exact URL itself and has a view, allow matching it */
+    if (node->kind == NUI_RK_SCREEN && next_pos == url_seg_len && node->view_cb) {
+        cur->matched = 1;
+        return 1;
+    }
+
+    nui_route_match_trim_params(cur, saved_params);
+    cur->depth = depth;
+    return 0;
+}
+
+static void nui_route_match_tree(NuiRoute *root, const char *path, NuiRouteMatch *out) {
+    nui_route_match_clear(out);
+    if (!root) return;
+    char *url_segs[64];
+    int url_len = nui_split_path_segs(path ? path : "/", url_segs, 64);
+
+    NuiRouteMatch cur;
+    NuiRouteMatch partial;
+    memset(&cur, 0, sizeof(cur));
+    memset(&partial, 0, sizeof(partial));
+
+    if (nui_route_match_rec(root, url_segs, url_len, 0, &cur, 0, &partial)) {
+        nui_route_match_copy(out, &cur);
+    } else if (partial.depth > 0) {
+        nui_route_match_copy(out, &partial);
+        out->matched = 0;
+    } else {
+        out->chain[0] = root;
+        out->depth = 1;
+        out->matched = 0;
+    }
+
+    nui_route_match_clear(&cur);
+    nui_route_match_clear(&partial);
+    nui_free_path_segs(url_segs, url_len);
+}
+
+/* Build deterministic pointer-free tree key (identical on native SSR server & WASM client) */
+static char *nui_route_tree_key(NuiRoute *rt) {
+    if (!rt) return nui_strdup("r");
+    if (rt->id && rt->id[0]) return nui_strdup(rt->id);
+    int idxs[NUI_ROUTE_MAX_DEPTH];
+    int n = 0;
+    NuiRoute *cur = rt;
+    while (cur && cur->parent && n < NUI_ROUTE_MAX_DEPTH) {
+        NuiRoute *p = cur->parent;
+        int found = 0;
+        for (int i = 0; i < p->child_len; i++) {
+            if (p->children[i] == cur) { found = i; break; }
+        }
+        idxs[n++] = found;
+        cur = p;
+    }
+    GraceStrBuilder *sb = grace_sb_with_capacity(32);
+    grace_sb_push_byte(sb, 'r');
+    for (int i = n - 1; i >= 0; i--) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), ".%d", idxs[i]);
+        grace_sb_push_str(sb, buf);
+    }
+    char *res = grace_sb_finish(sb);
+    grace_sb_free(sb);
+    return res;
+}
+
+static char *nui_route_make_cache_key(NuiRoute *rt, const char *path, const char *query) {
+    char *tk = nui_route_tree_key(rt);
+    const char *p = (path && path[0]) ? path : "/";
+    const char *q = query ? query : "";
+    size_t len = strlen(tk) + 1 + strlen(p) + (q[0] ? 1 + strlen(q) : 0) + 1;
+    char *out = (char *)malloc(len);
+    if (q[0]) snprintf(out, len, "%s|%s?%s", tk, p, q);
+    else snprintf(out, len, "%s|%s", tk, p);
+    free(tk);
+    return out;
+}
+
+static char *nui_route_full_static_path(NuiRoute *rt) {
+    if (!rt) return nui_strdup("/");
+    NuiRoute *anc[NUI_ROUTE_MAX_DEPTH];
+    int n = 0;
+    for (NuiRoute *c = rt; c && n < NUI_ROUTE_MAX_DEPTH; c = c->parent) anc[n++] = c;
+    GraceStrBuilder *sb = grace_sb_with_capacity(64);
+    for (int i = n - 1; i >= 0; i--) {
+        if (anc[i]->kind == NUI_RK_INDEX) continue;
+        char *segs[32];
+        int sn = nui_split_path_segs(anc[i]->path, segs, 32);
+        for (int j = 0; j < sn; j++) {
+            grace_sb_push_byte(sb, '/');
+            grace_sb_push_str(sb, segs[j]);
+        }
+        nui_free_path_segs(segs, sn);
+    }
+    if (sb->len == 0) grace_sb_push_byte(sb, '/');
+    char *res = grace_sb_finish(sb);
+    grace_sb_free(sb);
+    return res;
+}
+
+static NuiLoaderEntry *nui_router_find_loader(NuiRouter *r, NuiRoute *rt, const char *cache_key, int create) {
+    if (!r || !cache_key) return NULL;
+    for (int i = 0; i < r->loader_len; i++) {
+        if (r->loaders[i].route == rt && r->loaders[i].cache_key && strcmp(r->loaders[i].cache_key, cache_key) == 0) {
+            return &r->loaders[i];
+        }
+    }
+    if (!create) return NULL;
+    if (r->loader_len >= r->loader_cap) {
+        r->loader_cap = r->loader_cap ? r->loader_cap * 2 : 16;
+        r->loaders = (NuiLoaderEntry *)realloc(r->loaders, (size_t)r->loader_cap * sizeof(NuiLoaderEntry));
+    }
+    NuiLoaderEntry *e = &r->loaders[r->loader_len++];
+    memset(e, 0, sizeof(*e));
+    e->route = rt;
+    e->cache_key = nui_strdup(cache_key);
+    e->data = nui_strdup("");
+    e->error = nui_strdup("");
+    return e;
+}
+
+static void nui_router_clear_loader_cache(NuiRouter *r) {
+    if (!r) return;
+    for (int i = 0; i < r->loader_len; i++) {
+        free(r->loaders[i].cache_key);
+        free(r->loaders[i].data);
+        free(r->loaders[i].error);
+    }
+    r->loader_len = 0;
+}
+
+static NuiRouteCtx *nui_rctx_alloc(
+    NuiRouter *r, NuiRoute *rt, int level, NuiRouteMatch *m,
+    const char *path, const char *full_path, const char *query, const char *hash,
+    int is_loader, int is_preload, int is_bg
+) {
+    NuiRouteCtx *ctx = (NuiRouteCtx *)calloc(1, sizeof(NuiRouteCtx));
+    ctx->router = r;
+    ctx->route = rt;
+    ctx->level = level;
+    ctx->match = m;
+    ctx->is_bg_render = is_bg;
+    ctx->path = nui_strdup(path ? path : "/");
+    ctx->full_path = nui_strdup(full_path ? full_path : "/");
+    ctx->query = nui_strdup(query ? query : "");
+    ctx->hash = nui_strdup(hash ? hash : "");
+    if (m) {
+        ctx->param_len = m->param_len;
+        for (int i = 0; i < m->param_len && i < NUI_ROUTE_MAX_PARAMS; i++) {
+            ctx->params[i].key = nui_strdup(m->params[i].key);
+            ctx->params[i].val = nui_strdup(m->params[i].val);
+        }
+    }
+    ctx->cache_key = nui_route_make_cache_key(rt, ctx->path, ctx->query);
+    ctx->load_gen = r ? r->load_gen : 0;
+    ctx->is_loader_ctx = is_loader;
+    ctx->is_preload = is_preload;
+
+    if (r) {
+        if (r->live_ctx_len >= r->live_ctx_cap) {
+            r->live_ctx_cap = r->live_ctx_cap ? r->live_ctx_cap * 2 : 32;
+            r->live_ctxs = (NuiRouteCtx **)realloc(r->live_ctxs, (size_t)r->live_ctx_cap * sizeof(NuiRouteCtx *));
+        }
+        r->live_ctxs[r->live_ctx_len++] = ctx;
+    }
+    return ctx;
+}
+
+static NuiRoute *nui_find_enclosing_tabs(NuiRoute *rt) {
+    for (NuiRoute *c = rt; c; c = c->parent) {
+        if (c->kind == NUI_RK_TABS) return c;
+    }
+    return NULL;
+}
+
+static NuiRoute *nui_find_any_tabs(NuiRoute *rt) {
+    if (!rt) return NULL;
+    if (rt->kind == NUI_RK_TABS) return rt;
+    for (int i = 0; i < rt->child_len; i++) {
+        NuiRoute *f = nui_find_any_tabs(rt->children[i]);
+        if (f) return f;
+    }
+    return NULL;
+}
+
+static NuiTabState *nui_router_tab_state(NuiRouter *r, NuiRoute *tab_child, int create) {
+    if (!r || !tab_child) return NULL;
+    for (int i = 0; i < r->tab_state_len; i++) {
+        if (r->tab_states[i].tab_route == tab_child) return &r->tab_states[i];
+    }
+    if (!create) return NULL;
+    if (r->tab_state_len >= r->tab_state_cap) {
+        r->tab_state_cap = r->tab_state_cap ? r->tab_state_cap * 2 : 8;
+        r->tab_states = (NuiTabState *)realloc(r->tab_states, (size_t)r->tab_state_cap * sizeof(NuiTabState));
+    }
+    NuiTabState *ts = &r->tab_states[r->tab_state_len++];
+    memset(ts, 0, sizeof(*ts));
+    ts->tab_route = tab_child;
+    ts->tab_id = nui_strdup(tab_child->tab_id ? tab_child->tab_id : "");
+    return ts;
+}
+
+static void nui_router_run_match_loaders(
+    NuiRouter *r, NuiRouteMatch *m,
+    const char *path, const char *full_path, const char *query, const char *hash,
+    int is_preload, int force_refresh
+) {
+    if (!r || !m || !m->matched) return;
+    int64_t now = nui_now_ms();
+    NuiApp *app = (r->attached_win && r->attached_win->app) ? r->attached_win->app : g_nui_active_app;
+    int ssr = nui_is_ssr_mode();
+
+    for (int i = 0; i < m->depth; i++) {
+        NuiRoute *rt = m->chain[i];
+        if (!rt || !rt->loader_cb) continue;
+        char *ck = nui_route_make_cache_key(rt, path, query);
+        NuiLoaderEntry *le = nui_router_find_loader(r, rt, ck, 1);
+
+        /* Automatic SSR `#__grace-state` hydration on client boot (zero double-fetch!) */
+        if (!ssr && !force_refresh && !le->hydrated_once) {
+            size_t sk_len = strlen(ck) + 5;
+            char *sk = (char *)malloc(sk_len);
+            snprintf(sk, sk_len, "__r:%s", ck);
+            if (grace_nui_app_has_ssr_data(app, sk)) {
+                char *hd = grace_nui_app_get_ssr_data(app, sk);
+                nui_set_str(&le->data, hd ? hd : "");
+                nui_set_str(&le->error, "");
+                free(hd);
+                le->state = 2;
+                le->hydrated_once = 1;
+                le->updated_ms = now;
+                le->load_gen = r->load_gen;
+                free(sk);
+                free(ck);
+                continue;
+            }
+            free(sk);
+        }
+
+        /* SWR cache freshness check */
+        if (!ssr && !force_refresh && le->state == 2 && le->updated_ms > 0) {
+            if (rt->stale_ms > 0 && (now - le->updated_ms) < rt->stale_ms) {
+                free(ck);
+                continue;
+            }
+        }
+        /* Don't duplicate an already in-flight preload/load for the exact same key */
+        if (!ssr && !force_refresh && le->state == 1 && le->load_gen == r->load_gen) {
+            free(ck);
+            continue;
+        }
+        if (is_preload && le->state == 1) {
+            free(ck);
+            continue;
+        }
+
+        le->load_gen = r->load_gen;
+        if (le->state != 2) le->state = 1; /* pending (keep stale data visible if state==2) */
+        else if (!ssr) le->state = 1;      /* mark pending during SWR revalidate; render keeps stale data if non-empty */
+
+        NuiRouteCtx *lctx = nui_rctx_alloc(r, rt, i, m, path, full_path, query, hash, 1, is_preload, 0);
+        nui_call_closure1(rt->loader_cb, (int64_t)(uintptr_t)lctx);
+        lctx->match = NULL; /* detach stack/temp match after synchronous body */
+        free(ck);
+    }
+}
+
+static void nui_router_sync_meta(NuiRouter *r) {
+    if (!r || !r->root_route) return;
+    NuiRouteMatch *m = &r->cur_match;
+    char *title = NULL;
+    char *desc = NULL;
+    int64_t status = m->matched ? 200 : 404;
+
+    for (int i = 0; i < m->depth; i++) {
+        NuiRoute *rt = m->chain[i];
+        if (!rt) continue;
+        if (rt->title_fn) {
+            NuiRouteCtx *c = nui_rctx_alloc(r, rt, i, m, r->path, r->full_url, r->query, r->hash, 0, 0, 0);
+            int64_t raw = nui_call_closure1(rt->title_fn, (int64_t)(uintptr_t)c);
+            c->match = NULL;
+            const char *ts = (const char *)(uintptr_t)raw;
+            if (ts && ts[0]) nui_set_str(&title, ts);
+        } else if (rt->title && rt->title[0]) {
+            nui_set_str(&title, rt->title);
+        }
+
+        if (rt->description_fn) {
+            NuiRouteCtx *c = nui_rctx_alloc(r, rt, i, m, r->path, r->full_url, r->query, r->hash, 0, 0, 0);
+            int64_t raw = nui_call_closure1(rt->description_fn, (int64_t)(uintptr_t)c);
+            c->match = NULL;
+            const char *ds = (const char *)(uintptr_t)raw;
+            if (ds && ds[0]) nui_set_str(&desc, ds);
+        } else if (rt->description && rt->description[0]) {
+            nui_set_str(&desc, rt->description);
+        }
+
+        if (rt->status > 0) status = rt->status;
+    }
+
+    NuiWindow *win = r->attached_win;
+    if (!win && g_nui_active_app && g_nui_active_app->win_len > 0) win = g_nui_active_app->windows[0];
+    if (win) {
+        if (title) grace_nui_win_set_title(win, title);
+        if (desc) grace_nui_win_set_description(win, desc);
+        grace_nui_win_set_status(win, status);
+    }
+    free(title);
+    free(desc);
+}
+
+static char *nui_router_compute_parent_url(NuiRouter *r, const NuiRouteMatch *m, const char *path) {
+    if (!m || m->depth <= 0) return nui_strdup("/");
+    char *segs[64];
+    int sn = nui_split_path_segs(path ? path : "/", segs, 64);
+    if (sn == 0) {
+        nui_free_path_segs(segs, sn);
+        return nui_strdup("/");
+    }
+    /* Strip leaf route's segments (at least 1) */
+    NuiRoute *leaf = m->chain[m->depth - 1];
+    char *lsegs[32];
+    int ln = (leaf && leaf->kind != NUI_RK_INDEX) ? nui_split_path_segs(leaf->path, lsegs, 32) : 0;
+    nui_free_path_segs(lsegs, ln);
+    int keep = sn - (ln > 0 ? ln : 1);
+    if (keep <= 0) {
+        nui_free_path_segs(segs, sn);
+        return nui_strdup("/");
+    }
+    GraceStrBuilder *sb = grace_sb_with_capacity(64);
+    for (int i = 0; i < keep; i++) {
+        grace_sb_push_byte(sb, '/');
+        grace_sb_push_str(sb, segs[i]);
+    }
+    char *out = grace_sb_finish(sb);
+    grace_sb_free(sb);
+    nui_free_path_segs(segs, sn);
+    return out;
+}
+
+static void nui_router_sync_route_tree(
+    NuiRouter *r, int allow_loaders, int nav_mode,
+    const char *prev_full_url, int prev_was_modal
+) {
+    if (!r || !r->root_route) return;
+    nui_set_str(&r->last_redirect_url, "");
+
+    /* Match & run `before_load` guards with redirect loop protection (max 8 hops) */
+    for (int hop = 0; hop < 8; hop++) {
+        nui_route_match_tree(r->root_route, r->path, &r->cur_match);
+        char *redir = NULL;
+        for (int i = 0; i < r->cur_match.depth; i++) {
+            NuiRoute *rt = r->cur_match.chain[i];
+            if (!rt || !rt->before_load_cb) continue;
+            NuiRouteCtx *gctx = nui_rctx_alloc(r, rt, i, &r->cur_match, r->path, r->full_url, r->query, r->hash, 0, 0, 0);
+            gctx->allow_redirect = 1;
+            nui_call_closure1(rt->before_load_cb, (int64_t)(uintptr_t)gctx);
+            gctx->allow_redirect = 0;
+            gctx->match = NULL;
+            if (gctx->redirect_url && gctx->redirect_url[0]) {
+                redir = nui_strdup(gctx->redirect_url);
+                break;
+            }
+        }
+        if (!redir) break;
+
+        nui_set_str(&r->last_redirect_url, redir);
+        char *nf = NULL, *np = NULL, *nq = NULL, *nh = NULL;
+        nui_router_parse_url(redir, &nf, &np, &nq, &nh);
+        free(redir);
+        int same = (r->full_url && strcmp(r->full_url, nf) == 0);
+        free(r->full_url); r->full_url = nf;
+        free(r->path);     r->path = np;
+        free(r->query);    r->query = nq;
+        free(r->hash);     r->hash = nh;
+        if (same) break;
+    }
+
+    int cur_pres = nui_route_match_effective_pres(&r->cur_match);
+    int cur_is_modal = nui_pres_is_modal(cur_pres);
+
+    /* Maintain background URL for modal/sheet presentation */
+    if (cur_is_modal) {
+        if (nui_is_ssr_mode()) {
+            char *p = nui_router_compute_parent_url(r, &r->cur_match, r->path);
+            nui_set_str(&r->bg_full_url, p);
+            free(p);
+            r->modal_opened_via_push = 0;
+        } else if (!prev_was_modal) {
+            if (prev_full_url && prev_full_url[0] && strcmp(prev_full_url, r->full_url) != 0) {
+                nui_set_str(&r->bg_full_url, prev_full_url);
+                r->modal_opened_via_push = (nav_mode == 1) ? 1 : 0;
+            } else if (!r->bg_full_url || !r->bg_full_url[0]) {
+                char *p = nui_router_compute_parent_url(r, &r->cur_match, r->path);
+                nui_set_str(&r->bg_full_url, p);
+                free(p);
+                r->modal_opened_via_push = 0;
+            }
+        }
+        char *bg_p = NULL;
+        nui_router_parse_url(r->bg_full_url ? r->bg_full_url : "/", NULL, &bg_p, NULL, NULL);
+        nui_route_match_tree(r->root_route, bg_p, &r->bg_match);
+        free(bg_p);
+    } else {
+        nui_set_str(&r->bg_full_url, r->full_url);
+        r->modal_opened_via_push = 0;
+        nui_route_match_clear(&r->bg_match);
+
+        /* Record active tab and its per-tab remembered deep URL */
+        for (int i = 0; i < r->cur_match.depth - 1; i++) {
+            NuiRoute *rt = r->cur_match.chain[i];
+            if (rt && rt->kind == NUI_RK_TABS) {
+                NuiRoute *tab_ch = r->cur_match.chain[i + 1];
+                if (tab_ch && tab_ch->tab_id && tab_ch->tab_id[0]) {
+                    nui_set_str(&r->active_tab_id, tab_ch->tab_id);
+                    NuiTabState *ts = nui_router_tab_state(r, tab_ch, 1);
+                    if (ts) nui_set_str(&ts->last_url, r->full_url);
+                }
+            }
+        }
+    }
+
+    r->load_gen++;
+    if (allow_loaders) {
+        nui_router_run_match_loaders(r, &r->cur_match, r->path, r->full_url, r->query, r->hash, 0, 0);
+        if (cur_is_modal && r->bg_match.matched) {
+            char *bf = NULL, *bp = NULL, *bq = NULL, *bh = NULL;
+            nui_router_parse_url(r->bg_full_url ? r->bg_full_url : "/", &bf, &bp, &bq, &bh);
+            nui_router_run_match_loaders(r, &r->bg_match, bp, bf, bq, bh, 0, 0);
+            free(bf); free(bp); free(bq); free(bh);
+        }
+    }
+    nui_router_sync_meta(r);
+}
+
+/* ---------- Declarative Rendering with `<Outlet />` Splicing & Modal/Sheet Overlay ---------- */
+
+static GraceUiNode *nui_router_render_level(
+    NuiRouter *r, NuiRouteMatch *m, int level,
+    const char *path, const char *full_path, const char *query, const char *hash,
+    int is_bg_render
+);
+
+static GraceUiNode *nui_ui_splice_outlet(
+    GraceUiNode *node, NuiRouter *r, NuiRouteMatch *m, int level,
+    const char *path, const char *full_path, const char *query, const char *hash,
+    int is_bg_render
+) {
+    if (!node) return NULL;
+    if (node->tag && strcmp(node->tag, "Outlet") == 0) {
+        GraceUiNode *child_view = nui_router_render_level(r, m, level + 1, path, full_path, query, hash, is_bg_render);
+        grace_ui_free(node);
+        return child_view;
+    }
+    for (int64_t i = 0; i < node->child_len; i++) {
+        node->children[i] = nui_ui_splice_outlet(node->children[i], r, m, level, path, full_path, query, hash, is_bg_render);
+    }
+    return node;
+}
+
+static GraceUiNode *nui_router_default_404(const char *path) {
+    GraceUiNode *box = grace_ui_elem("VStack", "__grace_404", "");
+    GraceUiNode *h = grace_ui_elem("Heading", "", "");
+    grace_ui_set_prop_str(h, "text", "404 — Page Not Found");
+    GraceUiNode *p = grace_ui_elem("Text", "", "");
+    grace_ui_set_prop_str(p, "text", path ? path : "/");
+    grace_ui_append_child(box, h);
+    grace_ui_append_child(box, p);
+    return box;
+}
+
+static GraceUiNode *nui_router_default_error(const char *msg) {
+    GraceUiNode *box = grace_ui_elem("VStack", "__grace_error", "");
+    GraceUiNode *h = grace_ui_elem("Heading", "", "");
+    grace_ui_set_prop_str(h, "text", "Route Error");
+    GraceUiNode *p = grace_ui_elem("Text", "", "");
+    grace_ui_set_prop_str(p, "text", msg ? msg : "Unknown error");
+    grace_ui_append_child(box, h);
+    grace_ui_append_child(box, p);
+    return box;
+}
+
+static int64_t nui_router_dismiss_trampoline(void *env, int64_t ev_i64) {
+    (void)ev_i64;
+    grace_nui_router_dismiss(env);
+    return 0;
+}
+
+static int64_t nui_router_noop_trampoline(void *env, int64_t ev_i64) {
+    (void)env; (void)ev_i64;
+    return 0;
+}
+
+static GraceUiNode *nui_router_render_level(
+    NuiRouter *r, NuiRouteMatch *m, int level,
+    const char *path, const char *full_path, const char *query, const char *hash,
+    int is_bg_render
+) {
+    if (!r || !m) return grace_ui_elem("Box", "", "");
+
+    if (level >= m->depth) {
+        if (!m->matched) {
+            for (int j = m->depth - 1; j >= 0; j--) {
+                NuiRoute *rt = m->chain[j];
+                if (rt && rt->not_found_cb) {
+                    NuiRouteCtx *c = nui_rctx_alloc(r, rt, j, m, path, full_path, query, hash, 0, 0, is_bg_render);
+                    GraceUiNode *res = (GraceUiNode *)(uintptr_t)nui_call_closure1(rt->not_found_cb, (int64_t)(uintptr_t)c);
+                    c->match = NULL;
+                    return res ? res : nui_router_default_404(path);
+                }
+            }
+            return nui_router_default_404(path);
+        }
+        return grace_ui_elem("Box", "", "");
+    }
+
+    NuiRoute *rt = m->chain[level];
+    if (!rt) return grace_ui_elem("Box", "", "");
+
+    /* Check loader error / pending boundaries */
+    if (rt->loader_cb) {
+        char *ck = nui_route_make_cache_key(rt, path, query);
+        NuiLoaderEntry *le = nui_router_find_loader(r, rt, ck, 0);
+        free(ck);
+        if (le && le->state == 3) {
+            for (int j = level; j >= 0; j--) {
+                if (m->chain[j] && m->chain[j]->error_cb) {
+                    NuiRouteCtx *ec = nui_rctx_alloc(r, rt, level, m, path, full_path, query, hash, 0, 0, is_bg_render);
+                    ec->override_error = nui_strdup(le->error ? le->error : "");
+                    GraceUiNode *res = (GraceUiNode *)(uintptr_t)nui_call_closure1(m->chain[j]->error_cb, (int64_t)(uintptr_t)ec);
+                    ec->match = NULL;
+                    return res ? res : nui_router_default_error(le->error);
+                }
+            }
+            if (!rt->view_cb) return nui_router_default_error(le->error);
+        } else if (le && le->state == 1 && (!le->data || !le->data[0])) {
+            for (int j = level; j >= 0; j--) {
+                if (m->chain[j] && m->chain[j]->pending_cb) {
+                    NuiRouteCtx *pc = nui_rctx_alloc(r, rt, level, m, path, full_path, query, hash, 0, 0, is_bg_render);
+                    GraceUiNode *res = (GraceUiNode *)(uintptr_t)nui_call_closure1(m->chain[j]->pending_cb, (int64_t)(uintptr_t)pc);
+                    pc->match = NULL;
+                    return res ? res : grace_ui_elem("Box", "", "");
+                }
+            }
+        }
+    }
+
+    if (rt->view_cb) {
+        NuiRouteCtx *ctx = nui_rctx_alloc(r, rt, level, m, path, full_path, query, hash, 0, 0, is_bg_render);
+        GraceUiNode *node = (GraceUiNode *)(uintptr_t)nui_call_closure1(rt->view_cb, (int64_t)(uintptr_t)ctx);
+        if (node) {
+            node = nui_ui_splice_outlet(node, r, m, level, path, full_path, query, hash, is_bg_render);
+        } else {
+            node = grace_ui_elem("Box", "", "");
+        }
+        ctx->match = NULL;
+        return node;
+    }
+
+    /* Container route without its own view_cb passes through directly to next level */
+    return nui_router_render_level(r, m, level + 1, path, full_path, query, hash, is_bg_render);
+}
+
+void *grace_nui_router_render_view(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return grace_ui_elem("Box", "", "");
+    nui_router_subscribe_active(r);
+    if (!r->root_route) return grace_ui_elem("Box", "", "");
+    if (r->cur_match.depth == 0) {
+        nui_router_sync_route_tree(r, 1, 0, "/", 0);
+    }
+
+    int pres = nui_route_match_effective_pres(&r->cur_match);
+    if (nui_pres_is_modal(pres)) {
+        /* Render background route + dimmed backdrop + modal/sheet card in a ZStack */
+        int modal_lvl = 0;
+        for (int i = 0; i < r->cur_match.depth; i++) {
+            if (r->cur_match.chain[i] && nui_pres_is_modal(r->cur_match.chain[i]->presentation)) {
+                modal_lvl = i;
+                break;
+            }
+        }
+        char *bf = NULL, *bp = NULL, *bq = NULL, *bh = NULL;
+        nui_router_parse_url(r->bg_full_url ? r->bg_full_url : "/", &bf, &bp, &bq, &bh);
+        if (r->bg_match.depth == 0) nui_route_match_tree(r->root_route, bp, &r->bg_match);
+
+        GraceUiNode *bg_node = nui_router_render_level(r, &r->bg_match, 0, bp, bf, bq, bh, 1);
+        GraceUiNode *modal_node = nui_router_render_level(
+            r, &r->cur_match, modal_lvl, r->path, r->full_url, r->query, r->hash, 0
+        );
+        free(bf); free(bp); free(bq); free(bh);
+
+        GraceUiNode *zroot = grace_ui_elem("ZStack", "__grace_modal_root", "");
+        NuiStyleSpec *zs = (NuiStyleSpec *)grace_nui_style_new();
+        zs->base.w_kind = NUI_DIM_PCT; zs->base.w_val = 100.0f; zs->base.mask |= NUI_SM(NUI_SB_W);
+        zs->base.h_kind = NUI_DIM_PCT; zs->base.h_val = 100.0f; zs->base.mask |= NUI_SM(NUI_SB_H);
+        zs->base.flex_grow = 1.0f; zs->base.mask |= NUI_SM(NUI_SB_FLEX_GROW);
+        grace_ui_set_style(zroot, zs);
+
+        r->dismiss_cl.fn = (void *)nui_router_dismiss_trampoline;
+        r->dismiss_cl.env = r;
+        r->noop_cl.fn = (void *)nui_router_noop_trampoline;
+        r->noop_cl.env = r;
+
+        GraceUiNode *backdrop = grace_ui_elem("Box", "__grace_modal_backdrop", "");
+        NuiStyleSpec *bs = (NuiStyleSpec *)grace_nui_style_new();
+        bs->base.position = NUI_POS_ABSOLUTE; bs->base.mask |= NUI_SM(NUI_SB_POSITION);
+        bs->base.top = bs->base.right = bs->base.bottom = bs->base.left = 0.0f;
+        bs->base.mask |= NUI_SM(NUI_SB_TOP) | NUI_SM(NUI_SB_RIGHT) | NUI_SM(NUI_SB_BOTTOM) | NUI_SM(NUI_SB_LEFT);
+        bs->base.z_index = 900; bs->base.mask |= NUI_SM(NUI_SB_Z_INDEX);
+        bs->base.bg = nui_color_pack_u8(0, 0, 0, 144); bs->base.mask |= NUI_SM(NUI_SB_BG);
+        bs->base.dir = NUI_DIR_COL; bs->base.mask |= NUI_SM(NUI_SB_DIR);
+        bs->base.align_items = NUI_ALIGN_CENTER; bs->base.mask |= NUI_SM(NUI_SB_ALIGN_ITEMS);
+        bs->base.justify = (pres == NUI_PRES_SHEET) ? NUI_JUSTIFY_END : NUI_JUSTIFY_CENTER;
+        bs->base.mask |= NUI_SM(NUI_SB_JUSTIFY);
+        if (pres == NUI_PRES_MODAL) {
+            bs->base.pad[0] = bs->base.pad[1] = bs->base.pad[2] = bs->base.pad[3] = 24.0f;
+            bs->base.mask |= NUI_SM(NUI_SB_PT) | NUI_SM(NUI_SB_PR) | NUI_SM(NUI_SB_PB) | NUI_SM(NUI_SB_PL);
+        }
+        grace_ui_set_style(backdrop, bs);
+        grace_ui_set_prop_fn(backdrop, "on_click", (int64_t)(uintptr_t)&r->dismiss_cl, 1);
+
+        GraceUiNode *card = grace_ui_elem("Box", "__grace_modal_card", "");
+        NuiStyleSpec *cs = (NuiStyleSpec *)grace_nui_style_new();
+        cs->base.dir = NUI_DIR_COL; cs->base.mask |= NUI_SM(NUI_SB_DIR);
+        cs->base.w_kind = NUI_DIM_PCT; cs->base.w_val = 100.0f; cs->base.mask |= NUI_SM(NUI_SB_W);
+        cs->base.max_w_kind = NUI_DIM_PX; cs->base.max_w_val = (pres == NUI_PRES_SHEET) ? 680.0f : 560.0f;
+        cs->base.mask |= NUI_SM(NUI_SB_MAX_W);
+        cs->base.bg = nui_color_pack_u8(17, 17, 20, 255); cs->base.mask |= NUI_SM(NUI_SB_BG);
+        cs->base.border_w[0] = cs->base.border_w[1] = cs->base.border_w[2] = cs->base.border_w[3] = 1.0f;
+        cs->base.border_color = nui_color_pack_u8(42, 42, 50, 255);
+        cs->base.mask |= NUI_SM(NUI_SB_BORDER_T) | NUI_SM(NUI_SB_BORDER_R) | NUI_SM(NUI_SB_BORDER_B) |
+                         NUI_SM(NUI_SB_BORDER_L) | NUI_SM(NUI_SB_BORDER_COLOR);
+        cs->base.radius = (pres == NUI_PRES_SHEET) ? 16.0f : 12.0f;
+        cs->base.mask |= NUI_SM(NUI_SB_RADIUS);
+        cs->base.shadow_mode = 4;
+        cs->base.shadow_blur = 32.0f; cs->base.shadow_y = 12.0f;
+        cs->base.shadow_color = nui_color_pack_u8(0, 0, 0, 115);
+        cs->base.mask |= NUI_SM(NUI_SB_SHADOW);
+        cs->base.overflow_mode = NUI_OVERFLOW_HIDDEN;
+        cs->base.mask |= NUI_SM(NUI_SB_OVERFLOW);
+        grace_ui_set_style(card, cs);
+        grace_ui_set_prop_fn(card, "on_click", (int64_t)(uintptr_t)&r->noop_cl, 1);
+
+        grace_ui_append_child(card, modal_node);
+        grace_ui_append_child(backdrop, card);
+        grace_ui_append_child(zroot, bg_node);
+        grace_ui_append_child(zroot, backdrop);
+        return zroot;
+    }
+
+    return nui_router_render_level(r, &r->cur_match, 0, r->path, r->full_url, r->query, r->hash, 0);
+}
+
+/* ---------- Automatic SSG Route Tree Discovery ---------- */
+
+static void nui_route_collect_rec(NuiRouter *r, NuiRoute *node, const char *prefix) {
+    if (!r || !node) return;
+
+    /* Explicit prerender paths override/augment discovery */
+    for (int i = 0; i < node->prerender_path_len; i++) {
+        grace_nui_router_route(r, node->prerender_paths[i]);
+    }
+
+    /* Do not auto-prerender modals/sheets unless explicit prerender_path was provided */
+    if (nui_pres_is_modal(node->presentation)) return;
+
+    if (node->kind == NUI_RK_INDEX) {
+        grace_nui_router_route(r, (prefix && prefix[0]) ? prefix : "/");
+        return;
+    }
+
+    char *psegs[32];
+    int plen = nui_split_path_segs(node->path, psegs, 32);
+
+    /* Check if this route segment contains a dynamic `:param` or `*wildcard` */
+    int has_wild = 0;
+    int param_idx = -1;
+    for (int i = 0; i < plen; i++) {
+        if (psegs[i][0] == '*') has_wild = 1;
+        else if (psegs[i][0] == ':' && param_idx < 0) param_idx = i;
+    }
+
+    if (has_wild) {
+        nui_free_path_segs(psegs, plen);
+        return;
+    }
+
+    if (param_idx >= 0) {
+        for (int pi = 0; pi < node->prerender_param_len; pi++) {
+            const char *pval = node->prerender_params[pi];
+            GraceStrBuilder *sb = grace_sb_with_capacity(64);
+            if (prefix && prefix[0] && strcmp(prefix, "/") != 0) grace_sb_push_str(sb, prefix);
+            for (int j = 0; j < plen; j++) {
+                grace_sb_push_byte(sb, '/');
+                if (j == param_idx) grace_sb_push_str(sb, pval);
+                else grace_sb_push_str(sb, psegs[j]);
+            }
+            if (sb->len == 0) grace_sb_push_byte(sb, '/');
+            char *next_p = grace_sb_finish(sb);
+            grace_sb_free(sb);
+            if (node->child_len == 0) {
+                grace_nui_router_route(r, next_p);
+            } else {
+                for (int c = 0; c < node->child_len; c++) nui_route_collect_rec(r, node->children[c], next_p);
+            }
+            free(next_p);
+        }
+        nui_free_path_segs(psegs, plen);
+        return;
+    }
+
+    GraceStrBuilder *sb = grace_sb_with_capacity(64);
+    if (prefix && prefix[0] && strcmp(prefix, "/") != 0) grace_sb_push_str(sb, prefix);
+    for (int j = 0; j < plen; j++) {
+        grace_sb_push_byte(sb, '/');
+        grace_sb_push_str(sb, psegs[j]);
+    }
+    if (sb->len == 0) grace_sb_push_byte(sb, '/');
+    char *next_p = grace_sb_finish(sb);
+    grace_sb_free(sb);
+    nui_free_path_segs(psegs, plen);
+
+    if (node->child_len == 0) {
+        if (node->kind == NUI_RK_SCREEN) grace_nui_router_route(r, next_p);
+    } else {
+        for (int c = 0; c < node->child_len; c++) {
+            nui_route_collect_rec(r, node->children[c], next_p);
+        }
+    }
+    free(next_p);
+}
+
+static void nui_router_collect_ssg_routes(NuiRouter *r) {
+    if (!r || !r->root_route) return;
+    r->ssg_collected = 1;
+    nui_route_collect_rec(r, r->root_route, "");
+}
+
+/* ---------- Declarative `Router` Extensions ---------- */
+
+void *grace_nui_router_from_routes(void *root_p) {
+    NuiRouter *r = (NuiRouter *)grace_nui_router_new("/");
+    r->root_route = (NuiRoute *)root_p;
+    r->ssg_collected = 0;
+    if (r->root_route) {
+        nui_router_sync_route_tree(r, 1, 0, "", 0);
+        if (r->hist_len > 0) {
+            free(r->history[0]);
+            r->history[0] = nui_strdup(r->full_url);
+        }
+    }
+    return r;
+}
+
+void grace_nui_router_set_root(void *rp, void *root_p) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return;
+    r->root_route = (NuiRoute *)root_p;
+    r->ssg_collected = 0;
+    if (r->root_route) {
+        nui_router_sync_route_tree(r, 1, 0, "", 0);
+    }
+    nui_router_notify(r);
+}
+
+void grace_nui_router_preload(void *rp, const char *url) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r || !r->root_route || !url || !url[0]) return;
+    char *nf = NULL, *np = NULL, *nq = NULL, *nh = NULL;
+    nui_router_parse_url(url, &nf, &np, &nq, &nh);
+    NuiRouteMatch pm;
+    memset(&pm, 0, sizeof(pm));
+    nui_route_match_tree(r->root_route, np, &pm);
+    if (pm.matched) {
+        nui_router_run_match_loaders(r, &pm, np, nf, nq, nh, 1, 0);
+    }
+    nui_route_match_clear(&pm);
+    free(nf); free(np); free(nq); free(nh);
+}
+
+void grace_nui_router_set_preload(void *rp, const char *mode) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return;
+    r->preload_mode = (mode && strcmp(mode, "off") == 0) ? 0 : 1;
+}
+
+void grace_nui_router_invalidate(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return;
+    for (int i = 0; i < r->loader_len; i++) {
+        r->loaders[i].updated_ms = 0;
+        r->loaders[i].state = 0;
+    }
+    r->load_gen++;
+    if (r->root_route) {
+        nui_router_run_match_loaders(r, &r->cur_match, r->path, r->full_url, r->query, r->hash, 0, 1);
+    }
+    nui_router_notify(r);
+}
+
+static NuiRoute *nui_router_find_tabs_node(NuiRouter *r) {
+    if (!r) return NULL;
+    for (int i = r->cur_match.depth - 1; i >= 0; i--) {
+        if (r->cur_match.chain[i] && r->cur_match.chain[i]->kind == NUI_RK_TABS) {
+            return r->cur_match.chain[i];
+        }
+    }
+    return nui_find_any_tabs(r->root_route);
+}
+
+void grace_nui_router_select_tab(void *rp, const char *tab_id) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r || !tab_id || !tab_id[0]) return;
+    NuiRoute *tabs = nui_router_find_tabs_node(r);
+    if (!tabs) return;
+    NuiRoute *target = NULL;
+    for (int i = 0; i < tabs->child_len; i++) {
+        NuiRoute *ch = tabs->children[i];
+        if (ch && ch->tab_id && strcmp(ch->tab_id, tab_id) == 0) {
+            target = ch;
+            break;
+        }
+    }
+    if (!target) return;
+
+    char *root_href = nui_route_full_static_path(target);
+    int is_already_active = (r->active_tab_id && strcmp(r->active_tab_id, tab_id) == 0 &&
+                             !nui_pres_is_modal(nui_route_match_effective_pres(&r->cur_match)));
+    if (is_already_active) {
+        /* Standard iOS/Android behavior: tapping active tab pops to its root! */
+        NuiTabState *ts = nui_router_tab_state(r, target, 1);
+        if (ts) nui_set_str(&ts->last_url, root_href);
+        if (!r->full_url || strcmp(r->full_url, root_href) != 0) {
+            nui_router_apply(r, root_href, 1);
+        }
+    } else {
+        NuiTabState *ts = nui_router_tab_state(r, target, 0);
+        const char *dest = (ts && ts->last_url && ts->last_url[0]) ? ts->last_url : root_href;
+        nui_router_apply(r, dest, 1);
+    }
+    free(root_href);
+}
+
+char *grace_nui_router_active_tab(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_strdup("");
+    nui_router_subscribe_active(r);
+    return nui_strdup(r->active_tab_id ? r->active_tab_id : "");
+}
+
+int64_t grace_nui_router_is_modal(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return 0;
+    nui_router_subscribe_active(r);
+    return nui_pres_is_modal(nui_route_match_effective_pres(&r->cur_match)) ? 1 : 0;
+}
+
+void grace_nui_router_dismiss(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return;
+    if (!nui_pres_is_modal(nui_route_match_effective_pres(&r->cur_match))) return;
+    if (r->modal_opened_via_push && r->hist_idx > 0) {
+        grace_nui_router_back(r);
+        return;
+    }
+    const char *bg = (r->bg_full_url && r->bg_full_url[0]) ? r->bg_full_url : "/";
+    nui_router_apply(r, bg, 2);
+}
+
+static int64_t nui_router_compute_stack_depth(NuiRouter *r) {
+    if (!r) return 0;
+    if (!r->root_route || r->cur_match.depth <= 0) {
+        return (int64_t)(r->hist_idx + 1);
+    }
+    /* Find nearest enclosing NUI_RK_STACK (or start from root 0) */
+    int base_idx = 0;
+    for (int i = r->cur_match.depth - 1; i >= 0; i--) {
+        if (r->cur_match.chain[i] && r->cur_match.chain[i]->kind == NUI_RK_STACK) {
+            base_idx = i;
+            break;
+        }
+    }
+    int64_t depth = 1;
+    for (int i = base_idx + 1; i < r->cur_match.depth; i++) {
+        NuiRoute *rt = r->cur_match.chain[i];
+        if (!rt || rt->kind == NUI_RK_INDEX) continue;
+        char *segs[16];
+        int sn = nui_split_path_segs(rt->path, segs, 16);
+        nui_free_path_segs(segs, sn);
+        if (sn > 0) depth++;
+    }
+    return depth;
+}
+
+int64_t grace_nui_router_stack_depth(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return 0;
+    nui_router_subscribe_active(r);
+    return nui_router_compute_stack_depth(r);
+}
+
+void grace_nui_router_pop(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return;
+    if (nui_pres_is_modal(nui_route_match_effective_pres(&r->cur_match))) {
+        grace_nui_router_dismiss(r);
+        return;
+    }
+    int64_t depth = nui_router_compute_stack_depth(r);
+    if (depth <= 1 && r->hist_idx <= 0) return;
+
+    /* If we have a previous history entry inside the same stack/tab, use browser/history back */
+    if (r->hist_idx > 0 && r->root_route) {
+        const char *prev_url = r->history[r->hist_idx - 1];
+        char *pp = NULL;
+        nui_router_parse_url(prev_url, NULL, &pp, NULL, NULL);
+        NuiRouteMatch pm;
+        memset(&pm, 0, sizeof(pm));
+        nui_route_match_tree(r->root_route, pp, &pm);
+        free(pp);
+        int same_tab = 1;
+        if (r->active_tab_id && r->active_tab_id[0]) {
+            same_tab = 0;
+            for (int i = 0; i < pm.depth - 1; i++) {
+                if (pm.chain[i] && pm.chain[i]->kind == NUI_RK_TABS && pm.chain[i + 1] &&
+                    pm.chain[i + 1]->tab_id && strcmp(pm.chain[i + 1]->tab_id, r->active_tab_id) == 0) {
+                    same_tab = 1;
+                    break;
+                }
+            }
+        }
+        nui_route_match_clear(&pm);
+        if (same_tab) {
+            grace_nui_router_back(r);
+            return;
+        }
+    } else if (r->hist_idx > 0 && !r->root_route) {
+        grace_nui_router_back(r);
+        return;
+    }
+
+    /* Deep-link stack reconstruction: synthesize logical parent URL */
+    if (depth > 1) {
+        char *parent_url = nui_router_compute_parent_url(r, &r->cur_match, r->path);
+        if (parent_url && (!r->path || strcmp(parent_url, r->path) != 0)) {
+            nui_router_apply(r, parent_url, 2);
+        }
+        free(parent_url);
+    }
+}
+
+int64_t grace_nui_router_scroll_x(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_f64_to_bits(0.0);
+    NuiWindow *win = r->attached_win;
+    if (win && win->root) {
+        NuiElem *sc = nui_find_primary_scroll(win->root);
+        if (sc) return nui_f64_to_bits(sc->scroll_x);
+    }
+    if (r->hist_idx >= 0 && r->hist_idx < r->hist_len) {
+        return nui_f64_to_bits(r->hist_sx[r->hist_idx]);
+    }
+    return nui_f64_to_bits(0.0);
+}
+
+int64_t grace_nui_router_scroll_y(void *rp) {
+    NuiRouter *r = (NuiRouter *)rp;
+    if (!r) return nui_f64_to_bits(0.0);
+    NuiWindow *win = r->attached_win;
+    if (win && win->root) {
+        NuiElem *sc = nui_find_primary_scroll(win->root);
+        if (sc) return nui_f64_to_bits(sc->scroll_y);
+    }
+    if (r->hist_idx >= 0 && r->hist_idx < r->hist_len) {
+        return nui_f64_to_bits(r->hist_sy[r->hist_idx]);
+    }
+    return nui_f64_to_bits(0.0);
+}
+
+/* ---------- Declarative `Route` Builder C API (`grace_nui_route_*`) ---------- */
+
+void *grace_nui_route_new(int64_t kind, const char *path) {
+    NuiRoute *rt = (NuiRoute *)calloc(1, sizeof(NuiRoute));
+    rt->kind = (int)kind;
+    rt->path = nui_strdup(path ? path : "");
+    rt->presentation = NUI_PRES_PUSH;
+    return rt;
+}
+
+void *grace_nui_route_child(void *rp, void *ch_p) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    NuiRoute *ch = (NuiRoute *)ch_p;
+    if (!rt || !ch) return rp;
+    ch->parent = rt;
+    if (rt->child_len >= rt->child_cap) {
+        rt->child_cap = rt->child_cap ? rt->child_cap * 2 : 8;
+        rt->children = (NuiRoute **)realloc(rt->children, (size_t)rt->child_cap * sizeof(NuiRoute *));
+    }
+    rt->children[rt->child_len++] = ch;
+    return rp;
+}
+
+void *grace_nui_route_tab(void *rp, const char *id, const char *label, const char *icon, void *ch_p) {
+    NuiRoute *ch = (NuiRoute *)ch_p;
+    if (ch) {
+        nui_set_str(&ch->tab_id, id ? id : "");
+        nui_set_str(&ch->tab_label, label ? label : "");
+        nui_set_str(&ch->tab_icon, icon ? icon : "");
+    }
+    return grace_nui_route_child(rp, ch_p);
+}
+
+void *grace_nui_route_id(void *rp, const char *id) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) nui_set_str(&rt->id, id ? id : "");
+    return rp;
+}
+
+void *grace_nui_route_title(void *rp, const char *title) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) nui_set_str(&rt->title, title ? title : "");
+    return rp;
+}
+
+void *grace_nui_route_title_fn(void *rp, int64_t cb_i64) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->title_fn = (GraceClosure *)(uintptr_t)cb_i64;
+    return rp;
+}
+
+void *grace_nui_route_description(void *rp, const char *desc) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) nui_set_str(&rt->description, desc ? desc : "");
+    return rp;
+}
+
+void *grace_nui_route_description_fn(void *rp, int64_t cb_i64) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->description_fn = (GraceClosure *)(uintptr_t)cb_i64;
+    return rp;
+}
+
+void *grace_nui_route_status(void *rp, int64_t code) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->status = code;
+    return rp;
+}
+
+void *grace_nui_route_presentation(void *rp, const char *mode) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (!rt || !mode) return rp;
+    if (strcmp(mode, "replace") == 0) rt->presentation = NUI_PRES_REPLACE;
+    else if (strcmp(mode, "modal") == 0) rt->presentation = NUI_PRES_MODAL;
+    else if (strcmp(mode, "sheet") == 0) rt->presentation = NUI_PRES_SHEET;
+    else rt->presentation = NUI_PRES_PUSH;
+    return rp;
+}
+
+void *grace_nui_route_view(void *rp, int64_t cb_i64) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->view_cb = (GraceClosure *)(uintptr_t)cb_i64;
+    return rp;
+}
+
+void *grace_nui_route_pending(void *rp, int64_t cb_i64) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->pending_cb = (GraceClosure *)(uintptr_t)cb_i64;
+    return rp;
+}
+
+void *grace_nui_route_error_view(void *rp, int64_t cb_i64) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->error_cb = (GraceClosure *)(uintptr_t)cb_i64;
+    return rp;
+}
+
+void *grace_nui_route_not_found(void *rp, int64_t cb_i64) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->not_found_cb = (GraceClosure *)(uintptr_t)cb_i64;
+    return rp;
+}
+
+void *grace_nui_route_before_load(void *rp, int64_t cb_i64) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->before_load_cb = (GraceClosure *)(uintptr_t)cb_i64;
+    return rp;
+}
+
+void *grace_nui_route_loader(void *rp, int64_t cb_i64) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->loader_cb = (GraceClosure *)(uintptr_t)cb_i64;
+    return rp;
+}
+
+void *grace_nui_route_stale_ms(void *rp, int64_t ms) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (rt) rt->stale_ms = ms > 0 ? ms : 0;
+    return rp;
+}
+
+void *grace_nui_route_prerender_param(void *rp, const char *val) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (!rt || !val) return rp;
+    if (rt->prerender_param_len >= rt->prerender_param_cap) {
+        rt->prerender_param_cap = rt->prerender_param_cap ? rt->prerender_param_cap * 2 : 8;
+        rt->prerender_params = (char **)realloc(rt->prerender_params, (size_t)rt->prerender_param_cap * sizeof(char *));
+    }
+    rt->prerender_params[rt->prerender_param_len++] = nui_strdup(val);
+    return rp;
+}
+
+void *grace_nui_route_prerender_path(void *rp, const char *path) {
+    NuiRoute *rt = (NuiRoute *)rp;
+    if (!rt || !path) return rp;
+    if (rt->prerender_path_len >= rt->prerender_path_cap) {
+        rt->prerender_path_cap = rt->prerender_path_cap ? rt->prerender_path_cap * 2 : 8;
+        rt->prerender_paths = (char **)realloc(rt->prerender_paths, (size_t)rt->prerender_path_cap * sizeof(char *));
+    }
+    rt->prerender_paths[rt->prerender_path_len++] = nui_strdup(path);
+    return rp;
+}
+
+/* ---------- Declarative `RouteCtx` C API (`grace_nui_rctx_*`) ---------- */
+
+static const char *nui_rctx_find_param_raw(NuiRouteCtx *ctx, const char *name) {
+    if (!ctx || !name || !name[0]) return NULL;
+    for (int i = 0; i < ctx->param_len; i++) {
+        if (ctx->params[i].key && strcmp(ctx->params[i].key, name) == 0) {
+            return ctx->params[i].val;
+        }
+    }
+    return NULL;
+}
+
+char *grace_nui_rctx_path(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    return nui_strdup(c && c->path ? c->path : "/");
+}
+
+char *grace_nui_rctx_full_path(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    return nui_strdup(c && c->full_path ? c->full_path : "/");
+}
+
+char *grace_nui_rctx_param(void *cp, const char *name) {
+    const char *v = nui_rctx_find_param_raw((NuiRouteCtx *)cp, name);
+    return nui_strdup(v ? v : "");
+}
+
+int64_t grace_nui_rctx_param_i64(void *cp, const char *name, int64_t def) {
+    const char *v = nui_rctx_find_param_raw((NuiRouteCtx *)cp, name);
+    if (!v || !v[0]) return def;
+    char *end = NULL;
+    long long parsed = strtoll(v, &end, 10);
+    if (!end || end == v || *end != '\0') return def;
+    return (int64_t)parsed;
+}
+
+int64_t grace_nui_rctx_param_f64(void *cp, const char *name, int64_t def_bits) {
+    const char *v = nui_rctx_find_param_raw((NuiRouteCtx *)cp, name);
+    if (!v || !v[0]) return def_bits;
+    char *end = NULL;
+    double parsed = strtod(v, &end);
+    if (!end || end == v || *end != '\0') return def_bits;
+    return nui_f64_to_bits(parsed);
+}
+
+static int nui_parse_bool_str(const char *v, int def) {
+    if (!v || !v[0]) return def;
+    if (strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "yes") == 0 || strcmp(v, "on") == 0) return 1;
+    if (strcmp(v, "0") == 0 || strcmp(v, "false") == 0 || strcmp(v, "no") == 0 || strcmp(v, "off") == 0) return 0;
+    return def;
+}
+
+int64_t grace_nui_rctx_param_bool(void *cp, const char *name, int64_t def) {
+    const char *v = nui_rctx_find_param_raw((NuiRouteCtx *)cp, name);
+    return (int64_t)nui_parse_bool_str(v, def ? 1 : 0);
+}
+
+char *grace_nui_rctx_search(void *cp, const char *key) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c) return nui_strdup("");
+    return nui_router_query_param(c->query, key);
+}
+
+char *grace_nui_rctx_search_or(void *cp, const char *key, const char *def) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c) return nui_strdup(def ? def : "");
+    char *v = nui_router_query_param(c->query, key);
+    if (!v || !v[0]) {
+        free(v);
+        return nui_strdup(def ? def : "");
+    }
+    return v;
+}
+
+int64_t grace_nui_rctx_search_i64(void *cp, const char *key, int64_t def) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c) return def;
+    char *v = nui_router_query_param(c->query, key);
+    if (!v || !v[0]) { free(v); return def; }
+    char *end = NULL;
+    long long parsed = strtoll(v, &end, 10);
+    int ok = (end && end != v && *end == '\0');
+    free(v);
+    return ok ? (int64_t)parsed : def;
+}
+
+int64_t grace_nui_rctx_search_bool(void *cp, const char *key, int64_t def) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c) return def ? 1 : 0;
+    char *v = nui_router_query_param(c->query, key);
+    int r = nui_parse_bool_str(v, def ? 1 : 0);
+    free(v);
+    return (int64_t)r;
+}
+
+char *grace_nui_rctx_hash(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    return nui_strdup(c && c->hash ? c->hash : "");
+}
+
+char *grace_nui_rctx_data(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c || !c->router || !c->cache_key) return nui_strdup("");
+    NuiLoaderEntry *le = nui_router_find_loader(c->router, c->route, c->cache_key, 0);
+    return nui_strdup(le && le->data ? le->data : "");
+}
+
+int64_t grace_nui_rctx_is_pending(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c || !c->router || !c->cache_key) return 0;
+    NuiLoaderEntry *le = nui_router_find_loader(c->router, c->route, c->cache_key, 0);
+    return (le && le->state == 1) ? 1 : 0;
+}
+
+char *grace_nui_rctx_error(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c) return nui_strdup("");
+    if (c->override_error) return nui_strdup(c->override_error);
+    if (!c->router || !c->cache_key) return nui_strdup("");
+    NuiLoaderEntry *le = nui_router_find_loader(c->router, c->route, c->cache_key, 0);
+    return nui_strdup(le && le->error ? le->error : "");
+}
+
+int64_t grace_nui_rctx_is_ssr(void *cp) {
+    (void)cp;
+    return nui_is_ssr_mode() ? 1 : 0;
+}
+
+void *grace_nui_rctx_outlet(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c || !c->router || !c->match) return grace_ui_elem("Box", "", "");
+    return nui_router_render_level(
+        c->router, c->match, c->level + 1,
+        c->path, c->full_path, c->query, c->hash, c->is_bg_render
+    );
+}
+
+void *grace_nui_rctx_router(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    return c ? (void *)c->router : (void *)g_nui_active_router;
+}
+
+static int nui_router_cache_key_is_active(NuiRouter *r, NuiRoute *rt, const char *ck) {
+    if (!r || !ck) return 0;
+    for (int i = 0; i < r->cur_match.depth; i++) {
+        if (r->cur_match.chain[i] == rt) {
+            char *cur_ck = nui_route_make_cache_key(rt, r->path, r->query);
+            int eq = (strcmp(cur_ck, ck) == 0);
+            free(cur_ck);
+            if (eq) return 1;
+        }
+    }
+    return 0;
+}
+
+void grace_nui_rctx_set_data(void *cp, const char *val) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c || !c->router || !c->cache_key) return;
+    NuiRouter *r = c->router;
+    NuiLoaderEntry *le = nui_router_find_loader(r, c->route, c->cache_key, 1);
+    if (!le) return;
+    if (!c->is_preload && le->load_gen > c->load_gen) return; /* stale async response ignored */
+
+    nui_set_str(&le->data, val ? val : "");
+    nui_set_str(&le->error, "");
+    le->state = 2;
+    le->updated_ms = nui_now_ms();
+    le->load_gen = c->load_gen;
+
+    if (nui_is_ssr_mode()) {
+        NuiApp *app = (r->attached_win && r->attached_win->app) ? r->attached_win->app : g_nui_active_app;
+        if (app) {
+            size_t sk_len = strlen(c->cache_key) + 5;
+            char *sk = (char *)malloc(sk_len);
+            snprintf(sk, sk_len, "__r:%s", c->cache_key);
+            grace_nui_app_set_ssr_data(app, sk, val ? val : "");
+            free(sk);
+        }
+        return;
+    }
+
+    if (!c->is_preload || nui_router_cache_key_is_active(r, c->route, c->cache_key)) {
+        nui_router_sync_meta(r);
+        nui_router_notify(r);
+        NuiApp *app = (r->attached_win && r->attached_win->app) ? r->attached_win->app : g_nui_active_app;
+        if (app) nui_app_flush_dirty_windows(app);
+    }
+}
+
+void grace_nui_rctx_set_error(void *cp, const char *msg) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c || !c->router || !c->cache_key) return;
+    NuiRouter *r = c->router;
+    NuiLoaderEntry *le = nui_router_find_loader(r, c->route, c->cache_key, 1);
+    if (!le) return;
+    if (!c->is_preload && le->load_gen > c->load_gen) return;
+
+    nui_set_str(&le->error, msg ? msg : "error");
+    le->state = 3;
+    le->updated_ms = nui_now_ms();
+    le->load_gen = c->load_gen;
+
+    if (!nui_is_ssr_mode() && (!c->is_preload || nui_router_cache_key_is_active(r, c->route, c->cache_key))) {
+        nui_router_notify(r);
+        NuiApp *app = (r->attached_win && r->attached_win->app) ? r->attached_win->app : g_nui_active_app;
+        if (app) nui_app_flush_dirty_windows(app);
+    }
+}
+
+void grace_nui_rctx_redirect(void *cp, const char *url) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c || !url || !url[0]) return;
+    if (c->allow_redirect) {
+        nui_set_str(&c->redirect_url, url);
+    } else if (c->router) {
+        nui_router_apply(c->router, url, 2);
+    }
+}
+
+void grace_nui_rctx_navigate(void *cp, const char *url) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c || !c->router || !url || !url[0]) return;
+    nui_router_apply(c->router, url, 1);
+}
+
+void grace_nui_rctx_dismiss(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (c && c->router) grace_nui_router_dismiss(c->router);
+}
+
+void grace_nui_rctx_set_title(void *cp, const char *title) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    NuiWindow *win = (c && c->router) ? c->router->attached_win : NULL;
+    if (!win && g_nui_active_app && g_nui_active_app->win_len > 0) win = g_nui_active_app->windows[0];
+    if (win) grace_nui_win_set_title(win, title);
+}
+
+void grace_nui_rctx_set_description(void *cp, const char *desc) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    NuiWindow *win = (c && c->router) ? c->router->attached_win : NULL;
+    if (!win && g_nui_active_app && g_nui_active_app->win_len > 0) win = g_nui_active_app->windows[0];
+    if (win) grace_nui_win_set_description(win, desc);
+}
+
+void grace_nui_rctx_set_status(void *cp, int64_t code) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    NuiWindow *win = (c && c->router) ? c->router->attached_win : NULL;
+    if (!win && g_nui_active_app && g_nui_active_app->win_len > 0) win = g_nui_active_app->windows[0];
+    if (win) grace_nui_win_set_status(win, code);
+}
+
+static NuiRoute *nui_rctx_tabs_node(NuiRouteCtx *c) {
+    if (!c) return NULL;
+    NuiRoute *t = nui_find_enclosing_tabs(c->route);
+    if (t) return t;
+    return c->router ? nui_router_find_tabs_node(c->router) : NULL;
+}
+
+char *grace_nui_rctx_active_tab(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    return (c && c->router) ? grace_nui_router_active_tab(c->router) : nui_strdup("");
+}
+
+int64_t grace_nui_rctx_tab_count(void *cp) {
+    NuiRoute *t = nui_rctx_tabs_node((NuiRouteCtx *)cp);
+    return t ? (int64_t)t->child_len : 0;
+}
+
+char *grace_nui_rctx_tab_id(void *cp, int64_t idx) {
+    NuiRoute *t = nui_rctx_tabs_node((NuiRouteCtx *)cp);
+    if (!t || idx < 0 || idx >= t->child_len || !t->children[idx]) return nui_strdup("");
+    return nui_strdup(t->children[idx]->tab_id ? t->children[idx]->tab_id : "");
+}
+
+char *grace_nui_rctx_tab_label(void *cp, int64_t idx) {
+    NuiRoute *t = nui_rctx_tabs_node((NuiRouteCtx *)cp);
+    if (!t || idx < 0 || idx >= t->child_len || !t->children[idx]) return nui_strdup("");
+    return nui_strdup(t->children[idx]->tab_label ? t->children[idx]->tab_label : "");
+}
+
+char *grace_nui_rctx_tab_icon(void *cp, int64_t idx) {
+    NuiRoute *t = nui_rctx_tabs_node((NuiRouteCtx *)cp);
+    if (!t || idx < 0 || idx >= t->child_len || !t->children[idx]) return nui_strdup("");
+    return nui_strdup(t->children[idx]->tab_icon ? t->children[idx]->tab_icon : "");
+}
+
+char *grace_nui_rctx_tab_href(void *cp, int64_t idx) {
+    NuiRoute *t = nui_rctx_tabs_node((NuiRouteCtx *)cp);
+    if (!t || idx < 0 || idx >= t->child_len || !t->children[idx]) return nui_strdup("/");
+    return nui_route_full_static_path(t->children[idx]);
+}
+
+void grace_nui_rctx_select_tab(void *cp, const char *tab_id) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (c && c->router) grace_nui_router_select_tab(c->router, tab_id);
+}
+
+int64_t grace_nui_rctx_stack_depth(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    return (c && c->router) ? grace_nui_router_stack_depth(c->router) : 0;
+}
+
+int64_t grace_nui_rctx_can_pop(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c || !c->router) return 0;
+    if (grace_nui_router_is_modal(c->router)) return 1;
+    if (grace_nui_router_stack_depth(c->router) > 1) return 1;
+    return grace_nui_router_can_back(c->router);
+}
+
+void grace_nui_rctx_pop(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (c && c->router) grace_nui_router_pop(c->router);
+}
+
+int64_t grace_nui_rctx_is_modal(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    if (!c) return 0;
+    if (c->is_bg_render) return 0;
+    return (c->router) ? grace_nui_router_is_modal(c->router) : 0;
+}
+
+char *grace_nui_rctx_presentation(void *cp) {
+    NuiRouteCtx *c = (NuiRouteCtx *)cp;
+    int p = (c && c->router) ? nui_route_match_effective_pres(&c->router->cur_match) : NUI_PRES_PUSH;
+    if (p == NUI_PRES_REPLACE) return nui_strdup("replace");
+    if (p == NUI_PRES_MODAL)   return nui_strdup("modal");
+    if (p == NUI_PRES_SHEET)   return nui_strdup("sheet");
+    return nui_strdup("push");
+}
+
+/* ---------- Responsive CSS Flexbox/Grid SSR Renderer (`nui_ssr_*`) ---------- */
+
+typedef struct NuiSsrCssTable {
+    char **keys;    /* full rule body (e.g. ":hover{...}:focus{...}") */
+    int len;
+    int cap;
+    GraceStrBuilder *css;
+} NuiSsrCssTable;
+
+static void nui_ssr_css_init(NuiSsrCssTable *t) {
+    memset(t, 0, sizeof(*t));
+    t->css = grace_sb_with_capacity(1024);
+}
+
+static void nui_ssr_css_free(NuiSsrCssTable *t) {
+    for (int i = 0; i < t->len; i++) free(t->keys[i]);
+    free(t->keys);
+    grace_sb_free(t->css);
+}
+
+static void nui_ssr_push_num(GraceStrBuilder *sb, double v, int prec) {
+    char buf[48];
+    if (nui_fabsd(v) < 1e-6) {
+        grace_sb_push_byte(sb, '0');
+        return;
+    }
+    snprintf(buf, sizeof(buf), prec == 4 ? "%.4f" : "%.2f", v);
+    char *dot = strchr(buf, '.');
+    if (dot) {
+        size_t l = strlen(buf);
+        while (l > 0 && buf[l - 1] == '0') buf[--l] = '\0';
+        if (l > 0 && buf[l - 1] == '.') buf[--l] = '\0';
+    }
+    grace_sb_push_str(sb, buf);
+}
+
+static void nui_ssr_push_color(GraceStrBuilder *sb, NuiColor c) {
+    if (!c.set || c.a <= 0.001f) {
+        grace_sb_push_mem(sb, "transparent", 11);
+        return;
+    }
+    int r = (int)llround(nui_clampd(c.r, 0.0, 1.0) * 255.0);
+    int g = (int)llround(nui_clampd(c.g, 0.0, 1.0) * 255.0);
+    int b = (int)llround(nui_clampd(c.b, 0.0, 1.0) * 255.0);
+    char buf[48];
+    if (c.a >= 0.998f) {
+        snprintf(buf, sizeof(buf), "#%02x%02x%02x", r, g, b);
+    } else {
+        snprintf(buf, sizeof(buf), "rgba(%d,%d,%d,%.3f)", r, g, b, c.a);
+    }
+    grace_sb_push_str(sb, buf);
+}
+
+static void nui_ssr_push_dim(GraceStrBuilder *sb, const char *prop, NuiDim d) {
+    if (d.kind == NUI_DIM_AUTO) return;
+    grace_sb_push_str(sb, prop);
+    grace_sb_push_byte(sb, ':');
+    nui_ssr_push_num(sb, d.val, 2);
+    if (d.kind == NUI_DIM_PCT) grace_sb_push_byte(sb, '%');
+    else grace_sb_push_mem(sb, "px", 2);
+    grace_sb_push_byte(sb, ';');
+}
+
+static const char *nui_ssr_justify_css(int j) {
+    switch (j) {
+        case NUI_JUSTIFY_CENTER:  return "center";
+        case NUI_JUSTIFY_END:     return "flex-end";
+        case NUI_JUSTIFY_BETWEEN: return "space-between";
+        case NUI_JUSTIFY_AROUND:  return "space-around";
+        case NUI_JUSTIFY_EVENLY:  return "space-evenly";
+        default:                  return "flex-start";
+    }
+}
+
+static const char *nui_ssr_align_css(int a) {
+    switch (a) {
+        case NUI_ALIGN_START:  return "flex-start";
+        case NUI_ALIGN_CENTER: return "center";
+        case NUI_ALIGN_END:    return "flex-end";
+        default:               return "stretch";
+    }
+}
+
+static void nui_ssr_push_state_decls(GraceStrBuilder *sb, const NuiStyleBase *b, int dark_now) {
+    if (!b || b->mask == 0) return;
+    uint64_t m = b->mask;
+    if (m & NUI_SM(NUI_SB_BG)) {
+        NuiColor c = nui_color_unpack(b->bg);
+        if (c.set) {
+            grace_sb_push_mem(sb, "background:", 11);
+            nui_ssr_push_color(sb, c);
+            grace_sb_push_mem(sb, "!important;", 11);
+        }
+    }
+    if (m & NUI_SM(NUI_SB_GRAD)) {
+        NuiColor c1 = nui_color_unpack(b->grad_from);
+        NuiColor c2 = nui_color_unpack(b->grad_to);
+        if (c1.set && c2.set) {
+            grace_sb_push_mem(sb, "background:linear-gradient(", 27);
+            nui_ssr_push_num(sb, b->grad_angle, 2);
+            grace_sb_push_mem(sb, "deg,", 4);
+            nui_ssr_push_color(sb, c1);
+            grace_sb_push_byte(sb, ',');
+            nui_ssr_push_color(sb, c2);
+            grace_sb_push_mem(sb, ")!important;", 12);
+        }
+    }
+    if (m & NUI_SM(NUI_SB_COLOR)) {
+        NuiColor c = nui_color_unpack(b->color);
+        if (c.set) {
+            grace_sb_push_mem(sb, "color:", 6);
+            nui_ssr_push_color(sb, c);
+            grace_sb_push_mem(sb, "!important;", 11);
+        }
+    }
+    if (m & NUI_SM(NUI_SB_BORDER_COLOR)) {
+        NuiColor c = nui_color_unpack(b->border_color);
+        if (c.set) {
+            grace_sb_push_mem(sb, "border-color:", 13);
+            nui_ssr_push_color(sb, c);
+            grace_sb_push_mem(sb, "!important;", 11);
+        }
+    }
+    const char *bsides[4] = { "border-top:", "border-right:", "border-bottom:", "border-left:" };
+    for (int s = 0; s < 4; s++) {
+        if (m & NUI_SM(NUI_SB_BORDER_T + s)) {
+            grace_sb_push_str(sb, bsides[s]);
+            nui_ssr_push_num(sb, b->border_w[s], 2);
+            grace_sb_push_mem(sb, "px solid ", 9);
+            NuiColor bc = (m & NUI_SM(NUI_SB_BORDER_COLOR)) ? nui_color_unpack(b->border_color) : nui_hex_u32(dark_now ? 0x3a3a3a : 0xd4d4d8, 1.0f);
+            nui_ssr_push_color(sb, bc);
+            grace_sb_push_mem(sb, "!important;", 11);
+        }
+    }
+    if (m & NUI_SM(NUI_SB_OPACITY)) {
+        grace_sb_push_mem(sb, "opacity:", 8);
+        nui_ssr_push_num(sb, b->opacity, 4);
+        grace_sb_push_mem(sb, "!important;", 11);
+    }
+    if ((m & NUI_SM(NUI_SB_SCALE)) || (m & NUI_SM(NUI_SB_TRANSLATE)) || (m & NUI_SM(NUI_SB_ROTATE))) {
+        grace_sb_push_mem(sb, "transform:", 10);
+        int any = 0;
+        if (m & NUI_SM(NUI_SB_TRANSLATE)) {
+            grace_sb_push_mem(sb, "translate(", 10);
+            nui_ssr_push_num(sb, b->translate_x, 2);
+            grace_sb_push_mem(sb, "px,", 3);
+            nui_ssr_push_num(sb, b->translate_y, 2);
+            grace_sb_push_mem(sb, "px)", 3);
+            any = 1;
+        }
+        if (m & NUI_SM(NUI_SB_SCALE)) {
+            if (any) grace_sb_push_byte(sb, ' ');
+            grace_sb_push_mem(sb, "scale(", 6);
+            nui_ssr_push_num(sb, b->scale, 4);
+            grace_sb_push_byte(sb, ')');
+            any = 1;
+        }
+        if (m & NUI_SM(NUI_SB_ROTATE)) {
+            if (any) grace_sb_push_byte(sb, ' ');
+            grace_sb_push_mem(sb, "rotate(", 7);
+            nui_ssr_push_num(sb, b->rotate_deg, 2);
+            grace_sb_push_mem(sb, "deg)", 4);
+        }
+        grace_sb_push_mem(sb, "!important;", 11);
+    }
+}
+
+static int nui_ssr_register_class(NuiSsrCssTable *tbl, const char *base_decls, const NuiStyleSpec *spec, int dark_now) {
+    if (!tbl) return -1;
+    const char *bs = base_decls ? base_decls : "";
+    char *hs = NULL, *as = NULL, *fs = NULL;
+
+    if (spec) {
+        NuiStyleBase hov, act, foc;
+        memset(&hov, 0, sizeof(hov));
+        memset(&act, 0, sizeof(act));
+        memset(&foc, 0, sizeof(foc));
+        if (spec->states[NUI_ST_HOVER]) nui_style_base_merge(&hov, spec->states[NUI_ST_HOVER]);
+        if (dark_now && spec->states[NUI_ST_DARK_HOVER]) nui_style_base_merge(&hov, spec->states[NUI_ST_DARK_HOVER]);
+        if (!dark_now && spec->states[NUI_ST_LIGHT_HOVER]) nui_style_base_merge(&hov, spec->states[NUI_ST_LIGHT_HOVER]);
+
+        if (spec->states[NUI_ST_ACTIVE]) nui_style_base_merge(&act, spec->states[NUI_ST_ACTIVE]);
+        if (dark_now && spec->states[NUI_ST_DARK_ACTIVE]) nui_style_base_merge(&act, spec->states[NUI_ST_DARK_ACTIVE]);
+        if (!dark_now && spec->states[NUI_ST_LIGHT_ACTIVE]) nui_style_base_merge(&act, spec->states[NUI_ST_LIGHT_ACTIVE]);
+
+        if (spec->states[NUI_ST_FOCUS]) nui_style_base_merge(&foc, spec->states[NUI_ST_FOCUS]);
+        if (dark_now && spec->states[NUI_ST_DARK_FOCUS]) nui_style_base_merge(&foc, spec->states[NUI_ST_DARK_FOCUS]);
+        if (!dark_now && spec->states[NUI_ST_LIGHT_FOCUS]) nui_style_base_merge(&foc, spec->states[NUI_ST_LIGHT_FOCUS]);
+
+        if (hov.mask != 0) { GraceStrBuilder *h_sb = grace_sb_with_capacity(96); nui_ssr_push_state_decls(h_sb, &hov, dark_now); hs = grace_html_into_str(h_sb); }
+        if (act.mask != 0) { GraceStrBuilder *a_sb = grace_sb_with_capacity(96); nui_ssr_push_state_decls(a_sb, &act, dark_now); as = grace_html_into_str(a_sb); }
+        if (foc.mask != 0) { GraceStrBuilder *f_sb = grace_sb_with_capacity(96); nui_ssr_push_state_decls(f_sb, &foc, dark_now); fs = grace_html_into_str(f_sb); }
+    }
+    if (!hs) hs = nui_strdup("");
+    if (!as) as = nui_strdup("");
+    if (!fs) fs = nui_strdup("");
+
+    if (!bs[0] && !hs[0] && !as[0] && !fs[0]) {
+        free(hs); free(as); free(fs);
+        return -1;
+    }
+
+    GraceStrBuilder *k_sb = grace_sb_with_capacity(strlen(bs) + 128);
+    grace_sb_push_str(k_sb, bs);
+    grace_sb_push_byte(k_sb, '|');
+    grace_sb_push_str(k_sb, hs);
+    grace_sb_push_byte(k_sb, '|');
+    grace_sb_push_str(k_sb, as);
+    grace_sb_push_byte(k_sb, '|');
+    grace_sb_push_str(k_sb, fs);
+    char *key = grace_html_into_str(k_sb);
+
+    for (int i = 0; i < tbl->len; i++) {
+        if (strcmp(tbl->keys[i], key) == 0) {
+            free(key); free(hs); free(as); free(fs);
+            return i;
+        }
+    }
+
+    if (tbl->len >= tbl->cap) {
+        tbl->cap = tbl->cap ? tbl->cap * 2 : 32;
+        tbl->keys = (char **)realloc(tbl->keys, (size_t)tbl->cap * sizeof(char *));
+    }
+    int idx = tbl->len++;
+    tbl->keys[idx] = key;
+
+    char cls[24];
+    snprintf(cls, sizeof(cls), ".g%d", idx);
+    if (bs[0]) { grace_sb_push_str(tbl->css, cls); grace_sb_push_byte(tbl->css, '{'); grace_sb_push_str(tbl->css, bs); grace_sb_push_byte(tbl->css, '}'); }
+    if (hs[0]) { grace_sb_push_str(tbl->css, cls); grace_sb_push_mem(tbl->css, ":hover{", 7); grace_sb_push_str(tbl->css, hs); grace_sb_push_byte(tbl->css, '}'); }
+    if (as[0]) { grace_sb_push_str(tbl->css, cls); grace_sb_push_mem(tbl->css, ":active{", 8); grace_sb_push_str(tbl->css, as); grace_sb_push_byte(tbl->css, '}'); }
+    if (fs[0]) { grace_sb_push_str(tbl->css, cls); grace_sb_push_mem(tbl->css, ":focus{", 7); grace_sb_push_str(tbl->css, fs); grace_sb_push_byte(tbl->css, '}'); }
+
+    free(hs); free(as); free(fs);
+    return idx;
+}
+
+static int nui_color_eq(NuiColor a, NuiColor b) {
+    if (a.set != b.set) return 0;
+    if (!a.set) return 1;
+    return nui_fabsd(a.r - b.r) < 0.002 && nui_fabsd(a.g - b.g) < 0.002 &&
+           nui_fabsd(a.b - b.b) < 0.002 && nui_fabsd(a.a - b.a) < 0.002;
+}
+
+static void nui_ssr_write_inline_style(GraceStrBuilder *sb, const NuiElem *el, const NuiElem *parent, int dark_now) {
+    const NuiStyle *st = &el->style;
+    const NuiStyle *pst = parent ? &parent->style : NULL;
+
+    if (st->display == NUI_DISPLAY_NONE) {
+        grace_sb_push_mem(sb, "display:none;", 13);
+        return;
+    }
+
+    int is_leaf_text = (el->kind == NUI_KIND_TEXT);
+    int is_block_widget = (el->kind == NUI_KIND_DIVIDER || el->kind == NUI_KIND_IMAGE ||
+                           el->kind == NUI_KIND_INPUT || el->kind == NUI_KIND_TEXTAREA ||
+                           el->kind == NUI_KIND_CANVAS || el->kind == NUI_KIND_WEBVIEW ||
+                           el->kind == NUI_KIND_SLIDER || el->kind == NUI_KIND_PROGRESS ||
+                           el->kind == NUI_KIND_SWITCH);
+
+    /* Display & Layout */
+    if (st->display == NUI_DISPLAY_GRID) {
+        grace_sb_push_mem(sb, "display:grid;grid-template-columns:repeat(", 42);
+        grace_sb_push_i64(sb, st->grid_cols > 0 ? st->grid_cols : 1);
+        grace_sb_push_mem(sb, ",minmax(0,1fr));", 16);
+    } else if (st->dir == NUI_DIR_STACK) {
+        grace_sb_push_mem(sb, "display:grid;position:relative;", 31);
+    } else if (is_leaf_text || is_block_widget) {
+        grace_sb_push_mem(sb, "display:block;", 14);
+        if (el->kind == NUI_KIND_SLIDER || el->kind == NUI_KIND_PROGRESS || el->kind == NUI_KIND_SWITCH) {
+            grace_sb_push_mem(sb, "position:relative;", 18);
+        }
+    } else {
+        grace_sb_push_mem(sb, "display:flex;", 13);
+        if (st->dir == NUI_DIR_COL) grace_sb_push_mem(sb, "flex-direction:column;", 22);
+        else grace_sb_push_mem(sb, "flex-direction:row;", 19);
+        if (st->wrap) grace_sb_push_mem(sb, "flex-wrap:wrap;", 15);
+        if (st->justify != NUI_JUSTIFY_START) {
+            grace_sb_push_mem(sb, "justify-content:", 16);
+            grace_sb_push_str(sb, nui_ssr_justify_css(st->justify));
+            grace_sb_push_byte(sb, ';');
+        }
+        if (st->align_items != NUI_ALIGN_STRETCH) {
+            grace_sb_push_mem(sb, "align-items:", 12);
+            grace_sb_push_str(sb, nui_ssr_align_css(st->align_items));
+            grace_sb_push_byte(sb, ';');
+        }
+    }
+
+    if (st->align_self != NUI_ALIGN_AUTO) {
+        grace_sb_push_mem(sb, "align-self:", 11);
+        grace_sb_push_str(sb, nui_ssr_align_css(st->align_self));
+        grace_sb_push_byte(sb, ';');
+    }
+
+    /* Gap */
+    if (st->gap_x > 0.0 || st->gap_y > 0.0) {
+        if (nui_fabsd(st->gap_x - st->gap_y) < 0.01) {
+            grace_sb_push_mem(sb, "gap:", 4);
+            nui_ssr_push_num(sb, st->gap_x, 2);
+            grace_sb_push_mem(sb, "px;", 3);
+        } else {
+            grace_sb_push_mem(sb, "row-gap:", 8);
+            nui_ssr_push_num(sb, st->gap_y, 2);
+            grace_sb_push_mem(sb, "px;column-gap:", 14);
+            nui_ssr_push_num(sb, st->gap_x, 2);
+            grace_sb_push_mem(sb, "px;", 3);
+        }
+    }
+
+    /* Positioning & ZStack stacking */
+    if (st->position == NUI_POS_ABSOLUTE) {
+        grace_sb_push_mem(sb, "position:absolute;", 18);
+        if (st->has_top)    { grace_sb_push_mem(sb, "top:", 4);    nui_ssr_push_num(sb, st->top, 2);    grace_sb_push_mem(sb, "px;", 3); }
+        if (st->has_right)  { grace_sb_push_mem(sb, "right:", 6);  nui_ssr_push_num(sb, st->right, 2);  grace_sb_push_mem(sb, "px;", 3); }
+        if (st->has_bottom) { grace_sb_push_mem(sb, "bottom:", 7); nui_ssr_push_num(sb, st->bottom, 2); grace_sb_push_mem(sb, "px;", 3); }
+        if (st->has_left)   { grace_sb_push_mem(sb, "left:", 5);   nui_ssr_push_num(sb, st->left, 2);   grace_sb_push_mem(sb, "px;", 3); }
+    } else if (pst && pst->dir == NUI_DIR_STACK) {
+        grace_sb_push_mem(sb, "grid-area:1/1;", 14);
+    }
+    if (st->z_index != 0) {
+        grace_sb_push_mem(sb, "z-index:", 8);
+        grace_sb_push_i64(sb, st->z_index);
+        grace_sb_push_byte(sb, ';');
+    }
+
+    /* Flex item properties */
+    if (st->flex_grow > 0.0) {
+        if (st->flex_basis.kind == NUI_DIM_PX && nui_fabsd(st->flex_basis.val) < 0.01) {
+            grace_sb_push_mem(sb, "flex:", 5);
+            nui_ssr_push_num(sb, st->flex_grow, 2);
+            grace_sb_push_byte(sb, ' ');
+            nui_ssr_push_num(sb, st->flex_shrink, 2);
+            grace_sb_push_mem(sb, " 0%;", 4);
+        } else {
+            grace_sb_push_mem(sb, "flex-grow:", 10);
+            nui_ssr_push_num(sb, st->flex_grow, 2);
+            grace_sb_push_byte(sb, ';');
+            if (nui_fabsd(st->flex_shrink - 1.0) > 0.01) {
+                grace_sb_push_mem(sb, "flex-shrink:", 12);
+                nui_ssr_push_num(sb, st->flex_shrink, 2);
+                grace_sb_push_byte(sb, ';');
+            }
+        }
+        if (pst && pst->dir == NUI_DIR_ROW) grace_sb_push_mem(sb, "min-width:0;", 12);
+        else grace_sb_push_mem(sb, "min-height:0;", 13);
+    } else if (parent && parent->kind == NUI_KIND_SCROLL) {
+        grace_sb_push_mem(sb, "flex-shrink:0;", 14);
+    } else if (nui_fabsd(st->flex_shrink - 1.0) > 0.01) {
+        grace_sb_push_mem(sb, "flex-shrink:", 12);
+        nui_ssr_push_num(sb, st->flex_shrink, 2);
+        grace_sb_push_byte(sb, ';');
+    }
+
+    /* Sizing */
+    nui_ssr_push_dim(sb, "width", st->w);
+    nui_ssr_push_dim(sb, "height", st->h);
+    nui_ssr_push_dim(sb, "min-width", st->min_w);
+    nui_ssr_push_dim(sb, "max-width", st->max_w);
+    nui_ssr_push_dim(sb, "min-height", st->min_h);
+    nui_ssr_push_dim(sb, "max-height", st->max_h);
+
+    /* Overflow */
+    if (el->kind == NUI_KIND_SCROLL) {
+        grace_sb_push_mem(sb, "overflow-x:", 11);
+        grace_sb_push_str(sb, st->overflow_x == NUI_OVERFLOW_SCROLL ? "auto;" : "hidden;");
+        grace_sb_push_mem(sb, "overflow-y:auto;", 16);
+    } else if (el->kind == NUI_KIND_WEBVIEW) {
+        grace_sb_push_mem(sb, "overflow-x:hidden;overflow-y:auto;", 34);
+    } else if (el->kind == NUI_KIND_PROGRESS) {
+        grace_sb_push_mem(sb, "overflow:hidden;", 16);
+    } else {
+        if (st->overflow_x == NUI_OVERFLOW_HIDDEN && st->overflow_y == NUI_OVERFLOW_HIDDEN) {
+            grace_sb_push_mem(sb, "overflow:hidden;", 16);
+        } else {
+            if (st->overflow_x == NUI_OVERFLOW_HIDDEN) grace_sb_push_mem(sb, "overflow-x:hidden;", 18);
+            else if (st->overflow_x == NUI_OVERFLOW_SCROLL) grace_sb_push_mem(sb, "overflow-x:auto;", 16);
+            if (st->overflow_y == NUI_OVERFLOW_HIDDEN) grace_sb_push_mem(sb, "overflow-y:hidden;", 18);
+            else if (st->overflow_y == NUI_OVERFLOW_SCROLL) grace_sb_push_mem(sb, "overflow-y:auto;", 16);
+        }
+    }
+
+    /* Padding & Margin */
+    if (st->pad[0] != 0.0 || st->pad[1] != 0.0 || st->pad[2] != 0.0 || st->pad[3] != 0.0) {
+        grace_sb_push_mem(sb, "padding:", 8);
+        nui_ssr_push_num(sb, st->pad[0], 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_num(sb, st->pad[1], 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_num(sb, st->pad[2], 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_num(sb, st->pad[3], 2); grace_sb_push_mem(sb, "px;", 3);
+    }
+    if (st->margin[0] != 0.0 || st->margin[1] != 0.0 || st->margin[2] != 0.0 || st->margin[3] != 0.0) {
+        grace_sb_push_mem(sb, "margin:", 7);
+        nui_ssr_push_num(sb, st->margin[0], 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_num(sb, st->margin[1], 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_num(sb, st->margin[2], 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_num(sb, st->margin[3], 2); grace_sb_push_mem(sb, "px;", 3);
+    }
+
+    /* Background & Gradient */
+    if (el->kind != NUI_KIND_SWITCH && el->kind != NUI_KIND_CHECKBOX && el->kind != NUI_KIND_SLIDER &&
+        el->kind != NUI_KIND_CANVAS && el->kind != NUI_KIND_IMAGE) {
+        if (st->has_grad) {
+            grace_sb_push_mem(sb, "background:linear-gradient(", 27);
+            nui_ssr_push_num(sb, st->grad_angle, 2);
+            grace_sb_push_mem(sb, "deg,", 4);
+            nui_ssr_push_color(sb, st->grad_from);
+            grace_sb_push_byte(sb, ',');
+            nui_ssr_push_color(sb, st->grad_to);
+            grace_sb_push_mem(sb, ");", 2);
+        } else if (st->bg.set && st->bg.a > 0.001f) {
+            grace_sb_push_mem(sb, "background:", 11);
+            nui_ssr_push_color(sb, st->bg);
+            grace_sb_push_byte(sb, ';');
+        }
+    }
+
+    /* Borders */
+    if (el->kind != NUI_KIND_CHECKBOX && el->kind != NUI_KIND_SWITCH && el->kind != NUI_KIND_SLIDER && el->kind != NUI_KIND_DIVIDER) {
+        if (st->border_w[0] > 0.0 || st->border_w[1] > 0.0 || st->border_w[2] > 0.0 || st->border_w[3] > 0.0) {
+            NuiColor bc = st->border_color.set ? st->border_color : nui_hex_u32(dark_now ? 0x27272a : 0xe4e4e7, 1.0f);
+            if (nui_fabsd(st->border_w[0] - st->border_w[1]) < 0.01 &&
+                nui_fabsd(st->border_w[0] - st->border_w[2]) < 0.01 &&
+                nui_fabsd(st->border_w[0] - st->border_w[3]) < 0.01) {
+                grace_sb_push_mem(sb, "border:", 7);
+                nui_ssr_push_num(sb, st->border_w[0], 2);
+                grace_sb_push_mem(sb, "px solid ", 9);
+                nui_ssr_push_color(sb, bc);
+                grace_sb_push_byte(sb, ';');
+            } else {
+                const char *bn[4] = { "border-top:", "border-right:", "border-bottom:", "border-left:" };
+                for (int s = 0; s < 4; s++) {
+                    if (st->border_w[s] > 0.0) {
+                        grace_sb_push_str(sb, bn[s]);
+                        nui_ssr_push_num(sb, st->border_w[s], 2);
+                        grace_sb_push_mem(sb, "px solid ", 9);
+                        nui_ssr_push_color(sb, bc);
+                        grace_sb_push_byte(sb, ';');
+                    }
+                }
+            }
+        }
+    }
+
+    /* Border Radius */
+    if (st->radius_full) {
+        grace_sb_push_mem(sb, "border-radius:9999px;", 21);
+    } else if (st->radius > 0.0) {
+        grace_sb_push_mem(sb, "border-radius:", 14);
+        nui_ssr_push_num(sb, st->radius, 2);
+        grace_sb_push_mem(sb, "px;", 3);
+    }
+
+    /* Shadow */
+    if (st->has_shadow && st->shadow_color.a > 0.001f) {
+        grace_sb_push_mem(sb, "box-shadow:", 11);
+        nui_ssr_push_num(sb, st->shadow_x, 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_num(sb, st->shadow_y, 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_num(sb, st->shadow_blur, 2); grace_sb_push_mem(sb, "px ", 3);
+        nui_ssr_push_color(sb, st->shadow_color);
+        grace_sb_push_byte(sb, ';');
+    }
+
+    /* Typography (emit when different from parent or on root / text-bearing controls) */
+    int emit_typo = (!pst || el->kind == NUI_KIND_TEXT || el->kind == NUI_KIND_BUTTON ||
+                     el->kind == NUI_KIND_LINK || el->kind == NUI_KIND_INPUT || el->kind == NUI_KIND_TEXTAREA);
+    if (st->color.set && (!pst || !nui_color_eq(st->color, pst->color))) {
+        grace_sb_push_mem(sb, "color:", 6);
+        nui_ssr_push_color(sb, st->color);
+        grace_sb_push_byte(sb, ';');
+    }
+    if ((emit_typo && (!pst || nui_fabsd(st->font_size - pst->font_size) > 0.01)) || st->font_size_set) {
+        grace_sb_push_mem(sb, "font-size:", 10);
+        nui_ssr_push_num(sb, st->font_size, 2);
+        grace_sb_push_mem(sb, "px;", 3);
+    }
+    if ((emit_typo && (!pst || st->font_weight != pst->font_weight)) || st->font_weight_set) {
+        grace_sb_push_mem(sb, "font-weight:", 12);
+        grace_sb_push_i64(sb, st->font_weight > 0 ? st->font_weight : 400);
+        grace_sb_push_byte(sb, ';');
+    }
+    if (!pst || st->font_mono != pst->font_mono || st->font_mono_set) {
+        if (st->font_mono) grace_sb_push_mem(sb, "font-family:var(--g-mono);", 26);
+        else if (pst && pst->font_mono) grace_sb_push_mem(sb, "font-family:var(--g-sans);", 26);
+    }
+    if (st->letter_spacing_set && nui_fabsd(st->letter_spacing) > 0.0001) {
+        grace_sb_push_mem(sb, "letter-spacing:", 15);
+        nui_ssr_push_num(sb, st->letter_spacing, 4);
+        grace_sb_push_mem(sb, "em;", 3);
+    }
+    if (st->line_height_set && st->line_height > 0.0) {
+        grace_sb_push_mem(sb, "line-height:", 12);
+        nui_ssr_push_num(sb, st->line_height, 4);
+        grace_sb_push_byte(sb, ';');
+    } else if (is_leaf_text) {
+        double lh = st->font_size >= 48.0 ? 1.04 : 1.35;
+        grace_sb_push_mem(sb, "line-height:", 12);
+        nui_ssr_push_num(sb, lh, 2);
+        grace_sb_push_byte(sb, ';');
+    }
+    if (st->text_align_set || (is_leaf_text && st->text_align != NUI_TEXT_LEFT)) {
+        grace_sb_push_mem(sb, "text-align:", 11);
+        grace_sb_push_str(sb, st->text_align == NUI_TEXT_CENTER ? "center;" : (st->text_align == NUI_TEXT_RIGHT ? "right;" : "left;"));
+    }
+    if (st->truncate) {
+        grace_sb_push_mem(sb, "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;", 58);
+    } else if (is_leaf_text) {
+        if (pst && pst->dir == NUI_DIR_ROW && st->flex_shrink < 0.01 && st->w.kind == NUI_DIM_AUTO) {
+            grace_sb_push_mem(sb, "white-space:pre;", 16);
+        } else {
+            grace_sb_push_mem(sb, "white-space:pre-wrap;word-break:break-word;", 43);
+        }
+    }
+
+    /* Opacity, Transforms, Cursor, Pointer-Events */
+    if (st->opacity < 0.999) {
+        grace_sb_push_mem(sb, "opacity:", 8);
+        nui_ssr_push_num(sb, st->opacity, 4);
+        grace_sb_push_byte(sb, ';');
+    }
+    if (nui_fabsd(st->scale - 1.0) > 0.001 || nui_fabsd(st->translate_x) > 0.01 ||
+        nui_fabsd(st->translate_y) > 0.01 || nui_fabsd(st->rotate_deg) > 0.01) {
+        grace_sb_push_mem(sb, "transform:translate(", 20);
+        nui_ssr_push_num(sb, st->translate_x, 2);
+        grace_sb_push_mem(sb, "px,", 3);
+        nui_ssr_push_num(sb, st->translate_y, 2);
+        grace_sb_push_mem(sb, "px) scale(", 10);
+        nui_ssr_push_num(sb, st->scale, 4);
+        grace_sb_push_mem(sb, ") rotate(", 9);
+        nui_ssr_push_num(sb, st->rotate_deg, 2);
+        grace_sb_push_mem(sb, "deg);", 5);
+    }
+    if (st->transition_ms > 0.0) {
+        grace_sb_push_mem(sb, "transition:color .14s,background .14s,border-color .14s,transform .14s,opacity .14s;", 84);
+    }
+    if (el->disabled) grace_sb_push_mem(sb, "cursor:not-allowed;", 19);
+    else if (st->cursor_pointer) grace_sb_push_mem(sb, "cursor:pointer;", 15);
+    if (st->pointer_none) grace_sb_push_mem(sb, "pointer-events:none;", 20);
+}
+
+static void nui_ssr_write_canvas_svg(GraceStrBuilder *sb, NuiSsrCssTable *css, NuiElem *el, int *grad_seq, int dark_now) {
+    nui_record_canvas(el);
+    double w = el->canvas.width > 1.0 ? el->canvas.width : (el->w > 1.0 ? el->w : 600.0);
+    double h = el->canvas.height > 1.0 ? el->canvas.height : (el->h > 1.0 ? el->h : 200.0);
+    GraceStrBuilder *st_sb = grace_sb_with_capacity(64);
+    grace_sb_push_mem(st_sb, "display:block;width:100%;height:", 32);
+    nui_ssr_push_num(st_sb, h, 2);
+    grace_sb_push_mem(st_sb, "px;", 3);
+    char *st_str = grace_html_into_str(st_sb);
+    int cls_id = nui_ssr_register_class(css, st_str, NULL, dark_now);
+    free(st_str);
+    grace_sb_push_mem(sb, "<svg", 4);
+    if (el->id && el->id[0]) {
+        grace_sb_push_mem(sb, " id=\"", 5);
+        grace_sb_push_escaped_html(sb, el->id, strlen(el->id));
+        grace_sb_push_byte(sb, '"');
+    }
+    if (cls_id >= 0) {
+        char cb[24];
+        snprintf(cb, sizeof(cb), " class=\"g%d\"", cls_id);
+        grace_sb_push_str(sb, cb);
+    }
+    grace_sb_push_mem(sb, " viewBox=\"0 0 ", 14);
+    nui_ssr_push_num(sb, w, 2);
+    grace_sb_push_byte(sb, ' ');
+    nui_ssr_push_num(sb, h, 2);
+    grace_sb_push_mem(sb, "\" width=\"100%\" height=\"", 23);
+    nui_ssr_push_num(sb, h, 2);
+    grace_sb_push_mem(sb, "\" preserveAspectRatio=\"xMidYMid meet\">", 38);
+
+    GraceStrBuilder *path_sb = grace_sb_with_capacity(64);
+    int g_depth = 0;
+
+    for (int i = 0; i < el->canvas.cmd_len; i++) {
+        const NuiCanvasCmd *c = &el->canvas.cmds[i];
+        switch (c->op) {
+            case NUI_COP_CLEAR:
+                grace_sb_push_mem(sb, "<rect width=\"100%\" height=\"100%\" fill=\"", 39);
+                nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\"/>", 3);
+                break;
+            case NUI_COP_FILL_RECT:
+                grace_sb_push_mem(sb, "<rect x=\"", 9); nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" y=\"", 5); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" width=\"", 9); nui_ssr_push_num(sb, c->c, 2);
+                grace_sb_push_mem(sb, "\" height=\"", 10); nui_ssr_push_num(sb, c->d, 2);
+                grace_sb_push_mem(sb, "\" fill=\"", 8); nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\"/>", 3);
+                break;
+            case NUI_COP_STROKE_RECT:
+                grace_sb_push_mem(sb, "<rect x=\"", 9); nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" y=\"", 5); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" width=\"", 9); nui_ssr_push_num(sb, c->c, 2);
+                grace_sb_push_mem(sb, "\" height=\"", 10); nui_ssr_push_num(sb, c->d, 2);
+                grace_sb_push_mem(sb, "\" fill=\"none\" stroke=\"", 22); nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\" stroke-width=\"", 16); nui_ssr_push_num(sb, c->e, 2);
+                grace_sb_push_mem(sb, "\"/>", 3);
+                break;
+            case NUI_COP_FILL_RRECT:
+                grace_sb_push_mem(sb, "<rect x=\"", 9); nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" y=\"", 5); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" width=\"", 9); nui_ssr_push_num(sb, c->c, 2);
+                grace_sb_push_mem(sb, "\" height=\"", 10); nui_ssr_push_num(sb, c->d, 2);
+                grace_sb_push_mem(sb, "\" rx=\"", 6); nui_ssr_push_num(sb, c->e, 2);
+                grace_sb_push_mem(sb, "\" fill=\"", 8); nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\"/>", 3);
+                break;
+            case NUI_COP_STROKE_RRECT:
+                grace_sb_push_mem(sb, "<rect x=\"", 9); nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" y=\"", 5); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" width=\"", 9); nui_ssr_push_num(sb, c->c, 2);
+                grace_sb_push_mem(sb, "\" height=\"", 10); nui_ssr_push_num(sb, c->d, 2);
+                grace_sb_push_mem(sb, "\" rx=\"", 6); nui_ssr_push_num(sb, c->e, 2);
+                grace_sb_push_mem(sb, "\" fill=\"none\" stroke=\"", 22); nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\" stroke-width=\"", 16); nui_ssr_push_num(sb, c->f, 2);
+                grace_sb_push_mem(sb, "\"/>", 3);
+                break;
+            case NUI_COP_FILL_CIRCLE:
+                grace_sb_push_mem(sb, "<circle cx=\"", 12); nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" cy=\"", 6); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" r=\"", 5); nui_ssr_push_num(sb, nui_fmaxd(0.0, c->c), 2);
+                grace_sb_push_mem(sb, "\" fill=\"", 8); nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\"/>", 3);
+                break;
+            case NUI_COP_STROKE_CIRCLE:
+                grace_sb_push_mem(sb, "<circle cx=\"", 12); nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" cy=\"", 6); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" r=\"", 5); nui_ssr_push_num(sb, nui_fmaxd(0.0, c->c), 2);
+                grace_sb_push_mem(sb, "\" fill=\"none\" stroke=\"", 22); nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\" stroke-width=\"", 16); nui_ssr_push_num(sb, c->d, 2);
+                grace_sb_push_mem(sb, "\"/>", 3);
+                break;
+            case NUI_COP_LINE:
+                grace_sb_push_mem(sb, "<line x1=\"", 10); nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" y1=\"", 6); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" x2=\"", 6); nui_ssr_push_num(sb, c->c, 2);
+                grace_sb_push_mem(sb, "\" y2=\"", 6); nui_ssr_push_num(sb, c->d, 2);
+                grace_sb_push_mem(sb, "\" stroke=\"", 10); nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\" stroke-width=\"", 16); nui_ssr_push_num(sb, c->e, 2);
+                grace_sb_push_mem(sb, "\"/>", 3);
+                break;
+            case NUI_COP_FILL_GRAD_RECT: {
+                int gid = (*grad_seq)++;
+                grace_sb_push_mem(sb, "<defs><linearGradient id=\"gr", 28);
+                grace_sb_push_i64(sb, gid);
+                grace_sb_push_mem(sb, "\"><stop offset=\"0%\" stop-color=\"", 32);
+                nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\"/><stop offset=\"100%\" stop-color=\"", 35);
+                nui_ssr_push_color(sb, c->col2);
+                grace_sb_push_mem(sb, "\"/></linearGradient></defs><rect x=\"", 36);
+                nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" y=\"", 5); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" width=\"", 9); nui_ssr_push_num(sb, c->c, 2);
+                grace_sb_push_mem(sb, "\" height=\"", 10); nui_ssr_push_num(sb, c->d, 2);
+                grace_sb_push_mem(sb, "\" rx=\"", 6); nui_ssr_push_num(sb, c->e, 2);
+                grace_sb_push_mem(sb, "\" fill=\"url(#gr", 15);
+                grace_sb_push_i64(sb, gid);
+                grace_sb_push_mem(sb, ")\"/>", 4);
+                break;
+            }
+            case NUI_COP_FILL_TEXT: {
+                int flags = (int)llround(c->d);
+                int is_mono = (flags & 1) != 0;
+                int is_right = (flags & 2) != 0;
+                grace_sb_push_mem(sb, "<text x=\"", 9); nui_ssr_push_num(sb, c->a, 2);
+                grace_sb_push_mem(sb, "\" y=\"", 5); nui_ssr_push_num(sb, c->b, 2);
+                grace_sb_push_mem(sb, "\" fill=\"", 8); nui_ssr_push_color(sb, c->col1);
+                grace_sb_push_mem(sb, "\" font-size=\"", 13); nui_ssr_push_num(sb, c->c, 2);
+                grace_sb_push_mem(sb, "\" font-weight=\"", 15);
+                grace_sb_push_str(sb, is_mono ? (is_right ? "700" : "600") : "500");
+                grace_sb_push_mem(sb, "\" font-family=\"", 15);
+                grace_sb_push_str(sb, is_mono ? "var(--g-mono)" : "var(--g-sans)");
+                if (is_right) grace_sb_push_mem(sb, "\" text-anchor=\"end", 18);
+                grace_sb_push_mem(sb, "\" dominant-baseline=\"hanging\">", 30);
+                if (c->text) grace_sb_push_escaped_html(sb, c->text, strlen(c->text));
+                grace_sb_push_mem(sb, "</text>", 7);
+                break;
+            }
+            case NUI_COP_BEGIN_PATH: grace_sb_clear(path_sb); break;
+            case NUI_COP_MOVE_TO:
+                grace_sb_push_mem(path_sb, "M", 1); nui_ssr_push_num(path_sb, c->a, 2);
+                grace_sb_push_byte(path_sb, ' '); nui_ssr_push_num(path_sb, c->b, 2);
+                grace_sb_push_byte(path_sb, ' ');
+                break;
+            case NUI_COP_LINE_TO:
+                grace_sb_push_mem(path_sb, "L", 1); nui_ssr_push_num(path_sb, c->a, 2);
+                grace_sb_push_byte(path_sb, ' '); nui_ssr_push_num(path_sb, c->b, 2);
+                grace_sb_push_byte(path_sb, ' ');
+                break;
+            case NUI_COP_CLOSE_PATH: grace_sb_push_mem(path_sb, "Z ", 2); break;
+            case NUI_COP_FILL_PATH:
+                if (path_sb->len > 0) {
+                    grace_sb_push_mem(sb, "<path d=\"", 9);
+                    grace_sb_push_mem(sb, (const char *)path_sb->data, (size_t)path_sb->len);
+                    grace_sb_push_mem(sb, "\" fill=\"", 8);
+                    nui_ssr_push_color(sb, c->col1);
+                    grace_sb_push_mem(sb, "\"/>", 3);
+                }
+                break;
+            case NUI_COP_STROKE_PATH:
+                if (path_sb->len > 0) {
+                    grace_sb_push_mem(sb, "<path d=\"", 9);
+                    grace_sb_push_mem(sb, (const char *)path_sb->data, (size_t)path_sb->len);
+                    grace_sb_push_mem(sb, "\" fill=\"none\" stroke=\"", 22);
+                    nui_ssr_push_color(sb, c->col1);
+                    grace_sb_push_mem(sb, "\" stroke-width=\"", 16);
+                    nui_ssr_push_num(sb, c->a, 2);
+                    grace_sb_push_mem(sb, "\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>", 50);
+                }
+                break;
+            case NUI_COP_SAVE:
+                grace_sb_push_mem(sb, "<g>", 3);
+                g_depth++;
+                break;
+            case NUI_COP_RESTORE:
+                if (g_depth > 0) { grace_sb_push_mem(sb, "</g>", 4); g_depth--; }
+                break;
+            case NUI_COP_TRANSLATE:
+                grace_sb_push_mem(sb, "<g transform=\"translate(", 24);
+                nui_ssr_push_num(sb, c->a, 2); grace_sb_push_byte(sb, ',');
+                nui_ssr_push_num(sb, c->b, 2); grace_sb_push_mem(sb, ")\">", 3);
+                g_depth++;
+                break;
+            case NUI_COP_SCALE:
+                grace_sb_push_mem(sb, "<g transform=\"scale(", 20);
+                nui_ssr_push_num(sb, c->a, 4); grace_sb_push_byte(sb, ',');
+                nui_ssr_push_num(sb, c->b, 4); grace_sb_push_mem(sb, ")\">", 3);
+                g_depth++;
+                break;
+            case NUI_COP_ROTATE:
+                grace_sb_push_mem(sb, "<g transform=\"rotate(", 21);
+                nui_ssr_push_num(sb, c->a * (180.0 / 3.14159265358979323846), 2);
+                grace_sb_push_mem(sb, ")\">", 3);
+                g_depth++;
+                break;
+        }
+    }
+    while (g_depth-- > 0) grace_sb_push_mem(sb, "</g>", 4);
+    grace_sb_free(path_sb);
+    grace_sb_push_mem(sb, "</svg>", 6);
+}
+
+static int nui_is_css_ident_ch(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+static void nui_ssr_rewrite_shadow_css(GraceStrBuilder *sb, const char *css, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        if (i + 5 <= len && memcmp(css + i, ":root", 5) == 0 && (i + 5 == len || !nui_is_css_ident_ch(css[i + 5]))) {
+            grace_sb_push_mem(sb, ":host", 5);
+            i += 5;
+            continue;
+        }
+        int prev_boundary = (i == 0 || css[i - 1] == '}' || css[i - 1] == ',' || css[i - 1] == ';' ||
+                             css[i - 1] == ' ' || css[i - 1] == '\n' || css[i - 1] == '\t');
+        if (prev_boundary && i + 4 <= len &&
+            (memcmp(css + i, "html", 4) == 0 || memcmp(css + i, "body", 4) == 0)) {
+            char nxt = (i + 4 < len) ? css[i + 4] : '\0';
+            if (nxt == '{' || nxt == ',' || nxt == ' ' || nxt == '\t' || nxt == '\n') {
+                grace_sb_push_mem(sb, ".grace-wv-body", 14);
+                i += 4;
+                continue;
+            }
+        }
+        grace_sb_push_byte(sb, css[i++]);
+    }
+}
+
+static const char *nui_ci_strstr(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return hay;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i]) {
+            char a = p[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (b >= 'A' && b <= 'Z') b += 32;
+            if (a != b) break;
+            i++;
+        }
+        if (i == nlen) return p;
+    }
+    return NULL;
+}
+
+static void nui_ssr_write_webview(GraceStrBuilder *sb, NuiSsrCssTable *css, const NuiElem *el, const NuiElem *parent, int dark_now) {
+    if ((!el->html || !el->html[0]) && el->url && el->url[0]) {
+        GraceStrBuilder *st_sb = grace_sb_with_capacity(128);
+        grace_sb_push_mem(st_sb, "border:0;", 9);
+        nui_ssr_write_inline_style(st_sb, el, parent, dark_now);
+        char *st_str = grace_html_into_str(st_sb);
+        int cls_id = nui_ssr_register_class(css, st_str, NULL, dark_now);
+        free(st_str);
+        grace_sb_push_mem(sb, "<iframe", 7);
+        if (el->id && el->id[0]) {
+            grace_sb_push_mem(sb, " id=\"", 5);
+            grace_sb_push_escaped_html(sb, el->id, strlen(el->id));
+            grace_sb_push_byte(sb, '"');
+        }
+        if (cls_id >= 0) {
+            char cb[24];
+            snprintf(cb, sizeof(cb), " class=\"g%d\"", cls_id);
+            grace_sb_push_str(sb, cb);
+        }
+        grace_sb_push_mem(sb, " src=\"", 6);
+        grace_sb_push_escaped_html(sb, el->url, strlen(el->url));
+        grace_sb_push_mem(sb, "\"></iframe>", 11);
+        return;
+    }
+
+    /* Declarative Shadow DOM: 100% CSS-isolated, unescaped semantic HTML5, zero JS required! */
+    GraceStrBuilder *wv_sb = grace_sb_with_capacity(128);
+    grace_sb_push_mem(wv_sb, "overflow-y:auto;", 16);
+    nui_ssr_write_inline_style(wv_sb, el, parent, dark_now);
+    char *wv_str = grace_html_into_str(wv_sb);
+    int wv_cls = nui_ssr_register_class(css, wv_str, NULL, dark_now);
+    free(wv_str);
+
+    grace_sb_push_mem(sb, "<div", 4);
+    if (el->id && el->id[0]) {
+        grace_sb_push_mem(sb, " id=\"", 5);
+        grace_sb_push_escaped_html(sb, el->id, strlen(el->id));
+        grace_sb_push_byte(sb, '"');
+    }
+    if (wv_cls >= 0) {
+        char cb[40];
+        snprintf(cb, sizeof(cb), " class=\"grace-ssr-wv g%d\"", wv_cls);
+        grace_sb_push_str(sb, cb);
+    } else {
+        grace_sb_push_mem(sb, " class=\"grace-ssr-wv\"", 21);
+    }
+    grace_sb_push_mem(sb, "><template shadowrootmode=\"open\"><style>:host{display:block;overflow-y:auto;height:100%;min-height:0;box-sizing:border-box;}", 124);
+
+    const char *html = el->html ? el->html : "";
+    const char *sp = html;
+    while ((sp = nui_ci_strstr(sp, "<style")) != NULL) {
+        const char *gt = strchr(sp, '>');
+        if (!gt) break;
+        const char *end = nui_ci_strstr(gt + 1, "</style>");
+        if (!end) break;
+        nui_ssr_rewrite_shadow_css(sb, gt + 1, (size_t)(end - (gt + 1)));
+        sp = end + 8;
+    }
+    grace_sb_push_mem(sb, "</style><div class=\"grace-wv-body\">", 35);
+
+    /* Extract <body> inner content (or full fragment), stripping <script> blocks for pure SSR */
+    const char *body_start = html;
+    const char *body_end = html + strlen(html);
+    const char *btag = nui_ci_strstr(html, "<body");
+    if (btag) {
+        const char *gt = strchr(btag, '>');
+        if (gt) body_start = gt + 1;
+        const char *bend = nui_ci_strstr(body_start, "</body>");
+        if (bend) body_end = bend;
+    }
+
+    const char *cur = body_start;
+    while (cur < body_end) {
+        const char *sc = nui_ci_strstr(cur, "<script");
+        if (!sc || sc >= body_end) {
+            grace_sb_push_mem(sb, cur, (size_t)(body_end - cur));
+            break;
+        }
+        if (sc > cur) grace_sb_push_mem(sb, cur, (size_t)(sc - cur));
+        const char *sc_end = nui_ci_strstr(sc, "</script>");
+        if (!sc_end || sc_end >= body_end) break;
+        cur = sc_end + 9;
+    }
+
+    grace_sb_push_mem(sb, "</div></template></div>", 23);
+}
+
+static const char *nui_ssr_html_tag(const NuiElem *el) {
+    if (el->kind == NUI_KIND_LINK) return "a";
+    if (el->kind == NUI_KIND_BUTTON) return "button";
+    if (el->kind == NUI_KIND_INPUT) return "input";
+    if (el->kind == NUI_KIND_TEXTAREA) return "textarea";
+    if (el->kind == NUI_KIND_IMAGE) return "img";
+    if (el->kind == NUI_KIND_DIVIDER) return "hr";
+    if (el->kind == NUI_KIND_TEXT) {
+        if (el->tag) {
+            if (strcmp(el->tag, "H1") == 0) return "h1";
+            if (strcmp(el->tag, "H2") == 0) return "h2";
+            if (strcmp(el->tag, "H3") == 0) return "h3";
+            if (strcmp(el->tag, "P") == 0) return "p";
+            if (strcmp(el->tag, "Code") == 0) return "code";
+            if (strcmp(el->tag, "Span") == 0) return "span";
+        }
+        return "div";
+    }
+    return "div";
+}
+
+static void nui_ssr_write_elem(GraceStrBuilder *sb, NuiSsrCssTable *css, NuiElem *el, NuiElem *parent, int dark_now, int *grad_seq) {
+    if (!el || el->style.display == NUI_DISPLAY_NONE) return;
+
+    if (el->kind == NUI_KIND_CANVAS) {
+        nui_ssr_write_canvas_svg(sb, css, el, grad_seq, dark_now);
+        return;
+    }
+    if (el->kind == NUI_KIND_WEBVIEW) {
+        nui_ssr_write_webview(sb, css, el, parent, dark_now);
+        return;
+    }
+
+    const char *htag = nui_ssr_html_tag(el);
+
+    /* Deduplicate base + hover/active/focus declarations into a single stylesheet class `.g<id>` */
+    GraceStrBuilder *base_sb = grace_sb_with_capacity(160);
+    if (el->kind == NUI_KIND_DIVIDER) {
+        grace_sb_push_mem(base_sb, "border:0;margin:0;width:100%;", 29);
+    } else if (el->kind == NUI_KIND_IMAGE) {
+        grace_sb_push_mem(base_sb, "object-fit:cover;", 17);
+    } else if (el->kind == NUI_KIND_SWITCH) {
+        grace_sb_push_str(base_sb, el->checked ? "background:#6366f1;" : (dark_now ? "background:#3f3f46;" : "background:#d4d4d8;"));
+    } else if (el->kind == NUI_KIND_CHECKBOX) {
+        if (el->checked) grace_sb_push_mem(base_sb, "background:#6366f1;border:1.5px solid #6366f1;justify-content:center;align-items:center;", 88);
+        else grace_sb_push_str(base_sb, dark_now ? "background:transparent;border:1.5px solid #52525b;justify-content:center;align-items:center;" : "background:transparent;border:1.5px solid #a1a1aa;justify-content:center;align-items:center;");
+    }
+    nui_ssr_write_inline_style(base_sb, el, parent, dark_now);
+    char *base_str = grace_html_into_str(base_sb);
+    int cls_id = nui_ssr_register_class(css, base_str, el->has_style_spec ? &el->style_spec : NULL, dark_now);
+    free(base_str);
+
+    grace_sb_push_byte(sb, '<');
+    grace_sb_push_str(sb, htag);
+
+    if (el->id && el->id[0]) {
+        grace_sb_push_mem(sb, " id=\"", 5);
+        grace_sb_push_escaped_html(sb, el->id, strlen(el->id));
+        grace_sb_push_byte(sb, '"');
+    }
+    if (cls_id >= 0) {
+        char cb[24];
+        snprintf(cb, sizeof(cb), " class=\"g%d\"", cls_id);
+        grace_sb_push_str(sb, cb);
+    }
+    if (el->aria_label && el->aria_label[0]) {
+        grace_sb_push_mem(sb, " aria-label=\"", 13);
+        grace_sb_push_escaped_html(sb, el->aria_label, strlen(el->aria_label));
+        grace_sb_push_byte(sb, '"');
+    }
+
+    if (el->kind == NUI_KIND_BUTTON) {
+        grace_sb_push_mem(sb, " type=\"button\"", 14);
+        if (el->disabled) grace_sb_push_mem(sb, " disabled", 9);
+    } else if (el->kind == NUI_KIND_LINK) {
+        const char *href = (el->href && el->href[0]) ? el->href : "#";
+        grace_sb_push_mem(sb, " href=\"", 7);
+        grace_sb_push_escaped_html(sb, href, strlen(href));
+        grace_sb_push_byte(sb, '"');
+        if (el->target && el->target[0]) {
+            grace_sb_push_mem(sb, " target=\"", 9);
+            grace_sb_push_escaped_html(sb, el->target, strlen(el->target));
+            grace_sb_push_byte(sb, '"');
+            if (strcmp(el->target, "_blank") == 0) grace_sb_push_mem(sb, " rel=\"noopener noreferrer\"", 26);
+        }
+    } else if (el->kind == NUI_KIND_INPUT) {
+        grace_sb_push_mem(sb, el->is_password ? " type=\"password\"" : " type=\"text\"", el->is_password ? 16 : 12);
+        if (el->value && el->value[0]) {
+            grace_sb_push_mem(sb, " value=\"", 8);
+            grace_sb_push_escaped_html(sb, el->value, strlen(el->value));
+            grace_sb_push_byte(sb, '"');
+        }
+        if (el->placeholder && el->placeholder[0]) {
+            grace_sb_push_mem(sb, " placeholder=\"", 14);
+            grace_sb_push_escaped_html(sb, el->placeholder, strlen(el->placeholder));
+            grace_sb_push_byte(sb, '"');
+        }
+        if (el->disabled) grace_sb_push_mem(sb, " disabled", 9);
+    } else if (el->kind == NUI_KIND_TEXTAREA) {
+        if (el->placeholder && el->placeholder[0]) {
+            grace_sb_push_mem(sb, " placeholder=\"", 14);
+            grace_sb_push_escaped_html(sb, el->placeholder, strlen(el->placeholder));
+            grace_sb_push_byte(sb, '"');
+        }
+        if (el->disabled) grace_sb_push_mem(sb, " disabled", 9);
+    } else if (el->kind == NUI_KIND_IMAGE) {
+        if (el->src && el->src[0]) {
+            grace_sb_push_mem(sb, " src=\"", 6);
+            grace_sb_push_escaped_html(sb, el->src, strlen(el->src));
+            grace_sb_push_byte(sb, '"');
+        }
+    } else if (el->kind == NUI_KIND_SWITCH) {
+        grace_sb_push_mem(sb, el->checked ? " role=\"switch\" aria-checked=\"true\"" : " role=\"switch\" aria-checked=\"false\"", el->checked ? 34 : 35);
+    } else if (el->kind == NUI_KIND_CHECKBOX) {
+        grace_sb_push_mem(sb, el->checked ? " role=\"checkbox\" aria-checked=\"true\"" : " role=\"checkbox\" aria-checked=\"false\"", el->checked ? 36 : 37);
+    } else if (el->kind == NUI_KIND_SLIDER) {
+        grace_sb_push_mem(sb, " role=\"slider\"", 14);
+    } else if (el->kind == NUI_KIND_PROGRESS) {
+        grace_sb_push_mem(sb, " role=\"progressbar\"", 19);
+    }
+    grace_sb_push_byte(sb, '>');
+
+    /* Void tags */
+    if (el->kind == NUI_KIND_INPUT || el->kind == NUI_KIND_IMAGE || el->kind == NUI_KIND_DIVIDER) {
+        return;
+    }
+
+    /* Special built-in interactive visual widgets (all styles emitted to stylesheet classes) */
+    if (el->kind == NUI_KIND_SWITCH) {
+        double h = el->h > 1.0 ? el->h : 24.0;
+        double w = el->w > 1.0 ? el->w : 44.0;
+        double ksz = nui_fmaxd(12.0, h - 4.0);
+        double kx = el->checked ? (w - ksz - 2.0) : 2.0;
+        GraceStrBuilder *ks = grace_sb_with_capacity(96);
+        grace_sb_push_mem(ks, "position:absolute;border-radius:9999px;background:#fff;width:", 61);
+        nui_ssr_push_num(ks, ksz, 2); grace_sb_push_mem(ks, "px;height:", 10);
+        nui_ssr_push_num(ks, ksz, 2); grace_sb_push_mem(ks, "px;top:", 7);
+        nui_ssr_push_num(ks, (h - ksz) * 0.5, 2); grace_sb_push_mem(ks, "px;left:", 8);
+        nui_ssr_push_num(ks, kx, 2); grace_sb_push_mem(ks, "px;", 3);
+        char *kstr = grace_html_into_str(ks);
+        int kcls = nui_ssr_register_class(css, kstr, NULL, dark_now);
+        free(kstr);
+        char kb[40];
+        snprintf(kb, sizeof(kb), "<div class=\"g%d\"></div>", kcls);
+        grace_sb_push_str(sb, kb);
+    } else if (el->kind == NUI_KIND_CHECKBOX) {
+        if (el->checked) {
+            grace_sb_push_mem(sb, "<svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" fill=\"none\"><path d=\"M2.2 6.3L4.8 8.8L9.8 3.2\" stroke=\"#fff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>", 180);
+        }
+    } else if (el->kind == NUI_KIND_SLIDER) {
+        double span = el->slider_max - el->slider_min;
+        double t = span > 1e-9 ? nui_clampd((el->slider_val - el->slider_min) / span, 0.0, 1.0) : 0.0;
+        GraceStrBuilder *trs = grace_sb_with_capacity(112);
+        grace_sb_push_mem(trs, "position:absolute;left:8px;right:8px;top:50%;height:4px;margin-top:-2px;border-radius:9999px;background:", 104);
+        grace_sb_push_str(trs, dark_now ? "#27272a;" : "#e4e4e7;");
+        char *trstr = grace_html_into_str(trs);
+        int trcls = nui_ssr_register_class(css, trstr, NULL, dark_now);
+        free(trstr);
+
+        GraceStrBuilder *fis = grace_sb_with_capacity(96);
+        grace_sb_push_mem(fis, "height:4px;border-radius:9999px;width:", 38);
+        nui_ssr_push_num(fis, t * 100.0, 2);
+        grace_sb_push_mem(fis, "%;background:", 13);
+        if (el->style.color.set) nui_ssr_push_color(fis, el->style.color); else grace_sb_push_mem(fis, "#6366f1", 7);
+        grace_sb_push_byte(fis, ';');
+        char *fistr = grace_html_into_str(fis);
+        int ficls = nui_ssr_register_class(css, fistr, NULL, dark_now);
+        free(fistr);
+
+        GraceStrBuilder *ths = grace_sb_with_capacity(144);
+        grace_sb_push_mem(ths, "position:absolute;top:50%;margin-top:-8px;width:16px;height:16px;border-radius:9999px;background:#fff;border:1.5px solid ", 122);
+        if (el->style.color.set) nui_ssr_push_color(ths, el->style.color); else grace_sb_push_mem(ths, "#6366f1", 7);
+        grace_sb_push_mem(ths, ";left:calc(8px + (100% - 16px) * ", 33);
+        nui_ssr_push_num(ths, t, 4);
+        grace_sb_push_mem(ths, " - 8px);", 8);
+        char *thstr = grace_html_into_str(ths);
+        int thcls = nui_ssr_register_class(css, thstr, NULL, dark_now);
+        free(thstr);
+
+        char slb[96];
+        snprintf(slb, sizeof(slb), "<div class=\"g%d\"><div class=\"g%d\"></div></div><div class=\"g%d\"></div>", trcls, ficls, thcls);
+        grace_sb_push_str(sb, slb);
+    } else if (el->kind == NUI_KIND_PROGRESS) {
+        double pct = nui_clampd(el->progress_val, 0.0, 1.0) * 100.0;
+        GraceStrBuilder *ps = grace_sb_with_capacity(64);
+        grace_sb_push_mem(ps, "height:100%;width:", 18);
+        nui_ssr_push_num(ps, pct, 2);
+        grace_sb_push_mem(ps, "%;background:", 13);
+        if (el->style.color.set) nui_ssr_push_color(ps, el->style.color); else grace_sb_push_mem(ps, "#6366f1", 7);
+        grace_sb_push_byte(ps, ';');
+        char *pstr = grace_html_into_str(ps);
+        int pcls = nui_ssr_register_class(css, pstr, NULL, dark_now);
+        free(pstr);
+        char pb[40];
+        snprintf(pb, sizeof(pb), "<div class=\"g%d\"></div>", pcls);
+        grace_sb_push_str(sb, pb);
+    } else if (el->kind == NUI_KIND_TEXTAREA) {
+        if (el->value && el->value[0]) grace_sb_push_escaped_html(sb, el->value, strlen(el->value));
+    } else if (el->child_len == 0 && el->text && el->text[0]) {
+        grace_sb_push_escaped_html(sb, el->text, strlen(el->text));
+    } else {
+        for (int i = 0; i < el->child_len; i++) {
+            nui_ssr_write_elem(sb, css, el->children[i], el, dark_now, grad_seq);
+        }
+    }
+
+    grace_sb_push_mem(sb, "</", 2);
+    grace_sb_push_str(sb, htag);
+    grace_sb_push_byte(sb, '>');
+}
+
+static void nui_win_render_ssr_parts(NuiWindow *win, GraceStrBuilder *out_css, GraceStrBuilder *out_body) {
+    if (!win) return;
+    int prev_headless = win->headless;
+    g_nui_ssr_active++;
+    if (win->router && win->router->root_route && win->app) {
+        NuiRouter *r = win->router;
+        for (int i = 0; i < r->cur_match.depth; i++) {
+            NuiRoute *rt = r->cur_match.chain[i];
+            if (!rt || !rt->loader_cb) continue;
+            char *ck = nui_route_make_cache_key(rt, r->path, r->query);
+            size_t sk_len = strlen(ck) + 5;
+            char *sk = (char *)malloc(sk_len);
+            snprintf(sk, sk_len, "__r:%s", ck);
+            if (!grace_nui_app_has_ssr_data(win->app, sk)) {
+                NuiLoaderEntry *le = nui_router_find_loader(r, rt, ck, 0);
+                if (le && le->state == 2 && le->data) {
+                    grace_nui_app_set_ssr_data(win->app, sk, le->data);
+                }
+            }
+            free(sk);
+            free(ck);
+        }
+    }
+    win->headless = 1;
+    win->dirty = 1;
+    nui_win_prepare_frame(win);
+    int dark_now = nui_win_effective_dark(win) ? 1 : 0;
+
+    NuiSsrCssTable css_tbl;
+    nui_ssr_css_init(&css_tbl);
+    int grad_seq = 0;
+    if (win->root) {
+        nui_ssr_write_elem(out_body, &css_tbl, win->root, NULL, dark_now, &grad_seq);
+    }
+    if (css_tbl.css && css_tbl.css->len > 0) {
+        grace_sb_push_mem(out_css, (const char *)css_tbl.css->data, (size_t)css_tbl.css->len);
+    }
+    nui_ssr_css_free(&css_tbl);
+
+    win->headless = prev_headless;
+    g_nui_ssr_active--;
+}
+
+char *grace_nui_win_render_ssr(void *win_p) {
+    NuiWindow *win = (NuiWindow *)win_p;
+    if (!win) return nui_strdup("");
+    GraceStrBuilder *css_sb = grace_sb_with_capacity(512);
+    GraceStrBuilder *body_sb = grace_sb_with_capacity(8192);
+    nui_win_render_ssr_parts(win, css_sb, body_sb);
+    GraceStrBuilder *out = grace_sb_with_capacity(css_sb->len + body_sb->len + 64);
+    if (css_sb->len > 0) {
+        grace_sb_push_mem(out, "<style>", 7);
+        grace_sb_push_mem(out, (const char *)css_sb->data, (size_t)css_sb->len);
+        grace_sb_push_mem(out, "</style>", 8);
+    }
+    if (body_sb->len > 0) {
+        grace_sb_push_mem(out, (const char *)body_sb->data, (size_t)body_sb->len);
+    }
+    grace_sb_free(css_sb);
+    grace_sb_free(body_sb);
+    return grace_html_into_str(out);
+}
+
+char *grace_nui_win_render_ssr_document(void *win_p, const char *js_url, const char *wasm_url) {
+    NuiWindow *win = (NuiWindow *)win_p;
+    if (!win) return nui_strdup("");
+    GraceStrBuilder *css_sb = grace_sb_with_capacity(1024);
+    GraceStrBuilder *body_sb = grace_sb_with_capacity(16384);
+    nui_win_render_ssr_parts(win, css_sb, body_sb);
+
+    int dark_now = nui_win_effective_dark(win) ? 1 : 0;
+    NuiColor page_bg = (win->root && win->root->style.bg.set && win->root->style.bg.a > 0.5f)
+        ? win->root->style.bg
+        : nui_hex_u32(dark_now ? 0x050505 : 0xfafafa, 1.0f);
+
+    GraceStrBuilder *doc = grace_sb_with_capacity(body_sb->len + css_sb->len + 2048);
+    grace_sb_push_str(doc, "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    grace_sb_push_str(doc, "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
+    grace_sb_push_str(doc, "<meta name=\"theme-color\" content=\"");
+    nui_ssr_push_color(doc, page_bg);
+    grace_sb_push_str(doc, "\">\n");
+    grace_sb_push_str(doc, "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n");
+    grace_sb_push_str(doc, "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n");
+    grace_sb_push_str(doc, "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n");
+    grace_sb_push_str(doc, "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap\">\n");
+    grace_sb_push_str(doc, "<title>");
+    const char *title = (win->title && win->title[0]) ? win->title : "Grace";
+    grace_sb_push_escaped_html(doc, title, strlen(title));
+    grace_sb_push_str(doc, "</title>\n");
+    if (win->description && win->description[0]) {
+        grace_sb_push_str(doc, "<meta name=\"description\" content=\"");
+        grace_sb_push_escaped_html(doc, win->description, strlen(win->description));
+        grace_sb_push_str(doc, "\">\n");
+    }
+    grace_sb_push_str(doc, "<style>\n");
+    grace_sb_push_str(doc, ":root{--g-sans:'Inter','Helvetica Neue','Neue Haas Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--g-mono:'JetBrains Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace}\n");
+    grace_sb_push_str(doc, "*,*::before,*::after{box-sizing:border-box}\n");
+    grace_sb_push_str(doc, "html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:");
+    nui_ssr_push_color(doc, page_bg);
+    grace_sb_push_str(doc, ";font-family:var(--g-sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}\n");
+    grace_sb_push_str(doc, "#grace-root{position:relative;width:100vw;height:100vh;overflow:hidden;display:flex;flex-direction:column}\n");
+    grace_sb_push_str(doc, "button{appearance:none;background:transparent;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:inherit}\n");
+    grace_sb_push_str(doc, "input,textarea{appearance:none;outline:none;resize:none;margin:0;font:inherit;color:inherit}\n");
+    grace_sb_push_str(doc, "a{color:inherit;text-decoration:none}\n");
+    grace_sb_push_str(doc, "h1,h2,h3,p,code{margin:0;font-size:inherit;font-weight:inherit;font-family:inherit}\n");
+    grace_sb_push_str(doc, "::selection{background:#ff3b1f;color:#050505}\n");
+    grace_sb_push_str(doc, "::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(140,137,130,0.35);border-radius:9999px}\n");
+    if (css_sb->len > 0) {
+        grace_sb_push_mem(doc, (const char *)css_sb->data, (size_t)css_sb->len);
+        grace_sb_push_byte(doc, '\n');
+    }
+    grace_sb_push_str(doc, "</style>\n</head>\n<body>\n<div id=\"grace-root\" data-grace-ssr=\"1\">");
+    if (body_sb->len > 0) {
+        grace_sb_push_mem(doc, (const char *)body_sb->data, (size_t)body_sb->len);
+    }
+    grace_sb_push_str(doc, "</div>\n");
+    if (win->app && win->app->ssr_len > 0) {
+        grace_sb_push_str(doc, "<script id=\"__grace-state\" type=\"application/json\">{");
+        for (int i = 0; i < win->app->ssr_len; i++) {
+            if (i > 0) grace_sb_push_byte(doc, ',');
+            GraceStrBuilder *ksb = grace_sb_with_capacity(64);
+            grace_ui_push_json_str(ksb, win->app->ssr_keys[i]);
+            char *kjson = grace_sb_finish(ksb);
+            grace_sb_free(ksb);
+            for (const char *p = kjson; *p; p++) {
+                if (p[0] == '<' && p[1] == '/') { grace_sb_push_mem(doc, "<\\/", 3); p++; }
+                else grace_sb_push_byte(doc, *p);
+            }
+            free(kjson);
+            grace_sb_push_byte(doc, ':');
+            GraceStrBuilder *vsb = grace_sb_with_capacity(128);
+            grace_ui_push_json_str(vsb, win->app->ssr_vals[i]);
+            char *vjson = grace_sb_finish(vsb);
+            grace_sb_free(vsb);
+            for (const char *p = vjson; *p; p++) {
+                if (p[0] == '<' && p[1] == '/') { grace_sb_push_mem(doc, "<\\/", 3); p++; }
+                else grace_sb_push_byte(doc, *p);
+            }
+            free(vjson);
+        }
+        grace_sb_push_str(doc, "}</script>\n");
+    }
+    if (js_url && js_url[0] && wasm_url && wasm_url[0]) {
+        grace_sb_push_str(doc, "<script src=\"");
+        grace_sb_push_escaped_html(doc, js_url, strlen(js_url));
+        grace_sb_push_str(doc, "\"></script>\n<script>window.__graceBootWeb({wasmUrl:\"");
+        grace_sb_push_escaped_html(doc, wasm_url, strlen(wasm_url));
+        grace_sb_push_str(doc, "\"});</script>\n");
+    }
+    grace_sb_push_str(doc, "</body>\n</html>\n");
+
+    grace_sb_free(css_sb);
+    grace_sb_free(body_sb);
+    return grace_html_into_str(doc);
+}
+
+int64_t grace_nui_app_prerender(void *app_p, const char *out_dir, const char *js_url, const char *wasm_url) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app || !out_dir || !out_dir[0] || app->win_len <= 0 || !app->windows[0]) return -1;
+    NuiWindow *win = app->windows[0];
+    NuiRouter *router = win->router ? win->router : (app->router ? app->router : g_nui_active_router);
+
+    if (!grace_fs_mkdir_all(out_dir)) return -1;
+
+    if (router && router->root_route && !router->ssg_collected) {
+        nui_router_collect_ssg_routes(router);
+    }
+
+    int count = 0;
+    int n_routes = (router && router->route_len > 0) ? router->route_len : 1;
+    g_nui_ssr_active++;
+    for (int i = 0; i < n_routes; i++) {
+        const char *route = (router && router->route_len > 0) ? router->routes[i] : "/";
+        grace_nui_app_clear_ssr_data(app);
+        if (router) {
+            nui_router_clear_loader_cache(router);
+            nui_router_apply(router, route, 0);
+        }
+        if (app->on_ssr_cb) {
+            nui_call_closure1(app->on_ssr_cb, (int64_t)(uintptr_t)route);
+        }
+
+        char *html = grace_nui_win_render_ssr_document(win, js_url, wasm_url);
+
+        /* Map route -> static file path: "/" -> "<out>/index.html", "/docs/tour" -> "<out>/docs/tour/index.html" */
+        char file_path[2048];
+        if (strcmp(route, "/") == 0) {
+            snprintf(file_path, sizeof(file_path), "%s/index.html", out_dir);
+        } else {
+            size_t rlen = strlen(route);
+            if (rlen >= 5 && strcmp(route + rlen - 5, ".html") == 0) {
+                snprintf(file_path, sizeof(file_path), "%s%s", out_dir, route);
+            } else {
+                char dir_path[2048];
+                snprintf(dir_path, sizeof(dir_path), "%s%s", out_dir, route);
+                (void)grace_fs_mkdir_all(dir_path);
+                snprintf(file_path, sizeof(file_path), "%s/index.html", dir_path);
+            }
+        }
+
+        /* Ensure parent directory exists for nested `.html` paths too */
+        char *last_sl = strrchr(file_path, '/');
+        if (last_sl) {
+            char pdir[2048];
+            size_t plen = (size_t)(last_sl - file_path);
+            if (plen > 0 && plen < sizeof(pdir)) {
+                memcpy(pdir, file_path, plen);
+                pdir[plen] = '\0';
+                (void)grace_fs_mkdir_all(pdir);
+            }
+        }
+
+        int64_t ok = grace_fs_write_text(file_path, html);
+        free(html);
+        if (!ok) {
+            g_nui_ssr_active--;
+            return -1;
+        }
+        count++;
+    }
+    g_nui_ssr_active--;
+    return (int64_t)count;
+}
+
+/* ==========================================================================
+ * Full-Stack Server Functions (`@server fn` RPC), Async `fetch`, SSR State & Live Server
+ * ========================================================================== */
+
+typedef char *(*GraceRpcHandlerFn)(const char *req_json);
+
+typedef struct GraceRpcEntry {
+    char *name;
+    GraceRpcHandlerFn fn;
+} GraceRpcEntry;
+
+static GraceRpcEntry *g_grace_rpc_entries = NULL;
+static int g_grace_rpc_len = 0;
+static int g_grace_rpc_cap = 0;
+
+void grace_rpc_register(const char *name, void *fn_ptr) {
+    if (!name || !name[0] || !fn_ptr) return;
+    for (int i = 0; i < g_grace_rpc_len; i++) {
+        if (strcmp(g_grace_rpc_entries[i].name, name) == 0) {
+            g_grace_rpc_entries[i].fn = (GraceRpcHandlerFn)fn_ptr;
+            return;
+        }
+    }
+    if (g_grace_rpc_len >= g_grace_rpc_cap) {
+        g_grace_rpc_cap = g_grace_rpc_cap ? g_grace_rpc_cap * 2 : 16;
+        g_grace_rpc_entries = (GraceRpcEntry *)realloc(
+            g_grace_rpc_entries, (size_t)g_grace_rpc_cap * sizeof(GraceRpcEntry)
+        );
+    }
+    g_grace_rpc_entries[g_grace_rpc_len].name = nui_strdup(name);
+    g_grace_rpc_entries[g_grace_rpc_len].fn = (GraceRpcHandlerFn)fn_ptr;
+    g_grace_rpc_len++;
+}
+
+int64_t grace_rpc_count(void) {
+    return (int64_t)g_grace_rpc_len;
+}
+
+void grace_rpc_warn_client_direct(const char *name) {
+    fprintf(stderr, "[grace] error: @server fn `%s` cannot run directly in the browser; call `%s.rpc(...)` instead\n",
+            name ? name : "", name ? name : "");
+}
+
+char *grace_rpc_dispatch(const char *name, const char *req_json, int *out_status) {
+    if (out_status) *out_status = 404;
+    if (!name || !name[0]) {
+        return nui_strdup("{\"ok\":false,\"error\":\"missing rpc function name\"}");
+    }
+    for (int i = 0; i < g_grace_rpc_len; i++) {
+        if (strcmp(g_grace_rpc_entries[i].name, name) == 0 && g_grace_rpc_entries[i].fn) {
+            char *res = g_grace_rpc_entries[i].fn(req_json ? req_json : "[]");
+            if (!res) {
+                if (out_status) *out_status = 500;
+                return nui_strdup("{\"ok\":false,\"error\":\"rpc handler returned null\"}");
+            }
+            if (out_status) *out_status = 200;
+            return res;
+        }
+    }
+    return nui_strdup("{\"ok\":false,\"error\":\"unknown rpc function\"}");
+}
+
+/* ---------- SSR Hydration State (`<script id="__grace-state">`) ---------- */
+
+void grace_nui_app_set_ssr_data(void *app_p, const char *key, const char *val) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app || !key || !key[0]) return;
+    const char *v = val ? val : "";
+    for (int i = 0; i < app->ssr_len; i++) {
+        if (strcmp(app->ssr_keys[i], key) == 0) {
+            nui_set_str(&app->ssr_vals[i], v);
+            return;
+        }
+    }
+    if (app->ssr_len >= app->ssr_cap) {
+        app->ssr_cap = app->ssr_cap ? app->ssr_cap * 2 : 8;
+        app->ssr_keys = (char **)realloc(app->ssr_keys, (size_t)app->ssr_cap * sizeof(char *));
+        app->ssr_vals = (char **)realloc(app->ssr_vals, (size_t)app->ssr_cap * sizeof(char *));
+    }
+    app->ssr_keys[app->ssr_len] = nui_strdup(key);
+    app->ssr_vals[app->ssr_len] = nui_strdup(v);
+    app->ssr_len++;
+}
+
+char *grace_nui_app_get_ssr_data(void *app_p, const char *key) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!key || !key[0]) return nui_strdup("");
+    if (app) {
+        for (int i = 0; i < app->ssr_len; i++) {
+            if (strcmp(app->ssr_keys[i], key) == 0) {
+                return nui_strdup(app->ssr_vals[i]);
+            }
+        }
+    }
+#ifdef __wasm__
+    return nui_web_get_ssr_data(key);
+#else
+    return nui_strdup("");
+#endif
+}
+
+int64_t grace_nui_app_has_ssr_data(void *app_p, const char *key) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!key || !key[0]) return 0;
+    if (app) {
+        for (int i = 0; i < app->ssr_len; i++) {
+            if (strcmp(app->ssr_keys[i], key) == 0) return 1;
+        }
+    }
+#ifdef __wasm__
+    return nui_web_has_ssr_data(key) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+void grace_nui_app_clear_ssr_data(void *app_p) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app) return;
+    for (int i = 0; i < app->ssr_len; i++) {
+        free(app->ssr_keys[i]);
+        free(app->ssr_vals[i]);
+    }
+    app->ssr_len = 0;
+}
+
+void grace_nui_app_on_ssr(void *app_p, int64_t cb_i64) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app) return;
+    app->on_ssr_cb = (GraceClosure *)(uintptr_t)cb_i64;
+}
+
+void grace_nui_app_set_api_base(void *app_p, const char *base_url) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app) return;
+    nui_set_str(&app->api_base, base_url ? base_url : "");
+}
+
+/* ---------- Cross-Platform Async `fetch` & Typed RPC Client Bridge ---------- */
+
+#if !defined(_WIN32) && !defined(__wasm__)
+static pthread_mutex_t g_nui_fetch_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_nui_ssr_server_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
+static void nui_app_flush_dirty_windows(NuiApp *app) {
+    if (!app) return;
+    for (int i = 0; i < app->win_len; i++) {
+        NuiWindow *w = app->windows[i];
+        if (!w || w->closed) continue;
+        if (w->dirty && w->render_cb) {
+            if (w->headless || app->headless_only) nui_win_prepare_frame(w);
+            else if (w->plat_win) nui_plat_win_request_redraw(w);
+        }
+    }
+}
+
+static void nui_app_deliver_fetch(NuiApp *app, int64_t req_id, int64_t status, const char *body) {
+    if (!app) return;
+    GraceClosure *cb = NULL;
+    for (int i = 0; i < app->fetch_len; i++) {
+        NuiFetchReq *f = app->fetches[i];
+        if (f && f->id == req_id && !f->dispatched) {
+            f->dispatched = 1;
+            cb = f->cb;
+            free(f->body);
+            free(f->method);
+            free(f->url);
+            free(f->req_body);
+            free(f->ctype);
+            free(f);
+            app->fetches[i] = app->fetches[app->fetch_len - 1];
+            app->fetch_len--;
+            break;
+        }
+    }
+    if (cb) {
+        nui_call_closure2(cb, status, (int64_t)(uintptr_t)(body ? body : ""));
+        nui_app_flush_dirty_windows(app);
+    }
+}
+
+#if !defined(_WIN32) && !defined(__wasm__)
+static void *nui_fetch_bg_worker(void *arg) {
+    NuiFetchReq *req = (NuiFetchReq *)arg;
+    GraceHttpClientResp *resp = grace_http_client_request(
+        req->method ? req->method : "GET",
+        req->url ? req->url : "",
+        req->req_body ? req->req_body : "",
+        req->ctype ? req->ctype : "",
+        "X-Grace-Rpc: 1\r\n"
+    );
+    int64_t st = grace_http_cresp_status(resp);
+    char *b = grace_http_cresp_body(resp);
+    grace_http_cresp_free(resp);
+
+    pthread_mutex_lock(&g_nui_fetch_mu);
+    req->status = st;
+    req->body = b;
+    req->done = 1;
+    pthread_mutex_unlock(&g_nui_fetch_mu);
+    return NULL;
+}
+
+static int64_t nui_fetch_drain_trampoline(void *env) {
+    NuiApp *app = (NuiApp *)env;
+    if (!app) return 0;
+    int pending = 0;
+    for (;;) {
+        NuiFetchReq *ready = NULL;
+        pthread_mutex_lock(&g_nui_fetch_mu);
+        pending = 0;
+        for (int i = 0; i < app->fetch_len; i++) {
+            NuiFetchReq *f = app->fetches[i];
+            if (!f) continue;
+            if (f->done) {
+                ready = f;
+                app->fetches[i] = app->fetches[app->fetch_len - 1];
+                app->fetch_len--;
+                break;
+            }
+            pending++;
+        }
+        if (!ready) {
+            for (int i = 0; i < app->fetch_len; i++) {
+                if (app->fetches[i]) pending++;
+            }
+        }
+        pthread_mutex_unlock(&g_nui_fetch_mu);
+
+        if (!ready) break;
+        GraceClosure *cb = ready->cb;
+        int64_t st = ready->status;
+        char *body = ready->body;
+        free(ready->method);
+        free(ready->url);
+        free(ready->req_body);
+        free(ready->ctype);
+        free(ready);
+        if (cb) {
+            nui_call_closure2(cb, st, (int64_t)(uintptr_t)(body ? body : ""));
+            nui_app_flush_dirty_windows(app);
+        }
+        free(body);
+    }
+    if (pending == 0 && app->fetch_drain_timer_id > 0) {
+        grace_nui_app_cancel_timer(app, app->fetch_drain_timer_id);
+        app->fetch_drain_timer_id = 0;
+    }
+    return 0;
+}
+#endif
+
+static char *nui_resolve_fetch_url(NuiApp *app, const char *url) {
+    if (!url || !url[0]) return nui_strdup("/");
+    if (nui_starts_with(url, "http://") || nui_starts_with(url, "https://")) {
+        return nui_strdup(url);
+    }
+    if (app && app->api_base && app->api_base[0]) {
+        size_t bl = strlen(app->api_base);
+        while (bl > 0 && app->api_base[bl - 1] == '/') bl--;
+        size_t ul = strlen(url);
+        int need_sl = (url[0] != '/');
+        char *out = (char *)malloc(bl + ul + (need_sl ? 2 : 1));
+        memcpy(out, app->api_base, bl);
+        size_t pos = bl;
+        if (need_sl) out[pos++] = '/';
+        memcpy(out + pos, url, ul);
+        out[pos + ul] = '\0';
+        return out;
+    }
+    return nui_strdup(url);
+}
+
+void grace_nui_app_fetch(void *app_p, const char *method, const char *url, const char *body, const char *ctype, int64_t cb_i64) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app) app = g_nui_active_app;
+    GraceClosure *cb = (GraceClosure *)(uintptr_t)cb_i64;
+    const char *m = (method && method[0]) ? method : "GET";
+    const char *u = (url && url[0]) ? url : "/";
+    const char *b = body ? body : "";
+    const char *ct = ctype ? ctype : "";
+
+#ifdef __wasm__
+    if (!app) return;
+    char *full_url = nui_resolve_fetch_url(app, u);
+    NuiFetchReq *req = (NuiFetchReq *)calloc(1, sizeof(NuiFetchReq));
+    req->id = ++app->next_fetch_id;
+    req->cb = cb;
+    req->app = app;
+    if (app->fetch_len >= app->fetch_cap) {
+        app->fetch_cap = app->fetch_cap ? app->fetch_cap * 2 : 8;
+        app->fetches = (NuiFetchReq **)realloc(app->fetches, (size_t)app->fetch_cap * sizeof(NuiFetchReq *));
+    }
+    app->fetches[app->fetch_len++] = req;
+    nui_web_fetch((int32_t)req->id, m, full_url, b, ct);
+    free(full_url);
+#else
+    /* Local in-process RPC dispatch when targeting `/_rpc/...` with no remote api_base */
+    if ((!app || !app->api_base || !app->api_base[0]) && nui_starts_with(u, "/_rpc/")) {
+        int st = 404;
+        char *res = grace_rpc_dispatch(u + 6, b, &st);
+        if (cb) {
+            nui_call_closure2(cb, (int64_t)st, (int64_t)(uintptr_t)(res ? res : ""));
+            if (app) nui_app_flush_dirty_windows(app);
+        }
+        free(res);
+        return;
+    }
+    char *full_url = nui_resolve_fetch_url(app, u);
+#if !defined(_WIN32)
+    if (app && app->running && !app->headless_only && app->plat_inited) {
+        NuiFetchReq *req = (NuiFetchReq *)calloc(1, sizeof(NuiFetchReq));
+        req->id = ++app->next_fetch_id;
+        req->cb = cb;
+        req->app = app;
+        req->method = nui_strdup(m);
+        req->url = full_url;
+        req->req_body = nui_strdup(b);
+        req->ctype = nui_strdup(ct);
+
+        pthread_mutex_lock(&g_nui_fetch_mu);
+        if (app->fetch_len >= app->fetch_cap) {
+            app->fetch_cap = app->fetch_cap ? app->fetch_cap * 2 : 8;
+            app->fetches = (NuiFetchReq **)realloc(app->fetches, (size_t)app->fetch_cap * sizeof(NuiFetchReq *));
+        }
+        app->fetches[app->fetch_len++] = req;
+        pthread_mutex_unlock(&g_nui_fetch_mu);
+
+        if (app->fetch_drain_timer_id == 0) {
+            app->fetch_drain_cl.fn = (void *)nui_fetch_drain_trampoline;
+            app->fetch_drain_cl.env = app;
+            app->fetch_drain_timer_id = nui_app_add_timer(app, 16, (int64_t)(uintptr_t)&app->fetch_drain_cl, 1);
+        }
+        pthread_t th;
+        if (pthread_create(&th, NULL, nui_fetch_bg_worker, req) == 0) {
+            pthread_detach(th);
+            return;
+        }
+        /* Thread spawn fallback: run inline below */
+    }
+#endif
+    GraceHttpClientResp *resp = grace_http_client_request(m, full_url, b, ct, "X-Grace-Rpc: 1\r\n");
+    int64_t st = grace_http_cresp_status(resp);
+    char *rb = grace_http_cresp_body(resp);
+    grace_http_cresp_free(resp);
+    free(full_url);
+    if (cb) {
+        nui_call_closure2(cb, st, (int64_t)(uintptr_t)(rb ? rb : ""));
+        if (app) nui_app_flush_dirty_windows(app);
+    }
+    free(rb);
+#endif
+}
+
+void grace_nui_app_fetch_get(void *app_p, const char *url, int64_t cb_i64) {
+    grace_nui_app_fetch(app_p, "GET", url, "", "", cb_i64);
+}
+
+void grace_nui_app_fetch_post(void *app_p, const char *url, const char *body, int64_t cb_i64) {
+    grace_nui_app_fetch(app_p, "POST", url, body, "application/json", cb_i64);
+}
+
+void grace_nui_rpc_call(const char *endpoint, const char *args_json, int64_t cb_i64) {
+    grace_nui_app_fetch(g_nui_active_app, "POST", endpoint, args_json ? args_json : "[]", "application/json", cb_i64);
+}
+
+/* ---------- Built-In Full-Stack Live SSR + RPC Server (`app.serve`) ---------- */
+
+#ifndef __wasm__
+static GraceHttpResp *nui_http_rpc_hook(void *ctx, GraceHttpReq *req) {
+    (void)ctx;
+    if (!req) return grace_http_resp_new(400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad request\"}");
+    if (strcmp(req->method, "OPTIONS") == 0) {
+        return grace_http_resp_new(204, "", "");
+    }
+    if (strcmp(req->method, "POST") != 0) {
+        return grace_http_resp_new(405, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"method not allowed\"}");
+    }
+    const char *fn_name = (req->path && strlen(req->path) > 6) ? (req->path + 6) : "";
+    int st = 404;
+    char *body = grace_rpc_dispatch(fn_name, (req->body && req->body[0]) ? req->body : "[]", &st);
+    GraceHttpResp *r = grace_http_resp_new((int64_t)st, "application/json; charset=utf-8", body ? body : "{}");
+    free(body);
+    grace_http_resp_header(r, "Cache-Control", "no-store");
+    return r;
+}
+
+static GraceHttpResp *nui_http_ssr_hook(void *ctx, GraceHttpReq *req) {
+    NuiApp *app = (NuiApp *)ctx;
+    if (!app || app->win_len <= 0 || !app->windows[0]) {
+        return grace_http_resp_new(500, "text/plain; charset=utf-8", "No UI window configured\n");
+    }
+    NuiWindow *win = app->windows[0];
+    NuiRouter *router = win->router ? win->router : (app->router ? app->router : g_nui_active_router);
+
+    char full_url[2048];
+    if (req && req->raw_query && req->raw_query[0]) {
+        snprintf(full_url, sizeof(full_url), "%s?%s", req->path ? req->path : "/", req->raw_query);
+    } else {
+        snprintf(full_url, sizeof(full_url), "%s", (req && req->path && req->path[0]) ? req->path : "/");
+    }
+
+#if !defined(_WIN32)
+    pthread_mutex_lock(&g_nui_ssr_server_mu);
+#endif
+    g_nui_ssr_active++;
+    grace_nui_app_clear_ssr_data(app);
+    win->http_status = 200;
+    char *redir_loc = NULL;
+    if (router) {
+        nui_router_clear_loader_cache(router);
+        nui_router_apply(router, full_url, 0);
+        if (router->last_redirect_url && router->last_redirect_url[0]) {
+            redir_loc = nui_strdup(router->last_redirect_url);
+        }
+    }
+    if (redir_loc) {
+        g_nui_ssr_active--;
+#if !defined(_WIN32)
+        pthread_mutex_unlock(&g_nui_ssr_server_mu);
+#endif
+        GraceHttpResp *rr = grace_http_resp_new(302, "text/plain; charset=utf-8", "");
+        grace_http_resp_header(rr, "Location", redir_loc);
+        grace_http_resp_header(rr, "Cache-Control", "no-store");
+        free(redir_loc);
+        return rr;
+    }
+    if (app->on_ssr_cb) {
+        nui_call_closure1(app->on_ssr_cb, (int64_t)(uintptr_t)full_url);
+    }
+    char *html = grace_nui_win_render_ssr_document(win, "/grace_web.js", "/app.wasm");
+    int64_t status = win->http_status > 0 ? win->http_status : 200;
+    g_nui_ssr_active--;
+#if !defined(_WIN32)
+    pthread_mutex_unlock(&g_nui_ssr_server_mu);
+#endif
+
+    GraceHttpResp *r = grace_http_resp_new(status, "text/html; charset=utf-8", html ? html : "");
+    free(html);
+    grace_http_resp_header(r, "Cache-Control", "no-store");
+    return r;
+}
+
+static GraceHttpServer *nui_app_build_http_server(NuiApp *app, const char *static_dir) {
+    GraceHttpServer *s = grace_http_new();
+    if (static_dir && static_dir[0]) grace_http_static_dir(s, static_dir);
+    grace_http_set_ui_hooks(s, nui_http_rpc_hook, nui_http_ssr_hook, app);
+    return s;
+}
+#endif
+
+int64_t grace_nui_app_serve(void *app_p, int64_t port, const char *static_dir) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app) return 1;
+#ifdef __wasm__
+    (void)port; (void)static_dir;
+    return 1;
+#else
+    GraceHttpServer *s = nui_app_build_http_server(app, static_dir);
+    app->active_server = s;
+    int64_t rc = grace_http_listen(s, port);
+    app->active_server = NULL;
+    return rc;
+#endif
+}
+
+int64_t grace_nui_app_start_server_bg(void *app_p, int64_t port, const char *static_dir) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app) return -1;
+#ifdef __wasm__
+    (void)port; (void)static_dir;
+    return -1;
+#else
+    if (app->active_server) {
+        grace_http_stop((GraceHttpServer *)app->active_server);
+        app->active_server = NULL;
+    }
+    GraceHttpServer *s = nui_app_build_http_server(app, static_dir);
+    if (grace_http_start_bg(s, port) < 0) return -1;
+    app->active_server = s;
+    return grace_http_bound_port(s);
+#endif
+}
+
+void grace_nui_app_stop_server(void *app_p) {
+    NuiApp *app = (NuiApp *)app_p;
+    if (!app) return;
+#ifndef __wasm__
+    if (app->active_server) {
+        grace_http_stop((GraceHttpServer *)app->active_server);
+        app->active_server = NULL;
+    }
+#endif
+}

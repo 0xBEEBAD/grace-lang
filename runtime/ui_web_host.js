@@ -8,7 +8,7 @@
 
   const K_BOX = 0, K_TEXT = 1, K_BUTTON = 2, K_SCROLL = 3, K_INPUT = 4, K_TEXTAREA = 5;
   const K_CHECKBOX = 6, K_SWITCH = 7, K_SLIDER = 8, K_PROGRESS = 9, K_IMAGE = 10;
-  const K_CANVAS = 11, K_WEBVIEW = 12, K_DIVIDER = 13;
+  const K_CANVAS = 11, K_WEBVIEW = 12, K_DIVIDER = 13, K_LINK = 14;
 
   const td = new TextDecoder("utf-8");
   const te = new TextEncoder();
@@ -20,11 +20,117 @@
   let wasm = null;
   let mem = null;
   let rootHost = null;
+  let ssrActive = false;
+  let ssrStateMap = Object.create(null);
   let rafId = 0;
   let lastTs = 0;
   let currentDark = 1;
   const nodes = new Map(); // uidKey ("hi:lo") -> record
   const timers = new Map(); // id -> { handle, repeating }
+
+  let uiStyleEl = null, uiSheet = null;
+  let layoutStyleEl = null, layoutSheet = null;
+  const visClassMap = new Map(); // cssDecl -> "gsN"
+  let nextVisId = 0;
+  let nextLayoutId = 0;
+  const freeLayoutSlots = [];
+
+  function fmtPx(v) {
+    if (!v || Math.abs(v) < 0.005) return "0";
+    const r = Math.round(v * 100) / 100;
+    return r === 0 ? "0" : (r + "px");
+  }
+
+  function ensureStyleSheets() {
+    if (uiStyleEl) return;
+    const head = document.head || document.documentElement || document.body;
+    uiStyleEl = document.createElement("style");
+    uiStyleEl.id = "grace-ui-css";
+    uiStyleEl.textContent =
+      ":root{--g-sans:" + SANS + ";--g-mono:" + MONO + "}" +
+      ".gn-root{position:relative;width:100vw;height:100vh;overflow:hidden;margin:0;padding:0;font-family:var(--g-sans)}" +
+      ".gn{position:absolute;box-sizing:border-box;margin:0;display:block}" +
+      ".gn-flex{display:flex;align-items:center}" +
+      ".gn-btn,.gn-link{border:0;padding:0;outline:none;background:none;color:inherit;text-decoration:none;justify-content:center;user-select:none;-webkit-user-select:none}" +
+      ".gn-btn{font-family:inherit;text-align:left}" +
+      ".gn-inp{border:0;padding:0;outline:none;background:none;color:inherit;resize:none;appearance:none;-webkit-appearance:none;font-family:inherit}" +
+      ".gn-scroll{overflow-x:hidden;overflow-y:auto}" +
+      ".gn-nosel{user-select:none;-webkit-user-select:none}" +
+      ".gn-chk{justify-content:center}" +
+      ".gn-chk>svg{pointer-events:none;opacity:0}" +
+      ".gn-chk[data-checked=\"1\"]>svg{opacity:1}" +
+      ".gn-prog{overflow:hidden}" +
+      ".gn-wv{border:0}" +
+      ".gn-img{object-fit:cover}" +
+      ".gn-txt{white-space:pre-wrap;word-break:break-word}" +
+      ".gn-trunc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      ".gn-mono{font-family:var(--g-mono)}" +
+      ".gn-ptr{cursor:pointer}" +
+      ".gn-dis{cursor:not-allowed}" +
+      ".gn-pe0{pointer-events:none}" +
+      ".gn-hide{display:none!important}" +
+      ".gn-spacer{position:absolute;left:0;top:0;width:1px;height:1px;pointer-events:none}" +
+      ".gn-sw-knob{position:absolute;border-radius:9999px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.32);pointer-events:none}" +
+      ".gn-sl-track{position:absolute;left:8px;right:8px;height:4px;border-radius:9999px;pointer-events:none}" +
+      ".gn-sl-fill{position:absolute;left:0;top:0;height:4px;border-radius:9999px;background:#6366f1}" +
+      ".gn-sl-thumb{position:absolute;width:16px;height:16px;border-radius:9999px;background:#fff;border:1.5px solid #6366f1;box-shadow:0 1px 4px rgba(0,0,0,.28);pointer-events:none}" +
+      ".gn-prog-fill{position:absolute;left:0;top:0;height:100%;border-radius:9999px;pointer-events:none}";
+    head.appendChild(uiStyleEl);
+    uiSheet = uiStyleEl.sheet || null;
+
+    layoutStyleEl = document.createElement("style");
+    layoutStyleEl.id = "grace-layout-css";
+    head.appendChild(layoutStyleEl);
+    layoutSheet = layoutStyleEl.sheet || null;
+  }
+
+  function internVisClass(decl) {
+    if (!decl) return "";
+    let cls = visClassMap.get(decl);
+    if (cls) return cls;
+    cls = "gs" + (nextVisId++);
+    visClassMap.set(decl, cls);
+    const rule = "." + cls + "{" + decl + "}";
+    if (uiSheet && uiSheet.insertRule) {
+      try { uiSheet.insertRule(rule, uiSheet.cssRules.length); }
+      catch (_) { uiStyleEl.textContent += rule; }
+    } else if (uiStyleEl) {
+      uiStyleEl.textContent += rule;
+    }
+    return cls;
+  }
+
+  function allocLayoutSlot() {
+    if (freeLayoutSlots.length > 0) return freeLayoutSlots.pop();
+    const cls = "gu" + (nextLayoutId++);
+    let rule = null;
+    if (layoutSheet && layoutSheet.insertRule) {
+      try {
+        const idx = layoutSheet.insertRule("." + cls + "{}", layoutSheet.cssRules.length);
+        rule = layoutSheet.cssRules[idx] || null;
+      } catch (_) {}
+    }
+    return { cls, rule, prev: "" };
+  }
+
+  function setSlotCss(slot, el, cssText) {
+    if (slot.prev === cssText) return;
+    slot.prev = cssText;
+    if (slot.rule && slot.rule.style) {
+      slot.rule.style.cssText = cssText;
+    } else if (el && el.style) {
+      el.style.cssText = cssText;
+    }
+  }
+
+  function freeLayoutSlot(slot) {
+    if (!slot) return;
+    if (slot.prev) {
+      slot.prev = "";
+      if (slot.rule && slot.rule.style) slot.rule.style.cssText = "";
+    }
+    freeLayoutSlots.push(slot);
+  }
 
   function uidKey(lo, hi) { return hi + ":" + lo; }
 
@@ -33,7 +139,9 @@
     const rr = Math.round(Math.max(0, Math.min(1, r)) * 255);
     const gg = Math.round(Math.max(0, Math.min(1, g)) * 255);
     const bb = Math.round(Math.max(0, Math.min(1, b)) * 255);
-    if (a >= 0.999) return "rgb(" + rr + "," + gg + "," + bb + ")";
+    if (a >= 0.999) {
+      return "#" + ((1 << 24) | (rr << 16) | (gg << 8) | bb).toString(16).slice(1);
+    }
     return "rgba(" + rr + "," + gg + "," + bb + "," + a.toFixed(3) + ")";
   }
 
@@ -74,6 +182,7 @@
 
     const lineH = fontSize * lhMul;
     const rawLines = text.split("\n");
+    const limitW = maxW + 0.01;
     let maxLineW = 0;
     let totalLines = 0;
 
@@ -81,27 +190,56 @@
       const line = rawLines[li];
       if (!line) { totalLines++; continue; }
       const fullW = measW(line);
-      if (maxW <= 0 || fullW <= maxW + 0.5) {
+      if (maxW <= 0 || fullW <= limitW) {
         if (fullW > maxLineW) maxLineW = fullW;
         totalLines++;
         continue;
       }
-      // Word-wrap with character fallback
+      // Word-wrap with real character-level fallback (matches CSS `word-break: break-word`)
       const words = line.split(" ");
       let cur = "";
       let curW = 0;
+      const pushCharWrapped = (word) => {
+        const chars = Array.from(word);
+        let seg = "";
+        let segW = 0;
+        for (let ci = 0; ci < chars.length; ci++) {
+          const ch = chars[ci];
+          const next = seg + ch;
+          const nw = measW(next);
+          if (seg && nw > limitW) {
+            if (segW > maxLineW) maxLineW = segW;
+            totalLines++;
+            seg = ch;
+            segW = measW(ch);
+          } else {
+            seg = next;
+            segW = nw;
+          }
+        }
+        cur = seg;
+        curW = segW;
+      };
       for (let wi = 0; wi < words.length; wi++) {
         const word = words[wi];
         const piece = cur ? (" " + word) : word;
-        const pw = measW(piece);
-        if (cur && curW + pw > maxW + 0.5) {
+        const nextLine = cur + piece;
+        const nw = measW(nextLine);
+        if (cur && nw > limitW) {
           if (curW > maxLineW) maxLineW = curW;
           totalLines++;
-          cur = word;
-          curW = measW(word);
+          const ww = measW(word);
+          if (ww > limitW) {
+            pushCharWrapped(word);
+          } else {
+            cur = word;
+            curW = ww;
+          }
+        } else if (!cur && nw > limitW) {
+          pushCharWrapped(word);
         } else {
-          cur += piece;
-          curW += pw;
+          cur = nextLine;
+          curW = nw;
         }
       }
       if (curW > maxLineW) maxLineW = curW;
@@ -121,7 +259,15 @@
   function injectWebViewBridge(html, lo, hi) {
     const key = uidKey(lo, hi);
     const bridge = "<script>(function(){const k=" + JSON.stringify(key) +
-      ";window.grace={postMessage:function(m){window.parent.postMessage({__grace_wv:k,msg:String(m)},'*');}};})();<\/script>";
+      ";window.grace={postMessage:function(m){window.parent.postMessage({__grace_wv:k,msg:String(m)},'*');}};" +
+      "document.addEventListener('click',function(e){" +
+      "if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;" +
+      "var a=e.target&&e.target.closest?e.target.closest('a[href^=\"#\"]'):null;" +
+      "if(!a)return;var h=a.getAttribute('href')||'';e.preventDefault();" +
+      "var id=h.slice(1);if(!id){window.scrollTo({top:0,behavior:'smooth'});return;}" +
+      "var t=document.getElementById(id);if(!t){try{t=document.getElementById(decodeURIComponent(id));}catch(_){}}" +
+      "if(t&&t.scrollIntoView)t.scrollIntoView({behavior:'smooth',block:'start'});" +
+      "});})();<\/script>";
     const hiIdx = html.toLowerCase().indexOf("</head>");
     if (hiIdx >= 0) return html.slice(0, hiIdx) + bridge + html.slice(hiIdx);
     return bridge + html;
@@ -254,11 +400,31 @@
 
   function createDomRecord(lo, hi, kind) {
     let el;
-    const rec = { lo, hi, kind, el: null, seenGen: 0, bt: 0, bl: 0, htmlKey: null, urlKey: null };
+    const slot = allocLayoutSlot();
+    const rec = {
+      lo, hi, kind, el: null, seenGen: 0, bt: 0, bl: 0, br: 0, bb: 0,
+      htmlKey: null, urlKey: null, slot, subSlots: null, baseCls: "gn", prevCls: ""
+    };
 
     if (kind === K_BUTTON) {
       el = document.createElement("button");
       el.type = "button";
+      el.addEventListener("click", (e) => {
+        if (!e.detail && wasm && wasm.grace_web_click_uid) {
+          wasm.grace_web_click_uid(lo, hi);
+        }
+      });
+    } else if (kind === K_LINK) {
+      el = document.createElement("a");
+      el.addEventListener("click", (e) => {
+        if (el.dataset.graceExternal === "1" || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+          return;
+        }
+        e.preventDefault();
+        if (!e.detail && wasm && wasm.grace_web_click_uid) {
+          wasm.grace_web_click_uid(lo, hi);
+        }
+      });
     } else if (kind === K_INPUT) {
       el = document.createElement("input");
       el.dataset.graceNativeInput = "1";
@@ -293,102 +459,75 @@
       el = document.createElement("div");
     }
 
-    el.style.position = "absolute";
-    el.style.boxSizing = "border-box";
-    el.style.margin = "0";
-    el.style.fontFamily = SANS;
-
     if (kind === K_BUTTON) {
-      el.style.border = "0";
-      el.style.outline = "none";
-      el.style.background = "transparent";
-      el.style.display = "flex";
-      el.style.alignItems = "center";
-      el.style.userSelect = "none";
-      el.style.webkitUserSelect = "none";
+      rec.baseCls = "gn gn-flex gn-btn";
+    } else if (kind === K_LINK) {
+      rec.baseCls = "gn gn-flex gn-link";
     } else if (kind === K_INPUT || kind === K_TEXTAREA) {
-      el.style.outline = "none";
-      el.style.resize = "none";
-      el.style.appearance = "none";
+      rec.baseCls = "gn gn-inp";
     } else if (kind === K_SCROLL) {
+      rec.baseCls = "gn gn-scroll";
+      const spSlot = allocLayoutSlot();
       const spacer = document.createElement("div");
-      spacer.style.position = "absolute";
-      spacer.style.left = "0";
-      spacer.style.top = "0";
-      spacer.style.width = "1px";
-      spacer.style.height = "1px";
-      spacer.style.pointerEvents = "none";
+      spacer.className = "gn-spacer " + spSlot.cls;
       el.appendChild(spacer);
       rec.spacer = spacer;
+      rec.spacerSlot = spSlot;
+      rec.subSlots = [spSlot];
       el.addEventListener("scroll", () => {
         wasm.grace_web_scroll(lo, hi, el.scrollLeft, el.scrollTop);
       }, { passive: true });
     } else if (kind === K_SWITCH) {
+      rec.baseCls = "gn gn-nosel";
       el.setAttribute("role", "switch");
+      const kSlot = allocLayoutSlot();
       const knob = document.createElement("div");
-      knob.style.position = "absolute";
-      knob.style.borderRadius = "9999px";
-      knob.style.background = "#ffffff";
-      knob.style.boxShadow = "0 1px 3px rgba(0,0,0,0.32)";
-      knob.style.pointerEvents = "none";
+      knob.className = "gn-sw-knob " + kSlot.cls;
       el.appendChild(knob);
       rec.knob = knob;
+      rec.knobSlot = kSlot;
+      rec.subSlots = [kSlot];
     } else if (kind === K_CHECKBOX) {
+      rec.baseCls = "gn gn-flex gn-chk gn-nosel";
       el.setAttribute("role", "checkbox");
-      el.style.display = "flex";
-      el.style.alignItems = "center";
-      el.style.justifyContent = "center";
-      el.innerHTML = "<svg width='12' height='12' viewBox='0 0 12 12' fill='none' style='pointer-events:none;opacity:0'><path d='M2.2 6.3L4.8 8.8L9.8 3.2' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>";
-      rec.checkSvg = el.firstChild;
+      el.innerHTML = "<svg width='12' height='12' viewBox='0 0 12 12' fill='none'><path d='M2.2 6.3L4.8 8.8L9.8 3.2' stroke='#fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>";
     } else if (kind === K_SLIDER) {
+      rec.baseCls = "gn gn-nosel";
+      el.dataset.graceCapture = "1";
+      const trSlot = allocLayoutSlot();
+      const fiSlot = allocLayoutSlot();
+      const thSlot = allocLayoutSlot();
       const track = document.createElement("div");
-      track.style.position = "absolute";
-      track.style.left = "8px";
-      track.style.right = "8px";
-      track.style.height = "4px";
-      track.style.borderRadius = "9999px";
-      track.style.pointerEvents = "none";
+      track.className = "gn-sl-track " + trSlot.cls;
       const fill = document.createElement("div");
-      fill.style.position = "absolute";
-      fill.style.left = "0";
-      fill.style.top = "0";
-      fill.style.height = "4px";
-      fill.style.borderRadius = "9999px";
-      fill.style.background = "#6366f1";
+      fill.className = "gn-sl-fill " + fiSlot.cls;
       track.appendChild(fill);
       const thumb = document.createElement("div");
-      thumb.style.position = "absolute";
-      thumb.style.width = "16px";
-      thumb.style.height = "16px";
-      thumb.style.borderRadius = "9999px";
-      thumb.style.background = "#ffffff";
-      thumb.style.border = "1.5px solid #6366f1";
-      thumb.style.boxShadow = "0 1px 4px rgba(0,0,0,0.28)";
-      thumb.style.pointerEvents = "none";
+      thumb.className = "gn-sl-thumb " + thSlot.cls;
       el.appendChild(track);
       el.appendChild(thumb);
-      rec.track = track;
-      rec.fill = fill;
-      rec.thumb = thumb;
+      rec.track = track; rec.trackSlot = trSlot;
+      rec.fill = fill; rec.fillSlot = fiSlot;
+      rec.thumb = thumb; rec.thumbSlot = thSlot;
+      rec.subSlots = [trSlot, fiSlot, thSlot];
+    } else if (kind === K_CANVAS) {
+      rec.baseCls = "gn gn-nosel";
+      el.dataset.graceCapture = "1";
     } else if (kind === K_PROGRESS) {
-      el.style.overflow = "hidden";
+      rec.baseCls = "gn gn-prog";
+      const fiSlot = allocLayoutSlot();
       const fill = document.createElement("div");
-      fill.style.position = "absolute";
-      fill.style.left = "0";
-      fill.style.top = "0";
-      fill.style.height = "100%";
-      fill.style.borderRadius = "9999px";
-      fill.style.pointerEvents = "none";
+      fill.className = "gn-prog-fill " + fiSlot.cls;
       el.appendChild(fill);
       rec.fill = fill;
+      rec.fillSlot = fiSlot;
+      rec.subSlots = [fiSlot];
     } else if (kind === K_WEBVIEW) {
-      el.style.border = "0";
-      el.style.display = "block";
+      rec.baseCls = "gn gn-wv";
     } else if (kind === K_DIVIDER) {
       el.setAttribute("role", "separator");
     } else if (kind === K_IMAGE) {
-      el.style.objectFit = "cover";
-      el.style.display = "block";
+      rec.baseCls = "gn gn-img";
     }
 
     rec.el = el;
@@ -416,6 +555,16 @@
     const rootLo = u32(), rootHi = u32();
     currentDark = u8();
     off += 3;
+
+    // Seamless atomic hydration: replace SSR static DOM with live WASM DOM in one paint frame
+    let restoredScrollTop = 0;
+    if (ssrActive) {
+      const ssrPage = rootHost.querySelector("#page");
+      if (ssrPage && ssrPage.scrollTop > 0) restoredScrollTop = ssrPage.scrollTop;
+      rootHost.innerHTML = "";
+      rootHost.removeAttribute("data-grace-ssr");
+      ssrActive = false;
+    }
 
     const rootKey = uidKey(rootLo, rootHi);
 
@@ -460,6 +609,15 @@
       const src = str();
       const ariaLabel = str();
 
+      let linkExternal = false;
+      let linkHref = "";
+      let linkTarget = "";
+      if (kind === K_LINK) {
+        linkExternal = u8() !== 0;
+        linkHref = str();
+        linkTarget = str();
+      }
+
       let canvasCmds = null;
       if (kind === K_CANVAS) {
         const cn = u32();
@@ -477,7 +635,13 @@
       const key = uidKey(lo, hi);
       let rec = nodes.get(key);
       if (!rec || rec.kind !== kind) {
-        if (rec && rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);
+        if (rec) {
+          if (rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);
+          freeLayoutSlot(rec.slot);
+          if (rec.subSlots) {
+            for (let si = 0; si < rec.subSlots.length; si++) freeLayoutSlot(rec.subSlots[si]);
+          }
+        }
         rec = createDomRecord(lo, hi, kind);
         nodes.set(key, rec);
       }
@@ -538,34 +702,25 @@
       const textAlign = alignPack & 3;
       const justify = (alignPack >> 2) & 7;
 
-      const s = el.style;
-      s.display = displayNone ? "none" : (kind === K_BUTTON || kind === K_CHECKBOX ? "flex" : "block");
-      s.left = leftPx + "px";
-      s.top = topPx + "px";
-      s.width = widthPx + "px";
-      s.height = heightPx + "px";
-      s.zIndex = zIndex !== 0 ? String(zIndex) : "";
-      s.opacity = opacity < 0.999 ? opacity.toFixed(3) : "";
-      s.cursor = disabled ? "not-allowed" : (cursorPtr ? "pointer" : "");
-      s.pointerEvents = ptrNone ? "none" : "";
-
+      // Build per-node CSSOM layout rule (.guN) + deduplicated visual style class (.gsN)
+      let geo = "left:" + fmtPx(leftPx) + ";top:" + fmtPx(topPx) + ";width:" + fmtPx(widthPx) + ";height:" + fmtPx(heightPx);
+      if (opacity < 0.999) geo += ";opacity:" + Number(opacity.toFixed(3));
       if (scale !== 1 || tx !== 0 || ty !== 0 || rot !== 0) {
-        s.transform = "translate(" + tx.toFixed(2) + "px," + ty.toFixed(2) + "px) scale(" +
-          scale.toFixed(4) + ") rotate(" + rot.toFixed(2) + "deg)";
-      } else {
-        s.transform = "";
+        geo += ";transform:translate(" + fmtPx(tx) + "," + fmtPx(ty) + ") scale(" +
+          Number(scale.toFixed(4)) + ") rotate(" + Number(rot.toFixed(2)) + "deg)";
       }
 
-      const radCss = radiusFull ? "9999px" : (radius > 0 ? radius.toFixed(1) + "px" : "0px");
-      s.borderRadius = radCss;
+      let vis = "";
+      if (zIndex !== 0) vis += "z-index:" + zIndex + ";";
+
+      const radCss = radiusFull ? "9999px" : (radius > 0 ? fmtPx(radius) : "");
+      if (radCss) vis += "border-radius:" + radCss + ";";
 
       // Overflow
       if (kind === K_SCROLL) {
-        s.overflowX = ovXScroll ? "auto" : "hidden";
-        s.overflowY = "auto";
-        if (rec.spacer) {
-          rec.spacer.style.width = Math.max(1, cw) + "px";
-          rec.spacer.style.height = Math.max(1, ch) + "px";
+        if (ovXScroll) vis += "overflow-x:auto;";
+        if (rec.spacer && rec.spacerSlot) {
+          setSlotCss(rec.spacerSlot, rec.spacer, "width:" + fmtPx(Math.max(1, cw)) + ";height:" + fmtPx(Math.max(1, ch)));
         }
         if (rec.scrollGen !== scrollGen) {
           rec.scrollGen = scrollGen;
@@ -573,111 +728,144 @@
           el.scrollTop = scrollY;
         }
       } else if (kind !== K_PROGRESS) {
-        s.overflowX = ovXScroll ? "auto" : (ovXHidden ? "hidden" : "");
-        s.overflowY = ovYScroll ? "auto" : (ovYHidden ? "hidden" : "");
+        if (ovXHidden && ovYHidden && !ovXScroll && !ovYScroll) {
+          vis += "overflow:hidden;";
+        } else {
+          if (ovXScroll) vis += "overflow-x:auto;";
+          else if (ovXHidden) vis += "overflow-x:hidden;";
+          if (ovYScroll) vis += "overflow-y:auto;";
+          else if (ovYHidden) vis += "overflow-y:hidden;";
+        }
       }
 
-      // Background
+      // Background & interactive widget sub-parts
       if (kind === K_SWITCH) {
         const t = Math.max(0, Math.min(1, thumbVal));
         const offR = currentDark ? 63 : 212, offG = currentDark ? 63 : 212, offB = currentDark ? 70 : 216;
         const r = Math.round(offR + (99 - offR) * t);
         const g = Math.round(offG + (102 - offG) * t);
         const b = Math.round(offB + (241 - offB) * t);
-        s.background = "rgb(" + r + "," + g + "," + b + ")";
+        geo += ";background:rgb(" + r + "," + g + "," + b + ")";
         el.setAttribute("aria-checked", checked ? "true" : "false");
         const knobSz = Math.max(12, h - 4);
         const kx = 2 + t * Math.max(0, w - knobSz - 4);
-        rec.knob.style.width = knobSz + "px";
-        rec.knob.style.height = knobSz + "px";
-        rec.knob.style.top = ((h - knobSz) * 0.5) + "px";
-        rec.knob.style.left = kx.toFixed(2) + "px";
+        setSlotCss(rec.knobSlot, rec.knob,
+          "width:" + fmtPx(knobSz) + ";height:" + fmtPx(knobSz) +
+          ";top:" + fmtPx((h - knobSz) * 0.5) + ";left:" + fmtPx(kx));
       } else if (kind === K_CHECKBOX) {
         const t = Math.max(0, Math.min(1, thumbVal));
         el.setAttribute("aria-checked", checked ? "true" : "false");
         if (t > 0.05) {
-          s.background = "rgba(99,102,241," + t.toFixed(3) + ")";
-          s.border = "1.5px solid #6366f1";
+          geo += ";background:rgba(99,102,241," + t.toFixed(3) + ");border:1.5px solid #6366f1";
         } else {
-          s.background = "transparent";
-          s.border = "1.5px solid " + (currentDark ? "#52525b" : "#a1a1aa");
+          geo += ";border:1.5px solid " + (currentDark ? "#52525b" : "#a1a1aa");
         }
-        rec.checkSvg.style.opacity = t > 0.35 ? "1" : "0";
+        el.dataset.checked = t > 0.35 ? "1" : "0";
       } else if (kind === K_SLIDER) {
         const t = Math.max(0, Math.min(1, thumbVal));
         const fillCol = (fgA > 0.001 && (fgR !== 1 || fgG !== 1 || fgB !== 1)) ? rgbaCss(fgR, fgG, fgB, fgA) : "#6366f1";
-        s.background = "transparent";
-        rec.track.style.top = ((h - 4) * 0.5) + "px";
-        rec.track.style.background = currentDark ? "#27272a" : "#e4e4e7";
-        rec.fill.style.background = fillCol;
-        rec.fill.style.width = (t * 100).toFixed(2) + "%";
+        setSlotCss(rec.trackSlot, rec.track,
+          "top:" + fmtPx((h - 4) * 0.5) + ";background:" + (currentDark ? "#27272a" : "#e4e4e7"));
+        setSlotCss(rec.fillSlot, rec.fill,
+          "background:" + fillCol + ";width:" + (t * 100).toFixed(2) + "%");
         const span = Math.max(1, w - 16);
-        rec.thumb.style.borderColor = fillCol;
-        rec.thumb.style.top = ((h - 16) * 0.5) + "px";
-        rec.thumb.style.left = (8 + t * span - 8).toFixed(2) + "px";
+        setSlotCss(rec.thumbSlot, rec.thumb,
+          "border-color:" + fillCol + ";top:" + fmtPx((h - 16) * 0.5) + ";left:" + fmtPx(8 + t * span - 8));
       } else if (kind === K_PROGRESS) {
         const t = Math.max(0, Math.min(1, thumbVal));
-        s.background = bgA > 0.001 ? rgbaCss(bgR, bgG, bgB, bgA) : (currentDark ? "#27272a" : "#e4e4e7");
+        vis += "background:" + (bgA > 0.001 ? rgbaCss(bgR, bgG, bgB, bgA) : (currentDark ? "#27272a" : "#e4e4e7")) + ";";
         const fillCol = (fgA > 0.001 && (fgR !== 1 || fgG !== 1 || fgB !== 1)) ? rgbaCss(fgR, fgG, fgB, fgA) : "#6366f1";
-        rec.fill.style.background = fillCol;
-        rec.fill.style.borderRadius = radCss;
-        rec.fill.style.width = (t * 100).toFixed(2) + "%";
+        setSlotCss(rec.fillSlot, rec.fill,
+          "background:" + fillCol + (radCss ? ";border-radius:" + radCss : "") + ";width:" + (t * 100).toFixed(2) + "%");
       } else if (kind !== K_CANVAS && kind !== K_WEBVIEW && kind !== K_IMAGE) {
         if (hasGrad) {
-          s.background = "linear-gradient(" + gradAngle.toFixed(1) + "deg, " +
-            rgbaCss(gfR, gfG, gfB, gfA) + ", " + rgbaCss(gtR, gtG, gtB, gtA) + ")";
-        } else {
-          s.background = rgbaCss(bgR, bgG, bgB, bgA);
+          vis += "background:linear-gradient(" + Number(gradAngle.toFixed(1)) + "deg," +
+            rgbaCss(gfR, gfG, gfB, gfA) + "," + rgbaCss(gtR, gtG, gtB, gtA) + ");";
+        } else if (bgA > 0.001) {
+          vis += "background:" + rgbaCss(bgR, bgG, bgB, bgA) + ";";
         }
       }
 
-      // Borders (for elements other than checkbox/switch/slider which draw their own)
+      // Borders (emit only non-zero sides; shorthand when uniform)
       if (kind !== K_CHECKBOX && kind !== K_SWITCH && kind !== K_SLIDER) {
         if (bt > 0 || br > 0 || bb > 0 || bl > 0) {
           const bcol = rgbaCss(bdR, bdG, bdB, bdA);
-          s.borderTop = bt > 0 ? (bt + "px solid " + bcol) : "0";
-          s.borderRight = br > 0 ? (br + "px solid " + bcol) : "0";
-          s.borderBottom = bb > 0 ? (bb + "px solid " + bcol) : "0";
-          s.borderLeft = bl > 0 ? (bl + "px solid " + bcol) : "0";
-        } else {
-          s.border = "0";
+          if (bt === br && br === bb && bb === bl) {
+            vis += "border:" + fmtPx(bt) + " solid " + bcol + ";";
+          } else {
+            if (bt > 0) vis += "border-top:" + fmtPx(bt) + " solid " + bcol + ";";
+            if (br > 0) vis += "border-right:" + fmtPx(br) + " solid " + bcol + ";";
+            if (bb > 0) vis += "border-bottom:" + fmtPx(bb) + " solid " + bcol + ";";
+            if (bl > 0) vis += "border-left:" + fmtPx(bl) + " solid " + bcol + ";";
+          }
         }
       }
 
       // Shadow
       if (hasShadow && shA > 0.001) {
-        s.boxShadow = shX.toFixed(1) + "px " + shY.toFixed(1) + "px " + shBlur.toFixed(1) + "px " +
-          rgbaCss(shR, shG, shB, shA);
-      } else {
-        s.boxShadow = "";
+        vis += "box-shadow:" + fmtPx(shX) + " " + fmtPx(shY) + " " + fmtPx(shBlur) + " " +
+          rgbaCss(shR, shG, shB, shA) + ";";
       }
 
-      // Typography & Kind-specific content
-      if (kind === K_TEXT || kind === K_BUTTON || kind === K_INPUT || kind === K_TEXTAREA) {
-        s.color = rgbaCss(fgR, fgG, fgB, fgA);
-        s.fontSize = fontSize + "px";
-        s.fontWeight = String(fontWeight || 400);
-        s.fontFamily = fontMono ? MONO : SANS;
-        s.letterSpacing = Math.abs(letterSpacing) > 0.0001 ? letterSpacing.toFixed(4) + "em" : "";
-        s.lineHeight = String(lineHeight > 0 ? lineHeight : (fontSize >= 48 ? 1.04 : 1.35));
-        s.padding = pt + "px " + pr + "px " + pb + "px " + pl + "px";
-        s.textAlign = textAlign === 1 ? "center" : (textAlign === 2 ? "right" : "left");
+      // Typography & Padding
+      if (kind === K_TEXT || kind === K_BUTTON || kind === K_LINK || kind === K_INPUT || kind === K_TEXTAREA) {
+        vis += "color:" + rgbaCss(fgR, fgG, fgB, fgA) + ";font-size:" + fmtPx(fontSize) + ";";
+        if (fontWeight && fontWeight !== 400) vis += "font-weight:" + fontWeight + ";";
+        if (Math.abs(letterSpacing) > 0.0001) vis += "letter-spacing:" + Number(letterSpacing.toFixed(4)) + "em;";
+        const lh = lineHeight > 0 ? lineHeight : (fontSize >= 48 ? 1.04 : 1.35);
+        vis += "line-height:" + (Math.round(lh * 1000) / 1000) + ";";
+        if (pt > 0 || pr > 0 || pb > 0 || pl > 0) {
+          if (pt === pr && pr === pb && pb === pl) vis += "padding:" + fmtPx(pt) + ";";
+          else if (pt === pb && pl === pr) vis += "padding:" + fmtPx(pt) + " " + fmtPx(pr) + ";";
+          else vis += "padding:" + fmtPx(pt) + " " + fmtPx(pr) + " " + fmtPx(pb) + " " + fmtPx(pl) + ";";
+        }
+        if (textAlign === 1) vis += "text-align:center;";
+        else if (textAlign === 2) vis += "text-align:right;";
       }
 
+      if (kind === K_BUTTON || kind === K_LINK) {
+        if (justify === 0) vis += "justify-content:flex-start;";
+        else if (justify === 2) vis += "justify-content:flex-end;";
+        else if (justify === 3) vis += "justify-content:space-between;";
+      }
+
+      // Commit layout CSSOM rule & semantic class list (zero inline `style="..."`!)
+      setSlotCss(rec.slot, el, geo);
+
+      let cls = rec.baseCls;
+      if (kind === K_TEXT) cls += truncate ? " gn-trunc" : " gn-txt";
+      if (fontMono) cls += " gn-mono";
+      if (disabled) cls += " gn-dis";
+      else if (cursorPtr) cls += " gn-ptr";
+      if (ptrNone) cls += " gn-pe0";
+      if (displayNone) cls += " gn-hide";
+      const visCls = internVisClass(vis);
+      if (visCls) cls += " " + visCls;
+      cls += " " + rec.slot.cls;
+      if (rec.prevCls !== cls) {
+        rec.prevCls = cls;
+        el.className = cls;
+      }
+
+      // Kind-specific DOM properties & content
       if (kind === K_TEXT) {
         if (el.textContent !== text) el.textContent = text;
-        if (truncate) {
-          s.whiteSpace = "nowrap";
-          s.overflow = "hidden";
-          s.textOverflow = "ellipsis";
-        } else {
-          s.whiteSpace = "pre-wrap";
-          s.wordBreak = "break-word";
-        }
       } else if (kind === K_BUTTON) {
         el.disabled = disabled;
-        s.justifyContent = justify === 0 ? "flex-start" : (justify === 2 ? "flex-end" :
-          (justify === 3 ? "space-between" : "center"));
+        if (text && el.childElementCount === 0) {
+          if (el.textContent !== text) el.textContent = text;
+        }
+      } else if (kind === K_LINK) {
+        const hrefVal = linkHref || "#";
+        if (el.getAttribute("href") !== hrefVal) el.setAttribute("href", hrefVal);
+        if (linkTarget) {
+          el.setAttribute("target", linkTarget);
+          if (linkTarget === "_blank") el.setAttribute("rel", "noopener noreferrer");
+        } else {
+          el.removeAttribute("target");
+          el.removeAttribute("rel");
+        }
+        el.dataset.graceExternal = linkExternal ? "1" : "0";
         if (text && el.childElementCount === 0) {
           if (el.textContent !== text) el.textContent = text;
         }
@@ -710,12 +898,21 @@
       }
     }
 
-    // Prune unmounted DOM nodes
+    // Prune unmounted DOM nodes & recycle their layout CSSOM slots
     for (const [k, rec] of nodes) {
       if (rec.seenGen !== frameGen) {
         if (rec.el.parentNode) rec.el.parentNode.removeChild(rec.el);
+        freeLayoutSlot(rec.slot);
+        if (rec.subSlots) {
+          for (let si = 0; si < rec.subSlots.length; si++) freeLayoutSlot(rec.subSlots[si]);
+        }
         nodes.delete(k);
       }
+    }
+
+    if (restoredScrollTop > 0) {
+      const livePage = rootHost.querySelector("#page");
+      if (livePage) livePage.scrollTop = restoredScrollTop;
     }
   }
 
@@ -733,6 +930,7 @@
 
   function attachBrowserEvents() {
     let capturedPointer = false;
+    let pointerDownActive = false;
 
     window.addEventListener("resize", () => {
       if (wasm) wasm.grace_web_resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
@@ -744,24 +942,59 @@
       wasm.grace_web_pointer(0, e.clientX - rect.left, e.clientY - rect.top);
     });
 
+    const isNativePassThrough = (e) => {
+      const t = e.target;
+      if (!t) return false;
+      if (t.dataset && (t.dataset.graceNativeInput || t.dataset.graceNativeWebview)) return true;
+      const a = t.closest ? t.closest("a[href]") : null;
+      if (a) {
+        if (a.dataset.graceExternal === "1") return true;
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return true;
+      }
+      return false;
+    };
+
     rootHost.addEventListener("pointerdown", (e) => {
       if (!wasm || e.button !== 0) return;
-      if (e.target && (e.target.dataset.graceNativeInput || e.target.dataset.graceNativeWebview)) return;
+      if (isNativePassThrough(e)) return;
+      pointerDownActive = true;
       const rect = rootHost.getBoundingClientRect();
-      try { rootHost.setPointerCapture(e.pointerId); capturedPointer = true; } catch (_) {}
+      // Only capture pointer on draggable widgets (Slider / Canvas); never on text/containers,
+      // otherwise browsers retarget drag hit-testing to `#grace-root` and break native text selection.
+      const needsCapture = e.target && e.target.closest && e.target.closest("[data-grace-capture='1']");
+      if (needsCapture) {
+        try { rootHost.setPointerCapture(e.pointerId); capturedPointer = true; } catch (_) {}
+      }
       wasm.grace_web_pointer(1, e.clientX - rect.left, e.clientY - rect.top);
     });
 
-    rootHost.addEventListener("pointerup", (e) => {
-      if (!wasm || e.button !== 0) return;
+    window.addEventListener("pointerup", (e) => {
+      if (!wasm || !pointerDownActive || e.button !== 0) return;
+      pointerDownActive = false;
       if (capturedPointer) {
         try { rootHost.releasePointerCapture(e.pointerId); } catch (_) {}
         capturedPointer = false;
       }
-      if (e.target && (e.target.dataset.graceNativeInput || e.target.dataset.graceNativeWebview)) return;
+      if (isNativePassThrough(e)) return;
       const rect = rootHost.getBoundingClientRect();
       wasm.grace_web_pointer(2, e.clientX - rect.left, e.clientY - rect.top);
     });
+
+    rootHost.addEventListener("click", (e) => {
+      if (!wasm) return;
+      const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      if (a && a.dataset.graceExternal !== "1" && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+        e.preventDefault();
+      }
+    });
+
+    const syncPopstate = () => {
+      if (!wasm || !wasm.grace_web_popstate) return;
+      const loc = (window.location.pathname || "/") + (window.location.search || "") + (window.location.hash || "");
+      passStr(loc, (p, n) => wasm.grace_web_popstate(p, n));
+    };
+    window.addEventListener("popstate", syncPopstate);
+    window.addEventListener("hashchange", syncPopstate);
 
     const handleKey = (e, isDown) => {
       if (!wasm) return;
@@ -928,7 +1161,87 @@
       },
       open_url(ptr, len) {
         const u = readStr(ptr, len);
-        return window.open(u, "_blank", "noopener,noreferrer") ? 1 : 0;
+        if (u.startsWith("http://") || u.startsWith("https://")) {
+          return window.open(u, "_blank", "noopener,noreferrer") ? 1 : 0;
+        }
+        window.location.assign(u);
+        return 1;
+      },
+      get_location(bufPtr, cap) {
+        const loc = (window.location.pathname || "/") + (window.location.search || "") + (window.location.hash || "");
+        const bytes = te.encode(loc);
+        const n = Math.min(bytes.length, Math.max(0, cap - 1));
+        if (n > 0) new Uint8Array(mem.buffer, bufPtr, n).set(bytes.subarray(0, n));
+        if (cap > 0) new Uint8Array(mem.buffer, bufPtr + n, 1)[0] = 0;
+        return n;
+      },
+      history_push(ptr, len) {
+        const url = readStr(ptr, len) || "/";
+        const cur = (window.location.pathname || "/") + (window.location.search || "") + (window.location.hash || "");
+        if (cur !== url && window.history && window.history.pushState) {
+          window.history.pushState(null, "", url);
+        }
+      },
+      history_replace(ptr, len) {
+        const url = readStr(ptr, len) || "/";
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState(null, "", url);
+        }
+      },
+      history_go(delta) {
+        if (window.history && window.history.go) {
+          window.history.go(delta);
+        }
+      },
+      set_meta(nPtr, nLen, vPtr, vLen) {
+        const name = readStr(nPtr, nLen);
+        const val = readStr(vPtr, vLen);
+        if (!name) return;
+        let tag = document.head.querySelector('meta[name="' + name + '"]');
+        if (!tag) {
+          tag = document.createElement("meta");
+          tag.setAttribute("name", name);
+          document.head.appendChild(tag);
+        }
+        tag.setAttribute("content", val);
+      },
+      fetch(reqId, mPtr, mLen, uPtr, uLen, bPtr, bLen, cPtr, cLen) {
+        const method = (readStr(mPtr, mLen) || "GET").toUpperCase();
+        const url = readStr(uPtr, uLen) || "/";
+        const body = readStr(bPtr, bLen);
+        const ctype = readStr(cPtr, cLen);
+        const headers = { "X-Grace-Rpc": "1" };
+        if (ctype) headers["Content-Type"] = ctype;
+        const init = { method, headers, credentials: "same-origin" };
+        if (method !== "GET" && method !== "HEAD" && body.length > 0) {
+          init.body = body;
+        }
+        Promise.resolve().then(() => fetch(url, init)).then(async (resp) => {
+          const text = await resp.text();
+          if (wasm && wasm.grace_web_fetch_done) {
+            passStr(text, (p, n) => wasm.grace_web_fetch_done(reqId, resp.status | 0, p, n));
+          }
+        }).catch((err) => {
+          const msg = (err && err.message) ? String(err.message) : "network error";
+          if (wasm && wasm.grace_web_fetch_done) {
+            passStr(msg, (p, n) => wasm.grace_web_fetch_done(reqId, 0, p, n));
+          }
+        });
+      },
+      get_ssr_data(kPtr, kLen, bufPtr, cap) {
+        const key = readStr(kPtr, kLen);
+        if (!key || !Object.prototype.hasOwnProperty.call(ssrStateMap, key)) return 0;
+        const val = String(ssrStateMap[key] ?? "");
+        const bytes = te.encode(val);
+        if (!bufPtr || cap <= 0) return bytes.length;
+        const n = Math.min(bytes.length, Math.max(0, cap - 1));
+        if (n > 0) new Uint8Array(mem.buffer, bufPtr, n).set(bytes.subarray(0, n));
+        new Uint8Array(mem.buffer, bufPtr + n, 1)[0] = 0;
+        return n;
+      },
+      has_ssr_data(kPtr, kLen) {
+        const key = readStr(kPtr, kLen);
+        return (key && Object.prototype.hasOwnProperty.call(ssrStateMap, key)) ? 1 : 0;
       }
     };
 
@@ -936,13 +1249,21 @@
   }
 
   window.__graceBootWeb = async function (opts) {
+    ensureStyleSheets();
     rootHost = document.getElementById("grace-root") || document.body;
-    rootHost.style.position = "relative";
-    rootHost.style.width = "100vw";
-    rootHost.style.height = "100vh";
-    rootHost.style.overflow = "hidden";
-    rootHost.style.margin = "0";
-    rootHost.style.padding = "0";
+    ssrActive = rootHost.getAttribute("data-grace-ssr") === "1" || rootHost.childElementCount > 0;
+    ssrStateMap = Object.create(null);
+    const stateEl = document.getElementById("__grace-state");
+    if (stateEl && stateEl.textContent) {
+      try {
+        const parsed = JSON.parse(stateEl.textContent);
+        if (parsed && typeof parsed === "object") {
+          for (const k of Object.keys(parsed)) ssrStateMap[k] = String(parsed[k] ?? "");
+        }
+      } catch (_) {}
+    }
+    if (rootHost.classList) rootHost.classList.add("gn-root");
+    else rootHost.className = (rootHost.className ? rootHost.className + " " : "") + "gn-root";
 
     const imports = makeImports();
     let inst;

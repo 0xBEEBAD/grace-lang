@@ -2012,6 +2012,8 @@ fn parse_item_attrs() -> i64 {
             mask = mask | FN_COLD
         } else if str.eq(aname, "hot") {
             mask = mask | FN_HOT
+        } else if str.eq(aname, "server") {
+            mask = mask | FN_SERVER
         } else if str.eq(aname, "packed") {
             mask = mask | (STRUCT_PACKED << 16)
         } else if str.eq(aname, "value") {

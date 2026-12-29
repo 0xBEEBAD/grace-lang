@@ -60,6 +60,10 @@ static mut g_fn_thunk_emitted: StrMap = 0 // mangled -> 1 if closure thunk emitt
 static mut g_throwing_fns: StrMap   = 0 // mangled -> 1
 static mut g_tail_fns: StrMap       = 0 // mangled -> 1
 static mut g_defined_fns: StrMap    = 0 // mangled -> 1
+static mut g_server_fns: StrVec     = 0 // mangled names of @server functions
+static mut g_server_fn_mids: Vec    = 0 // module id of each @server function
+static mut g_wasm_str_inits_n: StrVec = 0 // wasm32 deferred string static names
+static mut g_wasm_str_inits_c: StrVec = 0 // wasm32 deferred string static cstr syms
 
 // Scalar storage field tags for real C-ABI / @packed struct layouts & typed Vec[T]
 const FT_I64: i64  = 0
@@ -172,6 +176,10 @@ fn cg_init() {
         g_throwing_fns.clear()
         g_tail_fns.clear()
         g_defined_fns.clear()
+        g_server_fns.clear()
+        g_server_fn_mids.clear()
+        g_wasm_str_inits_n.clear()
+        g_wasm_str_inits_c.clear()
         g_struct_fidx.clear()
         g_struct_foff.clear()
         g_struct_ftag.clear()
@@ -227,6 +235,10 @@ fn cg_init() {
     g_throwing_fns     = StrMap.with_capacity(32)
     g_tail_fns         = StrMap.with_capacity(32)
     g_defined_fns      = StrMap.with_capacity(512)
+    g_server_fns       = StrVec.with_capacity(16)
+    g_server_fn_mids   = Vec.with_capacity(16)
+    g_wasm_str_inits_n = StrVec.with_capacity(16)
+    g_wasm_str_inits_c = StrVec.with_capacity(16)
     g_struct_fidx      = StrMap.with_capacity(128)
     g_struct_foff      = StrMap.with_capacity(128)
     g_struct_ftag      = StrMap.with_capacity(128)
@@ -485,7 +497,11 @@ fn encode_tuple_type_kinds(ty: i64) -> str {
     if ty < 0 { return "" }
     var t = ty
     if g_n_kind[t] == NK_TY_REF { t = g_n_i1[t] }
-    if t < 0 || g_n_kind[t] != NK_TY_TUPLE { return "" }
+    if t < 0 { return "" }
+    if g_n_kind[t] == NK_TY_FN {
+        return str.concat("fn:", str.from_i64(ast_clen(t)))
+    }
+    if g_n_kind[t] != NK_TY_TUPLE { return "" }
     let n = ast_clen(t)
     if n == 0 { return "" }
     var sb = StringBuilder.with_capacity(n * 4)
@@ -1421,6 +1437,9 @@ fn infer_expr_stype(e: i64) -> str {
 fn infer_expr_tkinds(e: i64) -> str {
     if e < 0 { return "" }
     let k: i64 = g_n_kind[e]
+    if k == NK_CLOSURE {
+        return str.concat("fn:", str.from_i64(ast_clen(e)))
+    }
     if k == NK_TUPLE {
         let n = ast_clen(e)
         if n == 0 { return "" }
@@ -1438,6 +1457,10 @@ fn infer_expr_tkinds(e: i64) -> str {
     if k == NK_PATH {
         let lidx = cg_loc_find(g_n_s0.get(e))
         if lidx >= 0 { return g_cg_loc_tkinds.get(lidx) }
+        let nid = mod_resolve_local(g_cur_cg_mod, g_n_s0.get(e))
+        if nid >= 0 && g_n_kind[nid] == NK_FN {
+            return str.concat("fn:", str.from_i64(g_fn_param_count.get_or(mod_mangle(g_res_mod, g_res_name), 0)))
+        }
         return ""
     }
     if k == NK_CALL {
@@ -1680,6 +1703,7 @@ fn infer_expr_kind(e: i64) -> i64 {
         }
         if (lk_is_str(rk) && (str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or"))) ||
             ((rk == LK_TOML || rk == LK_YAML) && (str.eq(mth, "get_f64") || str.eq(mth, "get_path_f64"))) ||
+            (rk == LK_JSON && (str.eq(mth, "get_f64") || str.eq(mth, "at_f64"))) ||
             (rk == LK_UINODE && str.eq(mth, "prop_f64")) ||
             (rk == LK_UI_SIGNAL && str.eq(mth, "get_f64")) ||
             (rk == LK_UI_WINDOW && (str.eq(mth, "scale") || str.eq(mth, "box_x") || str.eq(mth, "box_y") || str.eq(mth, "box_w") || str.eq(mth, "box_h"))) ||
@@ -1688,17 +1712,64 @@ fn infer_expr_kind(e: i64) -> i64 {
         {
             g_infer_owned = 0; return LK_FLOAT
         }
+        if rk == LK_UI_ROUTE {
+            g_infer_owned = 0; return LK_UI_ROUTE
+        }
+        if rk == LK_UI_ROUTE_CTX {
+            if str.eq(mth, "path") || str.eq(mth, "full_path") || str.eq(mth, "param") ||
+                str.eq(mth, "search") || str.eq(mth, "search_or") || str.eq(mth, "hash") ||
+                str.eq(mth, "data") || str.eq(mth, "error") || str.eq(mth, "active_tab") ||
+                str.eq(mth, "tab_id") || str.eq(mth, "tab_label") || str.eq(mth, "tab_icon") ||
+                str.eq(mth, "tab_href") || str.eq(mth, "presentation")
+            {
+                g_infer_owned = 1; return LK_OWNED_STR
+            }
+            if str.eq(mth, "param_bool") || str.eq(mth, "search_bool") || str.eq(mth, "is_pending") ||
+                str.eq(mth, "is_ssr") || str.eq(mth, "can_pop") || str.eq(mth, "is_modal")
+            {
+                g_infer_owned = 0; return LK_BOOL
+            }
+            if str.eq(mth, "param_f64") {
+                g_infer_owned = 0; return LK_FLOAT
+            }
+            if str.eq(mth, "outlet") {
+                g_infer_owned = 0; return LK_UINODE
+            }
+            if str.eq(mth, "router") {
+                g_infer_owned = 0; return LK_UI_ROUTER
+            }
+            g_infer_owned = 0; return LK_SCALAR
+        }
+        if rk == LK_UI_ROUTER {
+            if str.eq(mth, "path") || str.eq(mth, "peek_path") || str.eq(mth, "full_path") ||
+                str.eq(mth, "query_raw") || str.eq(mth, "query") || str.eq(mth, "hash") ||
+                str.eq(mth, "param") || str.eq(mth, "route_at") || str.eq(mth, "active_tab")
+            {
+                g_infer_owned = 1; return LK_OWNED_STR
+            }
+            if str.eq(mth, "can_back") || str.eq(mth, "can_forward") || str.eq(mth, "matches") || str.eq(mth, "is_modal") {
+                g_infer_owned = 0; return LK_BOOL
+            }
+            if str.eq(mth, "scroll_x") || str.eq(mth, "scroll_y") {
+                g_infer_owned = 0; return LK_FLOAT
+            }
+            if str.eq(mth, "render_view") {
+                g_infer_owned = 0; return LK_UINODE
+            }
+            g_infer_owned = 0; return LK_SCALAR
+        }
         if (rk == LK_UI_STR_SIGNAL && (str.eq(mth, "get") || str.eq(mth, "peek"))) ||
-            (rk == LK_UI_APP && (str.eq(mth, "clipboard_get") || str.eq(mth, "backend"))) ||
-            (rk == LK_UI_WINDOW && (str.eq(mth, "open_file_dialog") || str.eq(mth, "save_file_dialog") || str.eq(mth, "node_text") || str.eq(mth, "node_prop") || str.eq(mth, "layout_json"))) ||
+            (rk == LK_UI_APP && (str.eq(mth, "clipboard_get") || str.eq(mth, "backend") || str.eq(mth, "get_ssr_data"))) ||
+            (rk == LK_UI_WINDOW && (str.eq(mth, "open_file_dialog") || str.eq(mth, "save_file_dialog") || str.eq(mth, "node_text") || str.eq(mth, "node_prop") || str.eq(mth, "layout_json") || str.eq(mth, "render_ssr") || str.eq(mth, "render_ssr_document"))) ||
             (rk == LK_UI_EVENT && (str.eq(mth, "kind") || str.eq(mth, "target_id") || str.eq(mth, "key") || str.eq(mth, "text")))
         {
             g_infer_owned = 1; return LK_OWNED_STR
         }
-        if (rk == LK_UI_APP && (str.eq(mth, "is_dark") || str.eq(mth, "open_url") || str.eq(mth, "is_webview_available"))) ||
+        if (rk == LK_UI_APP && (str.eq(mth, "is_dark") || str.eq(mth, "open_url") || str.eq(mth, "is_webview_available") || str.eq(mth, "is_ssr") || str.eq(mth, "has_ssr_data"))) ||
             (rk == LK_UI_WINDOW && (str.eq(mth, "is_dark") || str.eq(mth, "screenshot") || str.eq(mth, "click_id") || str.eq(mth, "click_at") || str.eq(mth, "type_into") || str.eq(mth, "submit_id") || str.eq(mth, "send_webview_msg"))) ||
             (rk == LK_UI_SIGNAL && (str.eq(mth, "get_bool") || str.eq(mth, "toggle"))) ||
-            (rk == LK_UI_EVENT && (str.eq(mth, "ctrl") || str.eq(mth, "shift") || str.eq(mth, "alt") || str.eq(mth, "meta")))
+            (rk == LK_UI_EVENT && (str.eq(mth, "ctrl") || str.eq(mth, "shift") || str.eq(mth, "alt") || str.eq(mth, "meta"))) ||
+            (rk == LK_JSON && str.eq(mth, "at_bool"))
         {
             g_infer_owned = 0; return LK_BOOL
         }
@@ -3444,12 +3515,30 @@ fn emit_ui_node_into(parent: str, vn: i64) {
                     let sp = to_ptr(val)
                     ir_s("  call void @grace_ui_set_style(ptr "); ir_s(el); ir_s(", ptr "); ir_s(sp); ir_ln(")")
                 } else if ak == LK_FN {
-                    var arity: i64 = 0
-                    if g_n_kind[av] == NK_CLOSURE { arity = ast_clen(av) }
-                    else if g_n_kind[av] == NK_PATH {
+                    var arity: i64 = -1
+                    if g_n_kind[av] == NK_CLOSURE {
+                        arity = ast_clen(av)
+                    } else {
+                        let ftk = infer_expr_tkinds(av)
+                        if str.starts_with(ftk, "fn:") {
+                            arity = str.parse_i64_or(str.slice(ftk, 3, ftk.len()), -1)
+                        }
+                    }
+                    if arity < 0 && g_n_kind[av] == NK_PATH {
                         let nid = mod_resolve_local(g_cur_cg_mod, g_n_s0.get(av))
                         if nid >= 0 && g_n_kind[nid] == NK_FN {
                             arity = g_fn_param_count.get_or(mod_mangle(g_res_mod, g_res_name), 0)
+                        }
+                    }
+                    if arity < 0 {
+                        if str.eq(an, "on_change") || str.eq(an, "on_input") || str.eq(an, "on_submit") ||
+                            str.eq(an, "on_message") || str.eq(an, "on_navigate") || str.eq(an, "on_url") ||
+                            str.eq(an, "on_select") || str.eq(an, "on_draw") || str.eq(an, "on_toggle") ||
+                            str.eq(an, "on_hover") || str.eq(an, "on_slide") || str.eq(an, "on_scroll")
+                        {
+                            arity = 1
+                        } else {
+                            arity = 0
                         }
                     }
                     ir_s("  call void @grace_ui_set_prop_fn(ptr "); ir_s(el); ir_s(", ptr "); ir_s(asym); ir_s(", i64 "); ir_s(val); ir_s(", i64 "); ir_i(arity); ir_ln(")")
@@ -3831,6 +3920,28 @@ fn nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMa
     }
 }
 
+fn nll_pin_returned_paths(e: i64, mut pinned: StrMap) {
+    if e < 0 { return }
+    let k: i64 = g_n_kind[e]
+    if k == NK_PATH {
+        pinned.insert(g_n_s0.get(e), 1)
+    } else if k == NK_BLOCK {
+        nll_pin_returned_paths(g_n_i0[e], pinned)
+    } else if k == NK_IF {
+        nll_pin_returned_paths(g_n_i1[e], pinned)
+        nll_pin_returned_paths(g_n_i2[e], pinned)
+    } else if k == NK_MATCH {
+        var ai: i64 = 0
+        while ai < ast_clen(e) {
+            nll_pin_returned_paths(g_n_i2[ast_child(e, ai)], pinned)
+            ai += 1
+        }
+    } else if k == NK_BINARY && g_n_i0[e] == BOP_COALESCE {
+        nll_pin_returned_paths(g_n_i1[e], pinned)
+        nll_pin_returned_paths(g_n_i2[e], pinned)
+    }
+}
+
 fn emit_block(blk: i64) -> str {
     if blk < 0 { return "0" }
     let lmark = g_cg_loc_kind.len()
@@ -3851,8 +3962,7 @@ fn emit_block(blk: i64) -> str {
                 if declared.contains(bn) { pinned.insert(bn, 1) }
                 else { declared.insert(bn, 1) }
             }
-            let ie: i64 = g_n_i1[st]
-            if ie >= 0 && g_n_kind[ie] == NK_PATH { pinned.insert(g_n_s0.get(ie), 1) }
+            nll_pin_returned_paths(g_n_i1[st], pinned)
         }
         nll_scan_node(st, i, last_use, pinned)
         i += 1
@@ -5534,6 +5644,37 @@ fn emit_expr(e: i64) -> str {
                 return cg_emit_static_stdlib("Vec", mth, av)
             }
         }
+        // Typed `@server fn` RPC call: `fn_name.rpc(args..., |res| { ... })` / `.rpc_with_status(args..., |st, res| { ... })`
+        if str.eq(mth, "rpc") || str.eq(mth, "rpc_with_status") {
+            var sfn: i64 = -1
+            var ssym: str = ""
+            if recv >= 0 && g_n_kind[recv] == NK_PATH {
+                let rname = g_n_s0.get(recv)
+                if cg_loc_find(rname) < 0 {
+                    let sym = mod_resolve_local(g_cur_cg_mod, rname)
+                    if sym >= 0 && g_n_kind[sym] == NK_FN && (g_n_i0[sym] & FN_SERVER) != 0 {
+                        sfn = sym
+                        ssym = mod_mangle(g_res_mod, g_res_name)
+                    }
+                }
+            } else if recv >= 0 && g_n_kind[recv] == NK_FIELD_ACCESS {
+                let base: i64 = g_n_i0[recv]
+                let fname = g_n_s0.get(recv)
+                if base >= 0 && g_n_kind[base] == NK_PATH && cg_loc_find(g_n_s0.get(base)) < 0 {
+                    let tmod = mod_resolve_alias(g_cur_cg_mod, g_n_s0.get(base))
+                    if tmod >= 0 {
+                        let sym = mod_resolve_member(tmod, fname)
+                        if sym >= 0 && g_n_kind[sym] == NK_FN && (g_n_i0[sym] & FN_SERVER) != 0 {
+                            sfn = sym
+                            ssym = mod_mangle(g_res_mod, g_res_name)
+                        }
+                    }
+                }
+            }
+            if sfn >= 0 {
+                return emit_rpc_client_call(sfn, ssym, str.eq(mth, "rpc_with_status"), e)
+            }
+        }
         // Check `mod.fn(...)`, `Enum.Variant(...)`, `Type.static_method(...)`, or builtin `__rt`/`Vec`/...
         if recv >= 0 && g_n_kind[recv] == NK_PATH {
             let rname = g_n_s0.get(recv)
@@ -5778,8 +5919,21 @@ fn emit_expr(e: i64) -> str {
                 g_closure_hint_s1 = "gm_std_sse__SseWriter"
             }
             else if rk == LK_UI_WINDOW && str.eq(mth, "on_key") && i == 0 { g_closure_hint_p0 = LK_UI_EVENT }
-            else if rk == LK_UI_STR_SIGNAL && str.eq(mth, "on_change") && i == 0 { g_closure_hint_p0 = LK_STR }
+            else if (rk == LK_UI_STR_SIGNAL || rk == LK_UI_ROUTER) && str.eq(mth, "on_change") && i == 0 { g_closure_hint_p0 = LK_STR }
+            else if rk == LK_UI_ROUTE && i == 0 && (
+                str.eq(mth, "view") || str.eq(mth, "pending") || str.eq(mth, "error_view") ||
+                str.eq(mth, "not_found") || str.eq(mth, "loader") || str.eq(mth, "before_load") ||
+                str.eq(mth, "title_fn") || str.eq(mth, "description_fn")
+            ) {
+                g_closure_hint_p0 = LK_UI_ROUTE_CTX
+            }
+            else if rk == LK_UI_APP && str.eq(mth, "on_ssr") && i == 0 { g_closure_hint_p0 = LK_STR }
+            else if rk == LK_UI_APP && (str.eq(mth, "fetch") || str.eq(mth, "fetch_get") || str.eq(mth, "fetch_post")) && i == nargs - 1 {
+                g_closure_hint_p0 = LK_SCALAR
+                g_closure_hint_p1 = LK_STR
+            }
             let want_f64 = (rk == LK_UI_COLOR && str.eq(mth, "alpha") && i == 0) ||
+                (rk == LK_UI_ROUTE_CTX && str.eq(mth, "param_f64") && i == 1) ||
                 (rk == LK_UI_STYLE && (
                     (i == 0 && (str.eq(mth, "w") || str.eq(mth, "h") || str.eq(mth, "size") || str.eq(mth, "w_pct") ||
                         str.eq(mth, "h_pct") || str.eq(mth, "min_w") || str.eq(mth, "max_w") || str.eq(mth, "min_h") ||
@@ -7185,6 +7339,352 @@ fn emit_fiber_helper(expr: i64) -> str {
 }
 
 // ---------------------------------------------------------------------------
+// Full-Stack `@server fn` RPC Client Stubs, Server Handlers & Registration
+// ---------------------------------------------------------------------------
+fn emit_rpc_client_call(fn_node: i64, sym_name: str, with_status: bool, call_expr: i64) -> str {
+    let nargs = ast_clen(call_expr)
+    let fcl = ast_clen(fn_node)
+    let ret_lk = g_fn_ret_kind.get_or(sym_name, LK_SCALAR)
+    let is_void = g_n_i1[fn_node] < 0
+
+    // Collect parameter LocalKinds of the target @server fn
+    var pkinds = Vec.with_capacity(8)
+    var fi: i64 = 0
+    while fi < fcl {
+        let ch = ast_child(fn_node, fi)
+        if g_n_kind[ch] == NK_PARAM {
+            pkinds.push(infer_type_node_kind(g_n_i1[ch]))
+        }
+        fi += 1
+    }
+    let np = pkinds.len()
+
+    // 1. Serialize call arguments into a JSON array `[arg0, arg1, ...]`
+    let jb = next_tmp()
+    ir_s("  "); ir_s(jb); ir_ln(" = call ptr @grace_jb_new()")
+    ir_s("  call void @grace_jb_begin_arr(ptr "); ir_s(jb); ir_ln(")")
+    var ai: i64 = 0
+    while ai < np && ai < nargs {
+        let ax: i64 = g_n_i0[ast_child(call_expr, ai)]
+        let pk: i64 = pkinds[ai]
+        let ak = infer_expr_kind(ax)
+        var av = emit_expr(ax)
+        if g_terminated != 0 { return "0" }
+        if pk == LK_FLOAT && ak != LK_FLOAT {
+            let ft = next_tmp()
+            let bt = next_tmp()
+            ir_s("  "); ir_s(ft); ir_s(" = sitofp i64 "); ir_s(av); ir_ln(" to double")
+            ir_s("  "); ir_s(bt); ir_s(" = bitcast double "); ir_s(ft); ir_ln(" to i64")
+            av = bt
+        }
+        if lk_is_str(pk) {
+            let sp = to_ptr(av)
+            ir_s("  call void @grace_jb_push_str(ptr "); ir_s(jb); ir_s(", ptr "); ir_s(sp); ir_ln(")")
+        } else if pk == LK_FLOAT {
+            ir_s("  call void @grace_jb_push_f64(ptr "); ir_s(jb); ir_s(", i64 "); ir_s(av); ir_ln(")")
+        } else if pk == LK_BOOL {
+            ir_s("  call void @grace_jb_push_bool(ptr "); ir_s(jb); ir_s(", i64 "); ir_s(av); ir_ln(")")
+        } else {
+            ir_s("  call void @grace_jb_push_i64(ptr "); ir_s(jb); ir_s(", i64 "); ir_s(av); ir_ln(")")
+        }
+        ai += 1
+    }
+    ir_s("  call void @grace_jb_end_arr(ptr "); ir_s(jb); ir_ln(")")
+    let json_p = next_tmp()
+    ir_s("  "); ir_s(json_p); ir_s(" = call ptr @grace_jb_finish(ptr "); ir_s(jb); ir_ln(")")
+    ir_s("  call void @grace_jb_free(ptr "); ir_s(jb); ir_ln(")")
+
+    // 2. Emit user callback closure (if supplied) and wrap it in a typed JSON response decoder
+    var wrap_cl: str = "0"
+    if nargs > np {
+        let cb_expr: i64 = g_n_i0[ast_child(call_expr, np)]
+        var user_arity: i64 = 1
+        if with_status { user_arity = 2 }
+        else if cb_expr >= 0 && g_n_kind[cb_expr] == NK_CLOSURE {
+            user_arity = ast_clen(cb_expr)
+        } else if is_void {
+            user_arity = 0
+        }
+
+        let sh0 = g_closure_hint_p0
+        let sh1 = g_closure_hint_p1
+        let ss1 = g_closure_hint_s1
+        var val_lk = ret_lk
+        if val_lk == LK_OWNED_STR { val_lk = LK_STR }
+        if with_status {
+            g_closure_hint_p0 = LK_SCALAR
+            g_closure_hint_p1 = val_lk
+            g_closure_hint_s1 = ""
+        } else if user_arity >= 1 {
+            g_closure_hint_p0 = val_lk
+            g_closure_hint_p1 = 0
+            g_closure_hint_s1 = ""
+        }
+        let user_cl = emit_expr(cb_expr)
+        g_closure_hint_p0 = sh0
+        g_closure_hint_p1 = sh1
+        g_closure_hint_s1 = ss1
+        if g_terminated != 0 { return "0" }
+
+        let hid = g_helper_id
+        g_helper_id += 1
+        let wname = str.concat("grace_rpc_cb_", str.from_i64(hid))
+        let data_key = intern_cstr("data")
+
+        g_help.push_str("define internal i64 @")
+        g_help.push_str(wname)
+        g_help.push_str("(ptr %_env, i64 %status, i64 %resp_i64) {\nentry:\n")
+        g_help.push_str("  %ucl_i64 = load i64, ptr %_env\n")
+        g_help.push_str("  %ucl = inttoptr i64 %ucl_i64 to ptr\n")
+        g_help.push_str("  %fn_ptr = load ptr, ptr %ucl\n")
+        g_help.push_str("  %uenv_slot = getelementptr ptr, ptr %ucl, i64 1\n")
+        g_help.push_str("  %uenv = load ptr, ptr %uenv_slot\n")
+        if !with_status && user_arity == 0 {
+            g_help.push_str("  %_r = call i64 %fn_ptr(ptr %uenv)\n")
+            g_help.push_str("  ret i64 0\n}\n\n")
+        } else {
+            g_help.push_str("  %resp_p = inttoptr i64 %resp_i64 to ptr\n")
+            g_help.push_str("  %doc = call ptr @grace_json_parse(ptr %resp_p)\n")
+            if is_void {
+                g_help.push_str("  %val = add i64 0, 0\n")
+            } else if lk_is_str(ret_lk) {
+                g_help.push_str("  %vs = call ptr @grace_json_get_str(ptr %doc, ptr ")
+                g_help.push_str(data_key)
+                g_help.push_str(")\n  %val = ptrtoint ptr %vs to i64\n")
+            } else if ret_lk == LK_FLOAT {
+                g_help.push_str("  %val = call i64 @grace_json_get_f64(ptr %doc, ptr ")
+                g_help.push_str(data_key)
+                g_help.push_str(")\n")
+            } else if ret_lk == LK_BOOL {
+                g_help.push_str("  %val = call i64 @grace_json_get_bool(ptr %doc, ptr ")
+                g_help.push_str(data_key)
+                g_help.push_str(")\n")
+            } else {
+                g_help.push_str("  %val = call i64 @grace_json_get_i64(ptr %doc, ptr ")
+                g_help.push_str(data_key)
+                g_help.push_str(")\n")
+            }
+            g_help.push_str("  call void @grace_json_free(ptr %doc)\n")
+            if with_status {
+                g_help.push_str("  %_r = call i64 %fn_ptr(ptr %uenv, i64 %status, i64 %val)\n")
+            } else {
+                g_help.push_str("  %_r = call i64 %fn_ptr(ptr %uenv, i64 %val)\n")
+            }
+            if !is_void && lk_is_str(ret_lk) {
+                g_help.push_str("  call void @grace_str_free(ptr %vs)\n")
+            }
+            g_help.push_str("  ret i64 0\n}\n\n")
+        }
+
+        let buf = next_tmp()
+        let eslot = next_tmp()
+        let eptr = next_tmp()
+        let wcl = next_tmp()
+        ir_s("  "); ir_s(buf); ir_ln(" = call ptr @grace_alloc(i64 24)")
+        ir_s("  store ptr @"); ir_s(wname); ir_s(", ptr "); ir_ln(buf)
+        ir_s("  "); ir_s(eslot); ir_s(" = getelementptr ptr, ptr "); ir_s(buf); ir_ln(", i64 1")
+        ir_s("  "); ir_s(eptr); ir_s(" = getelementptr i64, ptr "); ir_s(buf); ir_ln(", i64 2")
+        ir_s("  store ptr "); ir_s(eptr); ir_s(", ptr "); ir_ln(eslot)
+        ir_s("  store i64 "); ir_s(user_cl); ir_s(", ptr "); ir_ln(eptr)
+        ir_s("  "); ir_s(wcl); ir_s(" = ptrtoint ptr "); ir_s(buf); ir_ln(" to i64")
+        wrap_cl = wcl
+    }
+
+    let ep = intern_cstr(str.concat("/_rpc/", sym_name))
+    ir_s("  call void @grace_nui_rpc_call(ptr "); ir_s(ep); ir_s(", ptr "); ir_s(json_p); ir_s(", i64 "); ir_s(wrap_cl); ir_ln(")")
+    ir_s("  call void @grace_str_free(ptr "); ir_s(json_p); ir_ln(")")
+    "0"
+}
+
+fn emit_rpc_server_handler(f: i64, sym_name: str) {
+    let fcl = ast_clen(f)
+    let ret_lk = g_fn_ret_kind.get_or(sym_name, LK_SCALAR)
+    let is_void = g_n_i1[f] < 0
+    let is_thr = g_throwing_fns.contains(sym_name)
+    let is_fastcc = g_tail_fns.contains(sym_name)
+
+    var pkinds = Vec.with_capacity(8)
+    var fi: i64 = 0
+    while fi < fcl {
+        let ch = ast_child(f, fi)
+        if g_n_kind[ch] == NK_PARAM {
+            pkinds.push(infer_type_node_kind(g_n_i1[ch]))
+        }
+        fi += 1
+    }
+    let np = pkinds.len()
+
+    let k_ok = intern_cstr("ok")
+    let k_data = intern_cstr("data")
+    let k_err = intern_cstr("error")
+
+    g_mod_ir.push_str("define ptr @grace_rpc_handler_")
+    g_mod_ir.push_str(sym_name)
+    g_mod_ir.push_str("(ptr %req_json) {\nentry:\n")
+    g_mod_ir.push_str("  %doc = call ptr @grace_json_parse(ptr %req_json)\n")
+
+    var args_sb = StringBuilder.with_capacity(64)
+    var i: i64 = 0
+    while i < np {
+        let pk: i64 = pkinds[i]
+        if i > 0 { args_sb.push_str(", ") }
+        args_sb.push_str("i64 %a.")
+        args_sb.push_i64(i)
+        if lk_is_str(pk) {
+            g_mod_ir.push_str("  %ps.")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(" = call ptr @grace_json_at_str(ptr %doc, i64 ")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(")\n  %a.")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(" = ptrtoint ptr %ps.")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(" to i64\n")
+        } else if pk == LK_FLOAT {
+            g_mod_ir.push_str("  %a.")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(" = call i64 @grace_json_at_f64(ptr %doc, i64 ")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(")\n")
+        } else if pk == LK_BOOL {
+            g_mod_ir.push_str("  %a.")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(" = call i64 @grace_json_at_bool(ptr %doc, i64 ")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(")\n")
+        } else {
+            g_mod_ir.push_str("  %a.")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(" = call i64 @grace_json_at_i64(ptr %doc, i64 ")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(")\n")
+        }
+        i += 1
+    }
+
+    var cc: str = ""
+    if is_fastcc { cc = "fastcc " }
+    if is_thr {
+        g_mod_ir.push_str("  %cres = call ")
+        g_mod_ir.push_str(cc)
+        g_mod_ir.push_str("%GraceResult @grace_fn_")
+        g_mod_ir.push_str(sym_name)
+        g_mod_ir.push_byte(40)
+        g_mod_ir.push_str(args_sb.finish())
+        g_mod_ir.push_str(")\n")
+        g_mod_ir.push_str("  %is_err = extractvalue %GraceResult %cres, 0\n")
+        g_mod_ir.push_str("  %rv = extractvalue %GraceResult %cres, 1\n")
+        g_mod_ir.push_str("  %jb = call ptr @grace_jb_new()\n")
+        g_mod_ir.push_str("  call void @grace_jb_begin_obj(ptr %jb)\n")
+        g_mod_ir.push_str("  br i1 %is_err, label %rpc_err, label %rpc_ok\nrpc_err:\n")
+        g_mod_ir.push_str("  call void @grace_jb_kv_bool(ptr %jb, ptr ")
+        g_mod_ir.push_str(k_ok)
+        g_mod_ir.push_str(", i64 0)\n")
+        let thr_lk = infer_type_node_kind(g_n_i3[f])
+        if lk_is_str(thr_lk) {
+            g_mod_ir.push_str("  %ep = inttoptr i64 %rv to ptr\n")
+            g_mod_ir.push_str("  call void @grace_jb_kv_str(ptr %jb, ptr ")
+            g_mod_ir.push_str(k_err)
+            g_mod_ir.push_str(", ptr %ep)\n")
+        } else {
+            g_mod_ir.push_str("  call void @grace_jb_kv_i64(ptr %jb, ptr ")
+            g_mod_ir.push_str(k_err)
+            g_mod_ir.push_str(", i64 %rv)\n")
+        }
+        g_mod_ir.push_str("  br label %rpc_done\nrpc_ok:\n")
+    } else {
+        g_mod_ir.push_str("  %rv = call ")
+        g_mod_ir.push_str(cc)
+        g_mod_ir.push_str("i64 @grace_fn_")
+        g_mod_ir.push_str(sym_name)
+        g_mod_ir.push_byte(40)
+        g_mod_ir.push_str(args_sb.finish())
+        g_mod_ir.push_str(")\n")
+        g_mod_ir.push_str("  %jb = call ptr @grace_jb_new()\n")
+        g_mod_ir.push_str("  call void @grace_jb_begin_obj(ptr %jb)\n")
+    }
+
+    g_mod_ir.push_str("  call void @grace_jb_kv_bool(ptr %jb, ptr ")
+    g_mod_ir.push_str(k_ok)
+    g_mod_ir.push_str(", i64 1)\n")
+    if is_void {
+        g_mod_ir.push_str("  call void @grace_jb_kv_null(ptr %jb, ptr ")
+        g_mod_ir.push_str(k_data)
+        g_mod_ir.push_str(")\n")
+    } else if lk_is_str(ret_lk) {
+        g_mod_ir.push_str("  %rp = inttoptr i64 %rv to ptr\n")
+        g_mod_ir.push_str("  call void @grace_jb_kv_str(ptr %jb, ptr ")
+        g_mod_ir.push_str(k_data)
+        g_mod_ir.push_str(", ptr %rp)\n")
+    } else if ret_lk == LK_FLOAT {
+        g_mod_ir.push_str("  call void @grace_jb_kv_f64(ptr %jb, ptr ")
+        g_mod_ir.push_str(k_data)
+        g_mod_ir.push_str(", i64 %rv)\n")
+    } else if ret_lk == LK_BOOL {
+        g_mod_ir.push_str("  call void @grace_jb_kv_bool(ptr %jb, ptr ")
+        g_mod_ir.push_str(k_data)
+        g_mod_ir.push_str(", i64 %rv)\n")
+    } else {
+        g_mod_ir.push_str("  call void @grace_jb_kv_i64(ptr %jb, ptr ")
+        g_mod_ir.push_str(k_data)
+        g_mod_ir.push_str(", i64 %rv)\n")
+    }
+    if is_thr {
+        g_mod_ir.push_str("  br label %rpc_done\nrpc_done:\n")
+    }
+    g_mod_ir.push_str("  call void @grace_jb_end_obj(ptr %jb)\n")
+    g_mod_ir.push_str("  %out = call ptr @grace_jb_finish(ptr %jb)\n")
+    g_mod_ir.push_str("  call void @grace_jb_free(ptr %jb)\n")
+    i = 0
+    while i < np {
+        if lk_is_str(pkinds[i]) {
+            g_mod_ir.push_str("  call void @grace_str_free(ptr %ps.")
+            g_mod_ir.push_i64(i)
+            g_mod_ir.push_str(")\n")
+        }
+        i += 1
+    }
+    g_mod_ir.push_str("  call void @grace_json_free(ptr %doc)\n")
+    g_mod_ir.push_str("  ret ptr %out\n}\n\n")
+}
+
+fn emit_main_rpc_registrations(target_mid: i64) {
+    if str.starts_with(g_cg_target_triple, "wasm32") {
+        var wi: i64 = 0
+        while wi < g_wasm_str_inits_n.len() {
+            g_mod_ir.push_str("  %wsi.")
+            g_mod_ir.push_i64(wi)
+            g_mod_ir.push_str(" = ptrtoint ptr ")
+            g_mod_ir.push_str(g_wasm_str_inits_c.get(wi))
+            g_mod_ir.push_str(" to i64\n  store i64 %wsi.")
+            g_mod_ir.push_i64(wi)
+            g_mod_ir.push_str(", ptr @gstatic_")
+            g_mod_ir.push_str(g_wasm_str_inits_n.get(wi))
+            g_mod_ir.push_byte(10)
+            wi += 1
+        }
+        return
+    }
+    var ri: i64 = 0
+    while ri < g_server_fns.len() {
+        let sym = g_server_fns.get(ri)
+        let smid: i64 = g_server_fn_mids[ri]
+        if target_mid >= 0 && smid != target_mid {
+            g_glob.push_str("declare ptr @grace_rpc_handler_")
+            g_glob.push_str(sym)
+            g_glob.push_str("(ptr)\n")
+        }
+        let nsym = intern_cstr(sym)
+        g_mod_ir.push_str("  call void @grace_rpc_register(ptr ")
+        g_mod_ir.push_str(nsym)
+        g_mod_ir.push_str(", ptr @grace_rpc_handler_")
+        g_mod_ir.push_str(sym)
+        g_mod_ir.push_str(")\n")
+        ri += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Function & Module Emitter
 // ---------------------------------------------------------------------------
 fn emit_fn_item(f: i64, owner: str) {
@@ -7280,8 +7780,23 @@ fn emit_fn_item(f: i64, owner: str) {
         i += 1
     }
 
+    let is_server_fn = str.len(owner) == 0 && (g_n_i0[f] & FN_SERVER) != 0
+    let is_wasm_target = str.starts_with(g_cg_target_triple, "wasm32")
+
     var res: str = "0"
-    if pidx == 2 && p0_scalar && p1_scalar && try_emit_tail_recurrence(f, body, sym_name, p0_name, p1_name) {
+    if is_server_fn && is_wasm_target {
+        // Security & bundle size: strip `@server fn` body completely from client `app.wasm`!
+        let fn_cstr = intern_cstr(sym_name)
+        ir_s("  call void @grace_rpc_warn_client_direct(ptr "); ir_s(fn_cstr); ir_ln(")")
+        if lk_is_str(g_cur_fn_ret_lk) {
+            let emp = intern_cstr("")
+            let er = next_tmp()
+            ir_s("  "); ir_s(er); ir_s(" = ptrtoint ptr "); ir_s(emp); ir_ln(" to i64")
+            res = er
+        } else {
+            res = "0"
+        }
+    } else if pidx == 2 && p0_scalar && p1_scalar && try_emit_tail_recurrence(f, body, sym_name, p0_name, p1_name) {
         res = "0"
     } else if g_cur_fn_ret_is_ref != 0 {
         res = emit_ref_expr(body)
@@ -7320,6 +7835,10 @@ fn emit_fn_item(f: i64, owner: str) {
     g_mod_ir.push_str(g_fn_allocas.finish())
     g_mod_ir.push_str(g_ir.finish())
     g_mod_ir.push_str("}\n\n")
+
+    if is_server_fn && !is_wasm_target {
+        emit_rpc_server_handler(f, sym_name)
+    }
 }
 
 fn resolve_impl_target(it: i64) -> str {
@@ -7363,9 +7882,15 @@ fn emit_static_global_def(it: i64, sname: str, external_pub: bool) {
         g_glob.push_str(" = internal global i64 ")
     }
     if str.len(csym) > 0 {
-        g_glob.push_str("ptrtoint (ptr ")
-        g_glob.push_str(csym)
-        g_glob.push_str(" to i64)\n")
+        if str.starts_with(g_cg_target_triple, "wasm32") {
+            g_glob.push_str("0\n")
+            g_wasm_str_inits_n.push(sname)
+            g_wasm_str_inits_c.push(csym)
+        } else {
+            g_glob.push_str("ptrtoint (ptr ")
+            g_glob.push_str(csym)
+            g_glob.push_str(" to i64)\n")
+        }
     } else if val >= 0 && (g_n_kind[val] == NK_LIT_STR || g_n_kind[val] == NK_LIT_CSTR) {
         g_glob.push_str("0\n")
     } else {
@@ -7479,6 +8004,10 @@ fn prescan_module(mod_node: i64, emit_static_defs: bool) {
         } else if k == NK_FN {
             let fname = mod_mangle(mid, g_n_s0.get(it))
             if is_stub || g_n_i2[it] >= 0 { g_defined_fns.insert(fname, 1) }
+            if (g_n_i0[it] & FN_SERVER) != 0 {
+                g_server_fns.push(fname)
+                g_server_fn_mids.push(mid)
+            }
             if g_n_i3[it] >= 0 || (is_stub && g_gmeta_fn_throws.contains(fname)) { g_throwing_fns.insert(fname, 1) }
             if is_stub {
                 if g_gmeta_fn_tailcc.contains(fname) { g_tail_fns.insert(fname, 1) }
@@ -7653,6 +8182,7 @@ fn gmeta_append_fn_sig_fields(mut sb: StringBuilder, f: i64, ms: str) {
     let fflags: i64 = g_n_i0[f]
     var is_must: i64 = 0
     if (fflags & FN_MUST) != 0 { is_must = 1 }
+    if (fflags & FN_SERVER) != 0 { is_must = is_must | 2 }
     var is_thr: i64 = 0
     if g_throwing_fns.contains(ms) { is_thr = 1 }
     var tailcc: i64 = 0
@@ -8111,6 +8641,7 @@ pub fn cg_emit_one_module(mod_node: i64, target_mid: i64, checked_arith: bool, i
         }
         g_mod_ir.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n")
         g_mod_ir.push_str("  call void @grace_sys_init_args(i32 %argc, ptr %argv)\n")
+        emit_main_rpc_registrations(target_mid)
         ti = 0
         while ti < test_nodes.len() {
             let tname = g_n_s0.get(test_nodes[ti])
@@ -8135,6 +8666,7 @@ pub fn cg_emit_one_module(mod_node: i64, target_mid: i64, checked_arith: bool, i
         if g_tail_fns.contains("main") { cc = "fastcc " }
         g_mod_ir.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n")
         g_mod_ir.push_str("  call void @grace_sys_init_args(i32 %argc, ptr %argv)\n")
+        emit_main_rpc_registrations(target_mid)
         if main_throws {
             g_mod_ir.push_str("  %res = call ")
             g_mod_ir.push_str(cc)
@@ -8201,6 +8733,7 @@ pub fn cg_emit_module(mod_node: i64, portable: bool, checked_arith: bool) -> str
         if g_tail_fns.contains("main") { cc = "fastcc " }
         g_mod_ir.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n")
         g_mod_ir.push_str("  call void @grace_sys_init_args(i32 %argc, ptr %argv)\n")
+        emit_main_rpc_registrations(-1)
         if main_throws {
             g_mod_ir.push_str("  %res = call ")
             g_mod_ir.push_str(cc)
@@ -8306,6 +8839,7 @@ pub fn cg_emit_test_runner(mod_node: i64) -> str {
     // Emit native `@main` calling all tests and printing results
     g_mod_ir.push_str("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n")
     g_mod_ir.push_str("  call void @grace_sys_init_args(i32 %argc, ptr %argv)\n")
+    emit_main_rpc_registrations(-1)
     ti = 0
     while ti < test_nodes.len() {
         let tname = g_n_s0.get(test_nodes[ti])

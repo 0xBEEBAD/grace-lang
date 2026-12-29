@@ -280,9 +280,11 @@ impl App {
     pub fn clipboard_set(mut self, text: str)
     /// Opens `url` in the system's default web browser.
     pub fn open_url(self, url: str) -> bool
-    /// Returns the active platform backend (`"gtk4"`, `"appkit"`, `"web"`, or `"headless"`).
+    /// Returns the active platform backend (`"gtk4"`, `"appkit"`, `"web"`, `"ssr"`, or `"headless"`).
     pub fn backend(self) -> str
-    /// Returns `true` if the native WebView engine (`WebKitGTK 6.0` / `WKWebView`) is available.
+    /// Returns `true` when running in Server-Side Rendering / Static Site Generation mode.
+    pub fn is_ssr(self) -> bool
+    /// Returns `true` if the native WebView engine (`WebKitGTK 6.0` / `WKWebView` / browser `<iframe>`) is available.
     pub fn is_webview_available(self) -> bool
     /// Schedules a repeating main-thread timer firing every `ms` milliseconds. Returns timer ID.
     pub fn on_interval(mut self, ms: i64, cb: fn()) -> i64
@@ -291,9 +293,40 @@ impl App {
     /// Cancels an active timer by ID.
     pub fn cancel_timer(mut self, id: i64)
     /// Runs the native OS GUI event loop until all windows close or `quit()` is called.
+    /// In SSR/SSG mode (`GRACE_SSR_OUT`), prerenders all registered routes to static HTML and exits.
     pub fn run(mut self) -> i64
     /// Runs `frames` deterministic headless frames of `dt_ms` milliseconds each (ideal for tests).
     pub fn run_frames(mut self, frames: i64, dt_ms: i64) -> i64
+    /// Prerenders all routes registered on the active `Router` (or `"/"`) into static HTML files in `out_dir`.
+    /// When `js_url` and `wasm_url` are non-empty, appends progressive WASM hydration scripts.
+    /// Returns the number of HTML pages written, or `-1` on error.
+    pub fn prerender(mut self, out_dir: str, js_url: str, wasm_url: str) -> i64
+    /// Sets an optional base URL (e.g. `"http://127.0.0.1:3000"`) prepended to relative `fetch` / `.rpc()` URLs.
+    pub fn set_api_base(mut self, base_url: str)
+    /// Performs a non-blocking HTTP request (`method`, `url`, `body`, `content_type`) across Web (`window.fetch`),
+    /// Desktop (background HTTP thread), and Headless tests, invoking `cb(status, response_body)` on the UI thread.
+    pub fn fetch(mut self, method: str, url: str, body: str, content_type: str, cb: fn(i64, str))
+    /// Convenience non-blocking HTTP GET invoking `cb(status, response_body)` on completion.
+    pub fn fetch_get(mut self, url: str, cb: fn(i64, str))
+    /// Convenience non-blocking HTTP POST (`application/json`) invoking `cb(status, response_body)` on completion.
+    pub fn fetch_post(mut self, url: str, body: str, cb: fn(i64, str))
+    /// Stores a key/value payload embedded into SSR HTML (`<script id="__grace-state">`) for zero-flash WASM hydration.
+    pub fn set_ssr_data(mut self, key: str, val: str)
+    /// Reads hydrated SSR state for `key` (returns `""` if absent). Works identically during SSR and after browser hydration.
+    pub fn get_ssr_data(self, key: str) -> str
+    /// Returns `true` if hydrated SSR state contains `key`.
+    pub fn has_ssr_data(self, key: str) -> bool
+    /// Clears all per-request SSR state entries.
+    pub fn clear_ssr_data(mut self)
+    /// Registers a per-request SSR loader hook invoked with the incoming URL before rendering each live SSR response.
+    pub fn on_ssr(mut self, cb: fn(str))
+    /// Starts a live full-stack HTTP server on `port` serving static assets from `static_dir`,
+    /// dispatching `POST /_rpc/<fn>` for all `@server` functions, and live-SSR rendering every route.
+    pub fn serve(mut self, port: i64, static_dir: str) -> i64
+    /// Starts the live full-stack SSR + RPC server on a background thread (pass `0` for an ephemeral port). Returns bound port.
+    pub fn start_server_bg(mut self, port: i64, static_dir: str) -> i64
+    /// Stops a background full-stack server started with `start_server_bg`.
+    pub fn stop_server(mut self)
     /// Exits the application event loop cleanly.
     pub fn quit(mut self)
 }
@@ -302,8 +335,16 @@ impl App {
 pub struct Window
 
 impl Window {
-    /// Updates the window title bar text.
+    /// Updates the window title bar text (and browser `document.title` / SSR `<title>`).
     pub fn set_title(mut self, title: str)
+    /// Sets the HTML `<meta name="description">` emitted during SSR/SSG and synced in the browser.
+    pub fn set_description(mut self, desc: str)
+    /// Sets the HTTP response status code (default `200`) used when rendering this window in live SSR server mode (e.g. `404`).
+    pub fn set_status(mut self, code: i64)
+    /// Associates a `Router` explicitly with this window for `<Link>` navigation and SSR prerendering.
+    pub fn set_router(mut self, router: Router)
+    /// Mounts a declarative `Router` on this window (sets the router and binds `win.render` to `router.render_view()`).
+    pub fn mount_router(mut self, router: Router)
     /// Resizes the window client area to `width x height` logical pixels.
     pub fn set_size(mut self, width: i64, height: i64)
     /// Sets minimum logical window dimensions.
@@ -402,6 +443,234 @@ impl Window {
     pub fn active_animations(self) -> i64
     /// Serializes the full laid-out retained tree (geometry, styles, text, animations) as JSON.
     pub fn layout_json(self) -> str
+
+    // --- Server-Side Rendering (SSR) & Static Site Generation (SSG) ---
+
+    /// Renders the window's current reactive `ui { ... }` tree into a styled, responsive HTML5 fragment
+    /// (including deduplicated hover/focus CSS, real `<a href>` links, inline SVG canvases, and Shadow DOM WebViews).
+    pub fn render_ssr(mut self) -> str
+    /// Renders a complete standalone HTML5 document for the window's current route/state.
+    /// Pass non-empty `js_url` & `wasm_url` (e.g. `"/grace_web.js"`, `"/app.wasm"`) to enable progressive WASM hydration.
+    pub fn render_ssr_document(mut self, js_url: str, wasm_url: str) -> str
+}
+
+/// Declarative cross-platform route node supporting nested layouts (`Outlet`), dynamic `:param`
+/// & `*wildcard` paths, per-route loaders with SWR caching, `before_load` guards, error/pending/404
+/// boundaries, static SSG expansion, and native mobile `Tabs`, `Stack`, and `modal`/`sheet` presentations.
+pub struct Route
+
+impl Route {
+    /// Creates a layout route wrapping matched child routes rendered via `Outlet` or `@ctx.outlet()`.
+    pub fn layout(path: str) -> Route
+    /// Creates an index route matching its parent layout's exact path.
+    pub fn index() -> Route
+    /// Creates a screen/page route (`"/docs/:slug"`, `"/posts/:id"`, `"/files/*rest"`).
+    pub fn screen(path: str) -> Route
+    /// Alias for `Route.screen(path)`.
+    pub fn page(path: str) -> Route
+    /// Creates a multi-stack Tab Navigator container (each tab owns an independent stack & scroll state).
+    pub fn tabs(path: str) -> Route
+    /// Creates an explicit Stack Navigator container (keeps pushed screen entries alive for native push/pop/swipe-back).
+    pub fn stack(path: str) -> Route
+
+    /// Appends a child route to this layout, stack, or parent screen.
+    pub fn child(self, child: Route) -> Route
+    /// Registers a named tab with its own independent navigation stack under a `Route.tabs(...)` node.
+    pub fn tab(self, id: str, label: str, icon: str, child: Route) -> Route
+    /// Assigns an explicit stable route identifier.
+    pub fn id(self, id: str) -> Route
+    /// Sets the static title for this route (`<title>`, window title, or native navigation bar title).
+    pub fn title(self, title: str) -> Route
+    /// Computes the title dynamically from the matched `RouteCtx` (params & loader data).
+    pub fn title_fn(self, cb: fn(RouteCtx) -> str) -> Route
+    /// Sets the static HTML `<meta name="description">` for this route.
+    pub fn description(self, desc: str) -> Route
+    /// Computes the `<meta name="description">` dynamically from the matched `RouteCtx`.
+    pub fn description_fn(self, cb: fn(RouteCtx) -> str) -> Route
+    /// Sets the default HTTP status code for live SSR rendering of this route (default `200`).
+    pub fn status(self, code: i64) -> Route
+    /// Sets native/web presentation mode: `"push"` (default), `"replace"`, `"modal"`, or `"sheet"`.
+    pub fn presentation(self, mode: str) -> Route
+    /// Sets the declarative UI view rendered when this route matches.
+    pub fn view(self, cb: fn(RouteCtx) -> UiNode) -> Route
+    /// Sets the pending/skeleton view rendered while an uncached async `loader` is in flight.
+    pub fn pending(self, cb: fn(RouteCtx) -> UiNode) -> Route
+    /// Sets the error boundary view rendered if `ctx.set_error(...)` is called (inherited by children).
+    pub fn error_view(self, cb: fn(RouteCtx) -> UiNode) -> Route
+    /// Sets the 404 Not Found view rendered when no child route matches (inherited by children; sets HTTP 404).
+    pub fn not_found(self, cb: fn(RouteCtx) -> UiNode) -> Route
+    /// Registers a route guard executed top-down before loaders; may call `ctx.redirect(...)` or `ctx.set_error(...)`.
+    pub fn before_load(self, cb: fn(RouteCtx)) -> Route
+    /// Registers a per-route data loader (runs synchronously on SSR with automatic `#__grace-state` hydration,
+    /// and with SWR caching & `<Link>` hover preloading on client navigation).
+    pub fn loader(self, cb: fn(RouteCtx)) -> Route
+    /// Sets the SWR loader cache freshness window in milliseconds (default `30000`; `0` always revalidates).
+    pub fn stale_ms(self, ms: i64) -> Route
+    /// Registers a concrete `:param` value for automatic SSG static prerendering of this dynamic route.
+    pub fn prerender_param(self, val: str) -> Route
+    /// Registers an explicit full URL path for automatic SSG static prerendering.
+    pub fn prerender_path(self, full_path: str) -> Route
+}
+
+/// Typed context passed to declarative `Route` views, loaders, guards, and dynamic metadata hooks.
+pub struct RouteCtx
+
+impl RouteCtx {
+    /// Returns the full matched normalized path (e.g. `"/docs/tour"`).
+    pub fn path(self) -> str
+    /// Returns the full URL including query string and hash.
+    pub fn full_path(self) -> str
+    /// Returns the URL-decoded dynamic `:param` or `*wildcard` matched along this route branch.
+    pub fn param(self, name: str) -> str
+    /// Parses matched `:param` as an `i64` (returning `default_val` if missing or invalid).
+    pub fn param_i64(self, name: str, default_val: i64) -> i64
+    /// Parses matched `:param` as an `f64` (returning `default_val` if missing or invalid).
+    pub fn param_f64(self, name: str, default_val: f64) -> f64
+    /// Parses matched `:param` as a `bool` (`"true"`/`"1"`/`"yes"`, else `default_val`).
+    pub fn param_bool(self, name: str, default_val: bool) -> bool
+    /// Returns URL-decoded query/search parameter `key` (or `""`).
+    pub fn search(self, key: str) -> str
+    /// Returns URL-decoded query/search parameter `key` or `default_val` if absent/empty.
+    pub fn search_or(self, key: str, default_val: str) -> str
+    /// Parses query/search parameter `key` as an `i64` (or `default_val`).
+    pub fn search_i64(self, key: str, default_val: i64) -> i64
+    /// Parses query/search parameter `key` as a `bool` (or `default_val`).
+    pub fn search_bool(self, key: str, default_val: bool) -> bool
+    /// Returns the URL fragment without leading `#`.
+    pub fn hash(self) -> str
+    /// Returns this route's cached or SSR-hydrated loader payload string (subscribes render pass).
+    pub fn data(self) -> str
+    /// Returns `true` while this route's async loader is currently in flight.
+    pub fn is_pending(self) -> bool
+    /// Returns the error message if this route's guard or loader failed (or `""`).
+    pub fn error(self) -> str
+    /// Returns `true` when executing during Server-Side Rendering / SSG.
+    pub fn is_ssr(self) -> bool
+    /// Renders the matched child route inside a layout (equivalent to placing `Outlet` inside `ui { ... }`).
+    pub fn outlet(self) -> UiNode
+    /// Returns the owning `Router`.
+    pub fn router(self) -> Router
+    /// Resolves this route's loader with `val` (populates SWR cache, embeds into `#__grace-state` during SSR, and re-renders).
+    pub fn set_data(mut self, val: str)
+    /// Marks this route as failed with `err`, activating the nearest `error_view` boundary.
+    pub fn set_error(mut self, err: str)
+    /// Redirects navigation to `url` (ideal inside `before_load` auth/route guards).
+    pub fn redirect(mut self, url: str)
+    /// Navigates to `url` by pushing onto the router.
+    pub fn navigate(mut self, url: str)
+    /// Dismisses an active `"modal"` / `"sheet"` route back to the underlying screen.
+    pub fn dismiss(mut self)
+    /// Dynamically overrides the document/window title for this route.
+    pub fn set_title(mut self, title: str)
+    /// Dynamically overrides the `<meta name="description">` for this route.
+    pub fn set_description(mut self, desc: str)
+    /// Dynamically overrides the live SSR HTTP status code (e.g. `404`).
+    pub fn set_status(mut self, code: i64)
+
+    // --- Native Multi-Stack Tabs, Stack & Modal Introspection ---
+
+    /// Returns the active tab ID inside a `Route.tabs(...)` container (or `""`).
+    pub fn active_tab(self) -> str
+    /// Returns the number of tabs registered on this `Route.tabs(...)` container.
+    pub fn tab_count(self) -> i64
+    /// Returns the tab ID at index `idx`.
+    pub fn tab_id(self, idx: i64) -> str
+    /// Returns the tab display label at index `idx`.
+    pub fn tab_label(self, idx: i64) -> str
+    /// Returns the tab icon name at index `idx`.
+    pub fn tab_icon(self, idx: i64) -> str
+    /// Returns the current URL of tab `idx` (preserving its stack path or root path).
+    pub fn tab_href(self, idx: i64) -> str
+    /// Switches to tab `id` (preserving its stack; selecting the active tab pops it to root).
+    pub fn select_tab(mut self, id: str)
+    /// Returns the active screen stack depth (`1` at root, `> 1` when screens are pushed).
+    pub fn stack_depth(self) -> i64
+    /// Returns `true` if `pop()` can pop a pushed screen or dismiss an active modal.
+    pub fn can_pop(self) -> bool
+    /// Pops the top screen on the active stack (or dismisses an active modal / navigates back).
+    pub fn pop(mut self)
+    /// Returns `true` if this route is presented as a `"modal"` or `"sheet"`.
+    pub fn is_modal(self) -> bool
+    /// Returns this route's presentation mode (`"push"`, `"replace"`, `"modal"`, or `"sheet"`).
+    pub fn presentation(self) -> str
+}
+
+/// Reactive cross-platform URL & stack router synchronized with the browser History API (`pushState`,
+/// `replaceState`, `popstate`) on `--target web`, and a stack/tab/modal-aware navigation engine on
+/// Desktop (GTK 4 / AppKit), Headless tests, Server-Side Rendering / SSG, and future mobile targets.
+pub struct Router
+
+impl Router {
+    /// Creates a reactive router initialized at `initial_path` (on `--target web`, automatically reads
+    /// the current browser URL; during CLI/SSR, honors `GRACE_SSR_PATH` if set).
+    pub fn new(initial_path: str) -> Router
+    /// Creates a declarative router driven by route tree `root` (auto-reads browser URL on Web).
+    pub fn from_routes(root: Route) -> Router
+    /// Attaches a declarative `Route` tree to this router.
+    pub fn set_root(mut self, root: Route)
+    /// Renders the active matched declarative route tree (including nested `Outlet`s, `Tabs`, `Stack`,
+    /// `modal`/`sheet` overlays, `pending`, `error_view`, and `not_found` boundaries).
+    pub fn render_view(mut self) -> UiNode
+    /// Preloads loaders for `url` into the route SWR cache (also triggered automatically on `<Link>` hover).
+    pub fn preload(mut self, url: str)
+    /// Configures `<Link>` hover preloading mode: `"intent"` (default) or `"off"`.
+    pub fn set_preload(mut self, mode: str)
+    /// Invalidates all cached route loader entries and re-runs active matched loaders.
+    pub fn invalidate(mut self)
+    /// Switches to tab `tab_id` in the active `Route.tabs(...)` container (tapping active tab pops to root).
+    pub fn select_tab(mut self, tab_id: str)
+    /// Returns the currently active tab ID (subscribes render pass).
+    pub fn active_tab(self) -> str
+    /// Pops the top pushed screen from the active stack (or dismisses an active modal / navigates back).
+    pub fn pop(mut self)
+    /// Dismisses an active `"modal"` / `"sheet"` route back to the underlying background route.
+    pub fn dismiss(mut self)
+    /// Returns `true` if a `"modal"` or `"sheet"` route is currently presented over the background route.
+    pub fn is_modal(self) -> bool
+    /// Returns the current navigation stack depth (including deep-link reconstructed entries).
+    pub fn stack_depth(self) -> i64
+    /// Returns the restored horizontal scroll offset of the current history entry.
+    pub fn scroll_x(self) -> f64
+    /// Returns the restored vertical scroll offset of the current history entry.
+    pub fn scroll_y(self) -> f64
+    /// Returns the current normalized path without query or hash (e.g. `"/docs/tour"`), subscribing the active render pass.
+    pub fn path(self) -> str
+    /// Returns the current normalized path without subscribing the active render pass.
+    pub fn peek_path(self) -> str
+    /// Returns the full current route including query and hash (e.g. `"/stdlib?q=tls#top"`), subscribing the active render pass.
+    pub fn full_path(self) -> str
+    /// Returns the raw query string without leading `?`, subscribing the active render pass.
+    pub fn query_raw(self) -> str
+    /// Returns the URL-decoded value of query parameter `key` (or `""` if absent), subscribing the active render pass.
+    pub fn query(self, key: str) -> str
+    /// Returns the URL fragment without leading `#` (or `""`), subscribing the active render pass.
+    pub fn hash(self) -> str
+    /// Navigates to `url`, pushing a new history entry and syncing `window.history.pushState` on Web.
+    pub fn push(mut self, url: str)
+    /// Replaces the current route with `url` (`window.history.replaceState` on Web) without adding a history entry.
+    pub fn replace(mut self, url: str)
+    /// Navigates one step backward in history if possible.
+    pub fn back(mut self)
+    /// Navigates one step forward in history if possible.
+    pub fn forward(mut self)
+    /// Returns `true` if `back()` can navigate to a previous entry.
+    pub fn can_back(self) -> bool
+    /// Returns `true` if `forward()` can navigate to a next entry.
+    pub fn can_forward(self) -> bool
+    /// Returns `true` if the current path matches `pattern` (exact `"/stdlib"`, dynamic `"/docs/:slug"`,
+    /// or wildcard `"/docs/*"`). Subscribes the active render pass.
+    pub fn matches(self, pattern: str) -> bool
+    /// Extracts URL-decoded dynamic segment `name` from the current path matched against `pattern`
+    /// (e.g. `router.param("/docs/:slug", "slug")` -> `"tour"`), or `""` if unmatched. Subscribes the active render pass.
+    pub fn param(self, pattern: str, name: str) -> str
+    /// Registers a static route path for Static Site Generation (`grace web build` / `app.prerender`).
+    pub fn route(mut self, path: str)
+    /// Returns the number of registered static prerender routes.
+    pub fn route_count(self) -> i64
+    /// Returns the registered static prerender route at index `idx` (or `""`).
+    pub fn route_at(self, idx: i64) -> str
+    /// Registers a listener invoked with the new normalized path whenever navigation occurs.
+    pub fn on_change(mut self, cb: fn(str))
 }
 
 /// Fine-grained reactive integer / float / boolean signal.
