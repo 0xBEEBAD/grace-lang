@@ -135,6 +135,8 @@ static mut g_cur_fn_name: str   = ""
 static mut g_arena_depth: i64   = 0
 static mut g_terminated: i64    = 0
 static mut g_closure_hint_p0: i64 = 0
+static mut g_closure_hint_p1: i64 = 0
+static mut g_closure_hint_s1: str = ""
 
 fn cg_init() {
     cg_sb_init()
@@ -147,6 +149,8 @@ fn cg_init() {
     g_drop_base = 0
     g_defer_base = 0
     g_closure_hint_p0 = 0
+    g_closure_hint_p1 = 0
+    g_closure_hint_s1 = ""
     if g_cg_inited == 1 {
         g_mod_ir.clear()
         g_fn_allocas.clear()
@@ -1616,9 +1620,18 @@ fn infer_expr_kind(e: i64) -> i64 {
         }
         if lk_is_bytes(rk) {
             if str.eq(mth, "slice_str") { g_infer_owned = 1; return LK_OWNED_STR }
+            if str.eq(mth, "slice_copy") { g_infer_owned = 1; return LK_BYTES }
             if str.eq(mth, "slice_eq") || str.eq(mth, "slice_eq_str") || str.eq(mth, "eq") || str.eq(mth, "is_empty") {
                 g_infer_owned = 0; return LK_BOOL
             }
+        }
+        if rk == LK_EVENT_LOOP {
+            if str.eq(mth, "backend") { g_infer_owned = 1; return LK_OWNED_STR }
+            if str.eq(mth, "add") || str.eq(mth, "mod_fd") || str.eq(mth, "del") { g_infer_owned = 0; return LK_BOOL }
+            g_infer_owned = 0; return LK_SCALAR
+        }
+        if rk == LK_HTTP && (str.eq(mth, "tls") || str.eq(mth, "tls_pem")) {
+            g_infer_owned = 0; return LK_BOOL
         }
         if rk == LK_HTTP_RESP && (str.eq(mth, "status") || str.eq(mth, "header") || str.eq(mth, "cookie")) {
             g_infer_owned = 0; return LK_HTTP_RESP
@@ -2228,11 +2241,13 @@ static mut g_idx_is_byte: i64 = 0
 
 fn emit_index_addr(id: i64, base: i64, index: i64) -> str {
     let bk = infer_expr_kind(base)
-    if lk_is_bytes(bk) { g_idx_is_byte = 1 } else { g_idx_is_byte = 0 }
+    var is_byte: i64 = 0
+    if lk_is_bytes(bk) { is_byte = 1 }
     let bv = emit_expr(base)
     if g_terminated != 0 { return "" }
     let iv = emit_expr(index)
     if g_terminated != 0 { return "" }
+    g_idx_is_byte = is_byte
     let vp = to_ptr(bv)
 
     if g_proved_bounds.contains(ast_span_key(id)) {
@@ -4431,7 +4446,7 @@ fn emit_expr(e: i64) -> str {
     }
 
     if k == NK_CLOSURE {
-        return emit_closure_val(e, g_closure_hint_p0)
+        return emit_closure_val(e, g_closure_hint_p0, g_closure_hint_p1)
     }
 
     if k == NK_STRUCT_LIT {
@@ -4842,6 +4857,37 @@ fn emit_expr(e: i64) -> str {
             let out = next_tmp()
             ir_s("  "); ir_s(out); ir_s(" = load i64, ptr "); ir_ln(slot)
             return out
+        }
+
+        // Fused 3-way string concat `(a + b) + c` -> single `@grace_str_concat3` allocation
+        if op == BOP_ADD && lhs >= 0 && g_n_kind[lhs] == NK_BINARY && g_n_i0[lhs] == BOP_ADD {
+            let a_n: i64 = g_n_i1[lhs]
+            let b_n: i64 = g_n_i2[lhs]
+            let ak = infer_expr_kind(a_n)
+            let a_own = g_infer_owned
+            let bk = infer_expr_kind(b_n)
+            let b_own = g_infer_owned
+            let ck = infer_expr_kind(rhs)
+            let c_own = g_infer_owned
+            if lk_is_str(ak) && lk_is_str(bk) && lk_is_str(ck) {
+                let av = emit_expr(a_n)
+                if g_terminated != 0 { return "0" }
+                let bv = emit_expr(b_n)
+                if g_terminated != 0 { return "0" }
+                let cv = emit_expr(rhs)
+                if g_terminated != 0 { return "0" }
+                let ap = to_ptr(av)
+                let bp = to_ptr(bv)
+                let cp = to_ptr(cv)
+                let sp = next_tmp()
+                let si = next_tmp()
+                ir_s("  "); ir_s(sp); ir_s(" = call ptr @grace_str_concat3(ptr "); ir_s(ap); ir_s(", ptr "); ir_s(bp); ir_s(", ptr "); ir_s(cp); ir_ln(")")
+                ir_s("  "); ir_s(si); ir_s(" = ptrtoint ptr "); ir_s(sp); ir_ln(" to i64")
+                if a_own != 0 && ak == LK_OWNED_STR { ir_s("  call void @grace_str_free(ptr "); ir_s(ap); ir_ln(")") }
+                if b_own != 0 && bk == LK_OWNED_STR { ir_s("  call void @grace_str_free(ptr "); ir_s(bp); ir_ln(")") }
+                if c_own != 0 && ck == LK_OWNED_STR { ir_s("  call void @grace_str_free(ptr "); ir_s(cp); ir_ln(")") }
+                return si
+            }
         }
 
         let lk = infer_expr_kind(lhs)
@@ -5333,21 +5379,34 @@ fn emit_expr(e: i64) -> str {
                     }
                     if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
                         let full_sym = str.concat(mod_mangle(tmod, tname), str.concat("_", mth))
+                        let is_def = g_defined_fns.contains(full_sym)
                         var av = StrVec.with_capacity(nargs)
+                        var tmp_strs = StrVec.with_capacity(nargs)
                         var i: i64 = 0
                         while i < nargs {
-                            if g_defined_fns.contains(full_sym) {
-                                av.push(emit_call_arg(full_sym, i, g_n_i0[ast_child(e, i)]))
+                            let ae: i64 = g_n_i0[ast_child(e, i)]
+                            if is_def {
+                                av.push(emit_call_arg(full_sym, i, ae))
                             } else {
-                                av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                                let ak = infer_expr_kind(ae)
+                                let aown = g_infer_owned
+                                let v = emit_expr(ae)
+                                av.push(v)
+                                if aown != 0 && ak == LK_OWNED_STR { tmp_strs.push(v) }
                             }
                             if g_terminated != 0 { return "0" }
                             i += 1
                         }
-                        if g_defined_fns.contains(full_sym) {
+                        if is_def {
                             return emit_direct_fn_call(full_sym, av)
                         }
                         let st_res = cg_emit_static_stdlib(tname, mth, av)
+                        var ti: i64 = 0
+                        while ti < tmp_strs.len() {
+                            let vp = to_ptr(tmp_strs.get(ti))
+                            ir_s("  call void @grace_str_free(ptr "); ir_s(vp); ir_ln(")")
+                            ti += 1
+                        }
                         if str.len(st_res) > 0 { return st_res }
                         return "0"
                     }
@@ -5487,13 +5546,28 @@ fn emit_expr(e: i64) -> str {
                         }
                     }
                     var av = StrVec.with_capacity(nargs)
+                    var tmp_strs = StrVec.with_capacity(nargs)
+                    let free_tmp_strs = !str.eq(static_rt_name, "__rt")
                     var i: i64 = 0
                     while i < nargs {
-                        av.push(emit_expr(g_n_i0[ast_child(e, i)]))
+                        let ae: i64 = g_n_i0[ast_child(e, i)]
+                        let ak = infer_expr_kind(ae)
+                        let aown = g_infer_owned
+                        let v = emit_expr(ae)
+                        av.push(v)
+                        if free_tmp_strs && aown != 0 && ak == LK_OWNED_STR {
+                            tmp_strs.push(v)
+                        }
                         if g_terminated != 0 { return "0" }
                         i += 1
                     }
                     let st_res = cg_emit_static_stdlib(static_rt_name, mth, av)
+                    var ti: i64 = 0
+                    while ti < tmp_strs.len() {
+                        let vp = to_ptr(tmp_strs.get(ti))
+                        ir_s("  call void @grace_str_free(ptr "); ir_s(vp); ir_ln(")")
+                        ti += 1
+                    }
                     if str.len(st_res) > 0 { return st_res }
                     return "0"
                 }
@@ -5531,7 +5605,9 @@ fn emit_expr(e: i64) -> str {
             str.eq(mth, "read_u16_le") || str.eq(mth, "read_u16_be") ||
             str.eq(mth, "read_u32_le") || str.eq(mth, "read_u32_be") || str.eq(mth, "read_i32_le") ||
             str.eq(mth, "read_u64_le") || str.eq(mth, "read_u64_be") || str.eq(mth, "read_i64_le") ||
-            str.eq(mth, "write_u16_le") || str.eq(mth, "write_u32_le") || str.eq(mth, "write_u64_le")
+            str.eq(mth, "write_u16_le") || str.eq(mth, "write_u16_be") ||
+            str.eq(mth, "write_u32_le") || str.eq(mth, "write_u32_be") ||
+            str.eq(mth, "write_u64_le") || str.eq(mth, "write_u64_be")
         ) {
             let proved = g_proved_bounds.contains(ast_span_key(e))
             if proved { g_elided_bounds += 1 }
@@ -5548,25 +5624,56 @@ fn emit_expr(e: i64) -> str {
             let wv = emit_expr(g_n_i0[ast_child(e, 1)])
             if g_terminated != 0 { return "0" }
             if str.eq(mth, "write_u16_le") { return emit_bytes_wide_store(rv, off, wv, 2, false, proved) }
+            if str.eq(mth, "write_u16_be") { return emit_bytes_wide_store(rv, off, wv, 2, true, proved) }
             if str.eq(mth, "write_u32_le") { return emit_bytes_wide_store(rv, off, wv, 4, false, proved) }
-            return emit_bytes_wide_store(rv, off, wv, 8, false, proved)
+            if str.eq(mth, "write_u32_be") { return emit_bytes_wide_store(rv, off, wv, 4, true, proved) }
+            if str.eq(mth, "write_u64_le") { return emit_bytes_wide_store(rv, off, wv, 8, false, proved) }
+            return emit_bytes_wide_store(rv, off, wv, 8, true, proved)
         }
         let is_http_route = rk == LK_HTTP && (
             str.eq(mth, "get") || str.eq(mth, "post") || str.eq(mth, "put") ||
             str.eq(mth, "patch") || str.eq(mth, "delete") || str.eq(mth, "any") || str.eq(mth, "route")
         )
+        let is_http_ws = rk == LK_HTTP && str.eq(mth, "ws")
+        let is_http_sse = rk == LK_HTTP && str.eq(mth, "sse")
         var av = StrVec.with_capacity(nargs)
         var i: i64 = 0
         while i < nargs {
             let saved_hint = g_closure_hint_p0
+            let saved_hint1 = g_closure_hint_p1
+            let saved_s1 = g_closure_hint_s1
             if is_http_route && i == nargs - 1 { g_closure_hint_p0 = LK_HTTP_REQ }
+            if is_http_ws && i == nargs - 1 {
+                g_closure_hint_p0 = LK_HTTP_REQ
+                g_closure_hint_p1 = LK_SCALAR
+                g_closure_hint_s1 = "gm_std_ws__WsConn"
+            }
+            if is_http_sse && i == nargs - 1 {
+                g_closure_hint_p0 = LK_HTTP_REQ
+                g_closure_hint_p1 = LK_SCALAR
+                g_closure_hint_s1 = "gm_std_sse__SseWriter"
+            }
             av.push(emit_expr(g_n_i0[ast_child(e, i)]))
             g_closure_hint_p0 = saved_hint
+            g_closure_hint_p1 = saved_hint1
+            g_closure_hint_s1 = saved_s1
             if g_terminated != 0 { return "0" }
             i += 1
         }
         let inst_res = cg_emit_instance_stdlib(rk, rv, mth, av)
         if str.len(inst_res) > 0 { return inst_res }
+
+        // Pure-Grace `impl HttpServer` methods (ws, sse, tls, tls_pem, listen_tls)
+        if rk == LK_HTTP {
+            let hsym = str.concat("gm_std_http__HttpServer_", mth)
+            if g_defined_fns.contains(hsym) {
+                var all = StrVec.with_capacity(nargs + 1)
+                all.push(rv)
+                i = 0
+                while i < nargs { all.push(av.get(i)); i += 1 }
+                return emit_direct_fn_call(hsym, all)
+            }
+        }
 
         // User `impl Type { fn method(self, ...) }` — works on ANY expression (chains, calls, fields)!
         if str.len(rst) > 0 {
@@ -6668,7 +6775,7 @@ fn scan_closure_free_vars(id: i64, mut bound: StrMap, mut seen: StrMap, mut cap_
     }
 }
 
-fn emit_closure_val(expr: i64, hint_p0: i64) -> str {
+fn emit_closure_val(expr: i64, hint_p0: i64, hint_p1: i64) -> str {
     let hid = g_helper_id
     g_helper_id += 1
     let fname = str.concat("grace_closure_", str.from_i64(hid))
@@ -6714,6 +6821,8 @@ fn emit_closure_val(expr: i64, hint_p0: i64) -> str {
     let saved_dbase = g_drop_base
     let saved_dfbase = g_defer_base
     let saved_hint = g_closure_hint_p0
+    let saved_hint1 = g_closure_hint_p1
+    let saved_s1 = g_closure_hint_s1
     let lmark = g_cg_loc_kind.len()
     let dmark = g_drop_kind.len()
     let dfmark = g_defer_expr.len()
@@ -6728,6 +6837,8 @@ fn emit_closure_val(expr: i64, hint_p0: i64) -> str {
     g_drop_base = dmark
     g_defer_base = dfmark
     g_closure_hint_p0 = 0
+    g_closure_hint_p1 = 0
+    g_closure_hint_s1 = ""
 
     // Unpack captured variables from `%_env`
     ci = 0
@@ -6755,7 +6866,9 @@ fn emit_closure_val(expr: i64, hint_p0: i64) -> str {
         let pty: i64 = g_n_i1[p]
         var pkind = infer_type_node_kind(pty)
         if i == 0 && pty < 0 && hint_p0 != 0 { pkind = hint_p0 }
-        let pstype = infer_type_node_struct(pty)
+        if i == 1 && pty < 0 && hint_p1 != 0 { pkind = hint_p1 }
+        var pstype = infer_type_node_struct(pty)
+        if i == 1 && pty < 0 && str.len(saved_s1) > 0 { pstype = saved_s1 }
         let ptk = encode_tuple_type_kinds(pty)
         let slot = alloc_i64_slot()
         ir_s("  store i64 %arg."); ir_i(i); ir_s(", ptr "); ir_ln(slot)
@@ -6792,6 +6905,8 @@ fn emit_closure_val(expr: i64, hint_p0: i64) -> str {
     g_drop_base = saved_dbase
     g_defer_base = saved_dfbase
     g_closure_hint_p0 = saved_hint
+    g_closure_hint_p1 = saved_hint1
+    g_closure_hint_s1 = saved_s1
     cg_loc_truncate(lmark)
     cg_drop_truncate(dmark)
     cg_defer_truncate(dfmark)
@@ -6917,6 +7032,8 @@ fn emit_fn_item(f: i64, owner: str) {
     g_drop_base = 0
     g_defer_base = 0
     g_closure_hint_p0 = 0
+    g_closure_hint_p1 = 0
+    g_closure_hint_s1 = ""
     g_ret_vars.clear()
     g_fn_allocas.clear()
     g_ir.clear()

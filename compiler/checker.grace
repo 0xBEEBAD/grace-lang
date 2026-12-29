@@ -261,7 +261,7 @@ fn chk_is_module_owned_rt_type(name: str) -> bool {
         str.eq(name, "Response") || str.eq(name, "HttpResp") || str.eq(name, "JsonDoc") ||
         str.eq(name, "JsonBuilder") || str.eq(name, "TomlDoc") || str.eq(name, "TomlBuilder") ||
         str.eq(name, "YamlDoc") || str.eq(name, "YamlBuilder") || str.eq(name, "Regex") || str.eq(name, "Cli") ||
-        str.eq(name, "Rng") || str.eq(name, "AtomicI64") || chk_is_simd_type_name(name)
+        str.eq(name, "Rng") || str.eq(name, "AtomicI64") || str.eq(name, "EventLoop") || chk_is_simd_type_name(name)
 }
 
 fn chk_is_builtin_ns(name: str) -> bool {

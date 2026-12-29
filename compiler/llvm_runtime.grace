@@ -47,6 +47,7 @@ pub const LK_YAML: i64             = 35
 pub const LK_YAML_BUILDER: i64     = 36
 pub const LK_FLAT_VEC: i64         = 37
 pub const LK_STACK_FLAT_VEC: i64   = 38
+pub const LK_EVENT_LOOP: i64       = 39
 
 // First-class portable LLVM SIMD vector & mask LocalKinds
 pub const LK_U8X16: i64            = 40
@@ -210,6 +211,7 @@ pub fn lk_drop_fn(k: i64) -> str {
     if k == LK_CLI              { return "@grace_cli_free" }
     if k == LK_HTTP_RESP        { return "@grace_http_resp_free" }
     if k == LK_HTTP_CLIENT_RESP { return "@grace_http_cresp_free" }
+    if k == LK_EVENT_LOOP       { return "@grace_evloop_free" }
     ""
 }
 
@@ -245,6 +247,7 @@ pub fn lk_from_type_name(name: str) -> i64 {
     if str.eq(name, "Request")     { return LK_HTTP_REQ }
     if str.eq(name, "Response")    { return LK_HTTP_RESP }
     if str.eq(name, "HttpResp")    { return LK_HTTP_CLIENT_RESP }
+    if str.eq(name, "EventLoop")   { return LK_EVENT_LOOP }
     let sk = lk_simd_from_name(name)
     if sk != 0 { return sk }
     LK_SCALAR
@@ -278,6 +281,7 @@ pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
     if str.eq(tname, "Response") && (str.eq(mth, "new") || str.eq(mth, "html") || str.eq(mth, "json") || str.eq(mth, "text") || str.eq(mth, "empty") || str.eq(mth, "redirect")) { return LK_HTTP_RESP }
     if str.eq(tname, "Rng") && str.eq(mth, "seeded") { return LK_RNG }
     if str.eq(tname, "AtomicI64") && str.eq(mth, "new") { return LK_ATOMIC }
+    if str.eq(tname, "EventLoop") && (str.eq(mth, "new") || str.eq(mth, "with_backend")) { return LK_EVENT_LOOP }
     LK_SCALAR
 }
 
@@ -469,6 +473,14 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @grace_bytes_slice_parse_i64(ptr, i64, i64)\n")
     h.push_str("declare void @grace_bytes_push(ptr, i64)\n")
     h.push_str("declare void @grace_bytes_push_str(ptr, ptr)\n")
+    h.push_str("declare void @grace_bytes_push_u16_le(ptr, i64)\n")
+    h.push_str("declare void @grace_bytes_push_u16_be(ptr, i64)\n")
+    h.push_str("declare void @grace_bytes_push_u24_be(ptr, i64)\n")
+    h.push_str("declare void @grace_bytes_push_bytes(ptr, ptr)\n")
+    h.push_str("declare void @grace_bytes_push_bytes_slice(ptr, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_bytes_shift_front(ptr, i64)\n")
+    h.push_str("declare void @grace_bytes_truncate(ptr, i64)\n")
+    h.push_str("declare noalias ptr @grace_bytes_slice_copy(ptr, i64, i64)\n")
     h.push_str("declare void @grace_bytes_push_u32_le(ptr, i64)\n")
     h.push_str("declare void @grace_bytes_push_u32_be(ptr, i64)\n")
     h.push_str("declare void @grace_bytes_push_u64_le(ptr, i64)\n")
@@ -583,8 +595,30 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare ptr @grace_crypto_sha256_str(ptr)\n")
     h.push_str("declare ptr @grace_crypto_sha256_bytes(ptr)\n")
     h.push_str("declare noalias ptr @grace_crypto_sha256_raw(ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_sha384_raw(ptr)\n")
+    h.push_str("declare ptr @grace_crypto_sha384_bytes(ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_sha512_raw(ptr)\n")
+    h.push_str("declare ptr @grace_crypto_sha512_bytes(ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_sha1_raw(ptr)\n")
     h.push_str("declare ptr @grace_crypto_hmac_sha256_str(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_hmac_sha256_raw(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_hmac_sha384_raw(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_hmac_sha512_raw(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_random_bytes(i64)\n")
+    h.push_str("declare void @grace_crypto_fill_random(ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_chacha20_block(ptr, ptr, i64)\n")
     h.push_str("declare void @grace_crypto_chacha20_xor(ptr, ptr, ptr, i64)\n")
+    h.push_str("declare noalias ptr @grace_crypto_aes_gcm_seal(ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_crypto_aes_gcm_seal_into(ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_crypto_aes_gcm_open_into(ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_chacha20_poly1305_seal(ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_crypto_chacha20_poly1305_seal_into(ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_crypto_chacha20_poly1305_open_into(ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_x25519(ptr, ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_x25519_public_key(ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_ed25519_public_key(ptr)\n")
+    h.push_str("declare noalias ptr @grace_crypto_ed25519_sign(ptr, ptr)\n")
+    h.push_str("declare i64 @grace_crypto_ed25519_verify(ptr, ptr, ptr)\n")
     h.push_str("declare i64 @grace_crypto_ct_eq_bytes(ptr, ptr)\n")
     h.push_str("declare i64 @grace_crypto_ct_eq_str(ptr, ptr)\n")
     h.push_str("declare ptr @grace_enc_hex_encode_bytes(ptr)\n")
@@ -611,6 +645,7 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @grace_str_byte_at(ptr, i64)\n")
     h.push_str("declare ptr @grace_str_slice(ptr, i64, i64)\n")
     h.push_str("declare ptr @grace_str_concat(ptr, ptr)\n")
+    h.push_str("declare ptr @grace_str_concat3(ptr, ptr, ptr)\n")
     h.push_str("declare ptr @grace_str_from_byte(i64)\n")
     h.push_str("declare i64 @grace_str_find_from(ptr, ptr, i64)\n")
     h.push_str("declare ptr @grace_str_replace_all(ptr, ptr, ptr)\n")
@@ -921,6 +956,22 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare ptr @grace_web_island_tag(ptr, ptr, ptr, ptr, ptr)\n")
     h.push_str("declare noalias ptr @grace_http_new()\n")
     h.push_str("declare void @grace_http_route(ptr, ptr, ptr, i64)\n")
+    h.push_str("declare void @grace_http_route_upgrade(ptr, i64, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_http_workers(ptr, i64)\n")
+    h.push_str("declare void @grace_http_set_tls_hook(ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_http_call_2arg(i64, i64, i64)\n")
+    h.push_str("declare noalias ptr @grace_http_eval_raw(ptr, ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_http_eval_h1_wire(ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare i64 @grace_tls_cache_has()\n")
+    h.push_str("declare i64 @grace_tls_cache_take()\n")
+    h.push_str("declare i64 @grace_tls_cache_put(i64)\n")
+    h.push_str("declare i64 @grace_http_resp_get_status(ptr)\n")
+    h.push_str("declare ptr @grace_http_resp_get_ctype(ptr)\n")
+    h.push_str("declare noalias ptr @grace_http_resp_get_body_bytes(ptr)\n")
+    h.push_str("declare ptr @grace_http_resp_get_extra_headers(ptr)\n")
+    h.push_str("declare i64 @grace_http_match_upgrade_raw(ptr, ptr, ptr, ptr, ptr, ptr, ptr)\n")
+    h.push_str("declare void @grace_http_req_free_raw(i64)\n")
+    h.push_str("declare noalias ptr @grace_http_cresp_from_parts(i64, ptr, ptr)\n")
     h.push_str("declare void @grace_http_get_html(ptr, ptr, ptr)\n")
     h.push_str("declare void @grace_http_get_json(ptr, ptr, ptr)\n")
     h.push_str("declare void @grace_http_get_text(ptr, ptr, ptr)\n")
@@ -965,6 +1016,28 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare ptr @grace_http_cresp_header(ptr, ptr)\n")
     h.push_str("declare noalias ptr @grace_http_cresp_json(ptr)\n")
     h.push_str("declare void @grace_http_cresp_free(ptr)\n")
+    // Async EventLoop & Non-Blocking Networking (`std.net`)
+    h.push_str("declare noalias ptr @grace_evloop_new()\n")
+    h.push_str("declare noalias ptr @grace_evloop_with_backend(ptr)\n")
+    h.push_str("declare ptr @grace_evloop_backend(ptr)\n")
+    h.push_str("declare i64 @grace_evloop_add(ptr, i64, i64, i64)\n")
+    h.push_str("declare i64 @grace_evloop_mod(ptr, i64, i64, i64)\n")
+    h.push_str("declare i64 @grace_evloop_del(ptr, i64)\n")
+    h.push_str("declare i64 @grace_evloop_poll(ptr, ptr, ptr, i64, i64)\n")
+    h.push_str("declare void @grace_evloop_wake(ptr)\n")
+    h.push_str("declare void @grace_evloop_free(ptr)\n")
+    h.push_str("declare i64 @grace_net_tcp_connect_raw(ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_net_tcp_listen_raw(ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_net_sock_bound_port(i64)\n")
+    h.push_str("declare i64 @grace_net_tcp_accept_raw(i64, i64)\n")
+    h.push_str("declare i64 @grace_net_fd_set_nonblocking(i64, i64)\n")
+    h.push_str("declare void @grace_net_fd_set_nodelay(i64, i64)\n")
+    h.push_str("declare void @grace_net_fd_set_timeout_ms(i64, i64)\n")
+    h.push_str("declare void @grace_net_fd_close(i64)\n")
+    h.push_str("declare i64 @grace_net_fd_read_into(i64, ptr, i64)\n")
+    h.push_str("declare i64 @grace_net_fd_write_slice(i64, ptr, i64, i64)\n")
+    h.push_str("declare i64 @grace_net_fd_write_all(i64, ptr, i64, i64)\n")
+    h.push_str("declare ptr @grace_net_system_ca_pem()\n")
     h.push_str("declare i64 @grace_time_now_ns()\n")
     h.push_str("declare i64 @grace_time_unix_sec()\n")
     h.push_str("declare i64 @grace_time_unix_ms()\n")
@@ -990,6 +1063,8 @@ pub fn emit_runtime_header_for_target(portable: bool, checked_arith: bool, targe
     h.push_str("declare i64 @llvm.ctpop.i64(i64)\n")
     h.push_str("declare i64 @llvm.fshl.i64(i64, i64, i64)\n")
     h.push_str("declare i64 @llvm.fshr.i64(i64, i64, i64)\n")
+    h.push_str("declare i32 @llvm.fshl.i32(i32, i32, i32)\n")
+    h.push_str("declare i32 @llvm.fshr.i32(i32, i32, i32)\n")
     h.push_str("declare i64 @llvm.bswap.i64(i64)\n")
     h.push_str("declare i32 @llvm.bswap.i32(i32)\n")
     h.push_str("declare i16 @llvm.bswap.i16(i16)\n")
@@ -1177,6 +1252,9 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "seeded") { return emit_rt_call("@grace_rng_seeded", 2, "i", av) }
     } else if str.eq(m, "AtomicI64") {
         if str.eq(method, "new") { return emit_rt_call("@grace_atomic_new", 2, "i", av) }
+    } else if str.eq(m, "EventLoop") {
+        if str.eq(method, "new") { return emit_rt_call("@grace_evloop_new", 2, "", av) }
+        if str.eq(method, "with_backend") { return emit_rt_call("@grace_evloop_with_backend", 2, "p", av) }
     } else if str.eq(m, "JsonBuilder") {
         if str.eq(method, "new") { return emit_rt_call("@grace_jb_new", 2, "", av) }
         if str.eq(method, "with_capacity") { return emit_rt_call("@grace_jb_with_capacity", 2, "i", av) }
@@ -1296,6 +1374,73 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
             ir_s("  "); ir_s(r); ir_s(" = zext i16 "); ir_s(bs); ir_ln(" to i64")
             return r
         }
+        if str.eq(method, "bits_lshr") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = lshr i64 "); ir_s(av.get(0)); ir_s(", "); ir_ln(av.get(1))
+            return r
+        }
+        if str.eq(method, "bits_add_wrap") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = add i64 "); ir_s(av.get(0)); ir_s(", "); ir_ln(av.get(1))
+            return r
+        }
+        if str.eq(method, "bits_sub_wrap") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = sub i64 "); ir_s(av.get(0)); ir_s(", "); ir_ln(av.get(1))
+            return r
+        }
+        if str.eq(method, "bits_mul_wrap") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = mul i64 "); ir_s(av.get(0)); ir_s(", "); ir_ln(av.get(1))
+            return r
+        }
+        if str.eq(method, "bits_mul_u128_hi") {
+            let a128 = next_tmp()
+            let b128 = next_tmp()
+            let prod = next_tmp()
+            let hi = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(a128); ir_s(" = zext i64 "); ir_s(av.get(0)); ir_ln(" to i128")
+            ir_s("  "); ir_s(b128); ir_s(" = zext i64 "); ir_s(av.get(1)); ir_ln(" to i128")
+            ir_s("  "); ir_s(prod); ir_s(" = mul nuw i128 "); ir_s(a128); ir_s(", "); ir_ln(b128)
+            ir_s("  "); ir_s(hi); ir_s(" = lshr i128 "); ir_s(prod); ir_ln(", 64")
+            ir_s("  "); ir_s(r); ir_s(" = trunc i128 "); ir_s(hi); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "bits_ult") || str.eq(method, "bits_ule") || str.eq(method, "bits_ugt") || str.eq(method, "bits_uge") {
+            var pred: str = "ult"
+            if str.eq(method, "bits_ule") { pred = "ule" }
+            else if str.eq(method, "bits_ugt") { pred = "ugt" }
+            else if str.eq(method, "bits_uge") { pred = "uge" }
+            let cmp = next_tmp()
+            let r = next_tmp()
+            ir_s("  "); ir_s(cmp); ir_s(" = icmp "); ir_s(pred); ir_s(" i64 "); ir_s(av.get(0)); ir_s(", "); ir_ln(av.get(1))
+            ir_s("  "); ir_s(r); ir_s(" = zext i1 "); ir_s(cmp); ir_ln(" to i64")
+            return r
+        }
+        if str.eq(method, "bits_udiv") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = udiv i64 "); ir_s(av.get(0)); ir_s(", "); ir_ln(av.get(1))
+            return r
+        }
+        if str.eq(method, "bits_urem") {
+            let r = next_tmp()
+            ir_s("  "); ir_s(r); ir_s(" = urem i64 "); ir_s(av.get(0)); ir_s(", "); ir_ln(av.get(1))
+            return r
+        }
+        if str.eq(method, "bits_rotl32") || str.eq(method, "bits_rotr32") {
+            let x32 = next_tmp()
+            let n32 = next_tmp()
+            let rot = next_tmp()
+            let r = next_tmp()
+            var intr: str = "@llvm.fshl.i32"
+            if str.eq(method, "bits_rotr32") { intr = "@llvm.fshr.i32" }
+            ir_s("  "); ir_s(x32); ir_s(" = trunc i64 "); ir_s(av.get(0)); ir_ln(" to i32")
+            ir_s("  "); ir_s(n32); ir_s(" = trunc i64 "); ir_s(av.get(1)); ir_ln(" to i32")
+            ir_s("  "); ir_s(rot); ir_s(" = call i32 "); ir_s(intr); ir_s("(i32 "); ir_s(x32); ir_s(", i32 "); ir_s(x32); ir_s(", i32 "); ir_s(n32); ir_ln(")")
+            ir_s("  "); ir_s(r); ir_s(" = zext i32 "); ir_s(rot); ir_ln(" to i64")
+            return r
+        }
         if str.eq(method, "hint_likely") {
             let b = to_i1(av.get(0))
             let ex = next_tmp()
@@ -1391,8 +1536,30 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "crypto_sha256_str") { return emit_rt_call("@grace_crypto_sha256_str", 2, "p", av) }
         if str.eq(method, "crypto_sha256_bytes") { return emit_rt_call("@grace_crypto_sha256_bytes", 2, "p", av) }
         if str.eq(method, "crypto_sha256_raw") { return emit_rt_call("@grace_crypto_sha256_raw", 2, "p", av) }
+        if str.eq(method, "crypto_sha384_raw") { return emit_rt_call("@grace_crypto_sha384_raw", 2, "p", av) }
+        if str.eq(method, "crypto_sha384_bytes") { return emit_rt_call("@grace_crypto_sha384_bytes", 2, "p", av) }
+        if str.eq(method, "crypto_sha512_raw") { return emit_rt_call("@grace_crypto_sha512_raw", 2, "p", av) }
+        if str.eq(method, "crypto_sha512_bytes") { return emit_rt_call("@grace_crypto_sha512_bytes", 2, "p", av) }
+        if str.eq(method, "crypto_sha1_raw") { return emit_rt_call("@grace_crypto_sha1_raw", 2, "p", av) }
         if str.eq(method, "crypto_hmac_sha256_str") { return emit_rt_call("@grace_crypto_hmac_sha256_str", 2, "pp", av) }
+        if str.eq(method, "crypto_hmac_sha256_raw") { return emit_rt_call("@grace_crypto_hmac_sha256_raw", 2, "pp", av) }
+        if str.eq(method, "crypto_hmac_sha384_raw") { return emit_rt_call("@grace_crypto_hmac_sha384_raw", 2, "pp", av) }
+        if str.eq(method, "crypto_hmac_sha512_raw") { return emit_rt_call("@grace_crypto_hmac_sha512_raw", 2, "pp", av) }
+        if str.eq(method, "crypto_random_bytes") { return emit_rt_call("@grace_crypto_random_bytes", 2, "i", av) }
+        if str.eq(method, "crypto_fill_random") { return emit_rt_call("@grace_crypto_fill_random", 0, "p", av) }
+        if str.eq(method, "crypto_chacha20_block") { return emit_rt_call("@grace_crypto_chacha20_block", 2, "ppi", av) }
         if str.eq(method, "crypto_chacha20_xor") { return emit_rt_call("@grace_crypto_chacha20_xor", 0, "pppi", av) }
+        if str.eq(method, "crypto_aes_gcm_seal") { return emit_rt_call("@grace_crypto_aes_gcm_seal", 2, "pppp", av) }
+        if str.eq(method, "crypto_aes_gcm_seal_into") { return emit_rt_call("@grace_crypto_aes_gcm_seal_into", 0, "ppppp", av) }
+        if str.eq(method, "crypto_aes_gcm_open_into") { return emit_rt_call("@grace_crypto_aes_gcm_open_into", 1, "ppppp", av) }
+        if str.eq(method, "crypto_chacha20_poly1305_seal") { return emit_rt_call("@grace_crypto_chacha20_poly1305_seal", 2, "pppp", av) }
+        if str.eq(method, "crypto_chacha20_poly1305_seal_into") { return emit_rt_call("@grace_crypto_chacha20_poly1305_seal_into", 0, "ppppp", av) }
+        if str.eq(method, "crypto_chacha20_poly1305_open_into") { return emit_rt_call("@grace_crypto_chacha20_poly1305_open_into", 1, "ppppp", av) }
+        if str.eq(method, "crypto_x25519") { return emit_rt_call("@grace_crypto_x25519", 2, "pp", av) }
+        if str.eq(method, "crypto_x25519_public_key") { return emit_rt_call("@grace_crypto_x25519_public_key", 2, "p", av) }
+        if str.eq(method, "crypto_ed25519_public_key") { return emit_rt_call("@grace_crypto_ed25519_public_key", 2, "p", av) }
+        if str.eq(method, "crypto_ed25519_sign") { return emit_rt_call("@grace_crypto_ed25519_sign", 2, "pp", av) }
+        if str.eq(method, "crypto_ed25519_verify") { return emit_rt_call("@grace_crypto_ed25519_verify", 1, "ppp", av) }
         if str.eq(method, "crypto_ct_eq_bytes") { return emit_rt_call("@grace_crypto_ct_eq_bytes", 1, "pp", av) }
         if str.eq(method, "crypto_ct_eq_str") { return emit_rt_call("@grace_crypto_ct_eq_str", 1, "pp", av) }
         if str.eq(method, "enc_hex_encode_bytes") { return emit_rt_call("@grace_enc_hex_encode_bytes", 2, "p", av) }
@@ -1480,8 +1647,36 @@ pub fn cg_emit_static_stdlib(m: str, method: str, av: StrVec) -> str {
         if str.eq(method, "web_island_tag") { return emit_rt_call("@grace_web_island_tag", 2, "ppppp", av) }
         if str.eq(method, "http_serve_dir") { return emit_rt_call("@grace_http_serve_dir", 1, "ip", av) }
         if str.eq(method, "http_request") { return emit_rt_call("@grace_http_client_request", 2, "ppppp", av) }
+        if str.eq(method, "http_route_upgrade") { return emit_rt_call("@grace_http_route_upgrade", 0, "pipii", av) }
+        if str.eq(method, "http_set_tls_hook") { return emit_rt_call("@grace_http_set_tls_hook", 0, "pii", av) }
+        if str.eq(method, "http_call_2arg") { return emit_rt_call("@grace_http_call_2arg", 1, "iii", av) }
+        if str.eq(method, "http_eval_raw") { return emit_rt_call("@grace_http_eval_raw", 2, "pppppp", av) }
+        if str.eq(method, "http_eval_h1_wire") { return emit_rt_call("@grace_http_eval_h1_wire", 1, "pppp", av) }
+        if str.eq(method, "tls_cache_has") { return emit_rt_call("@grace_tls_cache_has", 1, "", av) }
+        if str.eq(method, "tls_cache_take") { return emit_rt_call("@grace_tls_cache_take", 1, "", av) }
+        if str.eq(method, "tls_cache_put") { return emit_rt_call("@grace_tls_cache_put", 1, "i", av) }
+        if str.eq(method, "bytes_drop_buf") { return emit_rt_call("@grace_bytes_drop_buf", 0, "p", av) }
+        if str.eq(method, "http_resp_get_status") { return emit_rt_call("@grace_http_resp_get_status", 1, "p", av) }
+        if str.eq(method, "http_resp_get_ctype") { return emit_rt_call("@grace_http_resp_get_ctype", 2, "p", av) }
+        if str.eq(method, "http_resp_get_body_bytes") { return emit_rt_call("@grace_http_resp_get_body_bytes", 2, "p", av) }
+        if str.eq(method, "http_resp_get_extra_headers") { return emit_rt_call("@grace_http_resp_get_extra_headers", 2, "p", av) }
+        if str.eq(method, "http_match_upgrade_raw") { return emit_rt_call("@grace_http_match_upgrade_raw", 1, "ppppppp", av) }
+        if str.eq(method, "http_req_free_raw") { return emit_rt_call("@grace_http_req_free_raw", 0, "i", av) }
+        if str.eq(method, "http_cresp_from_parts") { return emit_rt_call("@grace_http_cresp_from_parts", 2, "ipp", av) }
         if str.eq(method, "http_url_encode") { return emit_rt_call("@grace_url_encode", 2, "p", av) }
         if str.eq(method, "http_url_decode") { return emit_rt_call("@grace_url_decode", 2, "p", av) }
+        if str.eq(method, "net_tcp_connect") { return emit_rt_call("@grace_net_tcp_connect_raw", 1, "pii", av) }
+        if str.eq(method, "net_tcp_listen") { return emit_rt_call("@grace_net_tcp_listen_raw", 1, "pii", av) }
+        if str.eq(method, "net_sock_bound_port") { return emit_rt_call("@grace_net_sock_bound_port", 1, "i", av) }
+        if str.eq(method, "net_tcp_accept") { return emit_rt_call("@grace_net_tcp_accept_raw", 1, "ii", av) }
+        if str.eq(method, "net_fd_set_nonblocking") { return emit_rt_call("@grace_net_fd_set_nonblocking", 1, "ii", av) }
+        if str.eq(method, "net_fd_set_nodelay") { return emit_rt_call("@grace_net_fd_set_nodelay", 0, "ii", av) }
+        if str.eq(method, "net_fd_set_timeout_ms") { return emit_rt_call("@grace_net_fd_set_timeout_ms", 0, "ii", av) }
+        if str.eq(method, "net_fd_close") { return emit_rt_call("@grace_net_fd_close", 0, "i", av) }
+        if str.eq(method, "net_fd_read_into") { return emit_rt_call("@grace_net_fd_read_into", 1, "ipi", av) }
+        if str.eq(method, "net_fd_write_slice") { return emit_rt_call("@grace_net_fd_write_slice", 1, "ipii", av) }
+        if str.eq(method, "net_fd_write_all") { return emit_rt_call("@grace_net_fd_write_all", 1, "ipii", av) }
+        if str.eq(method, "net_system_ca_pem") { return emit_rt_call("@grace_net_system_ca_pem", 2, "", av) }
         if str.eq(method, "time_now_ns") { return emit_rt_call("@grace_time_now_ns", 1, "", av) }
         if str.eq(method, "time_unix_sec") { return emit_rt_call("@grace_time_unix_sec", 1, "", av) }
         if str.eq(method, "time_unix_ms") { return emit_rt_call("@grace_time_unix_ms", 1, "", av) }
@@ -1529,6 +1724,7 @@ pub fn rt_return_kind(method: str) -> i64 {
         str.eq(method, "cli_ansi_strip") || str.eq(method, "cli_prompt") ||
         str.eq(method, "regex_find") || str.eq(method, "regex_replace_all") ||
         str.eq(method, "crypto_sha256_str") || str.eq(method, "crypto_sha256_bytes") ||
+        str.eq(method, "crypto_sha384_bytes") || str.eq(method, "crypto_sha512_bytes") ||
         str.eq(method, "crypto_hmac_sha256_str") || str.eq(method, "enc_hex_encode_bytes") ||
         str.eq(method, "enc_hex_encode_str") || str.eq(method, "enc_base64_encode_bytes") ||
         str.eq(method, "enc_base64_encode_str") || str.eq(method, "enc_base64url_encode_bytes") ||
@@ -1538,7 +1734,8 @@ pub fn rt_return_kind(method: str) -> i64 {
         str.eq(method, "web_slugify") || str.eq(method, "web_minify_css") ||
         str.eq(method, "web_highlight_grace") || str.eq(method, "web_markdown_to_html") ||
         str.eq(method, "web_document") || str.eq(method, "web_islands_runtime_js") ||
-        str.eq(method, "web_island_tag")
+        str.eq(method, "web_island_tag") || str.eq(method, "net_system_ca_pem") ||
+        str.eq(method, "http_resp_get_ctype") || str.eq(method, "http_resp_get_extra_headers")
     {
         return LK_OWNED_STR
     }
@@ -1548,19 +1745,31 @@ pub fn rt_return_kind(method: str) -> i64 {
         return LK_STRVEC
     }
     if str.eq(method, "fs_read_bytes") || str.eq(method, "crypto_sha256_raw") ||
-        str.eq(method, "enc_hex_decode") || str.eq(method, "enc_base64_decode")
+        str.eq(method, "crypto_sha384_raw") || str.eq(method, "crypto_sha512_raw") ||
+        str.eq(method, "crypto_sha1_raw") || str.eq(method, "crypto_hmac_sha256_raw") ||
+        str.eq(method, "crypto_hmac_sha384_raw") || str.eq(method, "crypto_hmac_sha512_raw") ||
+        str.eq(method, "crypto_random_bytes") || str.eq(method, "crypto_chacha20_block") ||
+        str.eq(method, "crypto_aes_gcm_seal") || str.eq(method, "crypto_chacha20_poly1305_seal") ||
+        str.eq(method, "crypto_x25519") || str.eq(method, "crypto_x25519_public_key") ||
+        str.eq(method, "crypto_ed25519_public_key") || str.eq(method, "crypto_ed25519_sign") ||
+        str.eq(method, "enc_hex_decode") || str.eq(method, "enc_base64_decode") ||
+        str.eq(method, "http_resp_get_body_bytes")
     {
         return LK_BYTES
     }
     if str.eq(method, "json_parse") { return LK_JSON }
     if str.eq(method, "toml_parse") { return LK_TOML }
     if str.eq(method, "yaml_parse") { return LK_YAML }
-    if str.eq(method, "http_request") { return LK_HTTP_CLIENT_RESP }
+    if str.eq(method, "http_request") || str.eq(method, "http_cresp_from_parts") { return LK_HTTP_CLIENT_RESP }
+    if str.eq(method, "http_eval_raw") { return LK_HTTP_RESP }
     if str.eq(method, "str_parse_f64_or") { return LK_FLOAT }
     if str.eq(method, "str_eq") || str.eq(method, "str_starts_with") || str.eq(method, "str_ends_with") ||
         str.eq(method, "str_is_valid_utf8") || str.eq(method, "bytes_eq") || str.eq(method, "json_validate") ||
         str.eq(method, "toml_validate") || str.eq(method, "yaml_validate") ||
         str.eq(method, "crypto_ct_eq_bytes") || str.eq(method, "crypto_ct_eq_str") ||
+        str.eq(method, "crypto_aes_gcm_open_into") ||
+        str.eq(method, "crypto_chacha20_poly1305_open_into") ||
+        str.eq(method, "crypto_ed25519_verify") ||
         str.eq(method, "fs_write_text") || str.eq(method, "fs_write_bytes") || str.eq(method, "fs_exists") ||
         str.eq(method, "fs_remove") || str.eq(method, "fs_mkdir_all") || str.eq(method, "fs_copy_file") ||
         str.eq(method, "fs_is_file") || str.eq(method, "fs_is_dir") || str.eq(method, "fs_rename") ||
@@ -1570,7 +1779,10 @@ pub fn rt_return_kind(method: str) -> i64 {
         str.eq(method, "sys_set_env") || str.eq(method, "sys_unset_env") || str.eq(method, "sys_chdir") ||
         str.eq(method, "cli_term_is_tty") || str.eq(method, "cli_term_color_enabled") ||
         str.eq(method, "cli_confirm") || str.eq(method, "regex_is_match") ||
-        str.eq(method, "hint_likely") || str.eq(method, "hint_unlikely")
+        str.eq(method, "hint_likely") || str.eq(method, "hint_unlikely") ||
+        str.eq(method, "bits_ult") || str.eq(method, "bits_ule") ||
+        str.eq(method, "bits_ugt") || str.eq(method, "bits_uge") ||
+        str.eq(method, "net_fd_set_nonblocking")
     {
         return LK_BOOL
     }
@@ -1730,6 +1942,14 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "slice_hash") { return emit_rt_call("@grace_bytes_slice_hash", 1, "pii", all) }
         if str.eq(method, "slice_parse_i64") { return emit_rt_call("@grace_bytes_slice_parse_i64", 1, "pii", all) }
         if str.eq(method, "push_str") { return emit_rt_call("@grace_bytes_push_str", 0, "pp", all) }
+        if str.eq(method, "push_u16_le") { return emit_rt_call("@grace_bytes_push_u16_le", 0, "pi", all) }
+        if str.eq(method, "push_u16_be") { return emit_rt_call("@grace_bytes_push_u16_be", 0, "pi", all) }
+        if str.eq(method, "push_u24_be") { return emit_rt_call("@grace_bytes_push_u24_be", 0, "pi", all) }
+        if str.eq(method, "push_bytes") { return emit_rt_call("@grace_bytes_push_bytes", 0, "pp", all) }
+        if str.eq(method, "push_bytes_slice") { return emit_rt_call("@grace_bytes_push_bytes_slice", 0, "ppii", all) }
+        if str.eq(method, "shift_front") { return emit_rt_call("@grace_bytes_shift_front", 0, "pi", all) }
+        if str.eq(method, "truncate") { return emit_rt_call("@grace_bytes_truncate", 0, "pi", all) }
+        if str.eq(method, "slice_copy") { return emit_rt_call("@grace_bytes_slice_copy", 2, "pii", all) }
         if str.eq(method, "push_u32_le") { return emit_rt_call("@grace_bytes_push_u32_le", 0, "pi", all) }
         if str.eq(method, "push_u32_be") { return emit_rt_call("@grace_bytes_push_u32_be", 0, "pi", all) }
         if str.eq(method, "push_u64_le") { return emit_rt_call("@grace_bytes_push_u64_le", 0, "pi", all) }
@@ -1743,8 +1963,11 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "read_u64_be") { return emit_bytes_wide_load(rv, av.get(0), 8, true, false, false) }
         if str.eq(method, "read_i64_le") { return emit_bytes_wide_load(rv, av.get(0), 8, false, true, false) }
         if str.eq(method, "write_u16_le") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 2, false, false) }
+        if str.eq(method, "write_u16_be") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 2, true, false) }
         if str.eq(method, "write_u32_le") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 4, false, false) }
+        if str.eq(method, "write_u32_be") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 4, true, false) }
         if str.eq(method, "write_u64_le") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 8, false, false) }
+        if str.eq(method, "write_u64_be") { return emit_bytes_wide_store(rv, av.get(0), av.get(1), 8, true, false) }
         if str.eq(method, "find_byte") { return emit_rt_call("@grace_bytes_find_byte", 1, "pii", all) }
         if str.eq(method, "count_byte") { return emit_rt_call("@grace_bytes_count_byte", 1, "pi", all) }
         if str.eq(method, "eq") { return emit_rt_call("@grace_bytes_eq", 1, "pp", all) }
@@ -1885,6 +2108,7 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "static_dir") { return emit_rt_call("@grace_http_static_dir", 0, "pp", all) }
         if str.eq(method, "cors") { return emit_rt_call("@grace_http_cors", 0, "pp", all) }
         if str.eq(method, "logger") { return emit_rt_call("@grace_http_logger", 0, "pi", all) }
+        if str.eq(method, "workers") { return emit_rt_call("@grace_http_workers", 0, "pi", all) }
         if str.eq(method, "listen_host") { return emit_rt_call("@grace_http_listen_host", 1, "ppi", all) }
         if str.eq(method, "listen") { return emit_rt_call("@grace_http_listen", 1, "pi", all) }
         if str.eq(method, "start_bg") { return emit_rt_call("@grace_http_start_bg", 1, "pi", all) }
@@ -2112,6 +2336,13 @@ pub fn cg_emit_instance_stdlib(rk: i64, rv: str, method: str, av: StrVec) -> str
         if str.eq(method, "fetch_add") { return emit_rt_call("@grace_atomic_fetch_add", 1, "pi", all) }
         if str.eq(method, "fetch_sub") { return emit_rt_call("@grace_atomic_fetch_sub", 1, "pi", all) }
         if str.eq(method, "cas") { return emit_rt_call("@grace_atomic_cas", 1, "pii", all) }
+    } else if rk == LK_EVENT_LOOP {
+        if str.eq(method, "backend") { return emit_rt_call("@grace_evloop_backend", 2, "p", all) }
+        if str.eq(method, "add") { return emit_rt_call("@grace_evloop_add", 1, "piii", all) }
+        if str.eq(method, "mod_fd") { return emit_rt_call("@grace_evloop_mod", 1, "piii", all) }
+        if str.eq(method, "del") { return emit_rt_call("@grace_evloop_del", 1, "pi", all) }
+        if str.eq(method, "poll") { return emit_rt_call("@grace_evloop_poll", 1, "pppii", all) }
+        if str.eq(method, "wake") { return emit_rt_call("@grace_evloop_wake", 0, "p", all) }
     }
     ""
 }

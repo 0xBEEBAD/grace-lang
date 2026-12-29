@@ -104,3 +104,81 @@ pub fn blsr(x: i64) -> i64 {
 pub fn blsi(x: i64) -> i64 {
     x & (0 - x)
 }
+
+/// Unsigned logical right shift of 64-bit `x` by `n` bits (`lshr i64`).
+@inline
+pub fn lshr(x: i64, n: i64) -> i64 {
+    __rt.bits_lshr(x, n)
+}
+
+/// Wrapping 64-bit integer addition (never traps even in checked debug mode).
+@inline
+pub fn add_wrap(a: i64, b: i64) -> i64 {
+    __rt.bits_add_wrap(a, b)
+}
+
+/// Wrapping 64-bit integer subtraction (never traps even in checked debug mode).
+@inline
+pub fn sub_wrap(a: i64, b: i64) -> i64 {
+    __rt.bits_sub_wrap(a, b)
+}
+
+/// Wrapping 64-bit integer multiplication (low 64 bits of `a * b`).
+@inline
+pub fn mul_wrap(a: i64, b: i64) -> i64 {
+    __rt.bits_mul_wrap(a, b)
+}
+
+/// High 64 bits of unsigned 64x64->128-bit product `(u64(a) * u64(b)) >> 64` (hardware `mulx`/`umulh`).
+@inline
+pub fn mul_u128_hi(a: i64, b: i64) -> i64 {
+    __rt.bits_mul_u128_hi(a, b)
+}
+
+/// Unsigned 64-bit less-than comparison (`icmp ult`).
+@inline
+pub fn ult(a: i64, b: i64) -> bool {
+    __rt.bits_ult(a, b)
+}
+
+/// Unsigned 64-bit less-than-or-equal comparison (`icmp ule`).
+@inline
+pub fn ule(a: i64, b: i64) -> bool {
+    __rt.bits_ule(a, b)
+}
+
+/// Unsigned 64-bit greater-than comparison (`icmp ugt`).
+@inline
+pub fn ugt(a: i64, b: i64) -> bool {
+    __rt.bits_ugt(a, b)
+}
+
+/// Unsigned 64-bit greater-than-or-equal comparison (`icmp uge`).
+@inline
+pub fn uge(a: i64, b: i64) -> bool {
+    __rt.bits_uge(a, b)
+}
+
+/// Unsigned 64-bit division (`udiv i64`).
+@inline
+pub fn udiv(a: i64, b: i64) -> i64 {
+    __rt.bits_udiv(a, b)
+}
+
+/// Unsigned 64-bit remainder (`urem i64`).
+@inline
+pub fn urem(a: i64, b: i64) -> i64 {
+    __rt.bits_urem(a, b)
+}
+
+/// Rotates the low 32 bits of `x` left by `n` bits.
+@inline
+pub fn rotl32(x: i64, n: i64) -> i64 {
+    __rt.bits_rotl32(x, n)
+}
+
+/// Rotates the low 32 bits of `x` right by `n` bits.
+@inline
+pub fn rotr32(x: i64, n: i64) -> i64 {
+    __rt.bits_rotr32(x, n)
+}

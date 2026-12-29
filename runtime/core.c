@@ -639,6 +639,77 @@ void grace_bytes_push_str(GraceBytes *b, const char *s) {
     b->len += n;
 }
 
+void grace_bytes_push_u16_le(GraceBytes *b, int64_t v) {
+    grace_bytes_reserve(b, 2);
+    uint16_t u = (uint16_t)v;
+    memcpy(b->data + b->len, &u, 2);
+    b->len += 2;
+}
+
+void grace_bytes_push_u16_be(GraceBytes *b, int64_t v) {
+    grace_bytes_reserve(b, 2);
+    uint16_t u = __builtin_bswap16((uint16_t)v);
+    memcpy(b->data + b->len, &u, 2);
+    b->len += 2;
+}
+
+void grace_bytes_push_u24_be(GraceBytes *b, int64_t v) {
+    grace_bytes_reserve(b, 3);
+    b->data[b->len++] = (uint8_t)((v >> 16) & 0xFF);
+    b->data[b->len++] = (uint8_t)((v >> 8) & 0xFF);
+    b->data[b->len++] = (uint8_t)(v & 0xFF);
+}
+
+void grace_bytes_push_bytes(GraceBytes *dst, GraceBytes *src) {
+    if (!dst || !src || src->len <= 0) return;
+    if (dst == src) {
+        int64_t n = src->len;
+        grace_bytes_reserve(dst, n);
+        memcpy(dst->data + dst->len, dst->data, (size_t)n);
+        dst->len += n;
+        return;
+    }
+    grace_bytes_reserve(dst, src->len);
+    memcpy(dst->data + dst->len, src->data, (size_t)src->len);
+    dst->len += src->len;
+}
+
+void grace_bytes_push_bytes_slice(GraceBytes *dst, GraceBytes *src, int64_t off, int64_t len) {
+    if (!dst || !src || len <= 0) return;
+    if (off < 0 || off + len > src->len) {
+        grace_trap("bounds_check", "Bytes.push_bytes_slice out of bounds");
+    }
+    grace_bytes_reserve(dst, len);
+    memmove(dst->data + dst->len, src->data + off, (size_t)len);
+    dst->len += len;
+}
+
+void grace_bytes_shift_front(GraceBytes *b, int64_t n) {
+    if (!b || n <= 0) return;
+    if (n >= b->len) {
+        b->len = 0;
+        return;
+    }
+    int64_t rem = b->len - n;
+    memmove(b->data, b->data + n, (size_t)rem);
+    b->len = rem;
+}
+
+void grace_bytes_truncate(GraceBytes *b, int64_t new_len) {
+    if (!b) return;
+    if (new_len < 0) new_len = 0;
+    if (new_len < b->len) b->len = new_len;
+}
+
+GraceBytes *grace_bytes_slice_copy(GraceBytes *src, int64_t off, int64_t len) {
+    if (!src || len <= 0 || off < 0 || off >= src->len) return grace_bytes_new();
+    if (off + len > src->len) len = src->len - off;
+    GraceBytes *out = grace_bytes_with_capacity(len);
+    memcpy(out->data, src->data + off, (size_t)len);
+    out->len = len;
+    return out;
+}
+
 void grace_bytes_push_u32_le(GraceBytes *b, int64_t v) {
     grace_bytes_reserve(b, 4);
     uint32_t u = (uint32_t)v;
