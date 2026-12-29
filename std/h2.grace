@@ -919,7 +919,7 @@ impl H2Client {
         hpack_encode_header(mut self.enc_ctx, mut hblock, ":scheme", scheme, true)
         hpack_encode_header(mut self.enc_ctx, mut hblock, ":authority", authority, true)
         hpack_encode_header(mut self.enc_ctx, mut hblock, ":path", path, true)
-        hpack_encode_header(mut self.enc_ctx, mut hblock, "user-agent", "Grace/0.2.12", true)
+        hpack_encode_header(mut self.enc_ctx, mut hblock, "user-agent", "Grace/0.2.13", true)
 
         if str.len(headers_raw) > 0 {
             let lines = str.split(headers_raw, "\n")
@@ -1319,7 +1319,7 @@ impl H2ServerConn {
             hpack_encode_header(mut self.enc_ctx, mut hblock, "content-type", content_type, true)
         }
         hpack_encode_header(mut self.enc_ctx, mut hblock, "content-length", str.from_i64(body.len()), false)
-        hpack_encode_header(mut self.enc_ctx, mut hblock, "server", "Grace/0.2.12", true)
+        hpack_encode_header(mut self.enc_ctx, mut hblock, "server", "Grace/0.2.13", true)
 
         if str.len(extra_headers) > 0 {
             let lines = str.split(extra_headers, "\n")

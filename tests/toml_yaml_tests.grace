@@ -137,7 +137,8 @@ test "std.toml: TomlBuilder round-trip & 2000-key lazy hash index" {
         sb.push_byte(10)
         i += 1
     }
-    let big = TomlDoc.parse(sb.finish())
+    let big_src = sb.finish()
+    let big = TomlDoc.parse(big_src)
     assert big.is_valid()
     assert big.len() == 2000
     assert big.get_i64("key_0") == 3
@@ -273,7 +274,8 @@ test "std.yaml: YamlBuilder round-trip & 2000-key lazy hash index" {
         sb.push_byte(10)
         i += 1
     }
-    let big = YamlDoc.parse(sb.finish())
+    let big_src = sb.finish()
+    let big = YamlDoc.parse(big_src)
     assert big.is_valid()
     assert big.len() == 2000
     assert big.get_i64("k_0") == 1

@@ -491,7 +491,7 @@ fn build_top_bar(
                             Text(style: Style.new().font_size(18).bold().color(c_accent())) { "." }
                         }
                     }
-                    Text(style: Style.new().mono().font_size(12).color(c_ink3())) { "0.2.12" }
+                    Text(style: Style.new().mono().font_size(12).color(c_ink3())) { "0.2.13" }
                     HStack(gap: 6, style: Style.new().px(8).py(3).bg(c_surface()).border(1, c_line()).items("center")) {
                         Box(style: Style.new().size(6, 6).radius_full().bg(c_ok())) {}
                         Text(style: Style.new().mono().font_size(11).color(c_ink2())) { "std.ui · $backend_name" }
@@ -519,7 +519,7 @@ fn build_footer(go_page: fn(i64), go_doc: fn(i64), go_spec: fn(i64), open_url_cb
     ui {
         HStack(gap: 16, style: Style.new().w_full().mt(72).pt(28).pb(36).border_t(1, c_line()).justify("between").items("center").wrap()) {
             Text(style: Style.new().mono().font_size(12).color(c_ink3())) {
-                "Grace 0.2.12 · Inspired by Grace Ashcroft · Built 100% in Grace std.ui"
+                "Grace 0.2.13 · Inspired by Grace Ashcroft · Built 100% in Grace std.ui"
             }
             HStack(gap: 8, style: Style.new().items("center").wrap()) {
                 Button(style: lnk, on_click: || { go_doc(0) })  { "Docs" }

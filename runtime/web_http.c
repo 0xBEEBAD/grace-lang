@@ -2609,7 +2609,7 @@ static void grace_http_bake_static_routes(GraceHttpServer *s) {
             grace_sb_push_str(sb, rt->ctype ? rt->ctype : "text/plain; charset=utf-8");
             grace_sb_push_str(sb, "\r\nContent-Length: ");
             grace_sb_push_i64(sb, (int64_t)rt->blen);
-            grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.12\r\n");
+            grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.13\r\n");
             if (s->cors_origin && s->cors_origin[0]) {
                 grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
                 grace_sb_push_str(sb, s->cors_origin);
@@ -3031,11 +3031,11 @@ static inline size_t grace_http_format_resp_fast(
         }
         pos += grace_http_u64_to_dec(out + pos, (uint64_t)blen);
         if (keep_alive) {
-            static const char SFX_KA[] = "\r\nX-Powered-By: Grace/0.2.12\r\nConnection: keep-alive\r\n\r\n";
+            static const char SFX_KA[] = "\r\nX-Powered-By: Grace/0.2.13\r\nConnection: keep-alive\r\n\r\n";
             memcpy(out + pos, SFX_KA, sizeof(SFX_KA) - 1);
             pos += sizeof(SFX_KA) - 1;
         } else {
-            static const char SFX_CL[] = "\r\nX-Powered-By: Grace/0.2.12\r\nConnection: close\r\n\r\n";
+            static const char SFX_CL[] = "\r\nX-Powered-By: Grace/0.2.13\r\nConnection: close\r\n\r\n";
             memcpy(out + pos, SFX_CL, sizeof(SFX_CL) - 1);
             pos += sizeof(SFX_CL) - 1;
         }
@@ -3066,7 +3066,7 @@ static inline size_t grace_http_format_resp_fast(
     }
     memcpy(out + pos, "Content-Length: ", 16); pos += 16;
     pos += grace_http_u64_to_dec(out + pos, (uint64_t)blen);
-    static const char XPOW[] = "\r\nX-Powered-By: Grace/0.2.12\r\n";
+    static const char XPOW[] = "\r\nX-Powered-By: Grace/0.2.13\r\n";
     memcpy(out + pos, XPOW, sizeof(XPOW) - 1); pos += sizeof(XPOW) - 1;
 
     if (cors_len > 0) {
@@ -3242,7 +3242,7 @@ int64_t grace_http_eval_h1_wire(GraceHttpServer *s, GraceBytes *rx, const char *
         }
         grace_sb_push_str(sb, "Content-Length: ");
         grace_sb_push_i64(sb, (int64_t)resp->body_len);
-        grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.12\r\n");
+        grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.13\r\n");
         if (s->cors_origin && s->cors_origin[0]) {
             grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
             grace_sb_push_str(sb, s->cors_origin);
@@ -3322,7 +3322,7 @@ static int grace_worker_send_resp(
     }
     grace_sb_push_str(sb, "Content-Length: ");
     grace_sb_push_i64(sb, (int64_t)blen);
-    grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.12\r\n");
+    grace_sb_push_str(sb, "\r\nX-Powered-By: Grace/0.2.13\r\n");
     if (cors_origin && cors_origin[0]) {
         grace_sb_push_str(sb, "Access-Control-Allow-Origin: ");
         grace_sb_push_str(sb, cors_origin);
