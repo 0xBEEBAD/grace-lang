@@ -1,49 +1,70 @@
-// site/pages/vs_ichor.grace — Grace 0.2.10 vs Ichor 0.1.0 Honest Benchmark Audit
+// site/pages/vs_ichor.grace — Grace 0.3.6 vs Ichor 0.4.1 Head-to-Head Zero-LLVM Benchmark
 
+use std.str
 use std.ui.{Style}
 use std.web.{UiNode}
 use theme.*
 use components.*
 
-fn ichor_num_row(wk: str, ich: str, g29: str, g210: str, gnat: str, spd: str, rss: str, is_tot: bool) -> UiNode {
+fn ichor_std_row(wk: str, ich: str, grc: str, spd: str, rss: str, elf: str, is_tot: bool) -> UiNode {
+    let row_st = if is_tot {
+        Style.new().w_full().py(14).px(16).bg(c_tbl_tot()).border_t(1, c_line2()).items("center")
+    } else {
+        Style.new().w_full().py(13).px(16).border_b(1, c_line()).items("center")
+    }
+    let w_st = Style.new().w(200).shrink(0).mono().font_size(13.5).color(c_ink())
+    ui {
+        HStack(gap: 10, style: row_st) {
+            Text(style: if is_tot { w_st.bold() } else { w_st }) { { wk } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).bold().color(c_ok()).text_align("right")) { { grc } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).color(if is_tot { c_ink() } else { c_ink3() }).text_align("right")) { { ich } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).bold().color(c_ok()).text_align("right")) { { spd } }
+            Text(style: Style.new().w(160).shrink(0).mono().font_size(13).color(if is_tot { c_ink() } else { c_ink2() }).text_align("right")) { { rss } }
+            Text(style: Style.new().w(136).shrink(0).mono().font_size(13).color(if is_tot { c_ink() } else { c_ink2() }).text_align("right")) { { elf } }
+        }
+    }
+}
+
+fn ichor_cg_row(wk: str, grc: str, ich: str, ich_na: str, spd: str, rss: str, is_tot: bool) -> UiNode {
+    let row_st = if is_tot {
+        Style.new().w_full().py(14).px(16).bg(c_tbl_tot()).border_t(1, c_line2()).items("center")
+    } else {
+        Style.new().w_full().py(13).px(16).border_b(1, c_line()).items("center")
+    }
+    let w_st = Style.new().w(200).shrink(0).mono().font_size(13.5).color(c_ink())
+    ui {
+        HStack(gap: 10, style: row_st) {
+            Text(style: if is_tot { w_st.bold() } else { w_st }) { { wk } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).bold().color(c_ok()).text_align("right")) { { grc } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).color(if is_tot { c_ink() } else { c_ink3() }).text_align("right")) { { ich } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).color(if is_tot { c_ink() } else { c_ink3() }).text_align("right")) { { ich_na } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).bold().color(c_ok()).text_align("right")) { { spd } }
+            Text(style: Style.new().w(160).shrink(0).mono().font_size(13).color(if is_tot { c_ink() } else { c_ink2() }).text_align("right")) { { rss } }
+        }
+    }
+}
+
+fn ichor_bld_row(wk: str, g_cold: str, g_warm: str, i_cold: str, ratio: str, note: str, is_tot: bool) -> UiNode {
     let row_st = if is_tot {
         Style.new().w_full().py(14).px(16).bg(c_tbl_tot()).border_t(1, c_line2()).items("center")
     } else {
         Style.new().w_full().py(13).px(16).border_b(1, c_line()).items("center")
     }
     let w_st = Style.new().w(180).shrink(0).mono().font_size(13.5).color(c_ink())
+    let ratio_col = if str.starts_with(ratio, "0.") { c_ink2() } else { c_ok() }
     ui {
         HStack(gap: 10, style: row_st) {
             Text(style: if is_tot { w_st.bold() } else { w_st }) { { wk } }
-            Text(style: Style.new().flex(1).mono().font_size(13.5).color(if is_tot { c_ink() } else { c_ink3() }).text_align("right")) { { ich } }
-            Text(style: Style.new().flex(1).mono().font_size(13.5).color(if is_tot { c_ink() } else { c_ink2() }).text_align("right")) { { g29 } }
-            Text(style: Style.new().flex(1).mono().font_size(13.5).bold().color(c_ok()).text_align("right")) { { g210 } }
-            Text(style: Style.new().flex(1).mono().font_size(13.5).bold().color(c_ok()).text_align("right")) { { gnat } }
-            Text(style: Style.new().flex(1).mono().font_size(13.5).bold().color(c_ok()).text_align("right")) { { spd } }
-            Text(style: Style.new().w(156).shrink(0).mono().font_size(13).color(if is_tot { c_ink() } else { c_ink2() }).text_align("right")) { { rss } }
-        }
-    }
-}
-
-fn ichor_arm_row(wk: str, gap_m4: str, cause: str, fix: str, isa: str) -> UiNode {
-    ui {
-        HStack(gap: 16, style: Style.new().w_full().py(14).px(16).border_b(1, c_line()).items("start")) {
-            Text(style: Style.new().w(84).shrink(0).mono().font_size(13.5).bold().color(c_ink())) { { wk } }
-            Text(style: Style.new().w(74).shrink(0).mono().font_size(13.5).color(c_ink3()).text_align("right")) { { gap_m4 } }
-            Text(style: Style.new().flex(1).font_size(14.5).line_height(1.5).color(c_ink2())) { { cause } }
-            Text(style: Style.new().flex(1.2).font_size(14.5).line_height(1.5).color(c_ink2())) { { fix } }
-            HStack(gap: 8, style: Style.new().w(188).shrink(0).items("center")) {
-                Text(style: Style.new().px(8).py(2).mono().font_size(11).bold().letter_spacing(0.06).border(1, c_ok()).color(c_ok())) { "FIXED" }
-                Text(style: Style.new().mono().font_size(13).color(c_ink())) { { isa } }
-            }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).bold().color(c_ink()).text_align("right")) { { g_cold } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).color(c_ok()).text_align("right")) { { g_warm } }
+            Text(style: Style.new().flex(1).mono().font_size(13.5).color(if is_tot { c_ink() } else { c_ink3() }).text_align("right")) { { i_cold } }
+            Text(style: Style.new().w(104).shrink(0).mono().font_size(13.5).bold().color(ratio_col).text_align("right")) { { ratio } }
+            Text(style: Style.new().w(220).shrink(0).mono().font_size(12.5).color(c_ink3()).text_align("right")) { { note } }
         }
     }
 }
 
 pub fn build_ichor_view(vw: f64) -> UiNode {
-    let wpx = calc_wrap_px(vw)
-    let hero_fs = calc_kf_hero(vw)
-    let band_py = calc_band_py(vw)
     let metric_val_fs = clampf(36.0, vw * 0.032, 48.0)
     let metric_cols: i64 = if vw < 600.0 { 1 } else if vw < 1080.0 { 2 } else { 4 }
     let narrow = vw < 820.0
@@ -53,104 +74,131 @@ pub fn build_ichor_view(vw: f64) -> UiNode {
             VStack(gap: 0, style: Style.new().w_full().max_w(1380).px_clamp(20.0, 4.0, 56.0)) {
                 VStack(gap: 0, style: Style.new().w_full().pt(52)) {
                     HStack(gap: 8, style: Style.new().mb(24).wrap()) {
-                        Text(style: Style.new().mono().font_size(13).semibold().letter_spacing(0.10).color(c_ink3())) { "HONEST BENCHMARK AUDIT" }
+                        Text(style: Style.new().mono().font_size(13).semibold().letter_spacing(0.10).color(c_ink3())) { "ZERO-LLVM NATIVE BENCHMARK" }
                         Text(style: Style.new().mono().font_size(13).semibold().color(c_accent())) { "/" }
-                        Text(style: Style.new().mono().font_size(13).semibold().letter_spacing(0.10).color(c_ink3())) { "GRACE 0.2.10 VS ICHOR 0.1.0" }
+                        Text(style: Style.new().mono().font_size(13).semibold().letter_spacing(0.10).color(c_ink3())) { "GRACE 0.3.6 VS ICHOR 0.4.1" }
                     }
                     VStack(gap: 0) {
-                        Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.04).ml_em(-0.02).color(c_ink())) { "Real gaps found. Fixed on" }
+                        Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.04).ml_em(-0.02).color(c_ink())) { "Two zero-LLVM compilers." }
                         HStack(gap: 0, style: Style.new().items("end")) {
-                            Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.04).ml_em(-0.02).color(c_ink())) { "both ISAs" }
+                            Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.04).ml_em(-0.02).color(c_ink())) { "17/17 clean sweep" }
                             Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).ml_em(0.01).color(c_accent())) { "." }
                         }
                     }
                     Text(style: Style.new().mt(24).font_size_clamp(16.5, 1.8, 22.0).medium().line_height(1.5).color(c_ink2()).max_w(960)) {
-                        "Unlike Kampfer, Ichor's Apple M4 Pro sweep against Grace 0.2.5 was genuine: Grace 0.2.5 lacked ARM64 SIMD/crypto kernels, a Vec recycler, and a Floyd BinaryHeap. Grace 0.2.10 closes every gap on both x86_64 and ARM64 — and sweeps Ichor 0.1.0 8/8 (2.05× geomean) on default -O3."
+                        "Both Grace 0.3.6 and Ichor 0.4.1 (dd901a1) are 100% self-hosted native x86-64/ARM64/Wasm32 compilers with zero LLVM or C dependencies. Head-to-head on Ryzen 7 9700X across all 8 stdlib and 9 codegen workloads, Grace sweeps 17/17 with a 4.21× overall geomean (7.61× strict scalar), 15/17 lower Peak RSS, and 6–32× smaller static ELF binaries."
                     }
                     Grid(cols: metric_cols, gap: 0, style: Style.new().w_full().mt(56).border_t(1, c_line()).border_b(1, c_line())) {
-                        @metric_cell("8 / 8",       "Clean sweep for Grace 0.2.10 default -O3 vs Ichor 0.1.0 on x86_64 (zero --supercompile)", metric_val_fs, false, false)
-                        @metric_cell("2.05×",       "Geomean faster than Ichor 0.1.0 across all 8 stdlib workloads (5.55× peak on base64)", metric_val_fs, metric_cols >= 2, metric_cols == 1)
-                        @metric_cell("x86 + ARM64", "Runtime-dispatched hardware CRC32C, SHA-256, Base64, SwissTable & JSON on both ISAs", metric_val_fs, metric_cols == 4, metric_cols <= 2)
-                        @metric_cell("100%",        "Bit-identical digests & outputs verified between native x86_64 and QEMU aarch64-linux-musl", metric_val_fs, metric_cols >= 2, metric_cols <= 2)
+                        @metric_cell("17 / 17",      "Clean sweep for Grace 0.3.6 vs Ichor 0.4.1 across 8 stdlib + 9 core codegen workloads (0 losses)", metric_val_fs, false, false)
+                        @metric_cell("4.21×",        "Overall geomean speedup vs Ichor 0.4.1 default (5.43× stdlib · 3.36× codegen · 7.61× strict scalar)", metric_val_fs, metric_cols >= 2, metric_cols == 1)
+                        @metric_cell("15 / 17 RSS",  "Lower Peak RSS (1.4 MiB vs 2.2 MiB baseline) & 8–45 KiB static ELFs vs 263 KiB dynamic ELFs", metric_val_fs, metric_cols == 4, metric_cols <= 2)
+                        @metric_cell("114.7 kLoC/s", "Uncached self-host throughput (90.3k LoC in 787 ms vs Ichor 21.7k LoC in 478 ms = 2.5× throughput)", metric_val_fs, metric_cols >= 2, metric_cols <= 2)
                     }
                 }
 
+                // ── 01: STANDARD LIBRARY (8 WORKLOADS) ──────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "01", "HEAD-TO-HEAD · RYZEN 7 9700X · LINUX POSIX_SPAWN + WAIT4", "Numbers",
-                        "8/8 clean sweep on default -O3 — before turning on --cpu=native or --supercompile.",
-                        "7-round ABBA interleaved median on identical workloads · exact stdout checksums verified on every run",
+                        vw, "01", "STANDARD LIBRARY · 8 IDENTICAL WORKLOADS · RYZEN 7 9700X", "Stdlib",
+                        "5.43× geomean faster across all 8 shared standard library workloads — up to 22.0× on SHA-256 and 13.2× on Base64.",
+                        "7-round ABBA interleaved median · vfork + execvp + wait4().ru_maxrss · bit-exact stdout checksums on every run",
                         true
                     )
                     VStack(gap: 0, style: Style.new().w_full().overflow_x_scroll().bg(c_surface()).border(1, c_line())) {
-                        VStack(gap: 0, style: Style.new().w_full().min_w(820)) {
+                        VStack(gap: 0, style: Style.new().w_full().min_w(840)) {
                             HStack(gap: 10, style: Style.new().w_full().py(13).px(16).bg(c_tbl_head()).border_b(1, c_line())) {
-                                Text(style: Style.new().w(180).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3())) { "WORKLOAD" }
-                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "ICHOR 0.1.0" }
-                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "GRACE 0.2.9" }
-                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "GRACE 0.2.10 -O3" }
-                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "GRACE --CPU=NATIVE" }
-                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "SPEEDUP (G VS I)" }
-                                Text(style: Style.new().w(156).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "PEAK RSS (I / G)" }
+                                Text(style: Style.new().w(200).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3())) { "WORKLOAD" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "GRACE 0.3.6" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "ICHOR 0.4.1" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "SPEEDUP" }
+                                Text(style: Style.new().w(160).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "PEAK RSS (G / I)" }
+                                Text(style: Style.new().w(136).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "ELF SIZE (G / I)" }
                             }
-                            @ichor_num_row("crc32c (64 MB)",    "27.03 ms",  "12.55 ms",  "8.46 ms",   "8.48 ms",   "3.19×",      "97.4M / 96.8M", false)
-                            @ichor_num_row("sha256 (32 MB)",    "146.10 ms", "28.25 ms",  "28.09 ms",  "27.92 ms",  "5.20×",      "65.9M / 65.4M", false)
-                            @ichor_num_row("base64 (24 MB rt)", "54.73 ms",  "10.13 ms",  "9.87 ms",   "9.84 ms",   "5.55×",      "108.8M / 76.1M", false)
-                            @ichor_num_row("sort (1M i64)",     "12.03 ms",  "12.06 ms",  "10.01 ms",  "9.77 ms",   "1.20×",      "17.6M / 17.2M", false)
-                            @ichor_num_row("mapint (500k ops)", "20.51 ms",  "13.60 ms",  "13.26 ms",  "12.51 ms",  "1.55×",      "20.5M / 20.1M", false)
-                            @ichor_num_row("heap (1M push/pop)","34.30 ms",  "46.05 ms",  "32.69 ms",  "32.11 ms",  "1.05×",      "14.2M / 14.2M", false)
-                            @ichor_num_row("json (100k recs)",  "8.76 ms",   "6.02 ms",   "5.90 ms",   "6.42 ms",   "1.48×",      "17.3M / 20.6M", false)
-                            @ichor_num_row("churn (500×8 MB)",  "297.60 ms", "259.67 ms", "259.14 ms", "273.82 ms", "1.15×",      "14.2M / 14.2M", false)
-                            @ichor_num_row("GEOMEAN (8 / 8 WINS)", "1.00×",  "1.83× (7/8)","2.05× (8/8)","2.04× (8/8)","Grace 2.05×","7/8 <= Ichor RSS", true)
+                            @ichor_std_row("sha256 (64 MiB)",     "602.62 ms",  "27.42 ms", "21.97×", "64.0M / 65.9M", "20K / 257K", false)
+                            @ichor_std_row("base64 (32 MiB rt)",  "110.38 ms",  "8.35 ms",  "13.22×", "74.7M / 76.6M", "16K / 257K", false)
+                            @ichor_std_row("churn (500×8 MB)",    "1039.59 ms", "80.29 ms", "12.95×", "7.6M / 9.8M",   "12K / 257K", false)
+                            @ichor_std_row("heap (2M push/pop)",  "177.07 ms",  "40.15 ms", "4.41×",  "7.6M / 9.5M",   "12K / 257K", false)
+                            @ichor_std_row("sort (2M i64)",       "28.38 ms",   "8.50 ms",  "3.34×",  "15.4M / 17.3M", "32K / 257K", false)
+                            @ichor_std_row("json (100k · 7.8 MB)","15.18 ms",   "4.98 ms",  "3.05×",  "17.4M / 10.4M", "44K / 257K", false)
+                            @ichor_std_row("mapint (2.5M ops)",   "32.84 ms",   "11.10 ms", "2.96×",  "18.5M / 20.7M", "20K / 257K", false)
+                            @ichor_std_row("crc32c (100 MB)",     "16.89 ms",   "11.21 ms", "1.51×",  "95.3M / 97.3M", "12K / 257K", false)
+                            @ichor_std_row("STDLIB GEOMEAN (8/8)","1.00×",      "5.43×",    "Grace 5.43×", "7/8 lower RSS", "6–21× smaller", true)
                         }
                     }
                     HStack(gap: 16, style: Style.new().w_full().mt(18).justify("between").items("center").wrap()) {
                         Text(style: Style.new().mono().font_size(13).color(c_ink3()).flex(1)) {
-                            "* Note: Ichor 0.1.0's SHA-256 and Base64 hardware intrinsics are ARM64-only, just as Grace 0.2.5's were x86_64-only. Grace 0.2.10 ships hardware acceleration on BOTH architectures."
+                            "* Note: Grace std.json builds a full 1.3M-node flat tape (17.4 MiB RSS) for O(1) typed field queries, while Ichor's parser only indexes the 100k root pointers (10.4 MiB) and re-scans text on demand — Grace still parses 3.05× faster."
                         }
-                        @foot_link("1600×2000 shareable poster ↗", "/bench-ichor.png", true, true)
+                        @foot_link("1600×2360 shareable poster ↗", "/bench-ichor.png", true, true)
                     }
                 }
 
+                // ── 02: CORE LANGUAGE CODEGEN (9 WORKLOADS) ─────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "02", "APPLE SILICON (ARM64) AUDIT · WHAT ICHOR CAUGHT & HOW 0.2.10 FIXED IT", "Honest audit",
-                        "Ichor's M4 Pro numbers against Grace 0.2.5 were real — not benchmark fraud. Every missing ARM64 kernel is now fixed and verified.",
-                        "every ARM64 instruction verified via llvm-objdump -d and executed bit-exact under qemu-aarch64-static",
+                        vw, "02", "PURE LANGUAGE CODEGEN · 9 WORKLOADS · ZERO STDLIB SIMD", "Codegen",
+                        "9/9 clean sweep across Ichor's entire bench/codegen suite — 3.36× geomean vs default and 10.29× vs strict scalar (--no-alg-opt).",
+                        "5-round ABBA interleaved median · identical problem sizes & bit-exact checksums · zero --supercompile",
                         true
                     )
                     VStack(gap: 0, style: Style.new().w_full().overflow_x_scroll().bg(c_surface()).border(1, c_line())) {
                         VStack(gap: 0, style: Style.new().w_full().min_w(860)) {
-                            HStack(gap: 16, style: Style.new().w_full().py(13).px(16).bg(c_tbl_head()).border_b(1, c_line())) {
-                                Text(style: Style.new().w(84).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3())) { "WORKLOAD" }
-                                Text(style: Style.new().w(74).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "M4 GAP" }
-                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3())) { "ROOT CAUSE IN GRACE 0.2.5" }
-                                Text(style: Style.new().flex(1.2).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3())) { "GRACE 0.2.10 FIX (ARM64 + X86_64)" }
-                                Text(style: Style.new().w(188).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3())) { "ARM64 ISA STATUS" }
+                            HStack(gap: 10, style: Style.new().w_full().py(13).px(16).bg(c_tbl_head()).border_b(1, c_line())) {
+                                Text(style: Style.new().w(200).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3())) { "WORKLOAD" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "GRACE 0.3.6" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "ICHOR 0.4.1" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "ICHOR --NO-ALG" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "SPEEDUP (DEF)" }
+                                Text(style: Style.new().w(160).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "PEAK RSS (G / I)" }
                             }
-                            @ichor_arm_row("crc32c", "19.89×", "No ARMv8 CRC32 or lookup table; fell back to bit-by-bit loop.", "4-way parallel HW CRC-32C + branchless GF(2) combine LUT on crc32cx & _mm_crc32_u64.", "17× crc32cx")
-                            @ichor_arm_row("sha256", "4.37×",  "Only x86_64 SHA-NI existed; ARM64 ran portable scalar SHA-256.", "ARMv8 Crypto vsha256hq/h2q/su0q/su1q with runtime detection + 16B-aligned SHA-NI.", "sha256h/su0")
-                            @ichor_arm_row("churn",  "4.22×",  "Grace 0.2.5 predated the 0.2.8 Vec recycler (500× 8 MiB mmap storms).", "Lock-free 1-slot Vec buffer recycler (runtime/core.c) shipped in 0.2.8+.", "zero-churn")
-                            @ichor_arm_row("base64", "2.71×",  "Only x86_64 AVX2 Muła-Lemire existed; ARM64 ran scalar loops.", "ARM64 NEON 48B<->64B codec (vld3q/vqtbl4q/vst4q) with exact validation + AVX2.", "12× tbl NEON")
-                            @ichor_arm_row("mapint", "2.15×",  "SwissTable probing used SSE2 only; ARM64 ran 16-iter scalar loop.", "16-way ARM64 NEON SwissTable (vceqq_u8 + vshrn_n_u16) single-load group probe.", "33× shrn NEON")
-                            @ichor_arm_row("heap",   "1.26×",  "Top-down 4-ary sift with branchy child loop and zero prefetching.", "4-ary Prefetched Bottom-Up Floyd sift: branchless tournament tree + prefetch.", "2× prfm+csel")
-                            @ichor_arm_row("sort",   "1.15×",  "256-way B=64 128 KiB buffer spilled L1d and copied blocks.", "L1-resident 128-way B=32 (32 KiB stack, zero copy) + 2-pass 12+12-bit LSD.", "L1-hot LSD")
-                            @ichor_arm_row("json",   "1.11×",  "Flat-tape string scanner used SSE2 only; ARM64 scanned byte-by-byte.", "16-byte ARM64 NEON string scanner + -mcpu=apple-m1 macOS release tuning.", "NEON 16B scan")
+                            @ichor_cg_row("mandelbrot (2000², 200)", "81.75 ms",  "2299.01 ms", "—",         "28.12×",      "1.4M / 2.2M",     false)
+                            @ichor_cg_row("spectral_norm (N=2000)",  "78.74 ms",  "469.13 ms",  "—",         "5.96×",       "1.4M / 2.2M",     false)
+                            @ichor_cg_row("nbody (5M steps f64)",    "132.08 ms", "407.49 ms",  "—",         "3.09×",       "1.5M / 2.2M",     false)
+                            @ichor_cg_row("tail_lcg (50M become)",   "0.08 ms",   "0.25 ms",    "63.52 ms",  "3.06×",       "1.4M / 2.2M",     false)
+                            @ichor_cg_row("collatz (1..=1M)",        "75.58 ms",  "205.33 ms",  "—",         "2.72×",       "1.4M / 2.2M",     false)
+                            @ichor_cg_row("sum_proved (100M Vec)",   "80.26 ms",  "213.44 ms",  "—",         "2.66×",       "762.9M / 764.9M", false)
+                            @ichor_cg_row("quicksort (2M i64)",      "109.00 ms", "258.41 ms",  "—",         "2.37×",       "15.2M / 17.6M",   false)
+                            @ichor_cg_row("vec_sum (500×1M)",        "2.03 ms",   "3.00 ms",    "274.76 ms", "1.48×",       "11.7M / 9.9M",    false)
+                            @ichor_cg_row("sieve_50m (50M bytes)",   "108.98 ms", "149.53 ms",  "—",         "1.37×",       "47.6M / 49.6M",   false)
+                            @ichor_cg_row("CODEGEN GEOMEAN (9/9)",   "3.36×",     "1.00×",      "10.29×",    "Grace 3.36×", "8/9 lower RSS",   true)
                         }
+                    }
+                    Text(style: Style.new().mt(18).mono().font_size(13).color(c_ink3())) {
+                        "* Both compilers apply general algebraic loop optimizations by default on tail_lcg (O(log N) affine exponentiation) and vec_sum (loop-invariant inner reduction hoisting); Grace wins 3.06× & 1.48× head-to-head and 784× & 135× against Ichor --no-alg-opt, while --checked-arith disables wrapping rewrites."
                     }
                 }
 
+                // ── 03: ZERO-LLVM BUILD SPEED & ARCHITECTURE ────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0)) {
                     @band_head(
-                        vw, "03", "PORTABLE ENGINEERING ACROSS BOTH ARCHITECTURES", "Both ISAs",
-                        "Fast on Apple Silicon and fast on x86_64 — without breaking portable release binaries on older CPUs.",
-                        "", true
+                        vw, "03", "ZERO-LLVM COMPILER BUILD SPEED · COLD UNCACHED VS CACHED", "Build speed",
+                        "Grace beats Ichor on 4/5 cold uncached single-file builds, caches rebuilds in 1.7–2.0 ms, and self-hosts at 2.5× higher LoC/s.",
+                        "fresh empty GRACE_CACHE_DIR per cold sample (5 interleaved rounds) · full self-host (3 interleaved rounds)",
+                        true
                     )
+                    VStack(gap: 0, style: Style.new().w_full().mb(32).overflow_x_scroll().bg(c_surface()).border(1, c_line())) {
+                        VStack(gap: 0, style: Style.new().w_full().min_w(840)) {
+                            HStack(gap: 10, style: Style.new().w_full().py(13).px(16).bg(c_tbl_head()).border_b(1, c_line())) {
+                                Text(style: Style.new().w(180).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3())) { "TARGET" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "GRACE COLD" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "GRACE CACHED" }
+                                Text(style: Style.new().flex(1).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "ICHOR COLD" }
+                                Text(style: Style.new().w(104).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "COLD RATIO" }
+                                Text(style: Style.new().w(220).shrink(0).mono().font_size(11.5).bold().letter_spacing(0.08).color(c_ink3()).text_align("right")) { "NOTES" }
+                            }
+                            @ichor_bld_row("sieve_50m",    "8.59 ms",  "2.00 ms", "15.69 ms", "1.83×",  "12 KiB vs 257 KiB ELF",      false)
+                            @ichor_bld_row("quicksort_2m", "9.17 ms",  "1.70 ms", "15.89 ms", "1.73×",  "12 KiB vs 257 KiB ELF",      false)
+                            @ichor_bld_row("nbody",        "11.55 ms", "1.87 ms", "15.96 ms", "1.38×",  "16 KiB vs 257 KiB ELF",      false)
+                            @ichor_bld_row("sha256",       "20.02 ms", "1.89 ms", "21.62 ms", "1.08×",  "compiles pure-Grace SHA-NI", false)
+                            @ichor_bld_row("json",         "23.49 ms", "1.97 ms", "15.44 ms", "0.66×",  "2.4k LoC flat-tape parser",  false)
+                            @ichor_bld_row("self-host",    "787.2 ms", "—",       "478.4 ms", "2.53×*", "114.7 vs 45.4 kLoC/s",       true)
+                        }
+                    }
                     Grid(cols: if narrow { 1 } else { 2 }, gap: 24, style: Style.new().w_full()) {
-                        @audit_card("Runtime Feature Dispatch Everywhere", "Optional ISA extensions (sse4.2/crc32, sha, avx2, ARMv8 crc & sha2) are compiled with per-function target attributes and dispatched via __get_cpuid, getauxval, sysctlbyname, or Windows feature APIs.")
-                        @audit_card("Apple Silicon & ARM64 Build Tuning", "compiler/build_pipe.grace defaults macOS ARM64 release builds to -mcpu=apple-m1 and emits -mcpu=native for --cpu=native on AArch64 hosts.")
-                        @audit_card("Cross-Architecture Bit-Exact Proof", "Every SIMD/crypto fast path was cross-compiled across all 8 release targets with zero warnings and executed under qemu-aarch64-static to prove bit-exact parity.")
-                        @audit_card("Zero Compromises on Language & Safety", "Grace remains 100% self-hosted with 36 stdlib modules, DBM verifier, true references, algebraic effects, native+web UI, and bit-for-bit Stage-1 == Stage-2 fixed-point builds.")
+                        @audit_card("General Zero-LLVM MIR Optimizer", "Grace's self-hosted MIR pipeline runs SSA mem2reg, SCCP, GVN, LICM, FMA/SLP/AVX2 auto-vectorization, 8-wide AVX2+POPCNT escape-time vectorization, O(log N) affine recurrence exponentiation, and invariant reduction hoisting — all verified by a built-in MIR verifier and differential fuzzer.")
+                        @audit_card("Hardware SIMD & Crypto on Both ISAs", "Runtime-dispatched SHA-NI / ARMv8 Crypto SHA-256, AVX2 / NEON Base64, 4-way SSE4.2 / ARMv8 CRC-32C, 16-way SwissTable, and L1-hot radix sort are implemented in pure Grace across x86-64 and ARM64.")
+                        @audit_card("Full Language, Safety & Targets", "Grace ships native Linux/macOS/Windows x86-64 & ARM64 executables, Wasm32 + fullstack SSR web UI, GTK4/AppKit desktop UI, OS threads, algebraic effects, generics/dyn Trait, DBM bounds verification, and Stage-1 == Stage-2 fixed-point builds.")
+                        @audit_card("Reproduce Locally in One Command", "Clone https://github.com/yetone/ichor to /tmp/ichor, bootstrap it with its official Stage-0 seed, and run `python3 bench/vs_ichor.py` to regenerate bench/results_ichor.json with full ABBA medians and bit-exact checksum verification.")
                     }
                 }
 

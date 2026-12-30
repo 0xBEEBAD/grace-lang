@@ -1540,3 +1540,106 @@ test "opt_inline prioritizes explicit inline requests in hot callers within a se
     assert count_op(m, large, MOP_CALL) > 0
     assert count_op(m, large, MOP_CALL) < 16
 }
+
+fn lcg_test_helper(n: i64, state: i64, a: i64, c: i64) -> i64 {
+    if n <= 0 { return state }
+    become lcg_test_helper(n - 1, (state * a + c) & 2147483647, a, c)
+}
+
+fn lcg_wrap64_helper(n: i64, state: i64) -> i64 {
+    if n == 0 { return state }
+    become lcg_wrap64_helper(n - 1, state * 6364136223846793005 + 1442695040888963407)
+}
+
+fn sum_passes_helper(v: [i64], passes: i64, init: i64) -> i64 {
+    var acc: i64 = init
+    var p: i64 = 0
+    while p < passes {
+        for i in 0..v.len() { acc += v[i] }
+        p += 1
+    }
+    acc
+}
+
+fn sum_sub_passes_helper(v: [i64], passes: i64, init: i64) -> i64 {
+    var acc: i64 = init
+    var p: i64 = 0
+    while p < passes {
+        for i in 0..v.len() { acc -= v[i] }
+        p += 1
+    }
+    acc
+}
+
+fn escape_iter_sum_helper(size: i64, max_iter: i64) -> i64 {
+    let inv = 2.0 / (size as f64)
+    var total_iters: i64 = 0
+    for y in 0..size {
+        let ci = ((y as f64) * inv) - 1.0
+        for x in 0..size {
+            let cr = ((x as f64) * inv) - 1.5
+            var zr: f64 = 0.0
+            var zi: f64 = 0.0
+            var it: i64 = 0
+            while it < max_iter {
+                let zr2 = zr * zr
+                let zi2 = zi * zi
+                if zr2 + zi2 > 4.0 { break }
+                let t = zr * zi
+                zi = (t + t) + ci
+                zr = zr2 - zi2 + cr
+                it += 1
+            }
+            total_iters += it
+        }
+    }
+    total_iters
+}
+
+test "opt_affine_recurrence, opt_hoist_invariant_reduction, and escape iter-sum vectorization preserve exact semantics" {
+    // Affine recurrence: masked runtime parameters, n <= 0 unmasked preservation, and 64-bit wrap
+    assert lcg_test_helper(0, -12345, 1103515245, 12345) == -12345
+    assert lcg_test_helper(-5, 9999999999, 1103515245, 12345) == 9999999999
+    assert lcg_test_helper(1, 42, 1103515245, 12345) == ((42 * 1103515245 + 12345) & 2147483647)
+    assert lcg_test_helper(50_000_000, 42, 1103515245, 12345) == 1042931114
+    assert lcg_test_helper(50_000_000, 42, 1103515245, 12347) == 699025578
+    var ref64: i64 = 7
+    for _ in 0..10 { ref64 = ref64 * 6364136223846793005 + 1442695040888963407 }
+    assert lcg_wrap64_helper(10, 7) == ref64
+    assert lcg_wrap64_helper(0, 123456) == 123456
+
+    // Loop-invariant inner reduction hoisting: 0/negative passes, empty slice, non-zero init, sub
+    var v = Vec.new()
+    v.push(10); v.push(20); v.push(30)
+    assert sum_passes_helper(v, 0, 77) == 77
+    assert sum_passes_helper(v, -5, 77) == 77
+    assert sum_passes_helper(v, 1000, 77) == 60077
+    assert sum_sub_passes_helper(v, 1000, 100000) == 40000
+    var empty = Vec.new()
+    assert sum_passes_helper(empty, 500, 42) == 42
+
+    // Escape-time iteration-count auto-vectorization matches scalar IEEE-754 reference bit-for-bit
+    var ref_iters: i64 = 0
+    let sz: i64 = 32
+    let inv = 2.0 / (sz as f64)
+    for y in 0..sz {
+        let ci = ((y as f64) * inv) - 1.0
+        for x in 0..sz {
+            let cr = ((x as f64) * inv) - 1.5
+            var zr: f64 = 0.0
+            var zi: f64 = 0.0
+            var it: i64 = 0
+            while it < 64 {
+                let zr2 = zr * zr
+                let zi2 = zi * zi
+                if zr2 + zi2 > 4.0 { break }
+                let t = zr * zi
+                zi = (t + t) + ci
+                zr = zr2 - zi2 + cr
+                it += 1
+            }
+            ref_iters += it
+        }
+    }
+    assert escape_iter_sum_helper(32, 64) == ref_iters
+}

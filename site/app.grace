@@ -278,8 +278,8 @@ pub fn main() -> i64 {
         .child(std_layout)
         .child(
             Route.screen("/vs-ichor")
-                .title("Grace 0.2.10 vs Ichor · Archive")
-                .description("Historical measurements from Grace 0.2.10 and Ichor on x86-64 and ARM64.")
+                .title("Grace 0.3.6 vs Ichor 0.4.1 · Benchmarks")
+                .description("Head-to-head zero-LLVM native benchmarks comparing Grace 0.3.6 and Ichor 0.4.1 across 17 stdlib and codegen workloads plus compiler build speed.")
                 .view(|_| { vs_ichor.build_ichor_view(win.width() as f64) })
         )
         .child(

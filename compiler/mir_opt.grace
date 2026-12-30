@@ -11060,6 +11060,625 @@ pub fn opt_loop_unroll(mut m: MirMod, fid: i64) -> i64 {
 }
 
 // ===========================================================================
+// 17b. Pass 16b: Counted Affine Recurrence Exponentiation (`opt_affine_recurrence`)
+//      & Loop-Invariant Inner Reduction Hoisting (`opt_hoist_invariant_reduction`)
+// ===========================================================================
+
+fn affine_is_pow2_mask(v: i64) -> bool {
+    v > 0 && (v & (v + 1)) == 0
+}
+
+fn affine_vreg_used_outside_body(m: MirMod, cfg: MirCfg, body: i64, hdr: i64, bdefs: HashMap) -> bool {
+    var r: i64 = 0
+    while r < cfg.n_rpo {
+        let bb = cfg.rpo[r]
+        if bb != body {
+            var ii = m.bb_first[bb]
+            while ii >= 0 {
+                let op = m.in_op[ii]
+                if op == MOP_PHI {
+                    let ast = m.in_aux_start[ii]
+                    let aln = m.in_aux_len[ii]
+                    var k: i64 = 0
+                    while k < aln {
+                        let pb = m.aux_a[ast + k]
+                        let pv = m.aux_b[ast + k]
+                        if !(bb == hdr && pb == body) && bdefs.contains(pv) { return true }
+                        k += 1
+                    }
+                } else {
+                    let vm = mir_op_vreg_mask(op)
+                    if (vm & 1) != 0 && bdefs.contains(m.in_a[ii]) { return true }
+                    if (vm & 2) != 0 && bdefs.contains(m.in_b[ii]) { return true }
+                    if (vm & 4) != 0 && bdefs.contains(m.in_c[ii]) { return true }
+                    if (vm & 8) != 0 {
+                        let ast = m.in_aux_start[ii]
+                        let aln = m.in_aux_len[ii]
+                        var k: i64 = 0
+                        while k < aln {
+                            if bdefs.contains(m.aux_a[ast + k]) { return true }
+                            k += 1
+                        }
+                    }
+                }
+                ii = m.in_next[ii]
+            }
+        }
+        r += 1
+    }
+    false
+}
+
+/// Lowers pure counted affine recurrence loops (`s' = (s * a + c) & mask` over
+/// `Z / 2^k Z`, or unmasked 64-bit wrapping `Z / 2^64 Z`) into O(log N) branchless
+/// binary exponentiation. Preserves exact semantics for all runtime `n`, `s`, `a`, `c`,
+/// including `n <= 0` (leaving `s` unmasked) and negative `n` on `!=` loops.
+@cold
+pub fn opt_affine_recurrence(mut m: MirMod, fid: i64) -> i64 {
+    if fid < 0 || fid >= m.fn_entry_bb.len() || m.fn_entry_bb[fid] < 0 { return 0 }
+    let cfg = mir_analyze_cfg(m, fid, CFG_LOOPS)
+    let n_rpo = cfg.n_rpo
+    if n_rpo <= 2 { return 0 }
+
+    let empty_map = HashMap.new()
+    var done_hdrs = HashMap.with_capacity(8)
+    var transformed: i64 = 0
+
+    var r: i64 = 1
+    while r < n_rpo {
+        let hdr = cfg.rpo[r]
+        if cfg.is_loop_hdr[r] != 0 && !done_hdrs.contains(hdr) && cfg.pred_len[r] == 2 {
+            let term = m.bb_last[hdr]
+            let p0 = m.bb_first[hdr]
+            let p1 = if p0 >= 0 { m.in_next[p0] } else { -1 }
+            if term >= 0 && m.in_op[term] == MOP_BR_ICMP &&
+               p0 >= 0 && p1 >= 0 && m.in_op[p0] == MOP_PHI && m.in_op[p1] == MOP_PHI &&
+               m.in_next[p1] == term && m.in_aux_len[p0] == 2 && m.in_aux_len[p1] == 2 &&
+               m.in_ty[p0] == MT_I64 && m.in_ty[p1] == MT_I64
+            {
+                let tbb = mir_unpack_true_bb(m.in_imm[term])
+                let fbb = mir_unpack_false_bb(m.in_imm[term])
+                let cc = m.in_sub[term]
+                var body: i64 = -1
+                var exit_bb: i64 = -1
+                var cont_cc: i64 = cc
+                let tr = cfg.bb_to_rpo.get_or(tbb, -1)
+                let fr = cfg.bb_to_rpo.get_or(fbb, -1)
+                if tr > 0 && cfg.pred_len[tr] == 1 && tbb != hdr {
+                    let bt = m.bb_last[tbb]
+                    if bt >= 0 && m.in_op[bt] == MOP_JMP && m.in_imm[bt] == hdr {
+                        body = tbb; exit_bb = fbb; cont_cc = cc
+                    }
+                }
+                if body < 0 && fr > 0 && cfg.pred_len[fr] == 1 && fbb != hdr {
+                    let bt = m.bb_last[fbb]
+                    if bt >= 0 && m.in_op[bt] == MOP_JMP && m.in_imm[bt] == hdr {
+                        body = fbb; exit_bb = tbb; cont_cc = mir_cc_invert(cc)
+                    }
+                }
+
+                if body >= 0 && exit_bb >= 0 && exit_bb != hdr && exit_bb != body {
+                    let ps = cfg.pred_start[r]
+                    let pr0 = cfg.rpo[cfg.preds[ps]]
+                    let pr1 = cfg.rpo[cfg.preds[ps + 1]]
+                    let pre_bb = if pr0 == body { pr1 } else if pr1 == body { pr0 } else { -1 }
+
+                    let cmp_a = m.in_a[term]
+                    let lim_v = m.in_b[term]
+                    var iv_phi: i64 = -1
+                    var st_phi: i64 = -1
+                    if m.in_dst[p0] == cmp_a { iv_phi = p0; st_phi = p1 }
+                    else if m.in_dst[p1] == cmp_a { iv_phi = p1; st_phi = p0 }
+
+                    if pre_bb >= 0 && iv_phi >= 0 && st_phi >= 0 && licm_vreg_is_inv(m, cfg, r, empty_map, lim_v) {
+                        let iv_v = m.in_dst[iv_phi]
+                        let st_v = m.in_dst[st_phi]
+                        let iv_init = phi_find_val(m, iv_phi, pre_bb)
+                        let st_init = phi_find_val(m, st_phi, pre_bb)
+                        let iv_next = phi_find_val(m, iv_phi, body)
+                        let st_next = phi_find_val(m, st_phi, body)
+
+                        // Validate body is purely arithmetic/bitwise with <= 10 insts
+                        var bdefs = HashMap.with_capacity(16)
+                        var bcnt: i64 = 0
+                        var body_ok = iv_next >= 0 && st_next >= 0 && st_next != st_v
+                        let bterm = m.bb_last[body]
+                        var bi = m.bb_first[body]
+                        while bi >= 0 && bi != bterm && body_ok {
+                            let bop = m.in_op[bi]
+                            if bop != MOP_ADD && bop != MOP_SUB && bop != MOP_MUL &&
+                               bop != MOP_AND && bop != MOP_COPY && bop != MOP_CONST_I64 && bop != MOP_NOP
+                            {
+                                body_ok = false
+                                break
+                            }
+                            if m.in_dst[bi] >= 0 { bdefs.insert(m.in_dst[bi], 1) }
+                            bcnt += 1
+                            if bcnt > 10 { body_ok = false; break }
+                            bi = m.in_next[bi]
+                        }
+
+                        // Match counter step (+1 or -1)
+                        var step: i64 = 0
+                        if body_ok && m.vreg_def[iv_next] >= 0 {
+                            let dn = m.vreg_def[iv_next]
+                            if m.in_bb[dn] == body && m.in_dead[dn] == 0 {
+                                let da = m.in_a[dn]
+                                let db = m.in_b[dn]
+                                if m.in_op[dn] == MOP_SUB && da == iv_v && mir_is_const_i64(m, db) {
+                                    let sc = mir_const_i64_val(m, db)
+                                    if sc == 1 { step = -1 } else if sc == -1 { step = 1 }
+                                } else if m.in_op[dn] == MOP_ADD {
+                                    if da == iv_v && mir_is_const_i64(m, db) {
+                                        let sc = mir_const_i64_val(m, db)
+                                        if sc == 1 { step = 1 } else if sc == -1 { step = -1 }
+                                    } else if db == iv_v && mir_is_const_i64(m, da) {
+                                        let sc = mir_const_i64_val(m, da)
+                                        if sc == 1 { step = 1 } else if sc == -1 { step = -1 }
+                                    }
+                                }
+                            }
+                        }
+
+                        let mode1 = step == -1 && (cont_cc == CC_SGT || cont_cc == CC_NE) &&
+                                    mir_is_const_i64(m, lim_v) && mir_const_i64_val(m, lim_v) == 0
+                        let mode2 = step == 1 && (cont_cc == CC_SLT || cont_cc == CC_NE)
+
+                        if body_ok && (mode1 || mode2) && !affine_vreg_used_outside_body(m, cfg, body, hdr, bdefs) {
+                            // Unwrap optional `& mask` where mask == 2^k - 1
+                            var has_mask = false
+                            var mask_v: i64 = -1
+                            var mask_val: i64 = 0
+                            var core: i64 = st_next
+                            let d_st = m.vreg_def[st_next]
+                            if d_st >= 0 && m.in_bb[d_st] == body && m.in_op[d_st] == MOP_AND {
+                                let aa = m.in_a[d_st]
+                                let ab = m.in_b[d_st]
+                                if mir_is_const_i64(m, ab) && licm_vreg_is_inv(m, cfg, r, empty_map, ab) &&
+                                   affine_is_pow2_mask(mir_const_i64_val(m, ab))
+                                {
+                                    has_mask = true; mask_v = ab; mask_val = mir_const_i64_val(m, ab); core = aa
+                                } else if mir_is_const_i64(m, aa) && licm_vreg_is_inv(m, cfg, r, empty_map, aa) &&
+                                          affine_is_pow2_mask(mir_const_i64_val(m, aa))
+                                {
+                                    has_mask = true; mask_v = aa; mask_val = mir_const_i64_val(m, aa); core = ab
+                                }
+                            }
+
+                            // Match `core` as `(st_v * a_v) + c_v`, `st_v * a_v`, or `st_v + c_v`
+                            var matched = false
+                            var a_v: i64 = -1  // -1 => constant 1
+                            var c_v: i64 = -1  // -1 => constant 0
+                            let dc = if core >= 0 { m.vreg_def[core] } else { -1 }
+                            if dc >= 0 && m.in_bb[dc] == body {
+                                let cop = m.in_op[dc]
+                                let ca = m.in_a[dc]
+                                let cb = m.in_b[dc]
+                                if cop == MOP_ADD {
+                                    var lhs: i64 = -1
+                                    var rhs: i64 = -1
+                                    if licm_vreg_is_inv(m, cfg, r, empty_map, cb) { lhs = ca; rhs = cb }
+                                    else if licm_vreg_is_inv(m, cfg, r, empty_map, ca) { lhs = cb; rhs = ca }
+                                    if lhs >= 0 && rhs >= 0 {
+                                        // Allow optional redundant inner `& mask_val` on `lhs`
+                                        var ulhs = lhs
+                                        if has_mask && m.vreg_def[ulhs] >= 0 && m.in_bb[m.vreg_def[ulhs]] == body &&
+                                           m.in_op[m.vreg_def[ulhs]] == MOP_AND
+                                        {
+                                            let dl = m.vreg_def[ulhs]
+                                            if mir_is_const_i64(m, m.in_b[dl]) && mir_const_i64_val(m, m.in_b[dl]) == mask_val {
+                                                ulhs = m.in_a[dl]
+                                            } else if mir_is_const_i64(m, m.in_a[dl]) && mir_const_i64_val(m, m.in_a[dl]) == mask_val {
+                                                ulhs = m.in_b[dl]
+                                            }
+                                        }
+                                        if ulhs == st_v {
+                                            matched = true; a_v = -1; c_v = rhs
+                                        } else if ulhs >= 0 && m.vreg_def[ulhs] >= 0 && m.in_bb[m.vreg_def[ulhs]] == body &&
+                                                  m.in_op[m.vreg_def[ulhs]] == MOP_MUL
+                                        {
+                                            let dm = m.vreg_def[ulhs]
+                                            if m.in_a[dm] == st_v && licm_vreg_is_inv(m, cfg, r, empty_map, m.in_b[dm]) {
+                                                matched = true; a_v = m.in_b[dm]; c_v = rhs
+                                            } else if m.in_b[dm] == st_v && licm_vreg_is_inv(m, cfg, r, empty_map, m.in_a[dm]) {
+                                                matched = true; a_v = m.in_a[dm]; c_v = rhs
+                                            }
+                                        }
+                                    }
+                                } else if cop == MOP_MUL {
+                                    if ca == st_v && licm_vreg_is_inv(m, cfg, r, empty_map, cb) {
+                                        matched = true; a_v = cb; c_v = -1
+                                    } else if cb == st_v && licm_vreg_is_inv(m, cfg, r, empty_map, ca) {
+                                        matched = true; a_v = ca; c_v = -1
+                                    }
+                                }
+                            }
+
+                            if matched {
+                                let exp_guard = mir_add_bb(mut m, fid)
+                                let exp_init = mir_add_bb(mut m, fid)
+                                let exp_hdr = mir_add_bb(mut m, fid)
+                                let exp_body = mir_add_bb(mut m, fid)
+                                let exp_done = mir_add_bb(mut m, fid)
+                                done_hdrs.insert(hdr, 1)
+                                done_hdrs.insert(exp_hdr, 1)
+
+                                let _ = mir_redirect_term(mut m, pre_bb, hdr, exp_guard)
+
+                                // exp_guard: only enter fast O(log N) exponentiation when trips > 0
+                                if mode1 {
+                                    let gz = esc_emit_const(mut m, exp_guard, 0)
+                                    let _ = mir_emit(mut m, exp_guard, MOP_BR_ICMP, MT_VOID, CC_SGT, -1, iv_init, gz, -1, mir_pack_bb_pair(exp_init, hdr))
+                                } else {
+                                    let _ = mir_emit(mut m, exp_guard, MOP_BR_ICMP, MT_VOID, CC_SLT, -1, iv_init, lim_v, -1, mir_pack_bb_pair(exp_init, hdr))
+                                }
+
+                                // exp_init: prepare rem0, c0, c1, ca0 = a & mask, cc0 = c & mask
+                                let c0 = esc_emit_const(mut m, exp_init, 0)
+                                let c1 = esc_emit_const(mut m, exp_init, 1)
+                                var rem0: i64 = iv_init
+                                if mode2 {
+                                    rem0 = mir_new_vreg(mut m, MT_I64)
+                                    let _ = mir_emit(mut m, exp_init, MOP_SUB, MT_I64, 0, rem0, lim_v, iv_init, -1, 0)
+                                }
+                                let a_raw = if a_v >= 0 { a_v } else { c1 }
+                                let c_raw = if c_v >= 0 { c_v } else { c0 }
+                                var ca0 = a_raw
+                                var cc0 = c_raw
+                                if has_mask {
+                                    ca0 = mir_new_vreg(mut m, MT_I64)
+                                    let _ = mir_emit(mut m, exp_init, MOP_AND, MT_I64, 0, ca0, a_raw, mask_v, -1, 0)
+                                    cc0 = mir_new_vreg(mut m, MT_I64)
+                                    let _ = mir_emit(mut m, exp_init, MOP_AND, MT_I64, 0, cc0, c_raw, mask_v, -1, 0)
+                                }
+                                let _ = mir_emit(mut m, exp_init, MOP_JMP, MT_VOID, 0, -1, -1, -1, -1, exp_hdr)
+
+                                // exp_hdr PHIs
+                                let rem = mir_new_vreg(mut m, MT_I64)
+                                let ra = mir_new_vreg(mut m, MT_I64)
+                                let rc = mir_new_vreg(mut m, MT_I64)
+                                let ca = mir_new_vreg(mut m, MT_I64)
+                                let cc_vr = mir_new_vreg(mut m, MT_I64)
+                                let rem_next = mir_new_vreg(mut m, MT_I64)
+                                let ra_next = mir_new_vreg(mut m, MT_I64)
+                                let rc_next = mir_new_vreg(mut m, MT_I64)
+                                let ca_next = mir_new_vreg(mut m, MT_I64)
+                                let cc_next = mir_new_vreg(mut m, MT_I64)
+
+                                esc_emit_phi2(mut m, exp_hdr, MT_I64, rem, exp_init, rem0, exp_body, rem_next)
+                                esc_emit_phi2(mut m, exp_hdr, MT_I64, ra, exp_init, c1, exp_body, ra_next)
+                                esc_emit_phi2(mut m, exp_hdr, MT_I64, rc, exp_init, c0, exp_body, rc_next)
+                                esc_emit_phi2(mut m, exp_hdr, MT_I64, ca, exp_init, ca0, exp_body, ca_next)
+                                esc_emit_phi2(mut m, exp_hdr, MT_I64, cc_vr, exp_init, cc0, exp_body, cc_next)
+                                let _ = mir_emit(mut m, exp_hdr, MOP_BR_ICMP, MT_VOID, CC_NE, -1, rem, c0, -1, mir_pack_bb_pair(exp_body, exp_done))
+
+                                // exp_body: branchless squaring & conditional composition
+                                let odd = mir_new_vreg(mut m, MT_I64)
+                                let _ = mir_emit(mut m, exp_body, MOP_AND, MT_I64, 0, odd, rem, c1, -1, 0)
+                                let is_odd = mir_new_vreg(mut m, MT_BOOL)
+                                let _ = mir_emit(mut m, exp_body, MOP_ICMP, MT_BOOL, CC_NE, is_odd, odd, c0, -1, 0)
+
+                                var ra_m = mir_new_vreg(mut m, MT_I64)
+                                let _ = mir_emit(mut m, exp_body, MOP_MUL, MT_I64, 0, ra_m, ra, ca, -1, 0)
+                                if has_mask {
+                                    let ra_mk = mir_new_vreg(mut m, MT_I64)
+                                    let _ = mir_emit(mut m, exp_body, MOP_AND, MT_I64, 0, ra_mk, ra_m, mask_v, -1, 0)
+                                    ra_m = ra_mk
+                                }
+                                let rc_m0 = mir_new_vreg(mut m, MT_I64)
+                                let _ = mir_emit(mut m, exp_body, MOP_MUL, MT_I64, 0, rc_m0, rc, ca, -1, 0)
+                                var rc_m = mir_new_vreg(mut m, MT_I64)
+                                let _ = mir_emit(mut m, exp_body, MOP_ADD, MT_I64, 0, rc_m, rc_m0, cc_vr, -1, 0)
+                                if has_mask {
+                                    let rc_mk = mir_new_vreg(mut m, MT_I64)
+                                    let _ = mir_emit(mut m, exp_body, MOP_AND, MT_I64, 0, rc_mk, rc_m, mask_v, -1, 0)
+                                    rc_m = rc_mk
+                                }
+                                let _ = mir_emit(mut m, exp_body, MOP_SELECT, MT_I64, 0, ra_next, is_odd, ra_m, ra, 0)
+                                let _ = mir_emit(mut m, exp_body, MOP_SELECT, MT_I64, 0, rc_next, is_odd, rc_m, rc, 0)
+
+                                let cc_n0 = mir_new_vreg(mut m, MT_I64)
+                                let _ = mir_emit(mut m, exp_body, MOP_MUL, MT_I64, 0, cc_n0, cc_vr, ca, -1, 0)
+                                if has_mask {
+                                    let cc_n1 = mir_new_vreg(mut m, MT_I64)
+                                    let _ = mir_emit(mut m, exp_body, MOP_ADD, MT_I64, 0, cc_n1, cc_n0, cc_vr, -1, 0)
+                                    let _ = mir_emit(mut m, exp_body, MOP_AND, MT_I64, 0, cc_next, cc_n1, mask_v, -1, 0)
+                                    let ca_n0 = mir_new_vreg(mut m, MT_I64)
+                                    let _ = mir_emit(mut m, exp_body, MOP_MUL, MT_I64, 0, ca_n0, ca, ca, -1, 0)
+                                    let _ = mir_emit(mut m, exp_body, MOP_AND, MT_I64, 0, ca_next, ca_n0, mask_v, -1, 0)
+                                } else {
+                                    let _ = mir_emit(mut m, exp_body, MOP_ADD, MT_I64, 0, cc_next, cc_n0, cc_vr, -1, 0)
+                                    let _ = mir_emit(mut m, exp_body, MOP_MUL, MT_I64, 0, ca_next, ca, ca, -1, 0)
+                                }
+                                let _ = mir_emit(mut m, exp_body, MOP_LSHR, MT_I64, 0, rem_next, rem, c1, -1, 0)
+                                let _ = mir_emit(mut m, exp_body, MOP_JMP, MT_VOID, 0, -1, -1, -1, -1, exp_hdr)
+
+                                // exp_done: s_final = (st_init * ra + rc) & mask, jump into hdr at exit state
+                                let sf0 = mir_new_vreg(mut m, MT_I64)
+                                let _ = mir_emit(mut m, exp_done, MOP_MUL, MT_I64, 0, sf0, st_init, ra, -1, 0)
+                                var s_final = mir_new_vreg(mut m, MT_I64)
+                                let _ = mir_emit(mut m, exp_done, MOP_ADD, MT_I64, 0, s_final, sf0, rc, -1, 0)
+                                if has_mask {
+                                    let sf_mk = mir_new_vreg(mut m, MT_I64)
+                                    let _ = mir_emit(mut m, exp_done, MOP_AND, MT_I64, 0, sf_mk, s_final, mask_v, -1, 0)
+                                    s_final = sf_mk
+                                }
+                                let _ = mir_emit(mut m, exp_done, MOP_JMP, MT_VOID, 0, -1, -1, -1, -1, hdr)
+
+                                // Rewire `hdr` PHIs from `pre_bb` to `{exp_guard, exp_done}`
+                                let _ = phi_remove_pred_inst(mut m, iv_phi, pre_bb)
+                                phi_add_entry_inst(mut m, iv_phi, exp_guard, iv_init)
+                                phi_add_entry_inst(mut m, iv_phi, exp_done, lim_v)
+                                let _ = phi_remove_pred_inst(mut m, st_phi, pre_bb)
+                                phi_add_entry_inst(mut m, st_phi, exp_guard, st_init)
+                                phi_add_entry_inst(mut m, st_phi, exp_done, s_final)
+                                transformed += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        r += 1
+    }
+
+    transformed
+}
+
+fn hred_is_pure_read_op(op: i64) -> bool {
+    op == MOP_LOAD || op == MOP_LOAD_IDX || op == MOP_LEA ||
+    op == MOP_ADD || op == MOP_SUB || op == MOP_MUL ||
+    op == MOP_AND || op == MOP_OR || op == MOP_XOR ||
+    op == MOP_SHL || op == MOP_LSHR || op == MOP_ASHR ||
+    op == MOP_ICMP || op == MOP_SELECT || op == MOP_COPY ||
+    op == MOP_CONST_I64 || op == MOP_NOP
+}
+
+/// Hoists a pure read-only loop-invariant inner additive reduction out of a
+/// counted outer loop: `while p < passes { for i in 0..n { acc += f(i) } p += 1 }`
+/// becomes `if p0 < passes { delta = sum(f(i)); acc += delta * (passes - p0) }`.
+/// Exact mod 2^64 (never fires on `--checked-arith` loops); composes directly
+/// with `opt_autovec_reduce` for AVX2 vectorization of the single remaining pass.
+@cold
+pub fn opt_hoist_invariant_reduction(mut m: MirMod, fid: i64) -> i64 {
+    if fid < 0 || fid >= m.fn_entry_bb.len() || m.fn_entry_bb[fid] < 0 { return 0 }
+    let cfg = mir_analyze_cfg(m, fid, CFG_LOOPS)
+    let n_rpo = cfg.n_rpo
+    if n_rpo <= 4 { return 0 }
+
+    let empty_map = HashMap.new()
+    var done_hdrs = HashMap.with_capacity(8)
+    var hoisted: i64 = 0
+
+    var r: i64 = 1
+    while r < n_rpo {
+        let outer_hdr = cfg.rpo[r]
+        if cfg.is_loop_hdr[r] != 0 && !done_hdrs.contains(outer_hdr) && cfg.pred_len[r] == 2 {
+            let oterm = m.bb_last[outer_hdr]
+            let op0 = m.bb_first[outer_hdr]
+            let op1 = if op0 >= 0 { m.in_next[op0] } else { -1 }
+            if oterm >= 0 && m.in_op[oterm] == MOP_BR_ICMP && m.in_sub[oterm] == CC_SLT &&
+               op0 >= 0 && op1 >= 0 && m.in_op[op0] == MOP_PHI && m.in_op[op1] == MOP_PHI &&
+               m.in_next[op1] == oterm && m.in_aux_len[op0] == 2 && m.in_aux_len[op1] == 2 &&
+               m.in_ty[op0] == MT_I64 && m.in_ty[op1] == MT_I64
+            {
+                let inner_hdr = mir_unpack_true_bb(m.in_imm[oterm])
+                let outer_exit = mir_unpack_false_bb(m.in_imm[oterm])
+                let ih_r = cfg.bb_to_rpo.get_or(inner_hdr, -1)
+                let ps = cfg.pred_start[r]
+                var pre_r: i64 = -1
+                var ol_r: i64 = -1
+                if mir_dominates(cfg, r, cfg.preds[ps]) { ol_r = cfg.preds[ps]; pre_r = cfg.preds[ps + 1] }
+                else if mir_dominates(cfg, r, cfg.preds[ps + 1]) { ol_r = cfg.preds[ps + 1]; pre_r = cfg.preds[ps] }
+
+                if pre_r >= 0 && ol_r > 0 && ih_r > 0 && cfg.is_loop_hdr[ih_r] != 0 &&
+                   cfg.pred_len[ih_r] == 2 && cfg.pred_len[ol_r] == 1 &&
+                   inner_hdr != outer_hdr && outer_exit != outer_hdr && outer_exit != inner_hdr
+                {
+                    let pre_bb = cfg.rpo[pre_r]
+                    let outer_latch = cfg.rpo[ol_r]
+                    let ol_term = m.bb_last[outer_latch]
+                    let p_cmp = m.in_a[oterm]
+                    let passes_v = m.in_b[oterm]
+                    var p_phi: i64 = -1
+                    var acc_out_phi: i64 = -1
+                    if m.in_dst[op0] == p_cmp { p_phi = op0; acc_out_phi = op1 }
+                    else if m.in_dst[op1] == p_cmp { p_phi = op1; acc_out_phi = op0 }
+
+                    if p_phi >= 0 && acc_out_phi >= 0 && ol_term >= 0 && m.in_op[ol_term] == MOP_JMP &&
+                       m.in_imm[ol_term] == outer_hdr && licm_vreg_is_inv(m, cfg, r, empty_map, passes_v)
+                    {
+                        let p_v = m.in_dst[p_phi]
+                        let acc_out_v = m.in_dst[acc_out_phi]
+                        let p_init = phi_find_val(m, p_phi, pre_bb)
+                        let acc_init = phi_find_val(m, acc_out_phi, pre_bb)
+                        let p_next = phi_find_val(m, p_phi, outer_latch)
+                        let acc_back = phi_find_val(m, acc_out_phi, outer_latch)
+
+                        // Verify outer_latch is strictly `p_next = add(p_v, 1); jmp outer_hdr`
+                        let p_step_iid = esc_is_inc1(m, p_v, p_next, outer_latch)
+                        var ol_ok = p_step_iid >= 0 && acc_back >= 0
+                        var oli = m.bb_first[outer_latch]
+                        while oli >= 0 && oli != ol_term && ol_ok {
+                            if m.in_op[oli] != MOP_NOP && oli != p_step_iid { ol_ok = false; break }
+                            oli = m.in_next[oli]
+                        }
+
+                        // Verify inner_hdr has 2 PHIs (`acc_in`, `iv`) and single-block `inner_body`
+                        let iterm = m.bb_last[inner_hdr]
+                        let ip0 = m.bb_first[inner_hdr]
+                        let ip1 = if ip0 >= 0 { m.in_next[ip0] } else { -1 }
+                        if ol_ok && iterm >= 0 && m.in_op[iterm] == MOP_BR_ICMP &&
+                           ip0 >= 0 && ip1 >= 0 && m.in_op[ip0] == MOP_PHI && m.in_op[ip1] == MOP_PHI &&
+                           m.in_next[ip1] == iterm && m.in_aux_len[ip0] == 2 && m.in_aux_len[ip1] == 2
+                        {
+                            let itbb = mir_unpack_true_bb(m.in_imm[iterm])
+                            let ifbb = mir_unpack_false_bb(m.in_imm[iterm])
+                            var inner_body: i64 = -1
+                            if itbb != inner_hdr && ifbb == outer_latch { inner_body = itbb }
+                            else if ifbb != inner_hdr && itbb == outer_latch { inner_body = ifbb }
+                            let ib_r = if inner_body >= 0 { cfg.bb_to_rpo.get_or(inner_body, -1) } else { -1 }
+                            let ib_term = if inner_body >= 0 { m.bb_last[inner_body] } else { -1 }
+
+                            if ib_r > 0 && cfg.pred_len[ib_r] == 1 && ib_term >= 0 &&
+                               m.in_op[ib_term] == MOP_JMP && m.in_imm[ib_term] == inner_hdr &&
+                               inner_body != outer_hdr && inner_body != outer_latch
+                            {
+                                var acc_in_phi: i64 = -1
+                                var i_phi: i64 = -1
+                                if m.in_dst[ip0] == acc_back && phi_find_val(m, ip0, outer_hdr) == acc_out_v {
+                                    acc_in_phi = ip0; i_phi = ip1
+                                } else if m.in_dst[ip1] == acc_back && phi_find_val(m, ip1, outer_hdr) == acc_out_v {
+                                    acc_in_phi = ip1; i_phi = ip0
+                                }
+
+                                if acc_in_phi >= 0 && i_phi >= 0 && m.in_ty[acc_in_phi] == MT_I64 {
+                                    let acc_in_v = m.in_dst[acc_in_phi]
+                                    let i_v = m.in_dst[i_phi]
+                                    let i0_v = phi_find_val(m, i_phi, outer_hdr)
+                                    let acc_step_v = phi_find_val(m, acc_in_phi, inner_body)
+                                    let ia = m.in_a[iterm]
+                                    let ib = m.in_b[iterm]
+                                    let iterm_ok = (ia == i_v || licm_vreg_is_inv(m, cfg, r, empty_map, ia)) &&
+                                                   (ib == i_v || licm_vreg_is_inv(m, cfg, r, empty_map, ib)) &&
+                                                   licm_vreg_is_inv(m, cfg, r, empty_map, i0_v)
+
+                                    // Validate inner_body is pure read-only, independent of `p_v`,
+                                    // and uses `acc_in_v` solely in `acc_step = acc_in +/- term`
+                                    var ib_defs = HashMap.with_capacity(16)
+                                    var ib_ok = iterm_ok && acc_step_v >= 0 && acc_step_v != acc_in_v
+                                    var acc_in_uses: i64 = 0
+                                    var acc_step_ok = false
+                                    var bi = m.bb_first[inner_body]
+                                    while bi >= 0 && bi != ib_term && ib_ok {
+                                        let bop = m.in_op[bi]
+                                        if !hred_is_pure_read_op(bop) { ib_ok = false; break }
+                                        let vm = mir_op_vreg_mask(bop)
+                                        var k: i64 = 0
+                                        while k < 3 && ib_ok {
+                                            if (vm & (1 << k)) != 0 {
+                                                let uv = if k == 0 { m.in_a[bi] } else if k == 1 { m.in_b[bi] } else { m.in_c[bi] }
+                                                if uv == acc_in_v {
+                                                    acc_in_uses += 1
+                                                } else if uv == acc_step_v {
+                                                    ib_ok = false
+                                                } else if uv != i_v && !ib_defs.contains(uv) && !licm_vreg_is_inv(m, cfg, r, empty_map, uv) {
+                                                    ib_ok = false
+                                                }
+                                            }
+                                            k += 1
+                                        }
+                                        if ib_ok && m.in_dst[bi] == acc_step_v {
+                                            if bop == MOP_ADD &&
+                                               ((m.in_a[bi] == acc_in_v && m.in_b[bi] != acc_in_v) ||
+                                                (m.in_b[bi] == acc_in_v && m.in_a[bi] != acc_in_v))
+                                            {
+                                                acc_step_ok = true
+                                            } else if bop == MOP_SUB && m.in_a[bi] == acc_in_v && m.in_b[bi] != acc_in_v {
+                                                acc_step_ok = true
+                                            }
+                                        }
+                                        if m.in_dst[bi] >= 0 { ib_defs.insert(m.in_dst[bi], 1) }
+                                        bi = m.in_next[bi]
+                                    }
+
+                                    // Verify no vreg defined in the 4-block region escapes except `acc_out_v`
+                                    if ib_ok && acc_step_ok && acc_in_uses == 1 {
+                                        var esc_defs = HashMap.with_capacity(24)
+                                        esc_defs.insert(p_v, 1)
+                                        esc_defs.insert(p_next, 1)
+                                        esc_defs.insert(acc_in_v, 1)
+                                        esc_defs.insert(i_v, 1)
+                                        var bi2 = m.bb_first[inner_body]
+                                        while bi2 >= 0 && bi2 != ib_term {
+                                            if m.in_dst[bi2] >= 0 { esc_defs.insert(m.in_dst[bi2], 1) }
+                                            bi2 = m.in_next[bi2]
+                                        }
+                                        var escapes = false
+                                        var ur: i64 = 0
+                                        while ur < n_rpo && !escapes {
+                                            let ubb = cfg.rpo[ur]
+                                            if ubb != outer_hdr && ubb != inner_hdr && ubb != inner_body && ubb != outer_latch {
+                                                var ui = m.bb_first[ubb]
+                                                while ui >= 0 {
+                                                    let uop = m.in_op[ui]
+                                                    let vm = mir_op_vreg_mask(uop)
+                                                    if (vm & 1) != 0 && esc_defs.contains(m.in_a[ui]) { escapes = true; break }
+                                                    if (vm & 2) != 0 && esc_defs.contains(m.in_b[ui]) { escapes = true; break }
+                                                    if (vm & 4) != 0 && esc_defs.contains(m.in_c[ui]) { escapes = true; break }
+                                                    if (vm & 8) != 0 {
+                                                        let ast = m.in_aux_start[ui]
+                                                        let aln = m.in_aux_len[ui]
+                                                        var ak: i64 = 0
+                                                        while ak < aln {
+                                                            let uv = if uop == MOP_PHI { m.aux_b[ast + ak] } else { m.aux_a[ast + ak] }
+                                                            if esc_defs.contains(uv) { escapes = true; break }
+                                                            ak += 1
+                                                        }
+                                                    }
+                                                    ui = m.in_next[ui]
+                                                }
+                                            }
+                                            ur += 1
+                                        }
+
+                                        if !escapes {
+                                            let guard_bb = mir_add_bb(mut m, fid)
+                                            let mul_bb = mir_add_bb(mut m, fid)
+                                            let join_bb = mir_add_bb(mut m, fid)
+                                            done_hdrs.insert(outer_hdr, 1)
+                                            done_hdrs.insert(inner_hdr, 1)
+
+                                            let _ = mir_redirect_term(mut m, pre_bb, outer_hdr, guard_bb)
+
+                                            // guard_bb: if p_init < passes_v, run inner loop once from 0
+                                            let z0 = esc_emit_const(mut m, guard_bb, 0)
+                                            let _ = mir_emit(mut m, guard_bb, MOP_BR_ICMP, MT_VOID, CC_SLT, -1, p_init, passes_v, -1, mir_pack_bb_pair(inner_hdr, join_bb))
+
+                                            // Rewire inner_hdr PHIs from `outer_hdr` to `guard_bb` (acc_in starts at 0)
+                                            let _ = phi_remove_pred_inst(mut m, acc_in_phi, outer_hdr)
+                                            phi_add_entry_inst(mut m, acc_in_phi, guard_bb, z0)
+                                            let _ = phi_remove_pred_inst(mut m, i_phi, outer_hdr)
+                                            phi_add_entry_inst(mut m, i_phi, guard_bb, i0_v)
+                                            let _ = mir_redirect_term(mut m, inner_hdr, outer_latch, mul_bb)
+
+                                            // mul_bb: acc_done = acc_init + acc_in_v * (passes_v - p_init)
+                                            let trips = mir_new_vreg(mut m, MT_I64)
+                                            let _ = mir_emit(mut m, mul_bb, MOP_SUB, MT_I64, 0, trips, passes_v, p_init, -1, 0)
+                                            let scaled = mir_new_vreg(mut m, MT_I64)
+                                            let _ = mir_emit(mut m, mul_bb, MOP_MUL, MT_I64, 0, scaled, acc_in_v, trips, -1, 0)
+                                            let acc_done = mir_new_vreg(mut m, MT_I64)
+                                            let _ = mir_emit(mut m, mul_bb, MOP_ADD, MT_I64, 0, acc_done, acc_init, scaled, -1, 0)
+                                            let _ = mir_emit(mut m, mul_bb, MOP_JMP, MT_VOID, 0, -1, -1, -1, -1, join_bb)
+
+                                            // join_bb: merge 0-trip and N-trip accumulator, jump to outer_exit
+                                            let acc_final = mir_new_vreg(mut m, MT_I64)
+                                            esc_emit_phi2(mut m, join_bb, MT_I64, acc_final, guard_bb, acc_init, mul_bb, acc_done)
+                                            let _ = mir_emit(mut m, join_bb, MOP_JMP, MT_VOID, 0, -1, -1, -1, -1, outer_exit)
+
+                                            phi_replace_pred(mut m, outer_exit, outer_hdr, join_bb)
+                                            var umap = HashMap.with_capacity(4)
+                                            umap_merge(mut umap, acc_out_v, acc_final)
+                                            mir_mark_bb_dead(mut m, outer_hdr)
+                                            mir_mark_bb_dead(mut m, outer_latch)
+                                            mir_apply_umap(mut m, fid, mut umap)
+                                            hoisted += 1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        r += 1
+    }
+
+    hoisted
+}
+
+// ===========================================================================
 // 18. Pass 17: 4-Accumulator AVX2 Auto-Vectorization of Linear Sums
 //     (`opt_autovec_reduce`)
 // ===========================================================================
@@ -15781,7 +16400,8 @@ fn esc_emit_vec_escape(
     outer_phis: Vec[i64], outer_v: Vec[i64], outer_init: Vec[i64], outer_latch_v: Vec[i64],
     st_v: Vec[i64], st_init: Vec[i64], st_next: Vec[i64],
     lane_f64s: Vec[i64], lane_f64_map: HashMap, inv_f64s: Vec[i64], init_inv_f64s: Vec[i64],
-    exit_phis: Vec[i64], exit_v: Vec[i64], val_stay: Vec[i64], val_esc: Vec[i64]
+    exit_phis: Vec[i64], exit_v: Vec[i64], val_stay: Vec[i64], val_esc: Vec[i64],
+    it_step_iid: i64, iter_sum_acc_idx: i64
 ) {
     let W = G * 4
     let no = outer_phis.len()
@@ -15805,7 +16425,9 @@ fn esc_emit_vec_escape(
     let c1 = esc_emit_const(mut m, vec_setup, 1)
     let c2 = esc_emit_const(mut m, vec_setup, 2)
     let c3 = esc_emit_const(mut m, vec_setup, 3)
+    let c4 = if iter_sum_acc_idx >= 0 && G == 2 { esc_emit_const(mut m, vec_setup, 4) } else { -1 }
     let c15 = esc_emit_const(mut m, vec_setup, 15)
+    let c255 = if iter_sum_acc_idx >= 0 && G == 2 { esc_emit_const(mut m, vec_setup, 255) } else { -1 }
 
     var splat_map = HashMap.with_capacity(16)
     var ii: i64 = 0
@@ -15963,9 +16585,50 @@ fn esc_emit_vec_escape(
         let en_v = mir_new_vreg(mut m, MT_I64)
         let _ = mir_emit(mut m, vec_inner_body, MOP_OR, MT_I64, 0, en_v, vesc[g], mm_v, -1, 0)
         vesc_next.push(en_v)
+        let ilterm = m.bb_last[inner_latch]
+        var ili = m.bb_first[inner_latch]
+        while ili >= 0 && ili != ilterm {
+            let lop = m.in_op[ili]
+            if lop != MOP_NOP && ili != it_step_iid {
+                let od = m.in_dst[ili]
+                if lop == MOP_COPY {
+                    gmap.insert(od, gmap.get_or(m.in_a[ili], -1))
+                } else {
+                    let vm = mir_op_vreg_mask(lop)
+                    let va = if (vm & 1) != 0 { gmap.get_or(m.in_a[ili], -1) } else { -1 }
+                    let vb = if (vm & 2) != 0 { gmap.get_or(m.in_b[ili], -1) } else { -1 }
+                    let vc = if (vm & 4) != 0 { gmap.get_or(m.in_c[ili], -1) } else { -1 }
+                    let nd = mir_new_vreg(mut m, MT_V256)
+                    let _ = mir_emit(mut m, vec_inner_body, fvec_map_vop(lop), MT_V256, VSUB_F64X4, nd, va, vb, vc, 0)
+                    gmap.insert(od, nd)
+                }
+            }
+            ili = m.in_next[ili]
+        }
         sk = 0
         while sk < n_st { vst_next_flat.push(gmap.get_or(st_next[sk], -1)); sk += 1 }
         g += 1
+    }
+    var vit_sum: i64 = -1
+    var vit_sum_next: i64 = -1
+    if iter_sum_acc_idx >= 0 {
+        vit_sum = mir_new_vreg(mut m, MT_I64)
+        var act_bits: i64 = -1
+        if G == 2 {
+            let hi = mir_new_vreg(mut m, MT_I64)
+            let _ = mir_emit(mut m, vec_inner_body, MOP_SHL, MT_I64, 0, hi, vesc_next[1], c4, -1, 0)
+            let both = mir_new_vreg(mut m, MT_I64)
+            let _ = mir_emit(mut m, vec_inner_body, MOP_OR, MT_I64, 0, both, vesc_next[0], hi, -1, 0)
+            act_bits = mir_new_vreg(mut m, MT_I64)
+            let _ = mir_emit(mut m, vec_inner_body, MOP_XOR, MT_I64, 0, act_bits, both, c255, -1, 0)
+        } else {
+            act_bits = mir_new_vreg(mut m, MT_I64)
+            let _ = mir_emit(mut m, vec_inner_body, MOP_XOR, MT_I64, 0, act_bits, vesc_next[0], c15, -1, 0)
+        }
+        let act_cnt = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, vec_inner_body, MOP_POPCNT, MT_I64, 0, act_cnt, act_bits, -1, -1, 0)
+        vit_sum_next = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, vec_inner_body, MOP_ADD, MT_I64, 0, vit_sum_next, vit_sum, act_cnt, -1, 0)
     }
     var all_esc = vesc_next[0]
     if G == 2 {
@@ -15979,6 +16642,9 @@ fn esc_emit_vec_escape(
     let _ = mir_emit(mut m, vec_inner_latch, MOP_JMP, MT_VOID, 0, -1, -1, -1, -1, vec_inner_hdr)
 
     esc_emit_phi2(mut m, vec_inner_hdr, MT_I64, vit, vec_pre, it_init, vec_inner_latch, vit_next)
+    if iter_sum_acc_idx >= 0 {
+        esc_emit_phi2(mut m, vec_inner_hdr, MT_I64, vit_sum, vec_pre, c0, vec_inner_latch, vit_sum_next)
+    }
     g = 0
     while g < G {
         esc_emit_phi2(mut m, vec_inner_hdr, MT_I64, vesc[g], vec_pre, c0, vec_inner_latch, vesc_next[g])
@@ -15994,92 +16660,100 @@ fn esc_emit_vec_escape(
     }
     let _ = mir_emit(mut m, vec_inner_hdr, MOP_BR_ICMP, MT_VOID, ihcc, -1, vit, it_lim, -1, mir_pack_bb_pair(vec_inner_body, vec_inner_exit))
 
-    // Emit `vec_inner_exit`: join `vesc_fin[g]` and replay `olatch_bb` for all `W` lanes
-    var vesc_fin = Vec[i64].with_capacity(G)
-    g = 0
-    while g < G {
-        let ef = mir_new_vreg(mut m, MT_I64)
-        esc_emit_phi2(mut m, vec_inner_exit, MT_I64, ef, vec_inner_hdr, vesc[g], vec_inner_body, vesc_next[g])
-        vesc_fin.push(ef)
-        g += 1
-    }
-    let ne = exit_phis.len()
-    var need_inv_mask = false
-    var ei: i64 = 0
-    while ei < ne {
-        if mir_is_const_i64(m, val_stay[ei]) && mir_const_i64_val(m, val_stay[ei]) == 1 &&
-           mir_is_const_i64(m, val_esc[ei]) && mir_const_i64_val(m, val_esc[ei]) == 0
-        {
-            need_inv_mask = true
-        }
-        ei += 1
-    }
-    var vin_mask = Vec[i64].with_capacity(G)
-    g = 0
-    while g < G {
-        if need_inv_mask {
-            let im = mir_new_vreg(mut m, MT_I64)
-            let _ = mir_emit(mut m, vec_inner_exit, MOP_XOR, MT_I64, 0, im, vesc_fin[g], c15, -1, 0)
-            vin_mask.push(im)
-        } else {
-            vin_mask.push(-1)
-        }
-        g += 1
-    }
-
+    // Emit `vec_inner_exit`: either accumulate popcount iteration sum, or replay `olatch_bb` for all `W` lanes
     var cur_op = Vec[i64].with_capacity(no)
     p = 0
     while p < no { cur_op.push(vo_v[p]); p += 1 }
-    var j: i64 = 0
-    while j < W {
-        let jg = j / 4
-        let jl = j % 4
-        var lmap = HashMap.with_capacity(24)
-        p = 0
-        while p < no {
-            lmap.insert(outer_v[p], if p == iv_idx { b_lanes[j] } else { cur_op[p] })
-            p += 1
+    if iter_sum_acc_idx >= 0 {
+        let vit_sum_fin = mir_new_vreg(mut m, MT_I64)
+        esc_emit_phi2(mut m, vec_inner_exit, MT_I64, vit_sum_fin, vec_inner_hdr, vit_sum, vec_inner_body, vit_sum_next)
+        let acc_new = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, vec_inner_exit, MOP_ADD, MT_I64, 0, acc_new, vo_v[iter_sum_acc_idx], vit_sum_fin, -1, 0)
+        cur_op[iter_sum_acc_idx] = acc_new
+    } else {
+        var vesc_fin = Vec[i64].with_capacity(G)
+        g = 0
+        while g < G {
+            let ef = mir_new_vreg(mut m, MT_I64)
+            esc_emit_phi2(mut m, vec_inner_exit, MT_I64, ef, vec_inner_hdr, vesc[g], vec_inner_body, vesc_next[g])
+            vesc_fin.push(ef)
+            g += 1
         }
-        ei = 0
+        let ne = exit_phis.len()
+        var need_inv_mask = false
+        var ei: i64 = 0
         while ei < ne {
-            let vs = val_stay[ei]
-            let ve = val_esc[ei]
-            let is_10 = mir_is_const_i64(m, vs) && mir_const_i64_val(m, vs) == 1 && mir_is_const_i64(m, ve) && mir_const_i64_val(m, ve) == 0
-            let is_01 = mir_is_const_i64(m, vs) && mir_const_i64_val(m, vs) == 0 && mir_is_const_i64(m, ve) && mir_const_i64_val(m, ve) == 1
-            var ev_lane: i64 = -1
-            if is_10 || is_01 {
-                let src_m = if is_10 { vin_mask[jg] } else { vesc_fin[jg] }
-                if jl == 0 {
-                    ev_lane = mir_new_vreg(mut m, MT_I64)
-                    let _ = mir_emit(mut m, vec_inner_exit, MOP_AND, MT_I64, 0, ev_lane, src_m, c1, -1, 0)
-                } else if jl == 3 {
-                    ev_lane = mir_new_vreg(mut m, MT_I64)
-                    let _ = mir_emit(mut m, vec_inner_exit, MOP_LSHR, MT_I64, 0, ev_lane, src_m, c3, -1, 0)
-                } else {
-                    let tmp = mir_new_vreg(mut m, MT_I64)
-                    let _ = mir_emit(mut m, vec_inner_exit, MOP_LSHR, MT_I64, 0, tmp, src_m, if jl == 1 { c1 } else { c2 }, -1, 0)
-                    ev_lane = mir_new_vreg(mut m, MT_I64)
-                    let _ = mir_emit(mut m, vec_inner_exit, MOP_AND, MT_I64, 0, ev_lane, tmp, c1, -1, 0)
-                }
-            } else {
-                let bm = esc_emit_const(mut m, vec_inner_exit, 1 << jl)
-                let tst = mir_new_vreg(mut m, MT_I64)
-                let _ = mir_emit(mut m, vec_inner_exit, MOP_AND, MT_I64, 0, tst, vesc_fin[jg], bm, -1, 0)
-                let isz = mir_new_vreg(mut m, MT_BOOL)
-                let _ = mir_emit(mut m, vec_inner_exit, MOP_ICMP, MT_BOOL, CC_EQ, isz, tst, c0, -1, 0)
-                ev_lane = mir_new_vreg(mut m, m.in_ty[exit_phis[ei]])
-                let _ = mir_emit(mut m, vec_inner_exit, MOP_SELECT, m.in_ty[exit_phis[ei]], 0, ev_lane, isz, vs, ve, 0)
+            if mir_is_const_i64(m, val_stay[ei]) && mir_const_i64_val(m, val_stay[ei]) == 1 &&
+               mir_is_const_i64(m, val_esc[ei]) && mir_const_i64_val(m, val_esc[ei]) == 0
+            {
+                need_inv_mask = true
             }
-            lmap.insert(exit_v[ei], ev_lane)
             ei += 1
         }
-        esc_clone_alu(mut m, olatch_bb, ol_term, iv_step_iid, vec_inner_exit, mut lmap)
-        p = 0
-        while p < no {
-            if p != iv_idx { cur_op[p] = unroll_remap(lmap, outer_latch_v[p]) }
-            p += 1
+        var vin_mask = Vec[i64].with_capacity(G)
+        g = 0
+        while g < G {
+            if need_inv_mask {
+                let im = mir_new_vreg(mut m, MT_I64)
+                let _ = mir_emit(mut m, vec_inner_exit, MOP_XOR, MT_I64, 0, im, vesc_fin[g], c15, -1, 0)
+                vin_mask.push(im)
+            } else {
+                vin_mask.push(-1)
+            }
+            g += 1
         }
-        j += 1
+
+        var j: i64 = 0
+        while j < W {
+            let jg = j / 4
+            let jl = j % 4
+            var lmap = HashMap.with_capacity(24)
+            p = 0
+            while p < no {
+                lmap.insert(outer_v[p], if p == iv_idx { b_lanes[j] } else { cur_op[p] })
+                p += 1
+            }
+            ei = 0
+            while ei < ne {
+                let vs = val_stay[ei]
+                let ve = val_esc[ei]
+                let is_10 = mir_is_const_i64(m, vs) && mir_const_i64_val(m, vs) == 1 && mir_is_const_i64(m, ve) && mir_const_i64_val(m, ve) == 0
+                let is_01 = mir_is_const_i64(m, vs) && mir_const_i64_val(m, vs) == 0 && mir_is_const_i64(m, ve) && mir_const_i64_val(m, ve) == 1
+                var ev_lane: i64 = -1
+                if is_10 || is_01 {
+                    let src_m = if is_10 { vin_mask[jg] } else { vesc_fin[jg] }
+                    if jl == 0 {
+                        ev_lane = mir_new_vreg(mut m, MT_I64)
+                        let _ = mir_emit(mut m, vec_inner_exit, MOP_AND, MT_I64, 0, ev_lane, src_m, c1, -1, 0)
+                    } else if jl == 3 {
+                        ev_lane = mir_new_vreg(mut m, MT_I64)
+                        let _ = mir_emit(mut m, vec_inner_exit, MOP_LSHR, MT_I64, 0, ev_lane, src_m, c3, -1, 0)
+                    } else {
+                        let tmp = mir_new_vreg(mut m, MT_I64)
+                        let _ = mir_emit(mut m, vec_inner_exit, MOP_LSHR, MT_I64, 0, tmp, src_m, if jl == 1 { c1 } else { c2 }, -1, 0)
+                        ev_lane = mir_new_vreg(mut m, MT_I64)
+                        let _ = mir_emit(mut m, vec_inner_exit, MOP_AND, MT_I64, 0, ev_lane, tmp, c1, -1, 0)
+                    }
+                } else {
+                    let bm = esc_emit_const(mut m, vec_inner_exit, 1 << jl)
+                    let tst = mir_new_vreg(mut m, MT_I64)
+                    let _ = mir_emit(mut m, vec_inner_exit, MOP_AND, MT_I64, 0, tst, vesc_fin[jg], bm, -1, 0)
+                    let isz = mir_new_vreg(mut m, MT_BOOL)
+                    let _ = mir_emit(mut m, vec_inner_exit, MOP_ICMP, MT_BOOL, CC_EQ, isz, tst, c0, -1, 0)
+                    ev_lane = mir_new_vreg(mut m, m.in_ty[exit_phis[ei]])
+                    let _ = mir_emit(mut m, vec_inner_exit, MOP_SELECT, m.in_ty[exit_phis[ei]], 0, ev_lane, isz, vs, ve, 0)
+                }
+                lmap.insert(exit_v[ei], ev_lane)
+                ei += 1
+            }
+            esc_clone_alu(mut m, olatch_bb, ol_term, iv_step_iid, vec_inner_exit, mut lmap)
+            p = 0
+            while p < no {
+                if p != iv_idx { cur_op[p] = unroll_remap(lmap, outer_latch_v[p]) }
+                p += 1
+            }
+            j += 1
+        }
     }
 
     if single_chunk {
@@ -16300,13 +16974,8 @@ fn esc_try_vec_hdr(mut m: MirMod, fid: i64, cfg: MirCfg, r: i64, mut done_hdrs: 
     if it_v < 0 || st_v.len() == 0 || st_v.len() > 6 { return false }
     let it_step_iid = esc_is_inc1(m, it_v, it_next_v, inner_latch)
     if it_step_iid < 0 { return false }
-    var ili = m.bb_first[inner_latch]
-    while ili >= 0 && ili != ilterm {
-        if m.in_op[ili] != MOP_NOP && ili != it_step_iid { return false }
-        ili = m.in_next[ili]
-    }
 
-    // Validate `inner_body`
+    // Validate `inner_body` and optional pure `f64` updates in `inner_latch`
     let cond_v = m.in_a[ibterm]
     let fcmp_iid = if cond_v >= 0 { m.vreg_def[cond_v] } else { -1 }
     if fcmp_iid < 0 || m.in_bb[fcmp_iid] != inner_body || m.in_op[fcmp_iid] != MOP_FCMP { return false }
@@ -16360,6 +17029,33 @@ fn esc_try_vec_hdr(mut m: MirMod, fid: i64, cfg: MirCfg, r: i64, mut done_hdrs: 
         if ib_cnt > 48 { return false }
         bi = m.in_next[bi]
     }
+    var ili = m.bb_first[inner_latch]
+    while ili >= 0 && ili != ilterm {
+        let lop = m.in_op[ili]
+        if lop == MOP_NOP || ili == it_step_iid { ili = m.in_next[ili]; continue }
+        if (fvec_map_vop(lop) < 0 && lop != MOP_COPY) || m.in_ty[ili] != MT_F64 { return false }
+        let vm = mir_op_vreg_mask(lop)
+        var k: i64 = 0
+        while k < 3 {
+            if (vm & (1 << k)) != 0 {
+                let uv = if k == 0 { m.in_a[ili] } else if k == 1 { m.in_b[ili] } else { m.in_c[ili] }
+                if uv < 0 || m.vreg_ty[uv] != MT_F64 { return false }
+                if !ib_defs.contains(uv) && !st_v_map.contains(uv) {
+                    if opre_defs.contains(uv) {
+                        if !lane_f64_map.contains(uv) { lane_f64_map.insert(uv, lane_f64s.len()); lane_f64s.push(uv) }
+                    } else {
+                        if esc_in_loop(m, cfg, in_outer, uv) { return false }
+                        if !inv_f64_map.contains(uv) { inv_f64_map.insert(uv, inv_f64s.len()); inv_f64s.push(uv) }
+                    }
+                }
+            }
+            k += 1
+        }
+        ib_defs.insert(m.in_dst[ili], 1)
+        ib_cnt += 1
+        if ib_cnt > 48 { return false }
+        ili = m.in_next[ili]
+    }
     if ib_cnt == 0 { return false }
     sk = 0
     while sk < st_next.len() {
@@ -16369,7 +17065,7 @@ fn esc_try_vec_hdr(mut m: MirMod, fid: i64, cfg: MirCfg, r: i64, mut done_hdrs: 
         sk += 1
     }
 
-    // Validate `olatch_bb` (`== inner_exit`)
+    // Validate `olatch_bb` (`== inner_exit`): either 1..4 constant exit PHIs, or direct `acc += it_v`
     var exit_phis = Vec[i64].with_capacity(4)
     var exit_v = Vec[i64].with_capacity(4)
     var val_stay = Vec[i64].with_capacity(4)
@@ -16378,6 +17074,7 @@ fn esc_try_vec_hdr(mut m: MirMod, fid: i64, cfg: MirCfg, r: i64, mut done_hdrs: 
     var outer_v_set = HashMap.with_capacity(16)
     var p: i64 = 0
     while p < no { outer_v_set.insert(outer_v[p], p); p += 1 }
+    var uses_it_v = false
     var oli = m.bb_first[olatch_bb]
     var seen_non_phi = false
     var ol_cnt: i64 = 0
@@ -16394,16 +17091,45 @@ fn esc_try_vec_hdr(mut m: MirMod, fid: i64, cfg: MirCfg, r: i64, mut done_hdrs: 
             seen_non_phi = true
             if !esc_is_pure_alu(op) { return false }
             let vm = mir_op_vreg_mask(op)
-            if (vm & 1) != 0 && !ol_defs.contains(m.in_a[oli]) && !outer_v_set.contains(m.in_a[oli]) && esc_in_loop(m, cfg, in_outer, m.in_a[oli]) { return false }
-            if (vm & 2) != 0 && !ol_defs.contains(m.in_b[oli]) && !outer_v_set.contains(m.in_b[oli]) && esc_in_loop(m, cfg, in_outer, m.in_b[oli]) { return false }
-            if (vm & 4) != 0 && !ol_defs.contains(m.in_c[oli]) && !outer_v_set.contains(m.in_c[oli]) && esc_in_loop(m, cfg, in_outer, m.in_c[oli]) { return false }
+            if (vm & 1) != 0 {
+                let u = m.in_a[oli]
+                if u == it_v { uses_it_v = true }
+                else if !ol_defs.contains(u) && !outer_v_set.contains(u) && esc_in_loop(m, cfg, in_outer, u) { return false }
+            }
+            if (vm & 2) != 0 {
+                let u = m.in_b[oli]
+                if u == it_v { uses_it_v = true }
+                else if !ol_defs.contains(u) && !outer_v_set.contains(u) && esc_in_loop(m, cfg, in_outer, u) { return false }
+            }
+            if (vm & 4) != 0 {
+                let u = m.in_c[oli]
+                if u == it_v { uses_it_v = true }
+                else if !ol_defs.contains(u) && !outer_v_set.contains(u) && esc_in_loop(m, cfg, in_outer, u) { return false }
+            }
             if m.in_dst[oli] >= 0 { ol_defs.insert(m.in_dst[oli], 1) }
             ol_cnt += 1
             if ol_cnt > 24 { return false }
         }
         oli = m.in_next[oli]
     }
-    if exit_phis.len() == 0 || exit_phis.len() > 4 { return false }
+    var iter_sum_acc_idx: i64 = -1
+    if exit_phis.len() == 0 {
+        if !uses_it_v || ihcc != CC_SLT || !mir_is_const_i64(m, it_init) || mir_const_i64_val(m, it_init) != 0 ||
+           no != 2 || ol_cnt != 2
+        {
+            return false
+        }
+        let acc_idx = 1 - iv_idx
+        if m.in_ty[outer_phis[acc_idx]] != MT_I64 { return false }
+        let acc_add = m.vreg_def[outer_latch_v[acc_idx]]
+        if acc_add < 0 || m.in_bb[acc_add] != olatch_bb || m.in_op[acc_add] != MOP_ADD { return false }
+        let acc_ok = (m.in_a[acc_add] == outer_v[acc_idx] && m.in_b[acc_add] == it_v) ||
+                     (m.in_b[acc_add] == outer_v[acc_idx] && m.in_a[acc_add] == it_v)
+        if !acc_ok { return false }
+        iter_sum_acc_idx = acc_idx
+    } else if uses_it_v || exit_phis.len() > 4 {
+        return false
+    }
 
     // Ensure no non-`outer_phis` def inside `in_outer` is used outside it
     var ur: i64 = 0
@@ -16455,7 +17181,8 @@ fn esc_try_vec_hdr(mut m: MirMod, fid: i64, cfg: MirCfg, r: i64, mut done_hdrs: 
         outer_phis, outer_v, outer_init, outer_latch_v,
         st_v, st_init, st_next,
         lane_f64s, lane_f64_map, inv_f64s, init_inv_f64s,
-        exit_phis, exit_v, val_stay, val_esc
+        exit_phis, exit_v, val_stay, val_esc,
+        it_step_iid, iter_sum_acc_idx
     )
     done_hdrs.insert(hdr, 1)
     true
@@ -16976,6 +17703,10 @@ pub fn mir_optimize(mut m: MirMod, opt_level: i64) {
                             }
                             var vchg: i64 = 0
                             if round == 0 {
+                                if (lh & (LH_REDUCE | LH_LOOP_UNROLL)) != 0 && fcfg.n_rpo > 4 {
+                                    let ch = opt_hoist_invariant_reduction(mut m, fid)
+                                    if ch > 0 { vchg += ch; mir_fcfg_invalidate(mut fcfg) }
+                                }
                                 if (lh & LH_REDUCE) != 0 {
                                     let cr = opt_autovec_reduce(mut m, fid)
                                     if cr > 0 { vchg += cr; mir_fcfg_invalidate(mut fcfg) }
@@ -17025,6 +17756,8 @@ pub fn mir_optimize(mut m: MirMod, opt_level: i64) {
                                 if cu > 0 { uchg1 += cu; mir_fcfg_invalidate(mut fcfg) }
                             }
                             if round == 0 && (lh & LH_LOOP_UNROLL) != 0 {
+                                let ca_rec = opt_affine_recurrence(mut m, fid)
+                                if ca_rec > 0 { uchg1 += ca_rec; mir_fcfg_invalidate(mut fcfg) }
                                 let cu = opt_loop_unroll(mut m, fid)
                                 if cu > 0 { uchg1 += cu; mir_fcfg_invalidate(mut fcfg) }
                             }
