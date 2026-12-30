@@ -11,6 +11,7 @@ use compiler.ast.*
 use compiler.elf_direct.*
 use compiler.checker.*
 use compiler.parser.*
+use compiler.derive.{expand_derives_and_comptime}
 use compiler.mir.*
 use compiler.mir_lower.*
 use compiler.mir_opt.*
@@ -95,6 +96,7 @@ pub fn native_compile(
             return true
         }
     }
+    expand_derives_and_comptime(root)
     let errs = check_module(root)
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
