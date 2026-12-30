@@ -226,6 +226,15 @@ static mut g_ast_strs_ready: i64 = 1
 static mut g_lit_pool: StrVec    = 0
 pub static mut g_ast_become_cnt: i64 = 0
 pub static mut g_ast_tail_fns: HashMap = 0
+// Lightweight side tables for `@derive(...)` and `comptime for` (zero cost when absent)
+pub static mut g_ast_has_derive: i64 = 0
+pub static mut g_ast_has_derive_json: i64 = 0
+pub static mut g_ast_has_comptime_for: i64 = 0
+pub static mut g_derive_map: HashMap = 0    // item_node_id -> start index in g_derive_*
+pub static mut g_derive_len: HashMap = 0    // item_node_id -> trait count
+pub static mut g_derive_syms: Vec    = 0    // trait SymIds
+pub static mut g_derive_st: Vec      = 0    // span starts
+pub static mut g_derive_en: Vec      = 0    // span ends
 
 // ---------------------------------------------------------------------------
 // Global Zero-Allocation String Interner (`SymId: i64`, 0 == "")
@@ -294,6 +303,8 @@ pub static mut SYM_SERVER: i64 = 0
 pub static mut SYM_PACKED: i64 = 0
 pub static mut SYM_VALUE: i64 = 0
 pub static mut SYM_REPR: i64 = 0
+pub static mut SYM_DERIVE: i64 = 0
+pub static mut SYM_JSON_CAP: i64 = 0
 pub static mut SYM_C_UPPER: i64 = 0
 pub static mut SYM_C_LOWER: i64 = 0
 pub static mut SYM_ONCE: i64 = 0
@@ -774,6 +785,8 @@ pub fn sym_init() {
     SYM_PACKED = sym_intern_str("packed")
     SYM_VALUE = sym_intern_str("value")
     SYM_REPR = sym_intern_str("repr")
+    SYM_DERIVE = sym_intern_str("derive")
+    SYM_JSON_CAP = sym_intern_str("Json")
     SYM_C_UPPER = sym_intern_str("C")
     SYM_C_LOWER = sym_intern_str("c")
     SYM_ONCE = sym_intern_str("once")
@@ -1332,6 +1345,16 @@ pub fn ast_init() {
         g_refine_unproved.clear()
         g_chk_f64_vecs.clear()
         g_chk_ran = 0
+        if g_ast_has_derive != 0 {
+            g_derive_map.clear()
+            g_derive_len.clear()
+            g_derive_syms.clear()
+            g_derive_st.clear()
+            g_derive_en.clear()
+        }
+        g_ast_has_derive = 0
+        g_ast_has_derive_json = 0
+        g_ast_has_comptime_for = 0
         return
     }
     g_n_kind   = Vec.with_capacity(32768)
@@ -1432,7 +1455,22 @@ pub fn ast_init() {
     g_refine_unproved  = HashSet.with_capacity(8)
     g_chk_f64_vecs     = HashSet.with_capacity(8)
     g_chk_ran          = 0
+    g_ast_has_derive       = 0
+    g_ast_has_derive_json  = 0
+    g_ast_has_comptime_for = 0
+    g_derive_map       = HashMap.with_capacity(4)
+    g_derive_len       = HashMap.with_capacity(4)
+    g_derive_syms      = Vec.with_capacity(4)
+    g_derive_st        = Vec.with_capacity(4)
+    g_derive_en        = Vec.with_capacity(4)
     g_ast_inited = 1
+}
+
+pub fn ast_attach_derives(node_id: i64, start_idx: i64, count: i64) {
+    if count <= 0 || node_id < 0 { return }
+    g_derive_map.insert(node_id, start_idx)
+    g_derive_len.insert(node_id, count)
+    g_ast_has_derive = 1
 }
 
 pub fn ast_reserve(need: i64) {

@@ -17,6 +17,7 @@ use std.thread.{Thread}
 use compiler.embedded.*
 use compiler.ast.*
 use compiler.parser.*
+use compiler.derive.{expand_derives_and_comptime}
 use compiler.checker.*
 use compiler.wasm_codegen.*
 use compiler.native.*
@@ -106,6 +107,7 @@ fn cmd_check(path: str, target: i64) -> i64 with fs.Read + fs.Write {
         if check_cache_restore(cache, mut stats) {
             check_cache_fast_store(path, target, cache)
         } else {
+            expand_derives_and_comptime(mod_node)
             let errs = check_module(mod_node)
             let rendered = diag_render_all(src, path)
             if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -657,6 +659,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     if is_wasm {
         let src = fs.read_text(path)
         let mod_node = parse_program(path, src)
+        expand_derives_and_comptime(mod_node)
         let errs = check_module(mod_node)
         let rendered = diag_render_all(src, path)
         if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -875,6 +878,7 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
                 let ipath = fs.path_join(islands_src, fname)
                 let isrc = fs.read_text(ipath)
                 let imod = parse_program(ipath, isrc)
+                expand_derives_and_comptime(imod)
                 let ierrs = check_module(imod)
                 if ierrs > 0 {
                     io.eprint(diag_render_all(isrc, ipath))

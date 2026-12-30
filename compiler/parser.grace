@@ -995,12 +995,15 @@ fn parse_postfix() -> i64 {
                 if c0 >= 65 && c0 <= 90 { break }
             }
             g_p_pos += 1
-            // Dynamic field access `val.(field)`
+            // Dynamic field access `val.(field)` or `val.(field.name)`
             if g_tok_kind[g_p_pos] == TK_LPAREN {
                 g_p_pos += 1
-                let _fe = parse_expr()
+                let saved = g_p_no_struct
+                g_p_no_struct = 0
+                let fe = parse_expr()
+                g_p_no_struct = saved
                 p_expect(TK_RPAREN, "`)`")
-                expr = ast_new_sym(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, SYM_DYN_FIELD, 0)
+                expr = ast_new_sym(NK_FIELD_ACCESS, st, p_prev_end(), expr, fe, 0, 0, SYM_DYN_FIELD, 0)
                 continue
             }
             let mem_sym = p_member_ident_sym()
@@ -1559,6 +1562,7 @@ fn parse_primary() -> i64 {
     }
     if k == TK_COMPTIME {
         g_p_pos += 1
+        if g_tok_kind[g_p_pos] == TK_FOR { g_ast_has_comptime_for = 1 }
         let inner = parse_expr()
         return ast_new_sym(NK_COMPTIME, st, p_prev_end(), inner, 0, 0, 0, 0, 0)
     }
@@ -1728,8 +1732,11 @@ fn parse_for_expr() -> i64 {
     let pat = parse_pattern()
     var vsym: i64 = SYM_UNDERSCORE
     if g_n_kind[pat] == NK_PAT_IDENT { vsym = g_n_sym0[pat] }
+    var pat2: i64 = -1
+    var vsym2: i64 = 0
     if p_eat(TK_COMMA) {
-        let _second = parse_pattern()
+        pat2 = parse_pattern()
+        if g_n_kind[pat2] == NK_PAT_IDENT { vsym2 = g_n_sym0[pat2] }
     }
     p_expect(TK_IN, "`in`")
     let saved = g_p_no_struct
@@ -1737,7 +1744,7 @@ fn parse_for_expr() -> i64 {
     let iter = parse_expr()
     g_p_no_struct = saved
     let body = parse_block()
-    ast_new_sym(NK_FOR, st, p_prev_end(), iter, body, pat, 0, vsym, 0)
+    ast_new_sym(NK_FOR, st, p_prev_end(), iter, body, pat, pat2, vsym, vsym2)
 }
 
 fn parse_with_expr() -> i64 {
@@ -2204,6 +2211,23 @@ fn parse_item_attrs() -> i64 {
             while !p_at(TK_RPAREN) && !p_eof() { p_bump() }
             let _ = p_eat(TK_RPAREN)
             continue
+        } else if asym == SYM_DERIVE && p_at(TK_LPAREN) {
+            g_p_pos += 1
+            while !p_at(TK_RPAREN) && !p_eof() {
+                let dst = p_start()
+                let dsym = p_ident_sym()
+                let den = p_prev_end()
+                if dsym > 0 {
+                    g_derive_syms.push(dsym)
+                    g_derive_st.push(dst)
+                    g_derive_en.push(den)
+                    if dsym == SYM_JSON_CAP { g_ast_has_derive_json = 1 }
+                }
+                if !p_eat(TK_COMMA) { break }
+            }
+            while !p_at(TK_RPAREN) && !p_eof() { p_bump() }
+            let _ = p_eat(TK_RPAREN)
+            continue
         }
         if p_at(TK_LPAREN) { p_skip_balanced(TK_LPAREN, TK_RPAREN) }
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
@@ -2465,7 +2489,9 @@ fn parse_enum_item(is_pub: i64) -> i64 {
 
 fn parse_item() -> i64 {
     let st = p_start()
+    let drv_st_idx = g_derive_syms.len()
     let amask = parse_item_attrs()
+    let drv_cnt = g_derive_syms.len() - drv_st_idx
     var flags: i64 = amask & 0xFFFF
     let sflags: i64 = (amask >> 16) & 0xFFFF
     var is_pub: i64 = 0
@@ -2479,9 +2505,25 @@ fn parse_item() -> i64 {
     if p_eat(TK_COPY) { }
 
     let k = g_tok_kind[g_p_pos]
+    if k == TK_STRUCT {
+        let sid = parse_struct_item(is_pub | sflags)
+        if drv_cnt > 0 { ast_attach_derives(sid, drv_st_idx, drv_cnt) }
+        return sid
+    }
+    if k == TK_ENUM {
+        let eid = parse_enum_item(is_pub)
+        if drv_cnt > 0 { ast_attach_derives(eid, drv_st_idx, drv_cnt) }
+        return eid
+    }
+    if drv_cnt > 0 {
+        diag_error(
+            "invalid_derive",
+            "`@derive` is only supported on `struct` and `enum` declarations",
+            g_derive_st[drv_st_idx], g_derive_en[drv_st_idx + drv_cnt - 1],
+            "attach `@derive(...)` to a `struct` or `enum`"
+        )
+    }
     if k == TK_FN { return parse_fn_item(flags, 0) }
-    if k == TK_STRUCT { return parse_struct_item(is_pub | sflags) }
-    if k == TK_ENUM { return parse_enum_item(is_pub) }
     if k == TK_UNION {
         g_p_pos += 1
         let nsym = p_ident_sym()
@@ -3133,6 +3175,10 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
     // Pass 1: Recursively load every reachable module.
     load_module_deps(root_mid, entry_dir)
     link_set_visiting(root_mid, 2)
+
+    if g_ast_has_derive_json != 0 {
+        let _ = ensure_module_loaded("std.json", entry_dir)
+    }
 
     // The native backend needs executable bodies, including the implementations of
     // compiler-generated calls. Loading them here keeps their names out of the
