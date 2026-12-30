@@ -217,14 +217,25 @@ pub fn x64_patch_labels(mut a: X64Asm) {
         if lbl < 0 || lbl >= a.lbl_pos.len() || pos < 0 { return }
         let target = a.lbl_pos[lbl]
         if target < 0 || target > a.code.len() { return }
-        if a.fix_is_rel8[i] != 0 {
+        let kind = a.fix_is_rel8[i]
+        if kind == 1 {
             let rel = target - (pos + 1)
             if pos >= a.code.len() || rel < -128 || rel > 127 { return }
             a.code[pos] = rel & 0xFF
-        } else {
+        } else if kind == 0 {
             let rel = target - (pos + 4)
             if pos > a.code.len() - 4 || rel < -2147483648 || rel > 2147483647 { return }
             patch_u32_le(mut a.code, pos, rel)
+        } else if kind < 0 {
+            let base_lbl = -kind - 1
+            if base_lbl < 0 || base_lbl >= a.lbl_pos.len() { return }
+            let base_pos = a.lbl_pos[base_lbl]
+            if base_pos < 0 || base_pos > a.code.len() { return }
+            let rel = target - base_pos
+            if pos > a.code.len() - 4 || rel < -2147483648 || rel > 2147483647 { return }
+            patch_u32_le(mut a.code, pos, rel)
+        } else {
+            return
         }
         i += 1
     }
@@ -572,6 +583,29 @@ pub fn mov_mr_sib(mut a: X64Asm, base: i64, idx: i64, scale: i64, disp: i64, src
     emit_modrm_sib(mut a, src, base, idx, scale, disp)
 }
 
+fn alu_rm_sib(mut a: X64Asm, opcode: i64, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    let xb = if idx >= 0 { idx } else { 0 }
+    let bb = if base >= 0 { base } else { 0 }
+    emit_rex(mut a, 1, dst, xb, bb)
+    a.code.push(opcode)
+    emit_modrm_sib(mut a, dst, base, idx, scale, disp)
+}
+
+pub fn add_rm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) { alu_rm_sib(mut a, 0x03, dst, base, idx, scale, disp) }
+pub fn or_rm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64)  { alu_rm_sib(mut a, 0x0B, dst, base, idx, scale, disp) }
+pub fn and_rm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) { alu_rm_sib(mut a, 0x23, dst, base, idx, scale, disp) }
+pub fn sub_rm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) { alu_rm_sib(mut a, 0x2B, dst, base, idx, scale, disp) }
+pub fn xor_rm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) { alu_rm_sib(mut a, 0x33, dst, base, idx, scale, disp) }
+pub fn cmp_rm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) { alu_rm_sib(mut a, 0x3B, dst, base, idx, scale, disp) }
+
+pub fn imul_rm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    let xb = if idx >= 0 { idx } else { 0 }
+    let bb = if base >= 0 { base } else { 0 }
+    emit_rex(mut a, 1, dst, xb, bb)
+    a.code.push(0x0F); a.code.push(0xAF)
+    emit_modrm_sib(mut a, dst, base, idx, scale, disp)
+}
+
 // Sub-64-bit Loads ([base + disp])
 pub fn movzx_r64_m8(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
     emit_rex_opt(mut a, 0, dst, 0, base, false)
@@ -825,6 +859,25 @@ pub fn lea_rip_fn(mut a: X64Asm, dst: i64, fn_id: i64) {
     emit_rip_reloc(mut a, dst, REL_PC32_FN, fn_id, 0)
 }
 
+pub fn lea_rip_lbl(mut a: X64Asm, dst: i64, lbl: i64) {
+    emit_rex(mut a, 1, dst, 0, 0)
+    a.code.push(0x8D)
+    a.code.push(((dst & 7) << 3) | 5)
+    let pos = a.code.len()
+    a.fix_pos.push(pos)
+    a.fix_lbl.push(lbl)
+    a.fix_is_rel8.push(0)
+    emit_u32(mut a, 0)
+}
+
+pub fn emit_jtab_rel32(mut a: X64Asm, target_lbl: i64, base_lbl: i64) {
+    let pos = a.code.len()
+    a.fix_pos.push(pos)
+    a.fix_lbl.push(target_lbl)
+    a.fix_is_rel8.push(-base_lbl - 1)
+    emit_u32(mut a, 0)
+}
+
 // ---------------------------------------------------------------------------
 // Stack, System & Control Primitives
 // ---------------------------------------------------------------------------
@@ -882,7 +935,25 @@ pub fn add_ri(mut a: X64Asm, dst: i64, imm: i64) { alu_ri(mut a, 0, dst, imm) }
 pub fn or_rr(mut a: X64Asm, dst: i64, src: i64)  { alu_rr(mut a, 0x09, dst, src) }
 pub fn or_ri(mut a: X64Asm, dst: i64, imm: i64)  { alu_ri(mut a, 1, dst, imm) }
 pub fn and_rr(mut a: X64Asm, dst: i64, src: i64) { alu_rr(mut a, 0x21, dst, src) }
-pub fn and_ri(mut a: X64Asm, dst: i64, imm: i64) { alu_ri(mut a, 4, dst, imm) }
+pub fn and_ri(mut a: X64Asm, dst: i64, imm: i64) {
+    if imm >= 0 && imm <= 127 {
+        emit_rex_opt(mut a, 0, 0, 0, dst, false)
+        a.code.push(0x83)
+        emit_modrm_rr(mut a, 4, dst)
+        a.code.push(imm & 0xFF)
+    } else if imm >= 0 && imm <= 2147483647 {
+        emit_rex_opt(mut a, 0, 0, 0, dst, false)
+        if dst == RAX {
+            a.code.push(0x25)
+        } else {
+            a.code.push(0x81)
+            emit_modrm_rr(mut a, 4, dst)
+        }
+        emit_u32(mut a, imm)
+    } else {
+        alu_ri(mut a, 4, dst, imm)
+    }
+}
 pub fn sub_rr(mut a: X64Asm, dst: i64, src: i64) { alu_rr(mut a, 0x29, dst, src) }
 pub fn sub_ri(mut a: X64Asm, dst: i64, imm: i64) { alu_ri(mut a, 5, dst, imm) }
 pub fn xor_rr(mut a: X64Asm, dst: i64, src: i64) { alu_rr(mut a, 0x31, dst, src) }
@@ -1007,6 +1078,32 @@ pub fn ror_cl(mut a: X64Asm, dst: i64) { shift_cl(mut a, 1, dst) }
 pub fn shl_cl(mut a: X64Asm, dst: i64) { shift_cl(mut a, 4, dst) }
 pub fn shr_cl(mut a: X64Asm, dst: i64) { shift_cl(mut a, 5, dst) }
 pub fn sar_cl(mut a: X64Asm, dst: i64) { shift_cl(mut a, 7, dst) }
+
+// BMI1 / BMI2 3-operand bit manipulation & flagless variable shifts (x86-64-v3)
+pub fn blsi_rr(mut a: X64Asm, dst: i64, src: i64) {
+    emit_vex_rr(mut a, 2, 0, 0, 1, 3, dst, src, 0xF3)
+}
+
+pub fn blsr_rr(mut a: X64Asm, dst: i64, src: i64) {
+    emit_vex_rr(mut a, 2, 0, 0, 1, 1, dst, src, 0xF3)
+}
+
+pub fn shlx_rrr(mut a: X64Asm, dst: i64, src: i64, cnt: i64) {
+    emit_vex_rr(mut a, 2, 1, 0, 1, dst, cnt, src, 0xF7)
+}
+
+pub fn sarx_rrr(mut a: X64Asm, dst: i64, src: i64, cnt: i64) {
+    emit_vex_rr(mut a, 2, 2, 0, 1, dst, cnt, src, 0xF7)
+}
+
+pub fn shrx_rrr(mut a: X64Asm, dst: i64, src: i64, cnt: i64) {
+    emit_vex_rr(mut a, 2, 3, 0, 1, dst, cnt, src, 0xF7)
+}
+
+pub fn rorx_rri(mut a: X64Asm, dst: i64, src: i64, imm8: i64) {
+    emit_vex_rr(mut a, 3, 3, 0, 1, dst, 0, src, 0xF0)
+    a.code.push(imm8 & 63)
+}
 
 // ---------------------------------------------------------------------------
 // Bit Manipulation & Hardware CRC32C
@@ -1547,6 +1644,63 @@ pub fn vdivss(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1
 pub fn vminss(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x5D) }
 pub fn vmaxss(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x5F) }
 pub fn vsqrtss(mut a: X64Asm, dst: i64, s1: i64, s2: i64) { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x51) }
+
+// Memory-operand & SIB AVX scalar floating-point arithmetic & FMA3
+pub fn vaddsd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 3, 0, 0, dst, s1, base, disp, 0x58) }
+pub fn vsubsd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 3, 0, 0, dst, s1, base, disp, 0x5C) }
+pub fn vmulsd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 3, 0, 0, dst, s1, base, disp, 0x59) }
+pub fn vdivsd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 3, 0, 0, dst, s1, base, disp, 0x5E) }
+pub fn vminsd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 3, 0, 0, dst, s1, base, disp, 0x5D) }
+pub fn vmaxsd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 3, 0, 0, dst, s1, base, disp, 0x5F) }
+pub fn vucomisd_m(mut a: X64Asm, lhs: i64, base: i64, disp: i64)        { emit_vex_rm(mut a, 1, 1, 0, 0, lhs, 0, base, disp, 0x2E) }
+
+pub fn vaddsd_sib(mut a: X64Asm, dst: i64, s1: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 3, 0, 0, dst, s1, base, idx, scale, disp, 0x58)
+}
+pub fn vsubsd_sib(mut a: X64Asm, dst: i64, s1: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 3, 0, 0, dst, s1, base, idx, scale, disp, 0x5C)
+}
+pub fn vmulsd_sib(mut a: X64Asm, dst: i64, s1: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 3, 0, 0, dst, s1, base, idx, scale, disp, 0x59)
+}
+pub fn vdivsd_sib(mut a: X64Asm, dst: i64, s1: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 3, 0, 0, dst, s1, base, idx, scale, disp, 0x5E)
+}
+
+pub fn vaddss_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 2, 0, 0, dst, s1, base, disp, 0x58) }
+pub fn vsubss_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 2, 0, 0, dst, s1, base, disp, 0x5C) }
+pub fn vmulss_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 2, 0, 0, dst, s1, base, disp, 0x59) }
+pub fn vdivss_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 2, 0, 0, dst, s1, base, disp, 0x5E) }
+pub fn vminss_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 2, 0, 0, dst, s1, base, disp, 0x5D) }
+pub fn vmaxss_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 1, 2, 0, 0, dst, s1, base, disp, 0x5F) }
+pub fn vucomiss_m(mut a: X64Asm, lhs: i64, base: i64, disp: i64)        { emit_vex_rm(mut a, 1, 0, 0, 0, lhs, 0, base, disp, 0x2E) }
+
+pub fn vaddss_sib(mut a: X64Asm, dst: i64, s1: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 2, 0, 0, dst, s1, base, idx, scale, disp, 0x58)
+}
+pub fn vsubss_sib(mut a: X64Asm, dst: i64, s1: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 2, 0, 0, dst, s1, base, idx, scale, disp, 0x5C)
+}
+pub fn vmulss_sib(mut a: X64Asm, dst: i64, s1: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 2, 0, 0, dst, s1, base, idx, scale, disp, 0x59)
+}
+pub fn vdivss_sib(mut a: X64Asm, dst: i64, s1: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 2, 0, 0, dst, s1, base, idx, scale, disp, 0x5E)
+}
+
+pub fn vfmadd213sd(mut a: X64Asm, dst: i64, s1: i64, s2: i64) { emit_vex_rr(mut a, 2, 1, 0, 1, dst, s1, s2, 0xA9) }
+pub fn vfmadd213ss(mut a: X64Asm, dst: i64, s1: i64, s2: i64) { emit_vex_rr(mut a, 2, 1, 0, 0, dst, s1, s2, 0xA9) }
+pub fn vfmadd231sd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 2, 1, 0, 1, dst, s1, base, disp, 0xB9) }
+pub fn vfmadd213sd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 2, 1, 0, 1, dst, s1, base, disp, 0xA9) }
+pub fn vfmadd231ss_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 2, 1, 0, 0, dst, s1, base, disp, 0xB9) }
+pub fn vfmadd213ss_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 2, 1, 0, 0, dst, s1, base, disp, 0xA9) }
+pub fn vfnmadd213sd(mut a: X64Asm, dst: i64, s1: i64, s2: i64) { emit_vex_rr(mut a, 2, 1, 0, 1, dst, s1, s2, 0xAD) }
+pub fn vfnmadd231sd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 2, 1, 0, 1, dst, s1, base, disp, 0xBD) }
+pub fn vfnmadd213sd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 2, 1, 0, 1, dst, s1, base, disp, 0xAD) }
+pub fn vfmsub231sd(mut a: X64Asm, dst: i64, s1: i64, s2: i64) { emit_vex_rr(mut a, 2, 1, 0, 1, dst, s1, s2, 0xBB) }
+pub fn vfmsub213sd(mut a: X64Asm, dst: i64, s1: i64, s2: i64) { emit_vex_rr(mut a, 2, 1, 0, 1, dst, s1, s2, 0xAB) }
+pub fn vfmsub231sd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 2, 1, 0, 1, dst, s1, base, disp, 0xBB) }
+pub fn vfmsub213sd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) { emit_vex_rm(mut a, 2, 1, 0, 1, dst, s1, base, disp, 0xAB) }
 
 pub fn vfmadd231pd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) {
     emit_vex_rm(mut a, 2, 1, 1, 1, dst, s1, base, disp, 0xB8)

@@ -56,9 +56,10 @@ pub const PC_MEM_RSP_XMM128: i64 = 10  // 128-bit mem [rsp + disp]
 pub const PC_MEM_RSP_YMM256: i64 = 11  // 256-bit mem [rsp + disp]
 pub const PC_IMM64:          i64 = 12  // 64-bit integer immediate (source only)
 pub const PC_LEA_RBP:        i64 = 13  // [rbp + disp] address via LEA (source only)
+pub const PC_FZERO:          i64 = 14  // +0.0 f64/f32 via vxorpd (source only)
 
-// Callee-saved GPR mask bits (RBX, R12, R13, R14, R15)
-pub const CALLEE_SAVED_MASK: i64 = (1 << RBX) | (1 << R12) | (1 << R13) | (1 << R14) | (1 << R15)
+// Callee-saved GPR mask bits (RBX, R12, R13, R14, R15, RBP)
+pub const CALLEE_SAVED_MASK: i64 = (1 << RBX) | (1 << R12) | (1 << R13) | (1 << R14) | (1 << R15) | (1 << RBP)
 
 /// Returns the `idx`-th System V AMD64 integer/pointer argument register (`0..5`).
 pub fn x64_sysv_int_reg(idx: i64) -> i64 {
@@ -77,9 +78,9 @@ pub fn x64_sysv_flt_reg(idx: i64) -> i64 {
     -1
 }
 
-/// Returns `true` if `reg` is one of the 5 allocatable callee-saved GPRs.
+/// Returns `true` if `reg` is one of the 6 allocatable callee-saved GPRs.
 pub fn x64_is_callee_saved_gpr(reg: i64) -> bool {
-    reg == RBX || reg == R12 || reg == R13 || reg == R14 || reg == R15
+    reg == RBX || reg == R12 || reg == R13 || reg == R14 || reg == R15 || reg == RBP
 }
 
 /// Returns `true` if MIR type `ty` lives in the XMM/YMM register file.
@@ -94,17 +95,18 @@ pub fn x64_ty_spill_size(ty: i64) -> i64 {
     8
 }
 
-/// Returns the `idx`-th callee-saved GPR in canonical prologue/epilogue order (`0..4`).
+/// Returns the `idx`-th callee-saved GPR in canonical prologue/epilogue order (`0..5`).
 pub fn x64_callee_saved_at(idx: i64) -> i64 {
     if idx == 0 { return RBX }
     if idx == 1 { return R12 }
     if idx == 2 { return R13 }
     if idx == 3 { return R14 }
     if idx == 4 { return R15 }
+    if idx == 5 { return RBP }
     -1
 }
 
-/// Returns the `idx`-th GPR in non-call-crossing allocation preference order (`0..12`):
+/// Returns the `idx`-th GPR in non-call-crossing allocation preference order (`0..13`):
 /// caller-saved first (minimizing callee-saved saves in leaf/short-lived code),
 /// followed by callee-saved as fallback.
 fn gpr_pref_non_call(idx: i64) -> i64 {
@@ -121,6 +123,7 @@ fn gpr_pref_non_call(idx: i64) -> i64 {
     if idx == 10 { return R13 }
     if idx == 11 { return R14 }
     if idx == 12 { return R15 }
+    if idx == 13 { return RBP }
     -1
 }
 
@@ -221,11 +224,13 @@ pub struct RegAllocResult {
     pub used_callee_mask: i64,     // bitmask of actually-used callee-saved GPRs
     pub frame_size: i64,           // 16-byte aligned frame allocation below RBP
     pub omit_fp: bool,             // true for frameless leaf functions
+    pub push_pop_frame: bool,      // true for zero-spill/alloca functions using push/pop (RBP allocatable!)
     pub is_float_reg: Vec[i64],    // 0 = GPR, 1 = XMM/YMM (indexed by vreg_id)
     pub uses_ymm: bool,            // true if any vreg/op uses 256-bit YMM
     pub has_calls: bool,           // true if function has CALL*/FIBER_SWAP
     pub scratch_off: i64,          // negative RBP offset of 32-byte internal scratch slot
     pub num_spills: i64,           // number of spilled vregs
+    pub live_out_words: i64,       // bitset words per block in `live_out`
     pub rpo: Vec[i64],             // RPO block ordering
     // Scratch arrays reused for all functions. IDs are module-wide, so allocating
     // these once per function made module code generation quadratic.
@@ -253,6 +258,7 @@ pub struct RegAllocResult {
     pub cfg_succs: Vec[i64],
     pub cfg_is_loop_hdr: Vec[i64],
     pub cfg_loop_depth: Vec[i64],
+    cfg_cond_depth: Vec[i64],
     cfg_dfs_bb: Vec[i64],
     cfg_dfs_si: Vec[i64],
     cfg_post: Vec[i64],
@@ -315,6 +321,41 @@ pub struct RegAllocResult {
     pub is_cold: Vec[i64],
     pub align_body: Vec[i64],
     pub emit_order: Vec[i64],
+    pub bb_skipped: Vec[i64],
+    pub bb_jtab_idx: Vec[i64],
+    pub tramp_lbl: Vec[i64],
+    pub tramp_pred: Vec[i64],
+    pub tramp_succ: Vec[i64],
+    pub jtab_lbl: Vec[i64],
+    pub jtab_start: Vec[i64],
+    pub jtab_len: Vec[i64],
+    pub jtab_slots: Vec[i64],
+    pub jtab_vreg: Vec[i64],
+    pub jtab_min: Vec[i64],
+    pub jtab_span: Vec[i64],
+    pub jtab_def_lbl: Vec[i64],
+    pub jtab_idx_reg: Vec[i64],
+    pub jtab_no_bounds: Vec[i64],
+    pub jtab_hoist_reg: i64,
+    pub jtab_hoist_idx: i64,
+    pub jtab_hoist_off: i64,
+    pub jt_info: Vec[i64],
+    pub jt_bbs: Vec[i64],
+    pub jt_keys: Vec[i64],
+    pub jt_tgts: Vec[i64],
+    pub jt_seen: Vec[i64],
+    pub bb_unroll_hdr: Vec[i64],
+    pub bb_unroll_body: Vec[i64],
+    pub unroll_iv_reg: Vec[i64],
+    pub unroll_bound: Vec[i64],
+    pub unroll_xcc: Vec[i64],
+    pub unroll_exit_bb: Vec[i64],
+    pub unroll_latch_bb: Vec[i64],
+    pub sw_skip_entry_to: i64,
+    pub sw_acc_vreg: i64,
+    pub sw_other_bb: i64,
+    pub sw_hdr_bb: i64,
+    pub sw_ret_imm: i64,
 }
 
 fn ra_take_pc(take p: ParallelCopy) -> ParallelCopy { p }
@@ -410,6 +451,33 @@ impl RegAllocResult {
         let _is_cold = mir_take_vec(take self.is_cold)
         let _align_body = mir_take_vec(take self.align_body)
         let _emit_order = mir_take_vec(take self.emit_order)
+        let _bb_skipped = mir_take_vec(take self.bb_skipped)
+        let _bb_jtab_idx = mir_take_vec(take self.bb_jtab_idx)
+        let _tramp_lbl = mir_take_vec(take self.tramp_lbl)
+        let _tramp_pred = mir_take_vec(take self.tramp_pred)
+        let _tramp_succ = mir_take_vec(take self.tramp_succ)
+        let _jtab_lbl = mir_take_vec(take self.jtab_lbl)
+        let _jtab_start = mir_take_vec(take self.jtab_start)
+        let _jtab_len = mir_take_vec(take self.jtab_len)
+        let _jtab_slots = mir_take_vec(take self.jtab_slots)
+        let _jtab_vreg = mir_take_vec(take self.jtab_vreg)
+        let _jtab_min = mir_take_vec(take self.jtab_min)
+        let _jtab_span = mir_take_vec(take self.jtab_span)
+        let _jtab_def_lbl = mir_take_vec(take self.jtab_def_lbl)
+        let _jtab_idx_reg = mir_take_vec(take self.jtab_idx_reg)
+        let _jtab_no_bounds = mir_take_vec(take self.jtab_no_bounds)
+        let _jt_info = mir_take_vec(take self.jt_info)
+        let _jt_bbs = mir_take_vec(take self.jt_bbs)
+        let _jt_keys = mir_take_vec(take self.jt_keys)
+        let _jt_tgts = mir_take_vec(take self.jt_tgts)
+        let _jt_seen = mir_take_vec(take self.jt_seen)
+        let _bb_unroll_hdr = mir_take_vec(take self.bb_unroll_hdr)
+        let _bb_unroll_body = mir_take_vec(take self.bb_unroll_body)
+        let _unroll_iv_reg = mir_take_vec(take self.unroll_iv_reg)
+        let _unroll_bound = mir_take_vec(take self.unroll_bound)
+        let _unroll_xcc = mir_take_vec(take self.unroll_xcc)
+        let _unroll_exit_bb = mir_take_vec(take self.unroll_exit_bb)
+        let _unroll_latch_bb = mir_take_vec(take self.unroll_latch_bb)
     }
 }
 
@@ -616,9 +684,10 @@ fn x64_tailcall_spills_stack(m: MirMod, iid: i64) -> bool {
 }
 
 // Returns `true` if `reg` is permitted for GPR interval `lv`.
-fn gpr_reg_allowed(reg: i64, must_callee: bool) -> bool {
+fn gpr_reg_allowed(reg: i64, must_callee: bool, allow_rbp: bool) -> bool {
     if reg < 0 || reg > 15 { return false }
-    if reg == RSP || reg == RBP || reg == SCRATCH_GPR { return false }
+    if reg == RSP || reg == SCRATCH_GPR { return false }
+    if reg == RBP && !allow_rbp { return false }
     if must_callee { return x64_is_callee_saved_gpr(reg) }
     true
 }
@@ -645,6 +714,7 @@ fn run_linear_scan_res(
     mut res: RegAllocResult,
     is_flt_cls: i64,
     reserve_r15: bool,
+    allow_rbp: bool,
     avoid_xmm0: bool,
     xmm_limit: i64,
     n_lv: i64,
@@ -662,6 +732,9 @@ fn run_linear_scan_res(
     // A permanent owner outside the active set blocks both hints and the
     // normal preference lists. It can never expire or be evicted for a spill.
     if reserve_r15 { res.ls_reg_owner[R15] = n }
+    if is_flt_cls == 0 && !allow_rbp { res.ls_reg_owner[RBP] = n }
+    let callee_lim = if allow_rbp { 6 } else { 5 }
+    let pref_lim = if allow_rbp { 14 } else { 13 }
 
     var oi: i64 = 0
     while oi < n {
@@ -702,7 +775,7 @@ fn run_linear_scan_res(
             let rpreg = res.lv_reg[rp]
             if rpreg >= 0 && res.ls_reg_owner[rpreg] == rp {
                 let ok_rp = if is_flt_cls == 0 {
-                    gpr_reg_allowed(rpreg, must_callee_gpr)
+                    gpr_reg_allowed(rpreg, must_callee_gpr, allow_rbp)
                 } else {
                     xmm_reg_allowed(rpreg, false, xmm_limit)
                 }
@@ -728,7 +801,7 @@ fn run_linear_scan_res(
         }
         if pref >= 0 {
             let ok = if is_flt_cls == 0 {
-                gpr_reg_allowed(pref, must_callee_gpr) &&
+                gpr_reg_allowed(pref, must_callee_gpr, allow_rbp) &&
                 !(res.iv_cross_div[cur] != 0 && (pref == RAX || pref == RDX))
             } else {
                 xmm_reg_allowed(pref, false, xmm_limit) &&
@@ -744,7 +817,7 @@ fn run_linear_scan_res(
             if is_flt_cls == 0 {
                 if must_callee_gpr {
                     var ci: i64 = 0
-                    while ci < 5 {
+                    while ci < callee_lim {
                         let cand = x64_callee_saved_at(ci)
                         if res.ls_reg_owner[cand] < 0 {
                             chosen = cand
@@ -755,7 +828,7 @@ fn run_linear_scan_res(
                 } else {
                     if res.iv_cross_div[cur] != 0 {
                         var pi: i64 = 0
-                        while pi < 13 {
+                        while pi < pref_lim {
                             let cand = gpr_pref_non_call(pi)
                             if cand != RAX && cand != RDX && res.ls_reg_owner[cand] < 0 {
                                 chosen = cand
@@ -766,7 +839,7 @@ fn run_linear_scan_res(
                     }
                     if chosen < 0 {
                         var pi: i64 = 0
-                        while pi < 13 {
+                        while pi < pref_lim {
                             let cand = gpr_pref_non_call(pi)
                             if res.ls_reg_owner[cand] < 0 {
                                 chosen = cand
@@ -811,7 +884,7 @@ fn run_linear_scan_res(
             let act = res.ls_active[ai]
             let act_reg = res.lv_reg[act]
             let in_pool = res.ls_pin_until[act] < cur_st && (if is_flt_cls == 0 {
-                gpr_reg_allowed(act_reg, must_callee_gpr)
+                gpr_reg_allowed(act_reg, must_callee_gpr, allow_rbp)
             } else {
                 xmm_reg_allowed(act_reg, false, xmm_limit)
             })
@@ -878,11 +951,13 @@ pub fn x64_regalloc_new_worker(m: MirMod) -> RegAllocResult {
         used_callee_mask: 0,
         frame_size: 0,
         omit_fp: true,
+        push_pop_frame: false,
         is_float_reg: Vec[i64].new(),
         uses_ymm: false,
         has_calls: false,
         scratch_off: 0,
         num_spills: 0,
+        live_out_words: 0,
         rpo: Vec[i64].with_capacity(64),
         vreg_to_lv: Vec[i64].zeroed(total_vregs),
         inst_pos: Vec[i64].zeroed(total_insts),
@@ -907,6 +982,7 @@ pub fn x64_regalloc_new_worker(m: MirMod) -> RegAllocResult {
         cfg_succs: Vec[i64].with_capacity(128),
         cfg_is_loop_hdr: Vec[i64].with_capacity(64),
         cfg_loop_depth: Vec[i64].with_capacity(64),
+        cfg_cond_depth: Vec[i64].with_capacity(64),
         cfg_dfs_bb: Vec[i64].with_capacity(64),
         cfg_dfs_si: Vec[i64].with_capacity(64),
         cfg_post: Vec[i64].with_capacity(64),
@@ -969,6 +1045,41 @@ pub fn x64_regalloc_new_worker(m: MirMod) -> RegAllocResult {
         is_cold: Vec[i64].with_capacity(64),
         align_body: Vec[i64].with_capacity(64),
         emit_order: Vec[i64].with_capacity(64),
+        bb_skipped: Vec[i64].with_capacity(64),
+        bb_jtab_idx: Vec[i64].with_capacity(64),
+        tramp_lbl: Vec[i64].with_capacity(16),
+        tramp_pred: Vec[i64].with_capacity(16),
+        tramp_succ: Vec[i64].with_capacity(16),
+        jtab_lbl: Vec[i64].with_capacity(4),
+        jtab_start: Vec[i64].with_capacity(4),
+        jtab_len: Vec[i64].with_capacity(4),
+        jtab_slots: Vec[i64].with_capacity(64),
+        jtab_vreg: Vec[i64].with_capacity(4),
+        jtab_min: Vec[i64].with_capacity(4),
+        jtab_span: Vec[i64].with_capacity(4),
+        jtab_def_lbl: Vec[i64].with_capacity(4),
+        jtab_idx_reg: Vec[i64].with_capacity(4),
+        jtab_no_bounds: Vec[i64].with_capacity(4),
+        jtab_hoist_reg: -1,
+        jtab_hoist_idx: -1,
+        jtab_hoist_off: 0,
+        jt_info: Vec[i64].zeroed(4),
+        jt_bbs: Vec[i64].with_capacity(32),
+        jt_keys: Vec[i64].with_capacity(32),
+        jt_tgts: Vec[i64].with_capacity(32),
+        jt_seen: Vec[i64].with_capacity(64),
+        bb_unroll_hdr: Vec[i64].with_capacity(64),
+        bb_unroll_body: Vec[i64].with_capacity(64),
+        unroll_iv_reg: Vec[i64].with_capacity(64),
+        unroll_bound: Vec[i64].with_capacity(64),
+        unroll_xcc: Vec[i64].with_capacity(64),
+        unroll_exit_bb: Vec[i64].with_capacity(64),
+        unroll_latch_bb: Vec[i64].with_capacity(64),
+        sw_skip_entry_to: -1,
+        sw_acc_vreg: -1,
+        sw_other_bb: -1,
+        sw_hdr_bb: -1,
+        sw_ret_imm: 0,
     }
     var oi: i64 = 0
     while oi < 256 {
@@ -1403,10 +1514,12 @@ fn glv_bs_get(bits: Vec[i64], row: i64, words: i64, glv: i64) -> bool {
 fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult) {
     res.fid = fid
     res.omit_fp = true
+    res.push_pop_frame = false
     res.used_callee_mask = 0
     res.frame_size = 0
     res.scratch_off = 0
     res.num_spills = 0
+    res.live_out_words = 0
     res.uses_ymm = false
     res.has_calls = false
     let n_rpo = res.cfg_n_rpo
@@ -1448,6 +1561,8 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
 
     var needs_frame_scratch = false
     var has_any_call = false
+    var has_fma = false
+    var has_stack_ymm_call = false
     var has_sha256 = false
     var needs_xmm2_scratch = false
     var uses_ymm = false
@@ -1483,12 +1598,51 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
         pi += 1
     }
 
+    ensure_vec_len(mut res.cfg_cond_depth, n_rpo, 0)
+    res.cfg_cond_depth[0] = 0
+    if !single_block {
+        var cr: i64 = 1
+        while cr < n_rpo {
+            let ps = res.cfg_pred_start[cr]
+            let pl = res.cfg_pred_len[cr]
+            var best_cd: i64 = 99
+            var pk: i64 = 0
+            while pk < pl {
+                let p = res.cfg_preds[ps + pk]
+                if p < cr {
+                    var cd = res.cfg_cond_depth[p]
+                    if res.cfg_succ_len[p] >= 2 {
+                        let pss = res.cfg_succ_start[p]
+                        let s0 = res.cfg_succs[pss]
+                        let s1 = res.cfg_succs[pss + 1]
+                        if res.cfg_loop_depth[s0] >= res.cfg_loop_depth[p] &&
+                           res.cfg_loop_depth[s1] >= res.cfg_loop_depth[p]
+                        {
+                            cd += 1
+                        }
+                    }
+                    if cd < best_cd { best_cd = cd }
+                }
+                pk += 1
+            }
+            if best_cd == 99 { best_cd = 0 }
+            if best_cd > 4 { best_cd = 4 }
+            res.cfg_cond_depth[cr] = best_cd
+            cr += 1
+        }
+    }
+
     var r: i64 = 0
     while r < n_rpo {
         let bb = res.rpo[r]
         let bs = pos
         res.bb_start[r] = bs
-        let lw = loop_spill_weight(res.cfg_loop_depth[r])
+        var lw = loop_spill_weight(res.cfg_loop_depth[r])
+        let cd = res.cfg_cond_depth[r]
+        if cd > 0 && lw > 1 {
+            lw = lw >> cd
+            if lw < 1 { lw = 1 }
+        }
         var saw_phi = false
 
         var iid = m.bb_first[bb]
@@ -1567,7 +1721,10 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
 
             if op == MOP_ALLOCA {
                 res.alloca_iids.push(iid)
+            } else if op == MOP_FFMA {
+                has_fma = true
             } else if op >= MOP_VSPLAT && op <= MOP_VSHL {
+                if op == MOP_VFMA { has_fma = true }
                 let sub = m.in_sub[iid]
                 if sub == VSUB_U8X32 || sub == VSUB_I32X8 || sub == VSUB_I64X4 ||
                    sub == VSUB_F32X8 || sub == VSUB_F64X4
@@ -1621,6 +1778,17 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
             if full_mask == 3 {
                 if (op == MOP_VSHL || op == MOP_VSHR) && x64_vsplat_const_shift(m, iid) {
                     op_mask = 1
+                } else if op == MOP_LEA {
+                    let lscale = m.in_c[iid]
+                    if m.in_b[iid] >= 0 && (lscale == 1 || lscale == 2 || lscale == 4 || lscale == 8) {
+                        let di_base = x64_const_inst(m, m.in_a[iid])
+                        if di_base >= 0 {
+                            let sum = m.in_imm[di_base] + m.in_imm[iid]
+                            if sum >= -2147483648 && sum <= 2147483647 {
+                                op_mask = 2
+                            }
+                        }
+                    }
                 } else {
                     op_mask = 3 ^ x64_imm_operand(m, op, m.in_a[iid], m.in_b[iid])
                 }
@@ -1712,6 +1880,8 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                                 if res.lv_is_flt[alv] != 0 {
                                     if c_flt < 8 && res.iv_hint[alv] < 0 {
                                         res.iv_hint[alv] = x64_sysv_flt_reg(c_flt)
+                                    } else if c_flt >= 8 && m.vreg_ty[av] == MT_V256 {
+                                        has_stack_ymm_call = true
                                     }
                                     c_flt += 1
                                 } else {
@@ -1767,6 +1937,8 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                     }
                 } else if (op == MOP_ADD || op == MOP_SUB || op == MOP_MUL ||
                            op == MOP_AND || op == MOP_OR || op == MOP_XOR ||
+                           op == MOP_NEG || op == MOP_NOT || op == MOP_BSWAP ||
+                           ((op >= MOP_SHL && op <= MOP_ROTR) && x64_imm_operand(m, op, m.in_a[iid], m.in_b[iid]) == 2) ||
                            op == MOP_SHA256RNDS2 || op == MOP_SHA256MSG1 || op == MOP_SHA256MSG2 ||
                            op == MOP_AESENC || op == MOP_AESENCLAST || op == MOP_PCLMUL ||
                            (op == MOP_VSHUF && (m.in_sub[iid] == VSUB_I32X4 || (m.in_sub[iid] == VSUB_I64X4 && m.in_imm[iid] == 0)))) &&
@@ -1818,6 +1990,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
     //    without walking instructions again!
     let n_glv = res.glv_to_lv.len()
     let g_words = if n_glv == 0 { 0 } else { (n_glv + 63) / 64 }
+    res.live_out_words = if single_block { 0 } else { g_words }
     if !single_block && n_glv > 0 {
         let total_words = n_rpo * g_words
         reset_vec_val(mut res.use_set, total_words, 0)
@@ -2087,11 +2260,11 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
         r += 1
     }
 
-    // 4b. Detect zero-copy PHI back-edge reuse pairs
+    // 4b. Detect zero-copy PHI back-edge & transitive diamond-PHI reuse pairs
     reset_vec_val(mut res.iv_reuse_phi, n_lv, -1)
     if !single_block {
-        r = 0
-        while r < n_rpo {
+        r = n_rpo - 1
+        while r >= 0 {
             let bb = res.rpo[r]
             let term = m.bb_last[bb]
             if term >= 0 && m.in_op[term] == MOP_JMP {
@@ -2104,22 +2277,29 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                         if pdst >= 0 {
                             let plv = res.vreg_to_lv[pdst] - 1
                             if plv >= 0 {
-                                let pglv = res.lv_glv[plv]
+                                var target_plv = plv
+                                while res.iv_reuse_phi[target_plv] >= 0 {
+                                    target_plv = res.iv_reuse_phi[target_plv]
+                                }
+                                let tp_vreg = res.lv_to_vreg[target_plv]
+                                let tp_glv = res.lv_glv[target_plv]
+                                let tp_def_r = res.lv_def_rpo[target_plv]
                                 let st = m.in_aux_start[piid]
                                 let ln = m.in_aux_len[piid]
                                 var k: i64 = 0
                                 while k < ln {
                                     if m.aux_a[st + k] == bb {
                                         let iv = m.aux_b[st + k]
-                                        if iv >= 0 && iv != pdst {
+                                        if iv >= 0 && iv != pdst && iv != tp_vreg {
                                             let clv = res.vreg_to_lv[iv] - 1
                                             let cdef = m.vreg_def[iv]
                                             if clv >= 0 && cdef >= 0 && m.in_bb[cdef] == bb &&
                                                m.in_op[cdef] != MOP_CONST_I64 &&
-                                               res.lv_is_flt[clv] == res.lv_is_flt[plv] &&
-                                               !(g_words > 0 && glv_bs_get(res.live_out, r, g_words, pglv)) &&
-                                               !(m.in_op[cdef] == MOP_PHI && g_words > 0 && glv_bs_get(res.live_in, r, g_words, pglv)) &&
+                                               res.lv_is_flt[clv] == res.lv_is_flt[target_plv] &&
+                                               !(g_words > 0 && glv_bs_get(res.live_out, r, g_words, tp_glv)) &&
+                                               !(m.in_op[cdef] == MOP_PHI && g_words > 0 && glv_bs_get(res.live_in, r, g_words, tp_glv)) &&
                                                !(g_words > 0 && glv_bs_get(res.live_in, sr, g_words, res.lv_glv[clv])) &&
+                                               !(tp_def_r >= 0 && g_words > 0 && glv_bs_get(res.live_in, tp_def_r, g_words, res.lv_glv[clv])) &&
                                                res.iv_reuse_phi[clv] < 0
                                             {
                                                 var ok_reuse = true
@@ -2127,9 +2307,9 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                                                 while scan >= 0 {
                                                     if m.in_op[scan] != MOP_PHI {
                                                         let smask = res.inst_flags[scan] & 15
-                                                        if ((smask & 1) != 0 && m.in_a[scan] == pdst) ||
-                                                           ((smask & 2) != 0 && m.in_b[scan] == pdst) ||
-                                                           ((smask & 4) != 0 && m.in_c[scan] == pdst)
+                                                        if ((smask & 1) != 0 && (m.in_a[scan] == pdst || m.in_a[scan] == tp_vreg)) ||
+                                                           ((smask & 2) != 0 && (m.in_b[scan] == pdst || m.in_b[scan] == tp_vreg)) ||
+                                                           ((smask & 4) != 0 && (m.in_c[scan] == pdst || m.in_c[scan] == tp_vreg))
                                                         {
                                                             ok_reuse = false
                                                             break
@@ -2139,7 +2319,8 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                                                             let aln = m.in_aux_len[scan]
                                                             var ak: i64 = 0
                                                             while ak < aln {
-                                                                if m.aux_a[ast + ak] == pdst {
+                                                                let av = m.aux_a[ast + ak]
+                                                                if av == pdst || av == tp_vreg {
                                                                     ok_reuse = false
                                                                     break
                                                                 }
@@ -2159,7 +2340,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                                                             var okk: i64 = 0
                                                             while okk < oln {
                                                                 if m.aux_a[ost + okk] == bb &&
-                                                                   (m.aux_b[ost + okk] == iv || m.aux_b[ost + okk] == pdst)
+                                                                   (m.aux_b[ost + okk] == iv || m.aux_b[ost + okk] == pdst || m.aux_b[ost + okk] == tp_vreg)
                                                                 {
                                                                     ok_reuse = false
                                                                     break
@@ -2171,10 +2352,34 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                                                         opi = m.in_next[opi]
                                                     }
                                                 }
-                                                if ok_reuse && res.iv_start[plv] < res.iv_start[clv] {
-                                                    res.iv_reuse_phi[clv] = plv
-                                                    if res.iv_end[clv] > res.iv_end[plv] {
-                                                        res.iv_end[plv] = res.iv_end[clv]
+                                                if ok_reuse && res.iv_start[target_plv] < res.iv_start[clv] {
+                                                    var allow_stretch = true
+                                                    if m.in_op[cdef] == MOP_PHI && res.iv_end[target_plv] < res.bb_start[r] {
+                                                        allow_stretch = false
+                                                    }
+                                                    if allow_stretch && res.lv_is_flt[target_plv] != 0 && res.iv_cross_call[clv] != 0 {
+                                                        allow_stretch = false
+                                                    }
+                                                    if allow_stretch && res.iv_end[target_plv] < res.iv_start[clv] {
+                                                        let hdr_r = if tp_def_r >= 0 { tp_def_r } else { sr }
+                                                        let hdr_depth = res.cfg_loop_depth[hdr_r]
+                                                        var kk = hdr_r + 1
+                                                        while kk < r {
+                                                            if res.bb_end[kk] > res.iv_end[target_plv] && res.cfg_loop_depth[kk] > hdr_depth {
+                                                                allow_stretch = false
+                                                                break
+                                                            }
+                                                            kk += 1
+                                                        }
+                                                    }
+                                                    if allow_stretch {
+                                                        res.iv_reuse_phi[clv] = target_plv
+                                                        if res.iv_end[clv] > res.iv_end[target_plv] {
+                                                            res.iv_end[target_plv] = res.iv_end[clv]
+                                                        }
+                                                        if res.iv_cross_call[clv] != 0 { res.iv_cross_call[target_plv] = 1 }
+                                                        if res.iv_cross_sys[clv] != 0 { res.iv_cross_sys[target_plv] = 1 }
+                                                        if res.iv_cross_div[clv] != 0 { res.iv_cross_div[target_plv] = 1 }
                                                     }
                                                 }
                                             }
@@ -2189,8 +2394,27 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                     }
                 }
             }
-            r += 1
+            r -= 1
         }
+    }
+
+    // 4c. Backward ABI hint propagation across dead-source 2-address chains
+    var hlv: i64 = n_lv - 1
+    while hlv >= 0 {
+        let h = res.iv_hint[hlv]
+        if h >= 0 {
+            let p = res.iv_partner[hlv]
+            if p >= 0 && res.iv_hint[p] < 0 &&
+               res.lv_is_flt[p] == res.lv_is_flt[hlv] &&
+               res.iv_cross_call[p] == res.iv_cross_call[hlv] &&
+               res.iv_cross_sys[p] == res.iv_cross_sys[hlv] &&
+               res.iv_cross_div[p] == res.iv_cross_div[hlv] &&
+               res.iv_end[p] <= res.iv_start[hlv] + 1
+            {
+                res.iv_hint[p] = h
+            }
+        }
+        hlv -= 1
     }
 
     res.gpr_order.clear()
@@ -2200,17 +2424,20 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
         let vreg = res.lv_to_vreg[lv]
         let di = m.vreg_def[vreg]
         let is_const = di >= 0 && m.in_op[di] == MOP_CONST_I64
+        let is_fzero = di >= 0 && m.in_op[di] == MOP_CONST_F64 && m.in_imm[di] == 0
         let is_alloca_remat = di >= 0 && m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16
         let is_vsplat = di >= 0 && m.in_op[di] == MOP_VSPLAT
-        if (is_const || is_alloca_remat || is_vsplat) && res.iv_end[lv] == res.inst_pos[di] + 1 {
+        if (is_const || is_fzero || is_alloca_remat || is_vsplat) && res.iv_end[lv] == res.inst_pos[di] + 1 {
             res.iv_end[lv] = -1
         }
         if res.iv_end[lv] >= res.iv_start[lv] {
             let cheap_const = is_const && m.in_imm[di] >= -2147483648 && m.in_imm[di] <= 2147483647
             if (cheap_const || is_alloca_remat) && (res.iv_cross_call[lv] != 0 || res.iv_cross_sys[lv] != 0) {
                 res.iv_end[lv] = -1
+            } else if is_fzero && res.iv_cross_call[lv] != 0 {
+                res.iv_end[lv] = -1
             } else {
-                if cheap_const || is_alloca_remat {
+                if cheap_const || is_alloca_remat || is_fzero {
                     res.iv_weight[lv] = 1
                 } else if is_const {
                     res.iv_weight[lv] = 2
@@ -2232,8 +2459,74 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
     reset_vec_val(mut res.lv_reg, n_lv, -1)
 
     let xmm_limit = if needs_xmm2_scratch { SCRATCH_XMM2 } else { SCRATCH_XMM0 }
-    run_linear_scan_res(mut res, 0, darwin, false, xmm_limit, n_lv)
-    run_linear_scan_res(mut res, 1, false, has_sha256, xmm_limit, n_lv)
+    let can_try_rbp =
+        res.alloca_iids.len() == 0 &&
+        !needs_frame_scratch &&
+        p_int_idx <= 6 &&
+        p_flt_idx <= 8 &&
+        !has_stack_ymm_call
+
+    run_linear_scan_res(mut res, 0, darwin, can_try_rbp, false, xmm_limit, n_lv)
+    run_linear_scan_res(mut res, 1, false, false, has_sha256, xmm_limit, n_lv)
+
+    // 6. Compute Callee-Saved Mask & Spill Count (excluding rematerializable consts/allocas/+0.0)
+    var used_callee: i64 = 0
+    var num_spills: i64 = 0
+    lv = 0
+    while lv < n_lv {
+        if res.iv_end[lv] >= res.iv_start[lv] {
+            let preg = res.lv_reg[lv]
+            if preg >= 0 {
+                if res.lv_is_flt[lv] == 0 && x64_is_callee_saved_gpr(preg) {
+                    used_callee = used_callee | (1 << preg)
+                }
+            } else {
+                let di = m.vreg_def[res.lv_to_vreg[lv]]
+                let remat = di >= 0 && m.in_dead[di] == 0 &&
+                    (m.in_op[di] == MOP_CONST_I64 ||
+                     (m.in_op[di] == MOP_CONST_F64 && m.in_imm[di] == 0) ||
+                     (m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16))
+                if !remat {
+                    num_spills += 1
+                }
+            }
+        }
+        lv += 1
+    }
+
+    // If spills occurred after optimistically allowing RBP as a 6th callee-saved GPR,
+    // fall back to reserving RBP as the frame pointer so spills use [rbp + off].
+    if can_try_rbp && num_spills > 0 && ((used_callee >> RBP) & 1) != 0 {
+        var gi: i64 = 0
+        while gi < res.gpr_order.len() {
+            res.lv_reg[res.gpr_order[gi]] = -1
+            gi += 1
+        }
+        run_linear_scan_res(mut res, 0, darwin, false, false, xmm_limit, n_lv)
+        used_callee = 0
+        num_spills = 0
+        lv = 0
+        while lv < n_lv {
+            if res.iv_end[lv] >= res.iv_start[lv] {
+                let preg = res.lv_reg[lv]
+                if preg >= 0 {
+                    if res.lv_is_flt[lv] == 0 && x64_is_callee_saved_gpr(preg) {
+                        used_callee = used_callee | (1 << preg)
+                    }
+                } else {
+                    let di = m.vreg_def[res.lv_to_vreg[lv]]
+                    let remat = di >= 0 && m.in_dead[di] == 0 &&
+                        (m.in_op[di] == MOP_CONST_I64 ||
+                         (m.in_op[di] == MOP_CONST_F64 && m.in_imm[di] == 0) ||
+                         (m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16))
+                    if !remat {
+                        num_spills += 1
+                    }
+                }
+            }
+            lv += 1
+        }
+    }
 
     // 5b. Compute exact RAX/RDX liveness mask at every DIV/REM/MULHI instruction
     var di_idx: i64 = 0
@@ -2260,33 +2553,10 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
         di_idx += 1
     }
 
-    // 6. Compute Callee-Saved Mask & Spill Count (excluding rematerializable consts/allocas)
-    var used_callee: i64 = 0
-    var num_spills: i64 = 0
-    lv = 0
-    while lv < n_lv {
-        if res.iv_end[lv] >= res.iv_start[lv] {
-            let preg = res.lv_reg[lv]
-            if preg >= 0 {
-                if res.lv_is_flt[lv] == 0 && x64_is_callee_saved_gpr(preg) {
-                    used_callee = used_callee | (1 << preg)
-                }
-            } else {
-                let di = m.vreg_def[res.lv_to_vreg[lv]]
-                let remat = di >= 0 && m.in_dead[di] == 0 &&
-                    (m.in_op[di] == MOP_CONST_I64 || (m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16))
-                if !remat {
-                    num_spills += 1
-                }
-            }
-        }
-        lv += 1
-    }
-
     res.used_callee_mask = used_callee
     res.num_spills = num_spills
 
-    // 7. Lay Out 16-Byte-Aligned Stack Frame (or Frameless Leaf!)
+    // 7. Lay Out 16-Byte-Aligned Stack Frame (Frameless Leaf, Push/Pop Frame, or RBP Frame)
     let omit_fp =
         !has_any_call &&
         used_callee == 0 &&
@@ -2294,10 +2564,16 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
         res.alloca_iids.len() == 0 &&
         !needs_frame_scratch
 
+    let push_pop_frame =
+        !omit_fp &&
+        can_try_rbp &&
+        num_spills == 0
+
     res.omit_fp = omit_fp
+    res.push_pop_frame = push_pop_frame
 
     var cur_off: i64 = 0
-    if !omit_fp {
+    if !omit_fp && !push_pop_frame {
         var ci: i64 = 0
         while ci < 5 {
             let creg = x64_callee_saved_at(ci)
@@ -2307,7 +2583,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
             ci += 1
         }
 
-        if num_spills > 0 || needs_frame_scratch || uses_ymm {
+        if needs_frame_scratch || (num_spills > 0 && has_fma) {
             cur_off = align_up(cur_off, 16)
             cur_off += 64
             res.scratch_off = -cur_off
@@ -2351,6 +2627,10 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                 if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_CONST_I64 {
                     res.vreg_loc[vreg] = -1
                     res.vreg_spill_off[vreg] = 0
+                } else if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_CONST_F64 && m.in_imm[di] == 0 {
+                    res.vreg_loc[vreg] = -1
+                    res.vreg_spill_off[vreg] = 0
+                    res.vreg_remat_kind[vreg] = 3
                 } else if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16 {
                     res.vreg_loc[vreg] = -1
                     res.vreg_spill_off[vreg] = 0
@@ -2368,7 +2648,9 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
             res.vreg_loc[vreg] = -1
             res.vreg_spill_off[vreg] = 0
             let di = m.vreg_def[vreg]
-            if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16 {
+            if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_CONST_F64 && m.in_imm[di] == 0 {
+                res.vreg_remat_kind[vreg] = 3
+            } else if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16 {
                 res.vreg_remat_kind[vreg] = 2
                 res.vreg_remat_val[vreg] = res.alloca_off[di]
             }
@@ -2376,11 +2658,61 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
         lv += 1
     }
 
-    if !omit_fp {
+    if !omit_fp && !push_pop_frame {
         res.frame_size = align_up(cur_off, 16)
     } else {
         res.frame_size = 0
     }
+}
+
+/// Finds a dead physical GPR at the exit of block `rpo_idx` (excluding `RSP`,
+/// `SCRATCH_GPR`, `RBP` when framed, `R15` on Darwin, `avoid_reg`, and any
+/// unsaved callee-saved GPR). Returns `-1` if none is available.
+pub fn x64_ra_find_free_gpr_at_out(ra: RegAllocResult, rpo_idx: i64, avoid_reg: i64, darwin: bool) -> i64 {
+    var busy: i64 = (1 << RSP) | (1 << SCRATCH_GPR)
+    if !ra.push_pop_frame { busy = busy | (1 << RBP) }
+    if darwin { busy = busy | (1 << R15) }
+    if avoid_reg >= 0 && avoid_reg < 16 { busy = busy | (1 << avoid_reg) }
+    let gw = ra.live_out_words
+    if gw > 0 && rpo_idx >= 0 && rpo_idx < ra.cfg_n_rpo {
+        let base = rpo_idx * gw
+        let n_glv = ra.glv_to_lv.len()
+        var w: i64 = 0
+        while w < gw {
+            var bits_w = ra.live_out[base + w]
+            while bits_w != 0 {
+                let bit = bits.ctz(bits_w)
+                let glv = (w << 6) + bit
+                if glv < n_glv {
+                    let lv = ra.glv_to_lv[glv]
+                    if ra.lv_is_flt[lv] == 0 {
+                        let reg = ra.lv_reg[lv]
+                        if reg >= 0 && reg < 16 {
+                            busy = busy | (1 << reg)
+                        }
+                    }
+                }
+                bits_w = bits_w & (bits_w - 1)
+            }
+            w += 1
+        }
+    }
+    var pi: i64 = 0
+    while pi < 8 {
+        let cand = gpr_pref_non_call(pi)
+        if ((busy >> cand) & 1) == 0 { return cand }
+        pi += 1
+    }
+    var ci: i64 = 0
+    let clim = if ra.push_pop_frame { 6 } else { 5 }
+    while ci < clim {
+        let cand = x64_callee_saved_at(ci)
+        if ((ra.used_callee_mask >> cand) & 1) != 0 && ((busy >> cand) & 1) == 0 {
+            return cand
+        }
+        ci += 1
+    }
+    -1
 }
 
 // ===========================================================================
@@ -2437,6 +2769,7 @@ pub fn pc_add(mut pc: ParallelCopy, dk: i64, dv: i64, sk: i64, sv: i64) {
 pub fn pc_vreg_kind(m: MirMod, ra: RegAllocResult, v: i64) -> i64 {
     let rk = ra.vreg_remat_kind[v]
     if rk == 1 { return PC_IMM64 }
+    if rk == 3 { return PC_FZERO }
     let ty = m.vreg_ty[v]
     let loc = ra.vreg_loc[v]
     if loc >= 0 {
@@ -2478,7 +2811,7 @@ fn pc_is_gpr_class(k: i64) -> bool {
 }
 
 fn pc_same_loc(k1: i64, v1: i64, k2: i64, v2: i64) -> bool {
-    if k1 == PC_IMM64 || k2 == PC_IMM64 || k1 == PC_LEA_RBP || k2 == PC_LEA_RBP { return false }
+    if k1 == PC_IMM64 || k2 == PC_IMM64 || k1 == PC_LEA_RBP || k2 == PC_LEA_RBP || k1 == PC_FZERO || k2 == PC_FZERO { return false }
     if k1 == PC_GPR && k2 == PC_GPR { return v1 == v2 }
     if pc_is_xmm_reg(k1) && pc_is_xmm_reg(k2) { return v1 == v2 }
     if pc_is_rbp_mem(k1) && pc_is_rbp_mem(k2) { return v1 == v2 }
@@ -2537,7 +2870,9 @@ fn emit_one_copy(mut a: X64Asm, dk: i64, dv: i64, sk: i64, sv: i64, r11_busy: bo
 
     // --- XMM 64-bit scalar destination ---
     if dk == PC_XMM64 {
-        if sk == PC_XMM64 || sk == PC_XMM128 || sk == PC_YMM256 {
+        if sk == PC_FZERO {
+            vxorpd_128(mut a, dv, dv, dv)
+        } else if sk == PC_XMM64 || sk == PC_XMM128 || sk == PC_YMM256 {
             vmovapd_xx(mut a, dv, sv)
         } else if sk == PC_MEM_RBP_XMM64 || sk == PC_MEM_RBP_GPR {
             vmovsd_xm(mut a, dv, RBP, sv)
@@ -2550,7 +2885,10 @@ fn emit_one_copy(mut a: X64Asm, dk: i64, dv: i64, sk: i64, sv: i64, r11_busy: bo
     // --- XMM 64-bit memory destination ---
     if dk == PC_MEM_RBP_XMM64 || dk == PC_MEM_RSP_XMM64 {
         let dbase = if dk == PC_MEM_RBP_XMM64 { RBP } else { RSP }
-        if pc_is_xmm_reg(sk) {
+        if sk == PC_FZERO {
+            vxorpd_128(mut a, SCRATCH_XMM0, SCRATCH_XMM0, SCRATCH_XMM0)
+            vmovsd_mx(mut a, dbase, dv, SCRATCH_XMM0)
+        } else if pc_is_xmm_reg(sk) {
             vmovsd_mx(mut a, dbase, dv, sv)
         } else if pc_is_rbp_mem(sk) || pc_is_rsp_mem(sk) {
             let sbase = if pc_is_rbp_mem(sk) { RBP } else { RSP }
