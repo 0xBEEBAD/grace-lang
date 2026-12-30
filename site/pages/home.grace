@@ -181,7 +181,7 @@ pub fn build_home_view(
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
                         vw, "01", "BENCHMARKS", "Measured",
-                        "Grace 0.3.0 self-hosted native x86-64 vs Blood 0.0.26 (LLVM), Clang 23 -O3, and Rust databases. Every number below is reproduced from ABBA-interleaved medians with verified checksums.",
+                        "Grace 0.3.1 self-hosted native x86-64 vs Blood 0.0.26 (LLVM), Clang 23 -O3, and Rust databases. Every number below is reproduced from ABBA-interleaved medians with verified checksums.",
                         "8/8 core & 8/8 stdlib wins vs blood · beats clang -O3 on 5/7 · beats old llvm grace 18/18 · 14/14 db wins vs rust",
                         false
                     )
@@ -212,7 +212,7 @@ pub fn build_home_view(
                         HStack(gap: 16, style: Style.new().w_full().pb(12).border_b(1, Color.hex(0x2a2a2a)).items("center")) {
                             Text(style: Style.new().w(164).shrink(0).mono().font_size(13).semibold().color(c_ink3())) { "WORKLOAD" }
                             HStack(style: Style.new().flex(1).justify("between").items("center")) {
-                                Text(style: Style.new().mono().font_size(13).semibold().color(if bt == 1 { c_ok() } else { c_accent() })) { "GRACE 0.3.0" }
+                                Text(style: Style.new().mono().font_size(13).semibold().color(if bt == 1 { c_ok() } else { c_accent() })) { "GRACE 0.3.1" }
                                 Text(style: Style.new().mono().font_size(13).semibold().color(c_ink3())) {
                                     if bt == 3 { "RUST (100%)" } else { "BLOOD 0.0.26 (100%)" }
                                 }

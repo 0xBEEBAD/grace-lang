@@ -1,6 +1,6 @@
 {
   "meta": {
-    "grace": "grace 0.3.0 (self-hosted, x86-64, arm64, wasm32, dbm-verifier, algebraic-effects)",
+    "grace": "grace 0.3.1 (self-hosted, x86-64, arm64, wasm32, dbm-verifier, algebraic-effects)",
     "blood": "blood 0.0.26 (#9278c48e, store vintage #33f2e756)",
     "cpu": "AMD Ryzen 7 9700X 8-Core Processor",
     "json_payload_bytes": 7827791,

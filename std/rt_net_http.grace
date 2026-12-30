@@ -3215,7 +3215,7 @@ pub fn grace_http_client_request(
     http_append(mut req_bytes, raw_url + path, end - path)
     req_bytes.push_str(" HTTP/1.1\r\nHost: ")
     http_append(mut req_bytes, raw_url + 7, path - 7)
-    req_bytes.push_str("\r\nUser-Agent: Grace/0.3.0\r\nAccept: */*\r\n")
+    req_bytes.push_str("\r\nUser-Agent: Grace/0.3.1\r\nAccept: */*\r\n")
     if !caller_conn {
         req_bytes.push_str("Connection: keep-alive\r\n")
     }
