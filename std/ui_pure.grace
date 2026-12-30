@@ -1958,8 +1958,8 @@ fn css_decls(mut out: StringBuilder, b: StyleBase) {
     else if sb_has(b, SB_FONT_SIZE) { css_number(mut out, "font-size:", b.font_size, "px") }
     if sb_has(b, SB_FONT_WEIGHT) { out.push_str("font-weight:"); out.push_i64(b.font_weight); out.push_byte(59) }
     if sb_has(b, SB_FONT_MONO) {
-        if b.font_mono != 0 { out.push_str("font-family:ui-monospace,monospace;") }
-        else { out.push_str("font-family:system-ui,sans-serif;") }
+        if b.font_mono != 0 { out.push_str("font-family:var(--g-mono,ui-monospace,monospace);") }
+        else { out.push_str("font-family:var(--g-sans,system-ui,sans-serif);") }
     }
     if sb_has(b, SB_TEXT_ALIGN) {
         if b.text_align == TEXT_CENTER { out.push_str("text-align:center;") }
@@ -1974,7 +1974,7 @@ fn css_decls(mut out: StringBuilder, b: StyleBase) {
 
 // SSR uses the public tree API, so a subtree may also be inspected, diffed,
 // or serialized with std.web_pure without giving ownership to a renderer.
-const UI_DEFAULT_CSS: str = ":where(.gr-ui){--gr-display:block;box-sizing:border-box;min-width:0;min-height:0}:where(.gr-col,.gr-row,.gr-scroll){--gr-display:flex;display:flex;flex-direction:column}:where(.gr-row){flex-direction:row}:where(.gr-scroll){overflow:auto}:where(.gr-grid,.gr-stack){--gr-display:grid;display:grid}:where(.gr-grid){grid-template-columns:repeat(var(--gr-cols),minmax(0,1fr))}:where(.gr-stack){position:relative}:where(.gr-stack) > :where(.gr-ui){grid-area:1/1}:where(.gr-gap){gap:var(--gr-gap)}"
+const UI_DEFAULT_CSS: str = ":where(.gr-ui){--gr-display:block;box-sizing:border-box;min-width:0;min-height:0}:where(span.gr-ui){white-space:pre-wrap;overflow-wrap:break-word}:where(.gr-pre){white-space:pre}:where(.gr-col,.gr-row,.gr-scroll,.gr-scroll-page){--gr-display:flex;display:flex;flex-direction:column}:where(.gr-row){flex-direction:row}:where(.gr-scroll){overflow:auto}.gr-ui.gr-scroll-page{flex:1 0 auto;overflow:visible}.gr-ui.gr-scroll-sticky{height:calc(100vh - var(--gr-sticky-top,0px));align-self:flex-start;overflow-x:hidden;overflow-y:auto}:where(.gr-grid,.gr-stack){--gr-display:grid;display:grid}:where(.gr-grid){grid-template-columns:repeat(var(--gr-cols),minmax(0,1fr))}:where(.gr-stack){position:relative}:where(.gr-stack) > :where(.gr-ui){grid-area:1/1}:where(.gr-gap){gap:var(--gr-gap)}"
 
 fn css_rule(mut css: StringBuilder, id: i64, suffix: str, idx: i64) {
     if idx < 0 { return }
@@ -2139,7 +2139,33 @@ fn grid_columns(node: PureUiNode) -> i64 {
     cols
 }
 
-fn html_node(node: PureUiNode, mut out: StringBuilder, mut css: StringBuilder, mut seen: HashSet, custom: fn(PureUiNode) -> str, attrs: fn(PureUiNode) -> str) {
+fn scroll_mode(id: i64) -> i64 {
+    // 0 = full-page natural document flow, 1 = sticky viewport sidebar, 2 = fixed inner scroll container
+    if id <= 0 || id >= g_style_specs.len() { return 0 }
+    let bi = g_style_specs[id].base_idx
+    if bi < 0 { return 0 }
+    let b = g_style_bases[bi]
+    if sb_has(b, SB_STICKY) { return 1 }
+    if b.w_kind == DIM_PX || b.h_kind == DIM_PX { return 2 }
+    0
+}
+
+fn scroll_sticky_top(id: i64) -> f64 {
+    if id <= 0 || id >= g_style_specs.len() { return 0.0 }
+    let bi = g_style_specs[id].base_idx
+    if bi < 0 { return 0.0 }
+    g_style_bases[bi].sticky_top
+}
+
+fn is_row_pre_text(id: i64) -> bool {
+    if id <= 0 || id >= g_style_specs.len() { return false }
+    let bi = g_style_specs[id].base_idx
+    if bi < 0 { return false }
+    let b = g_style_bases[bi]
+    b.truncate == 0 && b.w_kind == DIM_AUTO && sb_has(b, SB_FLEX_SHRINK) && b.flex_shrink < 0.01
+}
+
+fn html_node(node: PureUiNode, in_row: bool, mut out: StringBuilder, mut css: StringBuilder, mut seen: HashSet, custom: fn(PureUiNode) -> str, attrs: fn(PureUiNode) -> str) {
     if node.tag_is("#text") {
         node.write_leaf_html(mut out)
         return
@@ -2156,6 +2182,9 @@ fn html_node(node: PureUiNode, mut out: StringBuilder, mut css: StringBuilder, m
     }
     let frag = str.eq(widget, "fragment")
     let tag = html_tag(widget)
+    let id = node.style()
+    let is_row = str.eq(widget, "HStack")
+    var sc_mode: i64 = -1
     if !frag {
         out.push_byte(60)
         out.push_str(tag)
@@ -2166,13 +2195,17 @@ fn html_node(node: PureUiNode, mut out: StringBuilder, mut css: StringBuilder, m
         out.push_str(" class=\"gr-ui")
         let grid = str.eq(widget, "Grid")
         if grid { out.push_str(" gr-grid") }
-        else if str.eq(widget, "HStack") { out.push_str(" gr-row") }
+        else if is_row { out.push_str(" gr-row") }
         else if str.eq(widget, "ZStack") { out.push_str(" gr-stack") }
-        else if str.eq(widget, "ScrollView") { out.push_str(" gr-scroll") }
-        else if str.eq(tag, "div") { out.push_str(" gr-col") }
+        else if str.eq(widget, "ScrollView") {
+            sc_mode = scroll_mode(id)
+            if sc_mode == 0 { out.push_str(" gr-scroll-page") }
+            else if sc_mode == 1 { out.push_str(" gr-scroll gr-scroll-sticky") }
+            else { out.push_str(" gr-scroll") }
+        } else if str.eq(tag, "div") { out.push_str(" gr-col") }
+        if in_row && str.eq(widget, "Text") && is_row_pre_text(id) { out.push_str(" gr-pre") }
         let gap = node.has_prop("gap")
         if gap { out.push_str(" gr-gap") }
-        let id = node.style()
         if id > 0 && id < g_style_specs.len() {
             out.push_str(" gr-s")
             out.push_i64(id)
@@ -2185,10 +2218,11 @@ fn html_node(node: PureUiNode, mut out: StringBuilder, mut css: StringBuilder, m
         }
         out.push_byte(34)
         out.push_str(attrs(node))
-        if grid || gap {
+        if grid || gap || sc_mode == 1 {
             out.push_str(" style=\"")
             if grid { out.push_str("--gr-cols:"); out.push_i64(grid_columns(node)); out.push_byte(59) }
             if gap { css_number(mut out, "--gr-gap:", ui_fmax(0.0, node.prop_f64("gap", 0.0)), "px") }
+            if sc_mode == 1 { css_number(mut out, "--gr-sticky-top:", scroll_sticky_top(id), "px") }
             out.push_byte(34)
         }
         html_widget_attrs(mut out, node, widget, tag)
@@ -2207,7 +2241,7 @@ fn html_node(node: PureUiNode, mut out: StringBuilder, mut css: StringBuilder, m
         var edge = node.first_edge()
         while edge >= 0 {
             let child = node.child_view(edge)
-            html_node(child, mut out, mut css, mut seen, custom, attrs)
+            html_node(child, is_row, mut out, mut css, mut seen, custom, attrs)
             edge = node.next_edge(edge)
         }
     }
@@ -2226,7 +2260,7 @@ pub fn render_web_parts(root: PureUiNode, mut css: StringBuilder, mut body: Stri
     ensure_ui_init()
     var seen = HashSet.new()
     css.push_str(UI_DEFAULT_CSS)
-    html_node(root, mut body, mut css, mut seen, widget, attrs)
+    html_node(root, false, mut body, mut css, mut seen, widget, attrs)
 }
 
 fn ui_render(root: PureUiNode, document: bool, title: str, desc: str) -> str {

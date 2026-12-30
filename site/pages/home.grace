@@ -128,15 +128,15 @@ pub fn build_home_view(
                 // ── HERO: Monumental Swiss Typography ─────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pt(48)) {
                     HStack(gap: 0, style: Style.new().items("end")) {
-                        Text(style: Style.new().font_size_clamp(60.0, 20.5, 304.0).black().line_height(0.80).letter_spacing(-0.068).ml_em(-0.055).color(c_ink())) { "GRACE" }
-                        Text(style: Style.new().font_size_clamp(60.0, 20.5, 304.0).black().line_height(0.80).letter_spacing(-0.068).ml_em(-0.05).color(c_accent())) { "." }
+                        Text(style: Style.new().font_size_clamp(60.0, 20.5, 304.0).black().line_height(0.82).letter_spacing(-0.028).ml_em(-0.03).color(c_ink())) { "GRACE" }
+                        Text(style: Style.new().font_size_clamp(60.0, 20.5, 304.0).black().line_height(0.82).color(c_accent())) { "." }
                     }
 
                     VStack(gap: 6, style: Style.new().w_full().mt(44).pt(36).border_t(1, c_line())) {
-                        Text(style: Style.new().font_size_clamp(30.4, 3.8, 55.2).bold().line_height(1.12).letter_spacing(-0.04).color(c_ink())) {
+                        Text(style: Style.new().font_size_clamp(30.4, 3.8, 55.2).bold().line_height(1.12).letter_spacing(-0.025).color(c_ink())) {
                             "A systems language that proves its own code."
                         }
-                        Text(style: Style.new().font_size_clamp(30.4, 3.8, 55.2).bold().line_height(1.12).letter_spacing(-0.04).color(c_ink3())) {
+                        Text(style: Style.new().font_size_clamp(30.4, 3.8, 55.2).bold().line_height(1.12).letter_spacing(-0.025).color(c_ink3())) {
                             "A self-hosted compiler for x86-64, ARM64 and WebAssembly."
                         }
                     }
@@ -157,7 +157,7 @@ pub fn build_home_view(
                             HStack(gap: 0, style: Style.new().w_full().items("stretch")) {
                                 HStack(gap: if mobile { 10 } else { 14 }, style: Style.new().flex(1).px(if mobile { 14 } else { 28 }).py(if mobile { 14 } else { 22 }).items("center")) {
                                     Text(style: Style.new().mono().font_size_clamp(13.0, 1.48, 20.5).bold().color(c_accent()).shrink(0)) { "$$" }
-                                    Text(style: Style.new().mono().font_size_clamp(13.0, 1.48, 20.5).medium().color(c_ink()).flex(1)) { { cur_cmd } }
+                                    Text(style: Style.new().mono().font_size_clamp(13.0, 1.48, 20.5).medium().color(c_ink()).flex(1).text_align("left")) { { cur_cmd } }
                                 }
                                 VStack(gap: 0, style: Style.new().px(if mobile { 16 } else { 38 }).bg(copy_block_bg).center().shrink(0)) {
                                     Text(style: Style.new().mono().font_size(if mobile { 11.5 } else { 13.0 }).bold().letter_spacing(0.10).color(c_bg())) {
@@ -679,8 +679,8 @@ pub fn build_home_view(
                 // ── CLOSING MONUMENT CTA LIST ─────────────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pt_clamp(76.0, 8.8, 136.0).pb(84)) {
                     HStack(gap: 0, style: Style.new().items("end").mb(56)) {
-                        Text(style: Style.new().font_size_clamp(38.0, 8.2, 120.0).black().line_height(0.90).letter_spacing(-0.055).color(c_ink())) { "Start writing Grace" }
-                        Text(style: Style.new().font_size_clamp(38.0, 8.2, 120.0).black().line_height(0.90).letter_spacing(-0.055).ml_em(-0.05).color(c_accent())) { "." }
+                        Text(style: Style.new().font_size_clamp(38.0, 8.2, 120.0).black().line_height(0.90).letter_spacing(-0.04).color(c_ink())) { "Start writing Grace" }
+                        Text(style: Style.new().font_size_clamp(38.0, 8.2, 120.0).black().line_height(0.90).ml_em(0.01).color(c_accent())) { "." }
                     }
                     VStack(gap: 0, style: Style.new().w_full().border_t(1, c_line())) {
                         @cta_row("cta-docs",     0, "Documentation & Tour",     "Overview, Language Tour, Core Features (Comptime, Borrows, DBM, Effects, Tail Calls) & Guides", "→", "/docs",                           false, false, cta_label_fs, narrow, cta_hover)

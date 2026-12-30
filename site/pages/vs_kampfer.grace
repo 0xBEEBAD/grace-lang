@@ -61,8 +61,8 @@ pub fn build_kampfer_view(vw: f64) -> UiNode {
                         Text(style: Style.new().mono().font_size(13).semibold().letter_spacing(0.10).color(c_ink3())) { "GRACE 0.2.8 VS KAMPFER 0.1.0" }
                     }
                     HStack(gap: 0, style: Style.new().items("end")) {
-                        Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.055).ml_em(-0.03).color(c_ink())) { "153 bytes. Zero cheats" }
-                        Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.055).ml_em(-0.05).color(c_accent())) { "." }
+                        Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.04).ml_em(-0.02).color(c_ink())) { "153 bytes. Zero cheats" }
+                        Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).ml_em(0.01).color(c_accent())) { "." }
                     }
                     Text(style: Style.new().mt(24).font_size_clamp(16.5, 1.8, 22.0).medium().line_height(1.5).color(c_ink2()).max_w(960)) {
                         "Effect-verified supercompilation beats Kampfer on ELF size (153 B vs 167 B), matches its ~0.06 ms kernel floor, speeds up real native -O3 execution, and scores 6/6 on mutation soundness where Kampfer fails 6/6."

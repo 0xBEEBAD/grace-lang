@@ -58,10 +58,10 @@ pub fn build_ichor_view(vw: f64) -> UiNode {
                         Text(style: Style.new().mono().font_size(13).semibold().letter_spacing(0.10).color(c_ink3())) { "GRACE 0.2.10 VS ICHOR 0.1.0" }
                     }
                     VStack(gap: 0) {
-                        Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.055).ml_em(-0.03).color(c_ink())) { "Real gaps found. Fixed on" }
+                        Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.04).ml_em(-0.02).color(c_ink())) { "Real gaps found. Fixed on" }
                         HStack(gap: 0, style: Style.new().items("end")) {
-                            Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.055).ml_em(-0.03).color(c_ink())) { "both ISAs" }
-                            Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.055).ml_em(-0.05).color(c_accent())) { "." }
+                            Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).letter_spacing(-0.04).ml_em(-0.02).color(c_ink())) { "both ISAs" }
+                            Text(style: Style.new().font_size_clamp(36.0, 6.8, 102.4).black().line_height(0.94).ml_em(0.01).color(c_accent())) { "." }
                         }
                     }
                     Text(style: Style.new().mt(24).font_size_clamp(16.5, 1.8, 22.0).medium().line_height(1.5).color(c_ink2()).max_w(960)) {

@@ -140,7 +140,7 @@ pub fn metric_cell(val: str, desc: str, val_fs: f64, border_l: bool, border_t: b
     if border_t { st = st.border_t(1, c_line()) }
     ui {
         VStack(gap: 14, style: st) {
-            Text(style: Style.new().font_size_clamp(34.0, 3.3, 48.0).black().line_height(0.94).letter_spacing(-0.05).color(c_ink())) { { val } }
+            Text(style: Style.new().font_size_clamp(34.0, 3.3, 48.0).black().line_height(0.94).letter_spacing(-0.03).color(c_ink())) { { val } }
             Text(style: Style.new().font_size(15.5).line_height(1.45).color(c_metric_lbl())) { { desc } }
         }
     }
@@ -161,8 +161,8 @@ pub fn band_head(
     } else {
         Style.new().font_size_clamp(38.0, 7.6, 115.2)
     }
-    let title_st = title_base.black().line_height(0.88).letter_spacing(-0.058).color(c_ink())
-    let dot_st   = title_base.black().line_height(0.88).letter_spacing(-0.058).ml_em(-0.055).color(c_accent())
+    let title_st = title_base.black().line_height(0.88).letter_spacing(-0.04).color(c_ink())
+    let dot_st   = title_base.black().line_height(0.88).ml_em(0.01).color(c_accent())
     let lead_st  = Style.new().font_size_clamp(20.8, 2.05, 27.5).semibold().line_height(1.35).letter_spacing(-0.025).color(c_ink2())
     let sub_st   = Style.new().mono().font_size(14).line_height(1.65).letter_spacing(0.01).color(c_ink3())
 

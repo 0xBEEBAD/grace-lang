@@ -214,7 +214,10 @@ fn document_head(mut out: StringBuilder, win: NuiWindow) {
     out.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n")
     out.push_str("<meta name=\"theme-color\" content=\"")
     page_background(mut out, win)
-    out.push_str("\">\n<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n<title>")
+    out.push_str("\">\n<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n")
+    out.push_str("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n")
+    out.push_str("<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n")
+    out.push_str("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap\">\n<title>")
     out.push_str(web_pure.escape_html(title))
     out.push_str("</title>\n")
     if !str.is_empty(win.description) {
@@ -230,14 +233,19 @@ fn document_head(mut out: StringBuilder, win: NuiWindow) {
 pub fn render_base_css(mut out: StringBuilder, win: NuiWindow) {
     out.push_str(":root{color-scheme:")
     out.push_str(if grace_nui_window_is_dark(win) { "dark" } else { "light" })
-    out.push_str(";--g-sans:Inter,system-ui,sans-serif;--g-mono:'JetBrains Mono',ui-monospace,monospace}")
-    out.push_str("*,*::before,*::after{box-sizing:border-box}html,body{margin:0;min-height:100%;width:100%;font-family:var(--g-sans);background:")
+    out.push_str(";--g-sans:'Inter','Helvetica Neue','Neue Haas Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;--g-mono:'JetBrains Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace}")
+    out.push_str("*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;min-height:100%;width:100%;overflow-x:clip;font-family:var(--g-sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;background:")
     page_background(mut out, win)
-    out.push_str("}#grace-root{position:relative;width:100%;height:100vh;height:100dvh;display:flex;flex-direction:column}")
+    out.push_str("}::selection{background:#ff3b1f;color:#050505}")
+    out.push_str("#grace-root{position:relative;width:100%;min-height:100vh;display:flex;flex-direction:column}")
+    out.push_str("#grace-root>.gr-ui{flex:1 0 auto;height:auto;min-height:100vh}")
     out.push_str(":where(.gr-col,.gr-scroll)>:where(.gr-ui){flex-shrink:0}")
     out.push_str(":where(.gr-ui){font:inherit;color:inherit;margin:0;padding:0;border:0;text-decoration:none}")
-    out.push_str(":where(button.gr-ui){background:transparent;cursor:pointer}:where(.gr-ui:disabled){cursor:default}")
+    out.push_str(":where(button.gr-ui){appearance:none;-webkit-appearance:none;display:flex;flex-direction:row;justify-content:center;align-items:center;flex-shrink:0;background:transparent;text-align:inherit;outline:none;cursor:pointer}")
+    out.push_str(":where(a.gr-ui){display:flex;flex-direction:row;justify-content:flex-start;align-items:center;flex-shrink:0}")
+    out.push_str(":where(.gr-ui:disabled){cursor:default}")
     out.push_str(":where(input.gr-ui,textarea.gr-ui,progress.gr-ui){accent-color:currentColor}")
+    out.push_str("@media(max-width:859px){#docs-sidebar,#std-sidebar{display:none!important}}")
 }
 
 // During hydration an element may have inline values for the current
