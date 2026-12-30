@@ -7,7 +7,7 @@ use std.rt_os.{OS_PAGE_SIZE, os_write_all, os_futex_wait, os_futex_wake,
     os_thread_spawn, os_thread_join, os_monotonic_ns, os_sleep_ns,
     os_map, os_unmap, os_guard_page, os_fiber_init}
 use std.rt_alloc.*
-use std.rt_str.{rt_fmt_i64_buf, rt_fmt_f64_buf}
+use std.rt_str.{rt_fmt_i64_buf, rt_fmt_u64_buf, rt_fmt_f64_buf}
 
 // ===========================================================================
 // 1. Pure-Grace Integer & IEEE-754 `f64` Formatting + unbuffered output
@@ -16,6 +16,16 @@ use std.rt_str.{rt_fmt_i64_buf, rt_fmt_f64_buf}
 fn rt_write_i64(fd: i64, v: i64, newline: bool) {
     let buf = __mem.stack_alloc(64)
     var n: i64 = rt_fmt_i64_buf(v, buf)
+    if newline {
+        __mem.store_u8(buf, n, 10)
+        n += 1
+    }
+    let _ = os_write_all(fd, buf, n)
+}
+
+fn rt_write_u64(fd: i64, v: i64, newline: bool) {
+    let buf = __mem.stack_alloc(64)
+    var n: i64 = rt_fmt_u64_buf(v, buf)
     if newline {
         __mem.store_u8(buf, n, 10)
         n += 1
@@ -37,6 +47,11 @@ pub fn grace_println_i64(v: i64) { rt_write_i64(1, v, true) }
 pub fn grace_print_i64(v: i64)   { rt_write_i64(1, v, false) }
 pub fn grace_eprintln_i64(v: i64) { rt_write_i64(2, v, true) }
 pub fn grace_eprint_i64(v: i64)   { rt_write_i64(2, v, false) }
+
+pub fn grace_println_u64(v: i64) { rt_write_u64(1, v, true) }
+pub fn grace_print_u64(v: i64)   { rt_write_u64(1, v, false) }
+pub fn grace_eprintln_u64(v: i64) { rt_write_u64(2, v, true) }
+pub fn grace_eprint_u64(v: i64)   { rt_write_u64(2, v, false) }
 
 pub fn grace_println_f64(bits: i64)  { rt_write_f64(1, bits, true) }
 pub fn grace_print_f64(bits: i64)    { rt_write_f64(1, bits, false) }

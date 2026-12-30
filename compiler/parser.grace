@@ -293,7 +293,10 @@ fn parse_base_type() -> i64 {
         g_p_pos += 1
         let bsym = p_ident_sym()
         p_expect(TK_COLON, "`:`")
+        let saved_pipe = g_p_no_pipe_type
+        g_p_no_pipe_type = 1
         let bty = parse_type()
+        g_p_no_pipe_type = saved_pipe
         var pred: i64 = -1
         if p_eat(TK_PIPE) {
             pred = parse_expr()
