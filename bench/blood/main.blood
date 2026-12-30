@@ -1138,3 +1138,1568 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("${checksum}\n")?
     0
 }
+
+
+namespace blood_bench.fannkuch_11
+
+pub fn fannkuch(n: i64) -> i64 {
+    let nu: u64 = n.to_u64()
+    let perm: Vec<i64> = Vec.filled<i64>(nu, 0)
+    let perm1: Vec<i64> = Vec.filled<i64>(nu, 0)
+    let count: Vec<i64> = Vec.filled<i64>(nu, 0)
+    for i in 0u64..nu {
+        perm1[i] = i.to_i64()
+    }
+
+    let max_flips: i64 = 0
+    let checksum: i64 = 0
+    let perm_count: i64 = 0
+    let r: i64 = n
+
+    while true {
+        while r != 1 {
+            count[(r - 1).to_u64()] = r
+            r -= 1
+        }
+        for i in 0u64..nu {
+            perm[i] = perm1[i]
+        }
+        let flips: i64 = 0
+        let k: i64 = perm[0u64]
+        while k != 0 {
+            let lo: u64 = 0u64
+            let hi: u64 = k.to_u64()
+            while lo < hi {
+                let tmp: i64 = perm[lo]
+                perm[lo] = perm[hi]
+                perm[hi] = tmp
+                lo += 1u64
+                hi -= 1u64
+            }
+            flips += 1
+            k = perm[0u64]
+        }
+        if flips > max_flips {
+            max_flips = flips
+        }
+        if (perm_count & 1) == 0 {
+            checksum += flips
+        } else {
+            checksum -= flips
+        }
+        perm_count += 1
+
+        while true {
+            if r == n {
+                return checksum * 1000 + max_flips
+            }
+            let p0: i64 = perm1[0u64]
+            let ru: u64 = r.to_u64()
+            let i: u64 = 0u64
+            while i < ru {
+                perm1[i] = perm1[i + 1u64]
+                i += 1u64
+            }
+            perm1[ru] = p0
+            count[ru] = count[ru] - 1
+            if count[ru] > 0 {
+                break
+            }
+            r += 1
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ans = fannkuch(11)
+    std.sys.Stdio.write_out("${ans}\n")?
+    0
+}
+
+namespace blood_bench.fannkuch_11_wrap
+
+@overflow(wrap)
+pub fn fannkuch_w(n: i64) -> i64 {
+    let nu: u64 = n.to_u64()
+    let perm: Vec<i64> = Vec.filled<i64>(nu, 0)
+    let perm1: Vec<i64> = Vec.filled<i64>(nu, 0)
+    let count: Vec<i64> = Vec.filled<i64>(nu, 0)
+    for i in 0u64..nu {
+        perm1[i] = i.to_i64()
+    }
+
+    let max_flips: i64 = 0
+    let checksum: i64 = 0
+    let perm_count: i64 = 0
+    let r: i64 = n
+
+    while true {
+        while r != 1 {
+            count[(r - 1).to_u64()] = r
+            r -= 1
+        }
+        for i in 0u64..nu {
+            perm[i] = perm1[i]
+        }
+        let flips: i64 = 0
+        let k: i64 = perm[0u64]
+        while k != 0 {
+            let lo: u64 = 0u64
+            let hi: u64 = k.to_u64()
+            while lo < hi {
+                let tmp: i64 = perm[lo]
+                perm[lo] = perm[hi]
+                perm[hi] = tmp
+                lo += 1u64
+                hi -= 1u64
+            }
+            flips += 1
+            k = perm[0u64]
+        }
+        if flips > max_flips {
+            max_flips = flips
+        }
+        if (perm_count & 1) == 0 {
+            checksum += flips
+        } else {
+            checksum -= flips
+        }
+        perm_count += 1
+
+        while true {
+            if r == n {
+                return checksum * 1000 + max_flips
+            }
+            let p0: i64 = perm1[0u64]
+            let ru: u64 = r.to_u64()
+            let i: u64 = 0u64
+            while i < ru {
+                perm1[i] = perm1[i + 1u64]
+                i += 1u64
+            }
+            perm1[ru] = p0
+            count[ru] = count[ru] - 1
+            if count[ru] > 0 {
+                break
+            }
+            r += 1
+        }
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ans = fannkuch_w(11)
+    std.sys.Stdio.write_out("${ans}\n")?
+    0
+}
+
+namespace blood_bench.mandelbrot_4k
+
+pub fn mandel_rows(y_start: i64, y_end: i64, y_step: i64) -> i64 {
+    let scale: f64 = 1.0 / 4000.0
+    let bytes_per_row: i64 = 500
+    let strip_sum: i64 = 0
+    let y: i64 = y_start
+    while y < y_end {
+        let ci: f64 = (y * 2 - 4000).to_f64() * scale
+        let row_hash: i64 = (y + 1) & 2147483647
+        let row_bits: i64 = 0
+        let xb: i64 = 0
+        while xb < bytes_per_row {
+            let x0: i64 = xb * 8
+            let byte_acc: i64 = 0
+            let b: i64 = 0
+            while b < 8 {
+                let cr: f64 = ((x0 + b) * 2 - 6000).to_f64() * scale
+                let zr: f64 = 0.0
+                let zi: f64 = 0.0
+                let zr2: f64 = 0.0
+                let zi2: f64 = 0.0
+                let in_set: i64 = 1
+                let it: i64 = 0
+                while it < 50 {
+                    let t: f64 = zr * zi
+                    zi = (t + t) + ci
+                    zr = (zr2 - zi2) + cr
+                    zr2 = zr * zr
+                    zi2 = zi * zi
+                    if zr2 + zi2 > 4.0 {
+                        in_set = 0
+                        break
+                    }
+                    it += 1
+                }
+                byte_acc = (byte_acc << 1) | in_set
+                row_bits += in_set
+                b += 1
+            }
+            row_hash = (row_hash * 131 + byte_acc) & 2147483647
+            xb += 1
+        }
+        strip_sum += (row_hash << 12) + row_bits
+        y += y_step
+    }
+    strip_sum
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ans = mandel_rows(0, 4000, 1)
+    std.sys.Stdio.write_out("${ans}\n")?
+    0
+}
+
+namespace blood_bench.mandelbrot_4k_wrap
+
+@overflow(wrap)
+pub fn mandel_rows_w(y_start: i64, y_end: i64, y_step: i64) -> i64 {
+    let scale: f64 = 1.0 / 4000.0
+    let bytes_per_row: i64 = 500
+    let strip_sum: i64 = 0
+    let y: i64 = y_start
+    while y < y_end {
+        let ci: f64 = (y * 2 - 4000).to_f64() * scale
+        let row_hash: i64 = (y + 1) & 2147483647
+        let row_bits: i64 = 0
+        let xb: i64 = 0
+        while xb < bytes_per_row {
+            let x0: i64 = xb * 8
+            let byte_acc: i64 = 0
+            let b: i64 = 0
+            while b < 8 {
+                let cr: f64 = ((x0 + b) * 2 - 6000).to_f64() * scale
+                let zr: f64 = 0.0
+                let zi: f64 = 0.0
+                let zr2: f64 = 0.0
+                let zi2: f64 = 0.0
+                let in_set: i64 = 1
+                let it: i64 = 0
+                while it < 50 {
+                    let t: f64 = zr * zi
+                    zi = (t + t) + ci
+                    zr = (zr2 - zi2) + cr
+                    zr2 = zr * zr
+                    zi2 = zi * zi
+                    if zr2 + zi2 > 4.0 {
+                        in_set = 0
+                        break
+                    }
+                    it += 1
+                }
+                byte_acc = (byte_acc << 1) | in_set
+                row_bits += in_set
+                b += 1
+            }
+            row_hash = (row_hash * 131 + byte_acc) & 2147483647
+            xb += 1
+        }
+        strip_sum += (row_hash << 12) + row_bits
+        y += y_step
+    }
+    strip_sum
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ans = mandel_rows_w(0, 4000, 1)
+    std.sys.Stdio.write_out("${ans}\n")?
+    0
+}
+
+namespace blood_bench.nqueens_14
+
+pub fn solve(cols: i64, diag1: i64, diag2: i64, all_ones: i64) -> i64 {
+    if cols == all_ones {
+        return 1
+    }
+    let count: i64 = 0
+    let avail: i64 = all_ones ^ (cols | diag1 | diag2)
+    while avail != 0 {
+        let bit: i64 = avail & (-avail)
+        avail = avail ^ bit
+        count += solve(cols | bit, ((diag1 | bit) << 1) & all_ones, (diag2 | bit) >> 1, all_ones)
+    }
+    count
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let all_ones: i64 = (1i64 << 14) - 1
+    let ans = solve(0, 0, 0, all_ones)
+    std.sys.Stdio.write_out("${ans}\n")?
+    0
+}
+
+namespace blood_bench.nqueens_14_wrap
+
+@overflow(wrap)
+pub fn solve_w(cols: i64, diag1: i64, diag2: i64, all_ones: i64) -> i64 {
+    if cols == all_ones {
+        return 1
+    }
+    let count: i64 = 0
+    let avail: i64 = all_ones ^ (cols | diag1 | diag2)
+    while avail != 0 {
+        let bit: i64 = avail & (-avail)
+        avail = avail ^ bit
+        count += solve_w(cols | bit, ((diag1 | bit) << 1) & all_ones, (diag2 | bit) >> 1, all_ones)
+    }
+    count
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let all_ones: i64 = (1i64 << 14) - 1
+    let ans = solve_w(0, 0, 0, all_ones)
+    std.sys.Stdio.write_out("${ans}\n")?
+    0
+}
+
+namespace blood_bench.dijkstra_500k
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 500_000u64
+    let m: u64 = n * 4u64
+    let inf: i64 = 1_000_000_000_000_000
+    let mod_v: i64 = 1_000_000_007
+
+    let head: Vec<i32> = Vec.filled<i32>(n + 1u64, 0i32)
+    let edge_to: Vec<i32> = Vec.filled<i32>(m, 0i32)
+    let edge_w: Vec<i32> = Vec.filled<i32>(m, 0i32)
+
+    let state: i64 = 42
+    for u in 0u64..n {
+        let base: u64 = u * 4u64
+        head[u] = base.to_i32()
+        state = (state * 1103515245 + 12345) & 2147483647
+        let next_u: u64 = if u + 1u64 == n { 0u64 } else { u + 1u64 }
+        edge_to[base] = next_u.to_i32()
+        edge_w[base] = ((state % 1000) + 1).to_i32()
+        for k in 1u64..4u64 {
+            state = (state * 1103515245 + 12345) & 2147483647
+            let v: i64 = state % 500_000
+            state = (state * 1103515245 + 12345) & 2147483647
+            let w: i64 = (state % 1000) + 1
+            edge_to[base + k] = v.to_i32()
+            edge_w[base + k] = w.to_i32()
+        }
+    }
+    head[n] = m.to_i32()
+
+    let dist: Vec<i64> = Vec.filled<i64>(n, inf)
+    dist[0u64] = 0
+
+    let hd: Vec<i64> = Vec.with_capacity<i64>(65536u64)
+    let hu: Vec<i32> = Vec.with_capacity<i32>(65536u64)
+    hd.push(0)
+    hu.push(0i32)
+    let hsize: u64 = 1u64
+
+    while hsize > 0u64 {
+        let d: i64 = hd[0u64]
+        let u: u64 = hu[0u64].to_u64()
+        hsize -= 1u64
+        if hsize > 0u64 {
+            let last_d: i64 = hd[hsize]
+            let last_u: i32 = hu[hsize]
+            let i: u64 = 0u64
+            while true {
+                let left: u64 = (i << 1u64) + 1u64
+                if left >= hsize { break }
+                let smallest: u64 = left
+                let right: u64 = left + 1u64
+                if right < hsize && hd[right] < hd[left] {
+                    smallest = right
+                }
+                if last_d <= hd[smallest] { break }
+                hd[i] = hd[smallest]
+                hu[i] = hu[smallest]
+                i = smallest
+            }
+            hd[i] = last_d
+            hu[i] = last_u
+        }
+
+        if d > dist[u] {
+            continue
+        }
+
+        let e_start: u64 = head[u].to_u64()
+        let e_end: u64 = head[u + 1u64].to_u64()
+        let e: u64 = e_start
+        while e < e_end {
+            let v: u64 = edge_to[e].to_u64()
+            let nd: i64 = d + edge_w[e].to_i64()
+            if nd < dist[v] {
+                dist[v] = nd
+                let pos: u64 = hsize
+                hsize += 1u64
+                if hsize > hd.len() {
+                    hd.push(nd)
+                    hu.push(v.to_i32())
+                }
+                while pos > 0u64 {
+                    let p: u64 = (pos - 1u64) >> 1u64
+                    if hd[p] <= nd { break }
+                    hd[pos] = hd[p]
+                    hu[pos] = hu[p]
+                    pos = p
+                }
+                hd[pos] = nd
+                hu[pos] = v.to_i32()
+            }
+            e += 1u64
+        }
+    }
+
+    let sum: i64 = 0
+    for i in 0u64..n {
+        sum = (sum + dist[i]) % mod_v
+    }
+    std.sys.Stdio.write_out("${sum}\n")?
+    0
+}
+
+namespace blood_bench.dijkstra_500k_wrap
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 500_000u64
+    let m: u64 = n * 4u64
+    let inf: i64 = 1_000_000_000_000_000
+    let mod_v: i64 = 1_000_000_007
+
+    let head: Vec<i32> = Vec.filled<i32>(n + 1u64, 0i32)
+    let edge_to: Vec<i32> = Vec.filled<i32>(m, 0i32)
+    let edge_w: Vec<i32> = Vec.filled<i32>(m, 0i32)
+
+    let state: i64 = 42
+    for u in 0u64..n {
+        let base: u64 = u * 4u64
+        head[u] = base.to_i32()
+        state = (state * 1103515245 + 12345) & 2147483647
+        let next_u: u64 = if u + 1u64 == n { 0u64 } else { u + 1u64 }
+        edge_to[base] = next_u.to_i32()
+        edge_w[base] = ((state % 1000) + 1).to_i32()
+        for k in 1u64..4u64 {
+            state = (state * 1103515245 + 12345) & 2147483647
+            let v: i64 = state % 500_000
+            state = (state * 1103515245 + 12345) & 2147483647
+            let w: i64 = (state % 1000) + 1
+            edge_to[base + k] = v.to_i32()
+            edge_w[base + k] = w.to_i32()
+        }
+    }
+    head[n] = m.to_i32()
+
+    let dist: Vec<i64> = Vec.filled<i64>(n, inf)
+    dist[0u64] = 0
+
+    let hd: Vec<i64> = Vec.with_capacity<i64>(65536u64)
+    let hu: Vec<i32> = Vec.with_capacity<i32>(65536u64)
+    hd.push(0)
+    hu.push(0i32)
+    let hsize: u64 = 1u64
+
+    while hsize > 0u64 {
+        let d: i64 = hd[0u64]
+        let u: u64 = hu[0u64].to_u64()
+        hsize -= 1u64
+        if hsize > 0u64 {
+            let last_d: i64 = hd[hsize]
+            let last_u: i32 = hu[hsize]
+            let i: u64 = 0u64
+            while true {
+                let left: u64 = (i << 1u64) + 1u64
+                if left >= hsize { break }
+                let smallest: u64 = left
+                let right: u64 = left + 1u64
+                if right < hsize && hd[right] < hd[left] {
+                    smallest = right
+                }
+                if last_d <= hd[smallest] { break }
+                hd[i] = hd[smallest]
+                hu[i] = hu[smallest]
+                i = smallest
+            }
+            hd[i] = last_d
+            hu[i] = last_u
+        }
+
+        if d > dist[u] {
+            continue
+        }
+
+        let e_start: u64 = head[u].to_u64()
+        let e_end: u64 = head[u + 1u64].to_u64()
+        let e: u64 = e_start
+        while e < e_end {
+            let v: u64 = edge_to[e].to_u64()
+            let nd: i64 = d + edge_w[e].to_i64()
+            if nd < dist[v] {
+                dist[v] = nd
+                let pos: u64 = hsize
+                hsize += 1u64
+                if hsize > hd.len() {
+                    hd.push(nd)
+                    hu.push(v.to_i32())
+                }
+                while pos > 0u64 {
+                    let p: u64 = (pos - 1u64) >> 1u64
+                    if hd[p] <= nd { break }
+                    hd[pos] = hd[p]
+                    hu[pos] = hu[p]
+                    pos = p
+                }
+                hd[pos] = nd
+                hu[pos] = v.to_i32()
+            }
+            e += 1u64
+        }
+    }
+
+    let sum: i64 = 0
+    for i in 0u64..n {
+        sum = (sum + dist[i]) % mod_v
+    }
+    std.sys.Stdio.write_out("${sum}\n")?
+    0
+}
+
+namespace blood_bench.raytrace_1k
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w_px: i64 = 1024
+    let h_px: i64 = 1024
+    let n_spheres: u64 = 16u64
+
+    let sx: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let sy: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let sz: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let sr: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let sr2: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let inv_sr: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let cr: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let cg: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let cb: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let refl: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+
+    sx[0u64] = 0.0
+    sy[0u64] = -1001.0
+    sz[0u64] = 4.0
+    sr[0u64] = 1000.0
+    sr2[0u64] = 1000.0 * 1000.0
+    inv_sr[0u64] = 1.0 / 1000.0
+    cr[0u64] = 0.72
+    cg[0u64] = 0.72
+    cb[0u64] = 0.68
+    refl[0u64] = 0.25
+
+    for i in 1u64..n_spheres {
+        let ii: i64 = i.to_i64()
+        let k: i64 = ii - 1
+        let row: i64 = k / 5
+        let col: i64 = k % 5
+        let row_off: f64 = if (row & 1) == 1 { 0.45 } else { -0.25 }
+        let col_odd: f64 = if (col & 1) == 1 { 0.4 } else { 0.0 }
+        sx[i] = (col - 2).to_f64() * 1.9 + row_off
+        sy[i] = -0.15 + (k % 3).to_f64() * 0.72 + row.to_f64() * 0.35
+        sz[i] = 1.2 + row.to_f64() * 2.4 + col_odd
+        let rad: f64 = 0.55 + (k % 4).to_f64() * 0.14
+        sr[i] = rad
+        sr2[i] = rad * rad
+        inv_sr[i] = 1.0 / rad
+        cr[i] = 0.2 + ((ii * 37) % 10).to_f64() * 0.08
+        cg[i] = 0.2 + ((ii * 53) % 10).to_f64() * 0.08
+        cb[i] = 0.2 + ((ii * 71) % 10).to_f64() * 0.08
+        refl[i] = 0.15 + (k % 4).to_f64() * 0.15
+    }
+
+    let light_x: f64 = 6.0
+    let light_y: f64 = 10.0
+    let light_z: f64 = -4.0
+    let inv_w: f64 = 1.0 / 1024.0
+    let inv_h: f64 = 1.0 / 1024.0
+
+    let sum_r: f64 = 0.0
+    let sum_g: f64 = 0.0
+    let sum_b: f64 = 0.0
+    let wsum_r: f64 = 0.0
+    let wsum_g: f64 = 0.0
+    let wsum_b: f64 = 0.0
+
+    for y in 0i64..h_px {
+        let v: f64 = (0.5 - (y.to_f64() + 0.5) * inv_h) * 2.0
+        for x in 0i64..w_px {
+            let u: f64 = ((x.to_f64() + 0.5) * inv_w - 0.5) * 2.0
+            let dz0: f64 = 1.6
+            let inv_len: f64 = 1.0 / std.f64.sqrt(u * u + v * v + dz0 * dz0)
+            let rox: f64 = 0.0
+            let roy: f64 = 1.8
+            let roz: f64 = -6.0
+            let rdx: f64 = u * inv_len
+            let rdy: f64 = v * inv_len
+            let rdz: f64 = dz0 * inv_len
+
+            let acc_r: f64 = 0.0
+            let acc_g: f64 = 0.0
+            let acc_b: f64 = 0.0
+            let atten: f64 = 1.0
+
+            let bounce: i64 = 0
+            while bounce < 3 {
+                let best_t: f64 = 1.0e20
+                let hit: i64 = -1
+                let i: u64 = 0u64
+                while i < n_spheres {
+                    let ocx = rox - sx[i]
+                    let ocy = roy - sy[i]
+                    let ocz = roz - sz[i]
+                    let b = ocx * rdx + ocy * rdy + ocz * rdz
+                    let c = ocx * ocx + ocy * ocy + ocz * ocz - sr2[i]
+                    let disc = b * b - c
+                    if disc > 0.0 {
+                        let t = -b - std.f64.sqrt(disc)
+                        if t > 1.0e-4 && t < best_t {
+                            best_t = t
+                            hit = i.to_i64()
+                        }
+                    }
+                    i += 1u64
+                }
+
+                if hit < 0 {
+                    let sky = 0.5 * (rdy + 1.0)
+                    acc_r += atten * (0.2 + 0.3 * sky)
+                    acc_g += atten * (0.35 + 0.4 * sky)
+                    acc_b += atten * (0.6 + 0.35 * sky)
+                    break
+                }
+
+                let hi: u64 = hit.to_u64()
+                let hx = rox + best_t * rdx
+                let hy = roy + best_t * rdy
+                let hz = roz + best_t * rdz
+                let ir = inv_sr[hi]
+                let nx = (hx - sx[hi]) * ir
+                let ny = (hy - sy[hi]) * ir
+                let nz = (hz - sz[hi]) * ir
+
+                let lvx = light_x - hx
+                let lvy = light_y - hy
+                let lvz = light_z - hz
+                let ldist = std.f64.sqrt(lvx * lvx + lvy * lvy + lvz * lvz)
+                let inv_ld = 1.0 / ldist
+                let lx = lvx * inv_ld
+                let ly = lvy * inv_ld
+                let lz = lvz * inv_ld
+
+                let ndotl = nx * lx + ny * ly + nz * lz
+                let diff: f64 = 0.0
+                if ndotl > 0.0 {
+                    let sox = hx + nx * 1.0e-4
+                    let soy = hy + ny * 1.0e-4
+                    let soz = hz + nz * 1.0e-4
+                    let in_shadow: bool = false
+                    let j: u64 = 0u64
+                    while j < n_spheres {
+                        let ocx = sox - sx[j]
+                        let ocy = soy - sy[j]
+                        let ocz = soz - sz[j]
+                        let b = ocx * lx + ocy * ly + ocz * lz
+                        let c = ocx * ocx + ocy * ocy + ocz * ocz - sr2[j]
+                        let disc = b * b - c
+                        if disc > 0.0 {
+                            let st = -b - std.f64.sqrt(disc)
+                            if st > 1.0e-4 && st < ldist {
+                                in_shadow = true
+                                break
+                            }
+                        }
+                        j += 1u64
+                    }
+                    if !in_shadow {
+                        diff = ndotl
+                    }
+                }
+
+                let shade = 0.12 + 0.88 * diff
+                let kr = refl[hi]
+                let local_w = if bounce == 2 { atten } else { atten * (1.0 - kr) }
+                acc_r += local_w * cr[hi] * shade
+                acc_g += local_w * cg[hi] * shade
+                acc_b += local_w * cb[hi] * shade
+
+                if bounce < 2 && kr > 0.0 {
+                    atten = atten * kr
+                    let dot_rn = rdx * nx + rdy * ny + rdz * nz
+                    let two_dot = 2.0 * dot_rn
+                    rdx = rdx - two_dot * nx
+                    rdy = rdy - two_dot * ny
+                    rdz = rdz - two_dot * nz
+                    rox = hx + nx * 1.0e-4
+                    roy = hy + ny * 1.0e-4
+                    roz = hz + nz * 1.0e-4
+                } else {
+                    break
+                }
+                bounce += 1
+            }
+
+            if acc_r > 1.0 { acc_r = 1.0 }
+            if acc_g > 1.0 { acc_g = 1.0 }
+            if acc_b > 1.0 { acc_b = 1.0 }
+            sum_r += acc_r
+            sum_g += acc_g
+            sum_b += acc_b
+            let pw: f64 = (((x * 7 + y * 13) & 15) + 1).to_f64()
+            wsum_r += acc_r * pw
+            wsum_g += acc_g * pw
+            wsum_b += acc_b * pw
+        }
+    }
+
+    let cr_i: i64 = (sum_r * 100.0 + 0.5).to_i64()
+    let cg_i: i64 = (sum_g * 100.0 + 0.5).to_i64()
+    let cb_i: i64 = (sum_b * 100.0 + 0.5).to_i64()
+    let wr_i: i64 = (wsum_r * 10.0 + 0.5).to_i64()
+    let wg_i: i64 = (wsum_g * 10.0 + 0.5).to_i64()
+    let wb_i: i64 = (wsum_b * 10.0 + 0.5).to_i64()
+    let checksum: i64 = cr_i * 3 + cg_i * 5 + cb_i * 7 + wr_i + wg_i + wb_i
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.raytrace_1k_wrap
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w_px: i64 = 1024
+    let h_px: i64 = 1024
+    let n_spheres: u64 = 16u64
+
+    let sx: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let sy: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let sz: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let sr: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let sr2: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let inv_sr: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let cr: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let cg: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let cb: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+    let refl: Vec<f64> = Vec.filled<f64>(n_spheres, 0.0)
+
+    sx[0u64] = 0.0
+    sy[0u64] = -1001.0
+    sz[0u64] = 4.0
+    sr[0u64] = 1000.0
+    sr2[0u64] = 1000.0 * 1000.0
+    inv_sr[0u64] = 1.0 / 1000.0
+    cr[0u64] = 0.72
+    cg[0u64] = 0.72
+    cb[0u64] = 0.68
+    refl[0u64] = 0.25
+
+    for i in 1u64..n_spheres {
+        let ii: i64 = i.to_i64()
+        let k: i64 = ii - 1
+        let row: i64 = k / 5
+        let col: i64 = k % 5
+        let row_off: f64 = if (row & 1) == 1 { 0.45 } else { -0.25 }
+        let col_odd: f64 = if (col & 1) == 1 { 0.4 } else { 0.0 }
+        sx[i] = (col - 2).to_f64() * 1.9 + row_off
+        sy[i] = -0.15 + (k % 3).to_f64() * 0.72 + row.to_f64() * 0.35
+        sz[i] = 1.2 + row.to_f64() * 2.4 + col_odd
+        let rad: f64 = 0.55 + (k % 4).to_f64() * 0.14
+        sr[i] = rad
+        sr2[i] = rad * rad
+        inv_sr[i] = 1.0 / rad
+        cr[i] = 0.2 + ((ii * 37) % 10).to_f64() * 0.08
+        cg[i] = 0.2 + ((ii * 53) % 10).to_f64() * 0.08
+        cb[i] = 0.2 + ((ii * 71) % 10).to_f64() * 0.08
+        refl[i] = 0.15 + (k % 4).to_f64() * 0.15
+    }
+
+    let light_x: f64 = 6.0
+    let light_y: f64 = 10.0
+    let light_z: f64 = -4.0
+    let inv_w: f64 = 1.0 / 1024.0
+    let inv_h: f64 = 1.0 / 1024.0
+
+    let sum_r: f64 = 0.0
+    let sum_g: f64 = 0.0
+    let sum_b: f64 = 0.0
+    let wsum_r: f64 = 0.0
+    let wsum_g: f64 = 0.0
+    let wsum_b: f64 = 0.0
+
+    for y in 0i64..h_px {
+        let v: f64 = (0.5 - (y.to_f64() + 0.5) * inv_h) * 2.0
+        for x in 0i64..w_px {
+            let u: f64 = ((x.to_f64() + 0.5) * inv_w - 0.5) * 2.0
+            let dz0: f64 = 1.6
+            let inv_len: f64 = 1.0 / std.f64.sqrt(u * u + v * v + dz0 * dz0)
+            let rox: f64 = 0.0
+            let roy: f64 = 1.8
+            let roz: f64 = -6.0
+            let rdx: f64 = u * inv_len
+            let rdy: f64 = v * inv_len
+            let rdz: f64 = dz0 * inv_len
+
+            let acc_r: f64 = 0.0
+            let acc_g: f64 = 0.0
+            let acc_b: f64 = 0.0
+            let atten: f64 = 1.0
+
+            let bounce: i64 = 0
+            while bounce < 3 {
+                let best_t: f64 = 1.0e20
+                let hit: i64 = -1
+                let i: u64 = 0u64
+                while i < n_spheres {
+                    let ocx = rox - sx[i]
+                    let ocy = roy - sy[i]
+                    let ocz = roz - sz[i]
+                    let b = ocx * rdx + ocy * rdy + ocz * rdz
+                    let c = ocx * ocx + ocy * ocy + ocz * ocz - sr2[i]
+                    let disc = b * b - c
+                    if disc > 0.0 {
+                        let t = -b - std.f64.sqrt(disc)
+                        if t > 1.0e-4 && t < best_t {
+                            best_t = t
+                            hit = i.to_i64()
+                        }
+                    }
+                    i += 1u64
+                }
+
+                if hit < 0 {
+                    let sky = 0.5 * (rdy + 1.0)
+                    acc_r += atten * (0.2 + 0.3 * sky)
+                    acc_g += atten * (0.35 + 0.4 * sky)
+                    acc_b += atten * (0.6 + 0.35 * sky)
+                    break
+                }
+
+                let hi: u64 = hit.to_u64()
+                let hx = rox + best_t * rdx
+                let hy = roy + best_t * rdy
+                let hz = roz + best_t * rdz
+                let ir = inv_sr[hi]
+                let nx = (hx - sx[hi]) * ir
+                let ny = (hy - sy[hi]) * ir
+                let nz = (hz - sz[hi]) * ir
+
+                let lvx = light_x - hx
+                let lvy = light_y - hy
+                let lvz = light_z - hz
+                let ldist = std.f64.sqrt(lvx * lvx + lvy * lvy + lvz * lvz)
+                let inv_ld = 1.0 / ldist
+                let lx = lvx * inv_ld
+                let ly = lvy * inv_ld
+                let lz = lvz * inv_ld
+
+                let ndotl = nx * lx + ny * ly + nz * lz
+                let diff: f64 = 0.0
+                if ndotl > 0.0 {
+                    let sox = hx + nx * 1.0e-4
+                    let soy = hy + ny * 1.0e-4
+                    let soz = hz + nz * 1.0e-4
+                    let in_shadow: bool = false
+                    let j: u64 = 0u64
+                    while j < n_spheres {
+                        let ocx = sox - sx[j]
+                        let ocy = soy - sy[j]
+                        let ocz = soz - sz[j]
+                        let b = ocx * lx + ocy * ly + ocz * lz
+                        let c = ocx * ocx + ocy * ocy + ocz * ocz - sr2[j]
+                        let disc = b * b - c
+                        if disc > 0.0 {
+                            let st = -b - std.f64.sqrt(disc)
+                            if st > 1.0e-4 && st < ldist {
+                                in_shadow = true
+                                break
+                            }
+                        }
+                        j += 1u64
+                    }
+                    if !in_shadow {
+                        diff = ndotl
+                    }
+                }
+
+                let shade = 0.12 + 0.88 * diff
+                let kr = refl[hi]
+                let local_w = if bounce == 2 { atten } else { atten * (1.0 - kr) }
+                acc_r += local_w * cr[hi] * shade
+                acc_g += local_w * cg[hi] * shade
+                acc_b += local_w * cb[hi] * shade
+
+                if bounce < 2 && kr > 0.0 {
+                    atten = atten * kr
+                    let dot_rn = rdx * nx + rdy * ny + rdz * nz
+                    let two_dot = 2.0 * dot_rn
+                    rdx = rdx - two_dot * nx
+                    rdy = rdy - two_dot * ny
+                    rdz = rdz - two_dot * nz
+                    rox = hx + nx * 1.0e-4
+                    roy = hy + ny * 1.0e-4
+                    roz = hz + nz * 1.0e-4
+                } else {
+                    break
+                }
+                bounce += 1
+            }
+
+            if acc_r > 1.0 { acc_r = 1.0 }
+            if acc_g > 1.0 { acc_g = 1.0 }
+            if acc_b > 1.0 { acc_b = 1.0 }
+            sum_r += acc_r
+            sum_g += acc_g
+            sum_b += acc_b
+            let pw: f64 = (((x * 7 + y * 13) & 15) + 1).to_f64()
+            wsum_r += acc_r * pw
+            wsum_g += acc_g * pw
+            wsum_b += acc_b * pw
+        }
+    }
+
+    let cr_i: i64 = (sum_r * 100.0 + 0.5).to_i64()
+    let cg_i: i64 = (sum_g * 100.0 + 0.5).to_i64()
+    let cb_i: i64 = (sum_b * 100.0 + 0.5).to_i64()
+    let wr_i: i64 = (wsum_r * 10.0 + 0.5).to_i64()
+    let wg_i: i64 = (wsum_g * 10.0 + 0.5).to_i64()
+    let wb_i: i64 = (wsum_b * 10.0 + 0.5).to_i64()
+    let checksum: i64 = cr_i * 3 + cg_i * 5 + cb_i * 7 + wr_i + wg_i + wb_i
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.fft_1m
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 1_048_576u64
+    let re: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let im: Vec<f64> = Vec.filled<f64>(n, 0.0)
+
+    let st: i64 = 12345
+    for i in 0u64..n {
+        st = (st * 1103515245 + 12345) & 2147483647
+        re[i] = (((st >> 16) & 1023) - 512).to_f64() * 0.001953125
+        st = (st * 1103515245 + 12345) & 2147483647
+        im[i] = (((st >> 16) & 1023) - 512).to_f64() * 0.001953125
+    }
+
+    let j: u64 = 0u64
+    for i in 1u64..n {
+        let bit: u64 = n >> 1u64
+        while (j & bit) != 0u64 {
+            j = j ^ bit
+            bit = bit >> 1u64
+        }
+        j = j ^ bit
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+
+    let neg_tau: f64 = -6.28318530717958647692
+    let len: u64 = 2u64
+    while len <= n {
+        let half: u64 = len >> 1u64
+        let ang: f64 = neg_tau / len.to_f64()
+        let wlen_re: f64 = std.f64.cos(ang)
+        let wlen_im: f64 = std.f64.sin(ang)
+        let i: u64 = 0u64
+        while i < n {
+            let w_re: f64 = 1.0
+            let w_im: f64 = 0.0
+            let k: u64 = 0u64
+            while k < half {
+                let u = i + k
+                let v = u + half
+                let rv = re[v]
+                let iv = im[v]
+                let vr = rv * w_re - iv * w_im
+                let vi = rv * w_im + iv * w_re
+                let ur = re[u]
+                let ui = im[u]
+                re[u] = ur + vr
+                im[u] = ui + vi
+                re[v] = ur - vr
+                im[v] = ui - vi
+                let nw_re = w_re * wlen_re - w_im * wlen_im
+                w_im = w_re * wlen_im + w_im * wlen_re
+                w_re = nw_re
+                k += 1u64
+            }
+            i += len
+        }
+        len = len << 1u64
+    }
+
+    let sum_mag: f64 = 0.0
+    let w_re_sum: f64 = 0.0
+    let w_im_sum: f64 = 0.0
+    for k in 0u64..n {
+        let r = re[k]
+        let m = im[k]
+        sum_mag += std.f64.sqrt(r * r + m * m)
+        let w: f64 = (((k * 37u64 + 13u64) & 63u64) + 1u64).to_f64()
+        w_re_sum += r * w
+        w_im_sum += m * w
+    }
+    let q_mag: i64 = (sum_mag * 0.01 + 0.5).to_i64()
+    let q_re: i64 = (std.f64.abs(w_re_sum) * 0.01 + 0.5).to_i64()
+    let q_im: i64 = (std.f64.abs(w_im_sum) * 0.01 + 0.5).to_i64()
+    let out: i64 = q_mag + q_re + q_im
+    std.sys.Stdio.write_out("${out}\n")?
+    0
+}
+
+namespace blood_bench.fft_1m_wrap
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 1_048_576u64
+    let re: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let im: Vec<f64> = Vec.filled<f64>(n, 0.0)
+
+    let st: i64 = 12345
+    for i in 0u64..n {
+        st = (st * 1103515245 + 12345) & 2147483647
+        re[i] = (((st >> 16) & 1023) - 512).to_f64() * 0.001953125
+        st = (st * 1103515245 + 12345) & 2147483647
+        im[i] = (((st >> 16) & 1023) - 512).to_f64() * 0.001953125
+    }
+
+    let j: u64 = 0u64
+    for i in 1u64..n {
+        let bit: u64 = n >> 1u64
+        while (j & bit) != 0u64 {
+            j = j ^ bit
+            bit = bit >> 1u64
+        }
+        j = j ^ bit
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+
+    let neg_tau: f64 = -6.28318530717958647692
+    let len: u64 = 2u64
+    while len <= n {
+        let half: u64 = len >> 1u64
+        let ang: f64 = neg_tau / len.to_f64()
+        let wlen_re: f64 = std.f64.cos(ang)
+        let wlen_im: f64 = std.f64.sin(ang)
+        let i: u64 = 0u64
+        while i < n {
+            let w_re: f64 = 1.0
+            let w_im: f64 = 0.0
+            let k: u64 = 0u64
+            while k < half {
+                let u = i + k
+                let v = u + half
+                let rv = re[v]
+                let iv = im[v]
+                let vr = rv * w_re - iv * w_im
+                let vi = rv * w_im + iv * w_re
+                let ur = re[u]
+                let ui = im[u]
+                re[u] = ur + vr
+                im[u] = ui + vi
+                re[v] = ur - vr
+                im[v] = ui - vi
+                let nw_re = w_re * wlen_re - w_im * wlen_im
+                w_im = w_re * wlen_im + w_im * wlen_re
+                w_re = nw_re
+                k += 1u64
+            }
+            i += len
+        }
+        len = len << 1u64
+    }
+
+    let sum_mag: f64 = 0.0
+    let w_re_sum: f64 = 0.0
+    let w_im_sum: f64 = 0.0
+    for k in 0u64..n {
+        let r = re[k]
+        let m = im[k]
+        sum_mag += std.f64.sqrt(r * r + m * m)
+        let w: f64 = (((k * 37u64 + 13u64) & 63u64) + 1u64).to_f64()
+        w_re_sum += r * w
+        w_im_sum += m * w
+    }
+    let q_mag: i64 = (sum_mag * 0.01 + 0.5).to_i64()
+    let q_re: i64 = (std.f64.abs(w_re_sum) * 0.01 + 0.5).to_i64()
+    let q_im: i64 = (std.f64.abs(w_im_sum) * 0.01 + 0.5).to_i64()
+    let out: i64 = q_mag + q_re + q_im
+    std.sys.Stdio.write_out("${out}\n")?
+    0
+}
+
+namespace blood_bench.vm_dispatch
+
+pub fn enc_r(op: i64, a: i64, b: i64, c: i64) -> i64 {
+    op | (a << 8) | (b << 16) | (c << 24)
+}
+
+pub fn enc_i(op: i64, a: i64, imm: i64) -> i64 {
+    op | (a << 8) | (imm << 16)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let op_halt: i64 = 0
+    let op_load_const: i64 = 1
+    let op_add: i64 = 2
+    let op_sub: i64 = 3
+    let op_mul: i64 = 4
+    let op_xor: i64 = 5
+    let op_shr: i64 = 6
+    let op_cmp_lt: i64 = 7
+    let op_jz: i64 = 8
+    let op_jnz: i64 = 9
+    let op_jmp: i64 = 10
+    let op_load_reg: i64 = 11
+    let op_store_reg: i64 = 12
+    let op_mov: i64 = 13
+
+    let code: Vec<i64> = Vec.with_capacity<i64>(64u64)
+    code.push(enc_i(op_load_const, 0, 0))
+    code.push(enc_i(op_load_const, 1, 256))
+    code.push(enc_i(op_load_const, 2, 1))
+    code.push(enc_i(op_load_const, 3, 1103515245))
+    code.push(enc_i(op_load_const, 4, 12345))
+    code.push(enc_i(op_load_const, 5, 42))
+    code.push(enc_i(op_load_const, 6, 0))
+    code.push(enc_i(op_load_const, 7, 3))
+    code.push(enc_i(op_load_const, 8, 500000000))
+    code.push(enc_i(op_load_const, 9, 31))
+    code.push(enc_i(op_load_const, 10, 7))
+    code.push(enc_r(op_mul, 5, 5, 3))
+    code.push(enc_r(op_add, 5, 5, 4))
+    code.push(enc_r(op_store_reg, 5, 0, 0))
+    code.push(enc_r(op_add, 0, 0, 2))
+    code.push(enc_r(op_cmp_lt, 14, 0, 1))
+    code.push(enc_i(op_jnz, 14, 11))
+    code.push(enc_i(op_load_const, 0, 0))
+    code.push(enc_i(op_load_const, 1, 2500000))
+    code.push(enc_r(op_mul, 5, 5, 3))
+    code.push(enc_r(op_add, 5, 5, 4))
+    code.push(enc_r(op_shr, 11, 5, 7))
+    code.push(enc_r(op_load_reg, 12, 11, 0))
+    code.push(enc_r(op_xor, 12, 12, 5))
+    code.push(enc_r(op_add, 13, 11, 2))
+    code.push(enc_r(op_store_reg, 12, 13, 0))
+    code.push(enc_r(op_cmp_lt, 14, 5, 8))
+    code.push(enc_i(op_jz, 14, 32))
+    code.push(enc_r(op_add, 6, 6, 12))
+    code.push(enc_r(op_mul, 6, 6, 9))
+    code.push(enc_r(op_xor, 6, 6, 11))
+    code.push(enc_i(op_jmp, 0, 36))
+    code.push(enc_r(op_sub, 6, 6, 12))
+    code.push(enc_r(op_xor, 6, 6, 11))
+    code.push(enc_r(op_sub, 6, 6, 10))
+    code.push(enc_r(op_add, 6, 6, 5))
+    code.push(enc_r(op_mov, 15, 6, 0))
+    code.push(enc_r(op_add, 15, 15, 5))
+    code.push(enc_i(op_load_const, 14, 17))
+    code.push(enc_r(op_xor, 6, 6, 14))
+    code.push(enc_r(op_add, 0, 0, 2))
+    code.push(enc_r(op_cmp_lt, 14, 0, 1))
+    code.push(enc_i(op_jnz, 14, 19))
+    code.push(enc_r(op_halt, 0, 0, 0))
+
+    let regs: Vec<i64> = Vec.filled<i64>(16u64, 0)
+    let mem: Vec<i64> = Vec.filled<i64>(256u64, 0)
+    let mask: i64 = 2147483647
+    let pc: u64 = 0u64
+
+    while true {
+        let inst: i64 = code[pc]
+        pc += 1u64
+        let op: i64 = inst & 255
+        let a: u64 = ((inst >> 8) & 15).to_u64()
+        match op {
+            0 => break,
+            1 => { regs[a] = inst >> 16 },
+            2 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = (regs[b] + regs[c]) & mask
+            },
+            3 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = (regs[b] - regs[c]) & mask
+            },
+            4 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = (regs[b] * regs[c]) & mask
+            },
+            5 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = regs[b] ^ regs[c]
+            },
+            6 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = regs[b] >> (regs[c] & 31)
+            },
+            7 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = if regs[b] < regs[c] { 1 } else { 0 }
+            },
+            8 => {
+                if regs[a] == 0 {
+                    pc = (inst >> 16).to_u64()
+                }
+            },
+            9 => {
+                if regs[a] != 0 {
+                    pc = (inst >> 16).to_u64()
+                }
+            },
+            10 => { pc = (inst >> 16).to_u64() },
+            11 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                regs[a] = mem[(regs[b] & 255).to_u64()]
+            },
+            12 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                mem[(regs[b] & 255).to_u64()] = regs[a]
+            },
+            13 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                regs[a] = regs[b]
+            },
+            _ => break,
+        }
+    }
+
+    let chk: i64 = 0
+    for i in 0u64..16u64 {
+        chk = (chk * 31 + regs[i]) & mask
+    }
+    for i in 0u64..256u64 {
+        chk = (chk * 31 + mem[i]) & mask
+    }
+    std.sys.Stdio.write_out("${chk}\n")?
+    0
+}
+
+namespace blood_bench.vm_dispatch_wrap
+
+@overflow(wrap)
+pub fn enc_r_w(op: i64, a: i64, b: i64, c: i64) -> i64 {
+    op | (a << 8) | (b << 16) | (c << 24)
+}
+
+@overflow(wrap)
+pub fn enc_i_w(op: i64, a: i64, imm: i64) -> i64 {
+    op | (a << 8) | (imm << 16)
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let op_halt: i64 = 0
+    let op_load_const: i64 = 1
+    let op_add: i64 = 2
+    let op_sub: i64 = 3
+    let op_mul: i64 = 4
+    let op_xor: i64 = 5
+    let op_shr: i64 = 6
+    let op_cmp_lt: i64 = 7
+    let op_jz: i64 = 8
+    let op_jnz: i64 = 9
+    let op_jmp: i64 = 10
+    let op_load_reg: i64 = 11
+    let op_store_reg: i64 = 12
+    let op_mov: i64 = 13
+
+    let code: Vec<i64> = Vec.with_capacity<i64>(64u64)
+    code.push(enc_i_w(op_load_const, 0, 0))
+    code.push(enc_i_w(op_load_const, 1, 256))
+    code.push(enc_i_w(op_load_const, 2, 1))
+    code.push(enc_i_w(op_load_const, 3, 1103515245))
+    code.push(enc_i_w(op_load_const, 4, 12345))
+    code.push(enc_i_w(op_load_const, 5, 42))
+    code.push(enc_i_w(op_load_const, 6, 0))
+    code.push(enc_i_w(op_load_const, 7, 3))
+    code.push(enc_i_w(op_load_const, 8, 500000000))
+    code.push(enc_i_w(op_load_const, 9, 31))
+    code.push(enc_i_w(op_load_const, 10, 7))
+    code.push(enc_r_w(op_mul, 5, 5, 3))
+    code.push(enc_r_w(op_add, 5, 5, 4))
+    code.push(enc_r_w(op_store_reg, 5, 0, 0))
+    code.push(enc_r_w(op_add, 0, 0, 2))
+    code.push(enc_r_w(op_cmp_lt, 14, 0, 1))
+    code.push(enc_i_w(op_jnz, 14, 11))
+    code.push(enc_i_w(op_load_const, 0, 0))
+    code.push(enc_i_w(op_load_const, 1, 2500000))
+    code.push(enc_r_w(op_mul, 5, 5, 3))
+    code.push(enc_r_w(op_add, 5, 5, 4))
+    code.push(enc_r_w(op_shr, 11, 5, 7))
+    code.push(enc_r_w(op_load_reg, 12, 11, 0))
+    code.push(enc_r_w(op_xor, 12, 12, 5))
+    code.push(enc_r_w(op_add, 13, 11, 2))
+    code.push(enc_r_w(op_store_reg, 12, 13, 0))
+    code.push(enc_r_w(op_cmp_lt, 14, 5, 8))
+    code.push(enc_i_w(op_jz, 14, 32))
+    code.push(enc_r_w(op_add, 6, 6, 12))
+    code.push(enc_r_w(op_mul, 6, 6, 9))
+    code.push(enc_r_w(op_xor, 6, 6, 11))
+    code.push(enc_i_w(op_jmp, 0, 36))
+    code.push(enc_r_w(op_sub, 6, 6, 12))
+    code.push(enc_r_w(op_xor, 6, 6, 11))
+    code.push(enc_r_w(op_sub, 6, 6, 10))
+    code.push(enc_r_w(op_add, 6, 6, 5))
+    code.push(enc_r_w(op_mov, 15, 6, 0))
+    code.push(enc_r_w(op_add, 15, 15, 5))
+    code.push(enc_i_w(op_load_const, 14, 17))
+    code.push(enc_r_w(op_xor, 6, 6, 14))
+    code.push(enc_r_w(op_add, 0, 0, 2))
+    code.push(enc_r_w(op_cmp_lt, 14, 0, 1))
+    code.push(enc_i_w(op_jnz, 14, 19))
+    code.push(enc_r_w(op_halt, 0, 0, 0))
+
+    let regs: Vec<i64> = Vec.filled<i64>(16u64, 0)
+    let mem: Vec<i64> = Vec.filled<i64>(256u64, 0)
+    let mask: i64 = 2147483647
+    let pc: u64 = 0u64
+
+    while true {
+        let inst: i64 = code[pc]
+        pc += 1u64
+        let op: i64 = inst & 255
+        let a: u64 = ((inst >> 8) & 15).to_u64()
+        match op {
+            0 => break,
+            1 => { regs[a] = inst >> 16 },
+            2 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = (regs[b] + regs[c]) & mask
+            },
+            3 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = (regs[b] - regs[c]) & mask
+            },
+            4 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = (regs[b] * regs[c]) & mask
+            },
+            5 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = regs[b] ^ regs[c]
+            },
+            6 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = regs[b] >> (regs[c] & 31)
+            },
+            7 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                let c: u64 = ((inst >> 24) & 15).to_u64()
+                regs[a] = if regs[b] < regs[c] { 1 } else { 0 }
+            },
+            8 => {
+                if regs[a] == 0 {
+                    pc = (inst >> 16).to_u64()
+                }
+            },
+            9 => {
+                if regs[a] != 0 {
+                    pc = (inst >> 16).to_u64()
+                }
+            },
+            10 => { pc = (inst >> 16).to_u64() },
+            11 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                regs[a] = mem[(regs[b] & 255).to_u64()]
+            },
+            12 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                mem[(regs[b] & 255).to_u64()] = regs[a]
+            },
+            13 => {
+                let b: u64 = ((inst >> 16) & 15).to_u64()
+                regs[a] = regs[b]
+            },
+            _ => break,
+        }
+    }
+
+    let chk: i64 = 0
+    for i in 0u64..16u64 {
+        chk = (chk * 31 + regs[i]) & mask
+    }
+    for i in 0u64..256u64 {
+        chk = (chk * 31 + mem[i]) & mask
+    }
+    std.sys.Stdio.write_out("${chk}\n")?
+    0
+}
+
+namespace blood_bench.mt_mandelbrot
+
+pub fn mandel_rows(y_start: i64, y_end: i64, y_step: i64) -> i64 {
+    let scale: f64 = 1.0 / 4000.0
+    let bytes_per_row: i64 = 500
+    let strip_sum: i64 = 0
+    let y: i64 = y_start
+    while y < y_end {
+        let ci: f64 = (y * 2 - 4000).to_f64() * scale
+        let row_hash: i64 = (y + 1) & 2147483647
+        let row_bits: i64 = 0
+        let xb: i64 = 0
+        while xb < bytes_per_row {
+            let x0: i64 = xb * 8
+            let byte_acc: i64 = 0
+            let b: i64 = 0
+            while b < 8 {
+                let cr: f64 = ((x0 + b) * 2 - 6000).to_f64() * scale
+                let zr: f64 = 0.0
+                let zi: f64 = 0.0
+                let zr2: f64 = 0.0
+                let zi2: f64 = 0.0
+                let in_set: i64 = 1
+                let it: i64 = 0
+                while it < 50 {
+                    let t: f64 = zr * zi
+                    zi = (t + t) + ci
+                    zr = (zr2 - zi2) + cr
+                    zr2 = zr * zr
+                    zi2 = zi * zi
+                    if zr2 + zi2 > 4.0 {
+                        in_set = 0
+                        break
+                    }
+                    it += 1
+                }
+                byte_acc = (byte_acc << 1) | in_set
+                row_bits += in_set
+                b += 1
+            }
+            row_hash = (row_hash * 131 + byte_acc) & 2147483647
+            xb += 1
+        }
+        strip_sum += (row_hash << 12) + row_bits
+        y += y_step
+    }
+    strip_sum
+}
+
+pub fn spawn_strip(y0: i64) -> std.sys.Thread<i64> needs { std.sys.Threads } fails { std.sys.IoError } {
+    match std.sys.Thread.spawn(y0, { move s => mandel_rows(s, 4000, 8) }) {
+        .Ok(t) => t,
+        .Err(err) => fail err.error,
+    }
+}
+
+pub fn run_threads(idx: i64) -> i64 needs { std.sys.Threads } fails { std.sys.IoError } {
+    if idx >= 8 { return 0 }
+    let t = spawn_strip(idx)?
+    errdefer { let _ = std.sys.Thread.join(move t) }
+    let rest = run_threads(idx + 1)?
+    std.sys.Thread.join(move t) + rest
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads } fails { std.sys.IoError } {
+    let total = run_threads(0)?
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}
+
+namespace blood_bench.mt_mandelbrot_wrap
+
+@overflow(wrap)
+pub fn mandel_rows_w(y_start: i64, y_end: i64, y_step: i64) -> i64 {
+    let scale: f64 = 1.0 / 4000.0
+    let bytes_per_row: i64 = 500
+    let strip_sum: i64 = 0
+    let y: i64 = y_start
+    while y < y_end {
+        let ci: f64 = (y * 2 - 4000).to_f64() * scale
+        let row_hash: i64 = (y + 1) & 2147483647
+        let row_bits: i64 = 0
+        let xb: i64 = 0
+        while xb < bytes_per_row {
+            let x0: i64 = xb * 8
+            let byte_acc: i64 = 0
+            let b: i64 = 0
+            while b < 8 {
+                let cr: f64 = ((x0 + b) * 2 - 6000).to_f64() * scale
+                let zr: f64 = 0.0
+                let zi: f64 = 0.0
+                let zr2: f64 = 0.0
+                let zi2: f64 = 0.0
+                let in_set: i64 = 1
+                let it: i64 = 0
+                while it < 50 {
+                    let t: f64 = zr * zi
+                    zi = (t + t) + ci
+                    zr = (zr2 - zi2) + cr
+                    zr2 = zr * zr
+                    zi2 = zi * zi
+                    if zr2 + zi2 > 4.0 {
+                        in_set = 0
+                        break
+                    }
+                    it += 1
+                }
+                byte_acc = (byte_acc << 1) | in_set
+                row_bits += in_set
+                b += 1
+            }
+            row_hash = (row_hash * 131 + byte_acc) & 2147483647
+            xb += 1
+        }
+        strip_sum += (row_hash << 12) + row_bits
+        y += y_step
+    }
+    strip_sum
+}
+
+@overflow(wrap)
+pub fn spawn_strip_w(y0: i64) -> std.sys.Thread<i64> needs { std.sys.Threads } fails { std.sys.IoError } {
+    match std.sys.Thread.spawn(y0, { move s => mandel_rows_w(s, 4000, 8) }) {
+        .Ok(t) => t,
+        .Err(err) => fail err.error,
+    }
+}
+
+@overflow(wrap)
+pub fn run_threads_w(idx: i64) -> i64 needs { std.sys.Threads } fails { std.sys.IoError } {
+    if idx >= 8 { return 0 }
+    let t = spawn_strip_w(idx)?
+    errdefer { let _ = std.sys.Thread.join(move t) }
+    let rest = run_threads_w(idx + 1)?
+    std.sys.Thread.join(move t) + rest
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Threads } fails { std.sys.IoError } {
+    let total = run_threads_w(0)?
+    std.sys.Stdio.write_out("${total}\n")?
+    0
+}

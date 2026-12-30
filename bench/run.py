@@ -139,6 +139,14 @@ def main():
         ("nbody", "N-Body Gravitational Sim (5M steps, f64)", 1, 5),
         ("matmul", "Dense Matrix Multiply (512x512 f64, 268M FLOPs)", 1, 5),
         ("spectral_norm", "Spectral Norm (N=2500, 10 power iters, f64)", 1, 5),
+        ("fannkuch_11", "Fannkuch-Redux (N=11, 39.9M perms)", 1, 3),
+        ("mandelbrot_4k", "Mandelbrot Set (4000x4000, 50 iters, f64)", 1, 5),
+        ("nqueens_14", "N-Queens Backtracking (N=14, 365596 sols)", 1, 5),
+        ("dijkstra_500k", "Dijkstra SSSP (500k nodes, 2M edges, CSR+Heap)", 1, 5),
+        ("raytrace_1k", "3D Sphere Raytracer (1024x1024, 16 spheres, 2-bounce)", 1, 5),
+        ("fft_1m", "Cooley-Tukey Radix-2 FFT (2^20 = 1M complex f64)", 1, 5),
+        ("vm_dispatch", "Bytecode VM Interpreter (14 opcodes, 50M insts)", 1, 5),
+        ("mt_mandelbrot", "Multi-Threaded Mandelbrot (4000x4000, 8 OS threads)", 1, 5),
     ]
 
     for name, _, _, _ in std_workloads:
@@ -161,7 +169,8 @@ def main():
         bins[f"blood_wrap_{name}"] = bw_out
 
         c_out = OUT_DIR / f"c_{name}"
-        run_build(["clang", "-O3", "-march=x86-64-v3", str(ROOT / f"bench/c/{name}.c"), "-lm", "-o", str(c_out)])
+        c_extra = ["-pthread"] if name == "mt_mandelbrot" else []
+        run_build(["clang", "-O3", "-march=x86-64-v3", str(ROOT / f"bench/c/{name}.c"), "-lm", *c_extra, "-o", str(c_out)])
         bins[f"c_{name}"] = c_out
 
     bt_specs = [
