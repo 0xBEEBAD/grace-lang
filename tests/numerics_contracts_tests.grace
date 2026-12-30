@@ -424,24 +424,25 @@ test "7. subprocess verification: u64 print, --checked-arith traps, ensures & re
         "@noinline fn id32(x: i32) -> i32 { x }\npub fn main() -> i64 { let a: i32 = id32(-2147483648i32); let b: i32 = id32(-1i32); let c: i32 = a / b; println(c as i64); 0 }",
         "-O0", true, "overflow"), "i32::MIN / -1 traps overflow")
 
-    // 7c. --checked-arith narrowing traps (let, var, assign, field assign, param, return) vs explicit `as` cast
+    // 7c. --checked-arith runtime narrowing traps (let, var, assign, field assign, param, return) vs explicit `as` cast
+    // (Use @noinline id() so compile-time literal range checking allows runtime trap testing.)
     assert(build_run_must_trap(gbin, "narrow_let",
-        "pub fn main() -> i64 { let x: u8 = 256; println(x as i64); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\npub fn main() -> i64 { let x: u8 = id(256); println(x as i64); 0 }",
         "-O0", true, "overflow"), "checked narrow let u8 traps")
     assert(build_run_must_trap(gbin, "narrow_let_neg",
-        "pub fn main() -> i64 { let x: u8 = -1; println(x as i64); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\npub fn main() -> i64 { let x: u8 = id(-1); println(x as i64); 0 }",
         "-O0", true, "overflow"), "checked narrow let u8 negative traps")
     assert(build_run_must_trap(gbin, "narrow_var",
-        "pub fn main() -> i64 { var x: i8 = 128; println(x as i64); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\npub fn main() -> i64 { var x: i8 = id(128); println(x as i64); 0 }",
         "-O0", true, "overflow"), "checked narrow var i8 traps")
     assert(build_run_must_trap(gbin, "narrow_assign",
-        "pub fn main() -> i64 { var x: u8 = 1; x = 300; println(x as i64); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\npub fn main() -> i64 { var x: u8 = 1; x = id(300); println(x as i64); 0 }",
         "-O0", true, "overflow"), "checked narrow assign traps")
     assert(build_run_must_trap(gbin, "narrow_field",
-        "struct S { b: u8 }\npub fn main() -> i64 { var s = S { b: 1 }; s.b = 300; println(s.b as i64); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\nstruct S { b: u8 }\npub fn main() -> i64 { var s = S { b: 1 }; s.b = id(300); println(s.b as i64); 0 }",
         "-O0", true, "overflow"), "checked narrow field assign traps")
     assert(build_run_must_trap(gbin, "narrow_param",
-        "fn take_u8(x: u8) -> i64 { x as i64 }\npub fn main() -> i64 { println(take_u8(256)); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\nfn take_u8(x: u8) -> i64 { x as i64 }\npub fn main() -> i64 { println(take_u8(id(256))); 0 }",
         "-O0", true, "overflow"), "checked narrow param traps")
     assert(build_run_must_trap(gbin, "narrow_ret",
         "fn ret_u8(x: i64) -> u8 { x }\npub fn main() -> i64 { println(ret_u8(257) as i64); 0 }",
@@ -505,19 +506,20 @@ test "7. subprocess verification: u64 print, --checked-arith traps, ensures & re
         "-O0", false, "postcondition_failed"), "second ensures clause traps")
 
     // 7f. Refined type `{ v: T | pred }` runtime traps (let, var, reassign, param, return)
+    // (Use @noinline id() so compile-time static refinement checking defers to runtime trap.)
     assert(build_run_must_trap(gbin, "ref_let_trap",
-        "pub fn main() -> i64 { let x: { v: i64 | v > 0 } = 0; println(x); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\npub fn main() -> i64 { let x: { v: i64 | v > 0 } = id(0); println(x); 0 }",
         "-O0", false, "refinement_failed"), "refined let traps")
     assert(build_run_must_trap(gbin, "ref_var_trap",
-        "pub fn main() -> i64 { var x: { v: i64 | v >= 10 } = 5; println(x); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\npub fn main() -> i64 { var x: { v: i64 | v >= 10 } = id(5); println(x); 0 }",
         "-O0", false, "refinement_failed"), "refined var traps")
     assert(build_run_must_trap(gbin, "ref_assign_trap",
-        "pub fn main() -> i64 { var x: { v: i64 | v > 0 } = 5; x = -1; println(x); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\npub fn main() -> i64 { var x: { v: i64 | v > 0 } = 5; x = id(-1); println(x); 0 }",
         "-O0", false, "refinement_failed"), "refined var reassign traps")
     assert(build_run_must_trap(gbin, "ref_param_trap",
-        "fn f(x: { v: i64 | v > 0 }) -> i64 { x }\npub fn main() -> i64 { println(f(-3)); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\nfn f(x: { v: i64 | v > 0 }) -> i64 { x }\npub fn main() -> i64 { println(f(id(-3))); 0 }",
         "-O0", false, "refinement_failed"), "refined param traps")
     assert(build_run_must_trap(gbin, "ref_ret_trap",
-        "fn f(x: i64) -> { r: i64 | r > 0 } { x }\npub fn main() -> i64 { println(f(0)); 0 }",
+        "@noinline fn id(x: i64) -> i64 { x }\nfn f(x: i64) -> { r: i64 | r > 0 } { x }\npub fn main() -> i64 { println(f(id(0))); 0 }",
         "-O0", false, "refinement_failed"), "refined return traps")
 }

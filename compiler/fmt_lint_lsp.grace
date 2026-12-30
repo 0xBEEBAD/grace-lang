@@ -8,6 +8,8 @@ use std.json
 use std.json.{JsonDoc}
 use compiler.ast.*
 use compiler.parser.*
+use compiler.derive.{expand_derives_and_comptime}
+use compiler.mono.*
 use compiler.effects_lower.*
 use compiler.checker.*
 use compiler.build_pipe.*
@@ -87,6 +89,8 @@ pub fn cmd_lint(path: str) -> i64 with fs.Read {
     }
     let src = fs.read_text(path)
     let mod_node = parse_program(path, src)
+    expand_derives_and_comptime(mod_node)
+    let _ = mono_module(mod_node)
     effects_lower_module(mod_node)
     let errs = check_module(mod_node)
 
@@ -267,6 +271,8 @@ fn lsp_json_escape(s: str) -> str {
 
 fn lsp_publish_diags(uri: str, src: str) with fs.Read {
     let m = parse_program(uri, src)
+    expand_derives_and_comptime(m)
+    let _ = mono_module(m)
     effects_lower_module(m)
     let _ = check_module(m)
     var sb = StringBuilder.with_capacity(256)

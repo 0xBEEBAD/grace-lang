@@ -2963,6 +2963,92 @@ fn chk_mark_fn_refines_unproved(fn_node: i64) {
     }
 }
 
+const CHK_CTX_ASSIGN: i64       = 1
+const CHK_CTX_FIELD_ASSIGN: i64 = 2
+const CHK_CTX_ARG: i64          = 3
+const CHK_CTX_MARG: i64         = 4
+const CHK_CTX_FIELD_INIT: i64   = 5
+
+@cold
+fn chk_fmt_ctx(kind: i64, s0: i64, s1: i64) -> str {
+    if kind == CHK_CTX_ASSIGN {
+        return str.concat("assignment to `", str.concat(sym_str(s0), "`: "))
+    }
+    if kind == CHK_CTX_FIELD_ASSIGN {
+        return str.concat("assignment to field `", str.concat(sym_str(s0), "`: "))
+    }
+    if kind == CHK_CTX_ARG {
+        return str.concat("argument type mismatch for `", str.concat(sym_str(s0), "`: "))
+    }
+    if kind == CHK_CTX_MARG {
+        let lbl = if s0 > 0 { str.concat(sym_str(s0), str.concat(".", sym_str(s1))) } else { sym_str(s1) }
+        return str.concat("argument type mismatch for `", str.concat(lbl, "`: "))
+    }
+    if kind == CHK_CTX_FIELD_INIT {
+        return str.concat("field `", str.concat(sym_str(s0), str.concat("` of struct `", str.concat(sym_str(s1), "`: "))))
+    }
+    "type mismatch: "
+}
+
+fn chk_check_value_lazy(
+    exp_ty: i64, exp_tnode: i64, exp_tup: i64, exp_ity: i64, exp_ty_node: i64,
+    act_ty: i64, act_tnode: i64, act_tup: i64, act_ity: i64, val_e: i64,
+    site_node: i64, ctx_kind: i64, ctx_s0: i64, ctx_s1: i64, err_st: i64, err_en: i64
+) {
+    if exp_ty != TY_ANY && act_ty != TY_ANY {
+        if exp_ty != act_ty {
+            let pfx = chk_fmt_ctx(ctx_kind, ctx_s0, ctx_s1)
+            diag_error(
+                "type_mismatch",
+                str.concat(pfx, str.concat("expected `", str.concat(chk_type_label_full(exp_ty, exp_tnode, exp_tup), str.concat("`, found `", str.concat(chk_type_label_full(act_ty, act_tnode, act_tup), "`"))))),
+                err_st, err_en, ""
+            )
+            return
+        }
+        if exp_ty == TY_INT && exp_ity != ITY_NONE && act_ity != ITY_NONE && exp_ity != act_ity {
+            let pfx = chk_fmt_ctx(ctx_kind, ctx_s0, ctx_s1)
+            diag_error(
+                "type_mismatch",
+                str.concat(pfx, str.concat("expected `", str.concat(chk_ity_label(exp_ity), str.concat("`, found `", str.concat(chk_ity_label(act_ity), "`"))))),
+                err_st, err_en,
+                "use an explicit cast with `as`"
+            )
+            return
+        }
+        if exp_ty == TY_NAMED {
+            if exp_tnode != TNODE_NONE && act_tnode != TNODE_NONE && !chk_tnodes_same(exp_tnode, act_tnode) {
+                let pfx = chk_fmt_ctx(ctx_kind, ctx_s0, ctx_s1)
+                diag_error(
+                    "type_mismatch",
+                    str.concat(pfx, str.concat("expected `", str.concat(chk_type_label_full(exp_ty, exp_tnode, exp_tup), str.concat("`, found `", str.concat(chk_type_label_full(act_ty, act_tnode, act_tup), "`"))))),
+                    err_st, err_en, ""
+                )
+                return
+            }
+            if exp_tup > 0 && act_tup > 0 && !chk_tup_compat(exp_tup, act_tup) {
+                let pfx = chk_fmt_ctx(ctx_kind, ctx_s0, ctx_s1)
+                diag_error(
+                    "type_mismatch",
+                    str.concat(pfx, str.concat("expected `", str.concat(chk_tup_label(exp_tup), str.concat("`, found `", str.concat(chk_tup_label(act_tup), "`"))))),
+                    err_st, err_en, ""
+                )
+                return
+            }
+        }
+    }
+    if val_e >= 0 {
+        if exp_ty_node >= 0 {
+            chk_check_int_lit_range_ty(exp_ty_node, val_e, err_st, err_en)
+            let rty = chk_refine_from_type_node(exp_ty_node)
+            if rty >= 0 {
+                chk_check_refinement(rty, val_e, site_node, chk_fmt_ctx(ctx_kind, ctx_s0, ctx_s1))
+            }
+        } else if exp_ity != ITY_NONE {
+            chk_check_int_lit_range_ity(exp_ity, val_e, err_st, err_en)
+        }
+    }
+}
+
 fn chk_check_value_against_type(
     exp_ty: i64, exp_tnode: i64, exp_tup: i64, exp_ity: i64, exp_ty_node: i64,
     act_ty: i64, act_tnode: i64, act_tup: i64, act_ity: i64, val_e: i64,
@@ -3743,10 +3829,10 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                     diag_error("type_mismatch", "string addition requires two string operands", g_n_start[e], g_n_end[e], "")
                 }
                 if aop == AOP_ASSIGN {
-                    chk_check_value_against_type(
+                    chk_check_value_lazy(
                         tt, g_loc_tnode[idx], g_loc_tup[idx], g_loc_ity[idx], tref,
                         vt, vtnode, vtup, vity, val, e,
-                        str.concat("assignment to `", str.concat(sym_str(vsym), "`: ")),
+                        CHK_CTX_ASSIGN, vsym, 0,
                         g_n_start[e], g_n_end[e]
                     )
                     var fl: i64 = g_loc_flags[idx] & ~(LF_MOVED | LF_DBM_MASK)
@@ -3808,11 +3894,11 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                     } else if aop == AOP_ASSIGN {
                         let is_zero_handle = gty == TY_NAMED && g_n_kind[val] == NK_LIT_INT && g_n_i0[val] == 0
                         if !is_zero_handle {
-                            chk_check_value_against_type(
+                            chk_check_value_lazy(
                                 gty, g_global_tnode.get_or(gk, 0), g_global_tup.get_or(gk, 0),
                                 g_global_ity.get_or(gk, 0), g_n_i0[gsym],
                                 vt, vtnode, vtup, vity, val, e,
-                                str.concat("assignment to `", str.concat(sym_str(vsym), "`: ")),
+                                CHK_CTX_ASSIGN, vsym, 0,
                                 g_n_start[e], g_n_end[e]
                             )
                         }
@@ -3834,10 +3920,10 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 diag_error("type_mismatch", "string addition requires two string operands", g_n_start[e], g_n_end[e], "")
             }
             if target >= 0 && g_n_kind[target] == NK_FIELD_ACCESS && aop == AOP_ASSIGN {
-                chk_check_value_against_type(
+                chk_check_value_lazy(
                     tt, ttnode, ttup, tity, tfty,
                     vt, vtnode, vtup, vity, val, e,
-                    str.concat("assignment to field `", str.concat(sym_str(g_n_sym0[target]), "`: ")),
+                    CHK_CTX_FIELD_ASSIGN, g_n_sym0[target], 0,
                     g_n_start[e], g_n_end[e]
                 )
             }
@@ -3966,16 +4052,20 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             let atup = g_chk_last_tup
             let aity = g_chk_last_ity
             if param_ty_node >= 0 {
-                chk_check_value_against_type(
-                    chk_ty_from_type_node(param_ty_node),
-                    chk_tnode_from_type_node(param_ty_node),
-                    chk_tup_from_type_node(param_ty_node),
-                    chk_ity_from_type_node(param_ty_node),
-                    param_ty_node,
-                    aty, atnode, atup, aity, aval, param_node,
-                    str.concat("argument type mismatch for `", str.concat(sym_str(csym), "`: ")),
-                    g_n_start[aval], g_n_end[aval]
-                )
+                let ptk: i64 = g_n_kind[param_ty_node]
+                let pty_c = chk_ty_from_type_node(param_ty_node)
+                if !(ptk == NK_TY_PATH && pty_c == aty && pty_c != TY_NAMED && (pty_c != TY_INT || chk_ity_from_sym(g_n_sym1[param_ty_node]) == ITY_NONE)) {
+                    chk_check_value_lazy(
+                        pty_c,
+                        chk_tnode_from_type_node(param_ty_node),
+                        chk_tup_from_type_node(param_ty_node),
+                        chk_ity_from_type_node(param_ty_node),
+                        param_ty_node,
+                        aty, atnode, atup, aity, aval, param_node,
+                        CHK_CTX_ARG, csym, 0,
+                        g_n_start[aval], g_n_end[aval]
+                    )
+                }
             }
             if amode == PM_MUT {
                 check_place_mutable(aval, g_n_start[aval], g_n_end[aval])
@@ -4405,32 +4495,35 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             g_chk_cl_hint_p1 = sh1
             g_chk_cl_hint_tn0 = stn0
             if param_ty_node >= 0 {
-                let lbl = if recv_is_path { str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))) } else { sym_str(msym) }
-                let saved_osym = g_cur_owner_sym
-                let saved_otn = g_cur_owner_tnode
-                if chk_fn_node == impl_fn_node && r_tnode >= 1 {
-                    g_cur_owner_sym = g_n_sym0[r_tnode - 1]
-                    g_cur_owner_tnode = r_tnode
-                } else if chk_fn_node == static_impl_fn {
-                    let osym = g_n_sym1[static_impl_fn]
-                    if osym > 0 {
-                        g_cur_owner_sym = osym
-                        var od = mod_resolve_local_sym(g_n_mod[static_impl_fn], osym)
-                        if od >= 0 && (g_n_kind[od] == NK_STRUCT || g_n_kind[od] == NK_ENUM) { g_cur_owner_tnode = od + 1 }
+                let ptk: i64 = g_n_kind[param_ty_node]
+                let pty_m = chk_ty_from_type_node(param_ty_node)
+                if !(ptk == NK_TY_PATH && pty_m == aty && pty_m != TY_NAMED && (pty_m != TY_INT || chk_ity_from_sym(g_n_sym1[param_ty_node]) == ITY_NONE)) {
+                    let saved_osym = g_cur_owner_sym
+                    let saved_otn = g_cur_owner_tnode
+                    if chk_fn_node == impl_fn_node && r_tnode >= 1 {
+                        g_cur_owner_sym = g_n_sym0[r_tnode - 1]
+                        g_cur_owner_tnode = r_tnode
+                    } else if chk_fn_node == static_impl_fn {
+                        let osym = g_n_sym1[static_impl_fn]
+                        if osym > 0 {
+                            g_cur_owner_sym = osym
+                            var od = mod_resolve_local_sym(g_n_mod[static_impl_fn], osym)
+                            if od >= 0 && (g_n_kind[od] == NK_STRUCT || g_n_kind[od] == NK_ENUM) { g_cur_owner_tnode = od + 1 }
+                        }
                     }
+                    chk_check_value_lazy(
+                        pty_m,
+                        chk_tnode_from_type_node(param_ty_node),
+                        chk_tup_from_type_node(param_ty_node),
+                        chk_ity_from_type_node(param_ty_node),
+                        param_ty_node,
+                        aty, atnode, atup, aity, aval, param_node,
+                        CHK_CTX_MARG, if recv_is_path { recv_sym } else { 0 }, msym,
+                        g_n_start[aval], g_n_end[aval]
+                    )
+                    g_cur_owner_sym = saved_osym
+                    g_cur_owner_tnode = saved_otn
                 }
-                chk_check_value_against_type(
-                    chk_ty_from_type_node(param_ty_node),
-                    chk_tnode_from_type_node(param_ty_node),
-                    chk_tup_from_type_node(param_ty_node),
-                    chk_ity_from_type_node(param_ty_node),
-                    param_ty_node,
-                    aty, atnode, atup, aity, aval, param_node,
-                    str.concat("argument type mismatch for `", str.concat(lbl, "`: ")),
-                    g_n_start[aval], g_n_end[aval]
-                )
-                g_cur_owner_sym = saved_osym
-                g_cur_owner_tnode = saved_otn
             }
             if !is_mod_call && msym == SYM_PUSH && i == 0 && recv_is_path && r_tn == SYM_VEC {
                 let rli = loc_find_sym(recv_sym)
@@ -5136,14 +5229,14 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                         )
                     } else {
                         let fty_node: i64 = g_n_i0[fnode]
-                        chk_check_value_against_type(
+                        chk_check_value_lazy(
                             chk_ty_from_type_node(fty_node),
                             chk_tnode_from_type_node(fty_node),
                             chk_tup_from_type_node(fty_node),
                             chk_ity_from_type_node(fty_node),
                             fty_node,
                             act_ty, act_tnode, act_tup, act_ity, fval, ch,
-                            str.concat("field `", str.concat(sym_str(fsym), str.concat("` of struct `", str.concat(sym_str(ssym), "`: ")))),
+                            CHK_CTX_FIELD_INIT, fsym, ssym,
                             g_n_start[fval], g_n_end[fval]
                         )
                     }

@@ -189,7 +189,7 @@ fn own_check_stack_escape(
     m: MirMod,
     fid: i64,
     fname: str,
-    cfg: MirCfg,
+    cfg: MirFastCfg,
     v2l: Vec[i64],
     n_lv: i64,
     lv_alloca: Vec[i64],
@@ -200,58 +200,28 @@ fn own_check_stack_escape(
     if m.fn_ret_ty[fid] == MT_VOID { return 0 }
     let n_rpo = cfg.n_rpo
 
-    // Collect `(alloca_id, offset)` slot keys that are loaded anywhere in `fid`.
-    var skey_map = HashMap.with_capacity(16)
-    var n_skeys: i64 = 0
-    var r: i64 = 0
-    while r < n_rpo {
-        let bb = cfg.rpo[r]
-        var iid = m.bb_first[bb]
-        while iid >= 0 {
-            if m.in_op[iid] == MOP_LOAD {
-                let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                if la >= 0 && lv_alloca[la] >= 0 {
-                    let key = own_pack2(lv_alloca[la], lv_alloca_off[la] + m.in_imm[iid])
-                    if !skey_map.contains(key) {
-                        skey_map.insert(key, n_skeys)
-                        n_skeys += 1
-                    }
-                }
-            }
-            iid = m.in_next[iid]
-        }
-        r += 1
-    }
-
-    let nwords = if n_skeys == 0 { 1 } else { (n_skeys + 63) >> 6 }
-    var out_slots = Vec[i64].zeroed(n_rpo * nwords)
-    var cur_slots = Vec[i64].zeroed(nwords)
+    // Fast path: flow-insensitive over-approximation of `v_is_local` (including
+    // slots that actually receive a local-derived store). Because flow-insensitive
+    // reachability is a strict superset of CFG flow-sensitive reachability, if no
+    // `MOP_RET` is tainted after convergence, no stack escape is possible on any path.
     var v_is_local = Vec[i64].zeroed(n_lv)
-
+    var fi_slots = HashMap.with_capacity(8)
+    var has_slot_taint = false
     var iter: i64 = 0
     var changed = true
     while changed && iter < MAX_DATAFLOW_ITERS {
         changed = false
         iter += 1
-        r = 0
+        var saw_phi = false
+        var slot_added = false
+        var r: i64 = 0
         while r < n_rpo {
-            bs_zero_range(mut cur_slots, 0, nwords)
-            let ps = cfg.pred_start[r]
-            let pl = cfg.pred_len[r]
-            var k: i64 = 0
-            while k < pl {
-                let p = cfg.preds[ps + k]
-                bs_or_into(mut cur_slots, 0, out_slots, p * nwords, nwords)
-                k += 1
-            }
-
             let bb = cfg.rpo[r]
             var iid = m.bb_first[bb]
             while iid >= 0 {
                 let op = m.in_op[iid]
                 let dst = m.in_dst[iid]
                 let ldst = if dst >= 0 { v2l[dst] } else { -1 }
-
                 if op == MOP_ALLOCA {
                     if ldst >= 0 && v_is_local[ldst] == 0 {
                         v_is_local[ldst] = 1
@@ -260,104 +230,264 @@ fn own_check_stack_escape(
                 } else if op == MOP_COPY || op == MOP_LEA {
                     if ldst >= 0 {
                         let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                        let nv = if la >= 0 { v_is_local[la] } else { 0 }
-                        if v_is_local[ldst] != nv {
-                            v_is_local[ldst] = nv
+                        if la >= 0 && v_is_local[la] != 0 && v_is_local[ldst] == 0 {
+                            v_is_local[ldst] = 1
                             changed = true
                         }
                     }
                 } else if op == MOP_ADD {
-                    if ldst >= 0 {
+                    if ldst >= 0 && v_is_local[ldst] == 0 {
                         let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
                         let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
-                        let nv = (if la >= 0 { v_is_local[la] } else { 0 }) | (if lb >= 0 { v_is_local[lb] } else { 0 })
-                        if v_is_local[ldst] != nv {
-                            v_is_local[ldst] = nv
+                        if (la >= 0 && v_is_local[la] != 0) || (lb >= 0 && v_is_local[lb] != 0) {
+                            v_is_local[ldst] = 1
                             changed = true
                         }
                     }
                 } else if op == MOP_SUB {
-                    if ldst >= 0 {
+                    if ldst >= 0 && v_is_local[ldst] == 0 {
                         let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
                         let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
-                        let va = if la >= 0 { v_is_local[la] } else { 0 }
-                        let vb = if lb >= 0 { v_is_local[lb] } else { 0 }
-                        let nv = if va != 0 && vb == 0 { 1 } else { 0 }
-                        if v_is_local[ldst] != nv {
-                            v_is_local[ldst] = nv
+                        if la >= 0 && v_is_local[la] != 0 && (lb < 0 || v_is_local[lb] == 0) {
+                            v_is_local[ldst] = 1
                             changed = true
                         }
                     }
                 } else if op == MOP_SELECT {
-                    if ldst >= 0 {
+                    if ldst >= 0 && v_is_local[ldst] == 0 {
                         let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
                         let lc = if m.in_c[iid] >= 0 { v2l[m.in_c[iid]] } else { -1 }
-                        let nv = (if lb >= 0 { v_is_local[lb] } else { 0 }) | (if lc >= 0 { v_is_local[lc] } else { 0 })
-                        if v_is_local[ldst] != nv {
-                            v_is_local[ldst] = nv
+                        if (lb >= 0 && v_is_local[lb] != 0) || (lc >= 0 && v_is_local[lc] != 0) {
+                            v_is_local[ldst] = 1
                             changed = true
                         }
                     }
                 } else if op == MOP_PHI {
-                    if ldst >= 0 {
+                    saw_phi = true
+                    if ldst >= 0 && v_is_local[ldst] == 0 {
                         let st = m.in_aux_start[iid]
                         let ln = m.in_aux_len[iid]
-                        var nv: i64 = 0
                         var pi: i64 = 0
                         while pi < ln {
                             let av = m.aux_b[st + pi]
                             if av >= 0 && v_is_local[v2l[av]] != 0 {
-                                nv = 1
+                                v_is_local[ldst] = 1
+                                changed = true
                                 break
                             }
                             pi += 1
                         }
-                        if v_is_local[ldst] != nv {
-                            v_is_local[ldst] = nv
-                            changed = true
-                        }
                     }
                 } else if op == MOP_LOAD {
-                    if ldst >= 0 && n_skeys > 0 {
+                    if ldst >= 0 && has_slot_taint && v_is_local[ldst] == 0 {
                         let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                        var nv: i64 = 0
                         if la >= 0 && lv_alloca[la] >= 0 {
-                            let sk = skey_map.get_or(own_pack2(lv_alloca[la], lv_alloca_off[la] + m.in_imm[iid]), -1)
-                            if sk >= 0 {
-                                nv = bs_get(cur_slots, 0, sk)
+                            if fi_slots.contains(own_pack2(lv_alloca[la], lv_alloca_off[la] + m.in_imm[iid])) {
+                                v_is_local[ldst] = 1
+                                changed = true
                             }
-                        }
-                        if v_is_local[ldst] != nv {
-                            v_is_local[ldst] = nv
-                            changed = true
                         }
                     }
                 } else if op == MOP_STORE {
-                    if n_skeys > 0 {
+                    let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                    if lb >= 0 && v_is_local[lb] != 0 {
                         let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                        let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
                         if la >= 0 && lv_alloca[la] >= 0 {
-                            let sk = skey_map.get_or(own_pack2(lv_alloca[la], lv_alloca_off[la] + m.in_imm[iid]), -1)
-                            if sk >= 0 {
-                                let bv = if lb >= 0 { v_is_local[lb] } else { 0 }
-                                bs_assign(mut cur_slots, 0, sk, bv)
+                            let key = own_pack2(lv_alloca[la], lv_alloca_off[la] + m.in_imm[iid])
+                            if !fi_slots.contains(key) {
+                                fi_slots.insert(key, 1)
+                                has_slot_taint = true
+                                slot_added = true
+                                changed = true
                             }
                         }
                     }
                 }
                 iid = m.in_next[iid]
             }
+            r += 1
+        }
+        if !saw_phi && !slot_added { break }
+    }
 
-            if bs_copy_check_changed(mut out_slots, r * nwords, cur_slots, 0, nwords) {
-                changed = true
+    // Check if any `MOP_RET` is even potentially tainted before running CFG slot flow.
+    var may_escape = false
+    var rr: i64 = 0
+    while rr < n_rpo {
+        let bb = cfg.rpo[rr]
+        let term = m.bb_last[bb]
+        if term >= 0 && m.in_op[term] == MOP_RET {
+            let rv = m.in_a[term]
+            if rv >= 0 && v_is_local[v2l[rv]] != 0 {
+                may_escape = true
+                break
+            }
+        }
+        rr += 1
+    }
+    if !may_escape { return 0 }
+
+    if has_slot_taint {
+        // Collect only loaded `(alloca_id, offset)` slots that can actually hold a local ptr.
+        var skey_map = HashMap.with_capacity(16)
+        var n_skeys: i64 = 0
+        var r: i64 = 0
+        while r < n_rpo {
+            let bb = cfg.rpo[r]
+            var iid = m.bb_first[bb]
+            while iid >= 0 {
+                if m.in_op[iid] == MOP_LOAD {
+                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                    if la >= 0 && lv_alloca[la] >= 0 {
+                        let key = own_pack2(lv_alloca[la], lv_alloca_off[la] + m.in_imm[iid])
+                        if fi_slots.contains(key) && !skey_map.contains(key) {
+                            skey_map.insert(key, n_skeys)
+                            n_skeys += 1
+                        }
+                    }
+                }
+                iid = m.in_next[iid]
             }
             r += 1
+        }
+
+        if n_skeys > 0 {
+            let nwords = (n_skeys + 63) >> 6
+            var out_slots = Vec[i64].zeroed(n_rpo * nwords)
+            var cur_slots = Vec[i64].zeroed(nwords)
+            var vi: i64 = 0
+            while vi < n_lv { v_is_local[vi] = 0; vi += 1 }
+
+            iter = 0
+            changed = true
+            while changed && iter < MAX_DATAFLOW_ITERS {
+                changed = false
+                iter += 1
+                r = 0
+                while r < n_rpo {
+                    bs_zero_range(mut cur_slots, 0, nwords)
+                    let ps = cfg.pred_start[r]
+                    let pl = cfg.pred_len[r]
+                    var k: i64 = 0
+                    while k < pl {
+                        let p = cfg.preds[ps + k]
+                        bs_or_into(mut cur_slots, 0, out_slots, p * nwords, nwords)
+                        k += 1
+                    }
+
+                    let bb = cfg.rpo[r]
+                    var iid = m.bb_first[bb]
+                    while iid >= 0 {
+                        let op = m.in_op[iid]
+                        let dst = m.in_dst[iid]
+                        let ldst = if dst >= 0 { v2l[dst] } else { -1 }
+
+                        if op == MOP_ALLOCA {
+                            if ldst >= 0 && v_is_local[ldst] == 0 {
+                                v_is_local[ldst] = 1
+                                changed = true
+                            }
+                        } else if op == MOP_COPY || op == MOP_LEA {
+                            if ldst >= 0 {
+                                let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                                let nv = if la >= 0 { v_is_local[la] } else { 0 }
+                                if v_is_local[ldst] != nv {
+                                    v_is_local[ldst] = nv
+                                    changed = true
+                                }
+                            }
+                        } else if op == MOP_ADD {
+                            if ldst >= 0 {
+                                let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                                let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                                let nv = (if la >= 0 { v_is_local[la] } else { 0 }) | (if lb >= 0 { v_is_local[lb] } else { 0 })
+                                if v_is_local[ldst] != nv {
+                                    v_is_local[ldst] = nv
+                                    changed = true
+                                }
+                            }
+                        } else if op == MOP_SUB {
+                            if ldst >= 0 {
+                                let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                                let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                                let va = if la >= 0 { v_is_local[la] } else { 0 }
+                                let vb = if lb >= 0 { v_is_local[lb] } else { 0 }
+                                let nv = if va != 0 && vb == 0 { 1 } else { 0 }
+                                if v_is_local[ldst] != nv {
+                                    v_is_local[ldst] = nv
+                                    changed = true
+                                }
+                            }
+                        } else if op == MOP_SELECT {
+                            if ldst >= 0 {
+                                let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                                let lc = if m.in_c[iid] >= 0 { v2l[m.in_c[iid]] } else { -1 }
+                                let nv = (if lb >= 0 { v_is_local[lb] } else { 0 }) | (if lc >= 0 { v_is_local[lc] } else { 0 })
+                                if v_is_local[ldst] != nv {
+                                    v_is_local[ldst] = nv
+                                    changed = true
+                                }
+                            }
+                        } else if op == MOP_PHI {
+                            if ldst >= 0 {
+                                let st = m.in_aux_start[iid]
+                                let ln = m.in_aux_len[iid]
+                                var nv: i64 = 0
+                                var pi: i64 = 0
+                                while pi < ln {
+                                    let av = m.aux_b[st + pi]
+                                    if av >= 0 && v_is_local[v2l[av]] != 0 {
+                                        nv = 1
+                                        break
+                                    }
+                                    pi += 1
+                                }
+                                if v_is_local[ldst] != nv {
+                                    v_is_local[ldst] = nv
+                                    changed = true
+                                }
+                            }
+                        } else if op == MOP_LOAD {
+                            if ldst >= 0 {
+                                let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                                var nv: i64 = 0
+                                if la >= 0 && lv_alloca[la] >= 0 {
+                                    let sk = skey_map.get_or(own_pack2(lv_alloca[la], lv_alloca_off[la] + m.in_imm[iid]), -1)
+                                    if sk >= 0 {
+                                        nv = bs_get(cur_slots, 0, sk)
+                                    }
+                                }
+                                if v_is_local[ldst] != nv {
+                                    v_is_local[ldst] = nv
+                                    changed = true
+                                }
+                            }
+                        } else if op == MOP_STORE {
+                            let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                            let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                            if la >= 0 && lv_alloca[la] >= 0 {
+                                let sk = skey_map.get_or(own_pack2(lv_alloca[la], lv_alloca_off[la] + m.in_imm[iid]), -1)
+                                if sk >= 0 {
+                                    let bv = if lb >= 0 { v_is_local[lb] } else { 0 }
+                                    bs_assign(mut cur_slots, 0, sk, bv)
+                                }
+                            }
+                        }
+                        iid = m.in_next[iid]
+                    }
+
+                    if bs_copy_check_changed(mut out_slots, r * nwords, cur_slots, 0, nwords) {
+                        changed = true
+                    }
+                    r += 1
+                }
+            }
         }
     }
 
     // Converged check on every MOP_RET in `fid`.
     var errs: i64 = 0
-    r = 0
+    var r: i64 = 0
     while r < n_rpo {
         let bb = cfg.rpo[r]
         let term = m.bb_last[bb]
@@ -401,6 +531,9 @@ fn own_bb_nulls_slot_after(
     lv_is_zero: Vec[i64],
 ) -> bool {
     if slot_ai < 0 { return false }
+    let bb = m.in_bb[free_iid]
+    let term = if bb >= 0 { m.bb_last[bb] } else { -1 }
+    let is_exit_bb = term >= 0 && (m.in_op[term] == MOP_RET || m.in_op[term] == MOP_UNREACHABLE)
     var cur = m.in_next[free_iid]
     while cur >= 0 {
         let op = m.in_op[cur]
@@ -415,16 +548,28 @@ fn own_bb_nulls_slot_after(
             if la >= 0 && lv_alloca[la] == slot_ai && lv_alloca_off[la] == 0 {
                 return false
             }
+        } else if is_exit_bb && (op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT) {
+            let st = m.in_aux_start[cur]
+            let ln = m.in_aux_len[cur]
+            var k: i64 = 0
+            while k < ln {
+                let av = m.aux_a[st + k]
+                if av >= 0 && lv_alloca[v2l[av]] == slot_ai { return false }
+                k += 1
+            }
+        } else if is_exit_bb && op == MOP_RET && m.in_a[cur] >= 0 {
+            if lv_alloca[v2l[m.in_a[cur]]] == slot_ai { return false }
         }
         cur = m.in_next[cur]
     }
-    false
+    is_exit_bb
 }
 
 fn own_check_uaf_double_free(
     m: MirMod,
     fname: str,
-    cfg: MirCfg,
+    cfg: MirFastCfg,
+    sc: MirScratch,
     fn_kind: Vec[i64],
     v2l: Vec[i64],
     n_lv: i64,
@@ -481,7 +626,9 @@ fn own_check_uaf_double_free(
                                 }
                             } else if lv_alloca[l0] >= 0 && lv_alloca_off[l0] == 0 {
                                 let dai = lv_alloca[l0]
-                                if ai_to_fs[dai] < 0 {
+                                if own_bb_nulls_slot_after(m, iid, dai, v2l, lv_alloca, lv_alloca_off, lv_is_zero) {
+                                    free_nulls_slot.insert(iid, 1)
+                                } else if ai_to_fs[dai] < 0 {
                                     ai_to_fs[dai] = n_fs
                                     n_fs += 1
                                 }
@@ -496,6 +643,132 @@ fn own_check_uaf_double_free(
     }
 
     if n_fv == 0 && n_fs == 0 { return 0 }
+
+    // Fast path when all frees are nulled-slot or temporary vregs (`n_fs == 0`):
+    // if no freed vreg is ever freed twice, used in another BB, or used after its
+    // free call in the same BB, no UAF or double-free can exist on any CFG path.
+    if n_fs == 0 {
+        var fv_bb = Vec[i64].with_capacity(n_fv)
+        var fv_seen_free = Vec[i64].zeroed(n_fv)
+        i = 0
+        while i < n_fv { fv_bb.push(-1); i += 1 }
+        var need_cfg = false
+        r = 0
+        while r < n_rpo && !need_cfg {
+            let bb = cfg.rpo[r]
+            var iid = m.bb_first[bb]
+            while iid >= 0 {
+                if m.in_op[iid] == MOP_CALL && m.in_aux_len[iid] >= 1 {
+                    let callee = m.in_imm[iid]
+                    if callee >= 0 && callee < fn_kind.len() && (fn_kind[callee] & OFN_FREE_PTR) != 0 {
+                        let arg0_v = m.aux_a[m.in_aux_start[iid]]
+                        if arg0_v >= 0 {
+                            let l0 = v2l[arg0_v]
+                            if lv_is_zero[l0] == 0 {
+                                let fv = lv_to_fv[lv_root[l0]]
+                                if fv >= 0 {
+                                    if fv_bb[fv] >= 0 { need_cfg = true; break }
+                                    fv_bb[fv] = bb
+                                }
+                            }
+                        }
+                    }
+                }
+                iid = m.in_next[iid]
+            }
+            r += 1
+        }
+        if !need_cfg {
+            r = 0
+            while r < n_rpo && !need_cfg {
+                let bb = cfg.rpo[r]
+                var saw_free_here = false
+                var iid = m.bb_first[bb]
+                while iid >= 0 {
+                    let op = m.in_op[iid]
+                    var is_this_free = false
+                    var freed_fv: i64 = -1
+                    if op == MOP_CALL && m.in_aux_len[iid] >= 1 {
+                        let callee = m.in_imm[iid]
+                        if callee >= 0 && callee < fn_kind.len() && (fn_kind[callee] & OFN_FREE_PTR) != 0 {
+                            let arg0_v = m.aux_a[m.in_aux_start[iid]]
+                            if arg0_v >= 0 {
+                                let l0 = v2l[arg0_v]
+                                if lv_is_zero[l0] == 0 {
+                                    freed_fv = lv_to_fv[lv_root[l0]]
+                                    is_this_free = freed_fv >= 0
+                                }
+                            }
+                        }
+                    }
+                    if !is_this_free {
+                        if own_is_mem_deref_op(op) {
+                            let va = m.in_a[iid]
+                            if va >= 0 {
+                                let la = v2l[va]
+                                let fv1 = lv_to_fv[lv_root[la]]
+                                let fv2 = lv_to_fv[lv_root[lv_derived[la]]]
+                                if (fv1 >= 0 && (fv_bb[fv1] != bb || fv_seen_free[fv1] != 0)) ||
+                                   (fv2 >= 0 && (fv_bb[fv2] != bb || fv_seen_free[fv2] != 0))
+                                {
+                                    need_cfg = true; break
+                                }
+                            }
+                        } else if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT {
+                            let st = m.in_aux_start[iid]
+                            let ln = m.in_aux_len[iid]
+                            var k: i64 = 0
+                            while k < ln {
+                                let av = m.aux_a[st + k]
+                                if av >= 0 {
+                                    let la = v2l[av]
+                                    let fv1 = lv_to_fv[lv_root[la]]
+                                    let fv2 = lv_to_fv[lv_root[lv_derived[la]]]
+                                    if (fv1 >= 0 && (fv_bb[fv1] != bb || fv_seen_free[fv1] != 0)) ||
+                                       (fv2 >= 0 && (fv_bb[fv2] != bb || fv_seen_free[fv2] != 0))
+                                    {
+                                        need_cfg = true; break
+                                    }
+                                }
+                                k += 1
+                            }
+                            if need_cfg { break }
+                        } else if op == MOP_RET && m.in_a[iid] >= 0 {
+                            let la = v2l[m.in_a[iid]]
+                            let fv1 = lv_to_fv[lv_root[la]]
+                            let fv2 = lv_to_fv[lv_root[lv_derived[la]]]
+                            if (fv1 >= 0 && (fv_bb[fv1] != bb || fv_seen_free[fv1] != 0)) ||
+                               (fv2 >= 0 && (fv_bb[fv2] != bb || fv_seen_free[fv2] != 0))
+                            {
+                                need_cfg = true; break
+                            }
+                        } else if op == MOP_PHI {
+                            let st = m.in_aux_start[iid]
+                            let ln = m.in_aux_len[iid]
+                            var k: i64 = 0
+                            while k < ln {
+                                let av = m.aux_b[st + k]
+                                if av >= 0 {
+                                    let la = v2l[av]
+                                    if lv_to_fv[lv_root[la]] >= 0 || lv_to_fv[lv_root[lv_derived[la]]] >= 0 {
+                                        need_cfg = true; break
+                                    }
+                                }
+                                k += 1
+                            }
+                            if need_cfg { break }
+                        }
+                    } else {
+                        fv_seen_free[freed_fv] = 1
+                        saw_free_here = true
+                    }
+                    iid = m.in_next[iid]
+                }
+                r += 1
+            }
+        }
+        if !need_cfg { return 0 }
+    }
 
     // Step 2: If any non-nulled freed slots exist, collect vregs that can load
     // or derive from those slots so cross-block uses of loaded dangling pointers
@@ -640,7 +913,7 @@ fn own_check_uaf_double_free(
                         while pi < ln {
                             let pbb = m.aux_a[st + pi]
                             let av = m.aux_b[st + pi]
-                            let pr = cfg.bb_to_rpo.get_or(pbb, -1)
+                            let pr = fcfg_bb_rpo(cfg, sc, pbb)
                             if pr >= 0 && av >= 0 {
                                 let lav = v2l[av]
                                 if lv_to_tv[lav] >= 0 && bs_get(out_bits, pr * nwords, tv_base + lv_to_tv[lav]) != 0 {
@@ -921,7 +1194,7 @@ fn own_check_uaf_double_free(
                     while pi < ln {
                         let pbb = m.aux_a[st + pi]
                         let av = m.aux_b[st + pi]
-                        let pr = cfg.bb_to_rpo.get_or(pbb, -1)
+                        let pr = fcfg_bb_rpo(cfg, sc, pbb)
                         if pr >= 0 && av >= 0 {
                             let lav = v2l[av]
                             if lv_to_tv[lav] >= 0 && bs_get(out_bits, pr * nwords, tv_base + lv_to_tv[lav]) != 0 {
@@ -1034,7 +1307,8 @@ fn own_intern_ckey(mut tbl: HashMap, mut next_id: Vec[i64], kind: i64, a: i64, b
 fn own_check_container_borrows(
     m: MirMod,
     fname: str,
-    cfg: MirCfg,
+    cfg: MirFastCfg,
+    sc: MirScratch,
     fn_kind: Vec[i64],
     v2l: Vec[i64],
     n_lv: i64,
@@ -1047,83 +1321,223 @@ fn own_check_container_borrows(
 ) -> i64 {
     let n_rpo = cfg.n_rpo
 
-    // Step 1: Resolve canonical container identity (`lv_ckey`) for every pointer vreg.
-    var ckey_tbl = HashMap.with_capacity(32)
-    var ckey_next = Vec[i64].with_capacity(1)
-    ckey_next.push(0)
-
+    // Step 1: Fast 1-pass resolution of direct container identities (`ALLOCA`,
+    // `ARG`, `CALL`, `COPY`, single-def `LOAD [alloca + 0]`) without touching
+    // `ckey_tbl`. Fall back to the full 3-pass `CK_FIELD` resolver only if any
+    // `OFN_VEC_REALLOC` call passes a field-loaded or multi-stored container.
     var lv_ckey = Vec[i64].with_capacity(n_lv)
     var i: i64 = 0
     while i < n_lv { lv_ckey.push(-1); i += 1 }
 
     var slot_ckey = Vec[i64].with_capacity(n_allocas)
     var slot_ckey_multi = Vec[i64].zeroed(n_allocas)
+    var slot_loaded = Vec[i64].zeroed(n_allocas)
+    var slot_dirty = Vec[i64].zeroed(n_allocas)
     i = 0
     while i < n_allocas { slot_ckey.push(-1); i += 1 }
 
-    // Seed direct origins: ALLOCA, ARG, CALL results, and COPY chains.
-    var pass_c: i64 = 0
-    while pass_c < 3 {
-        var r: i64 = 0
-        while r < n_rpo {
-            let bb = cfg.rpo[r]
-            var iid = m.bb_first[bb]
-            while iid >= 0 {
-                let op = m.in_op[iid]
-                let dst = m.in_dst[iid]
-                let ldst = if dst >= 0 { v2l[dst] } else { -1 }
+    var need_slow_ckey = false
+    var r: i64 = 0
+    while r < n_rpo {
+        let bb = cfg.rpo[r]
+        var iid = m.bb_first[bb]
+        while iid >= 0 {
+            let op = m.in_op[iid]
+            let dst = m.in_dst[iid]
+            let ldst = if dst >= 0 { v2l[dst] } else { -1 }
 
-                if op == MOP_ALLOCA && ldst >= 0 {
-                    lv_ckey[ldst] = own_intern_ckey(mut ckey_tbl, mut ckey_next, CK_ALLOCA, lv_alloca[ldst], 0)
-                } else if op == MOP_ARG && ldst >= 0 {
-                    lv_ckey[ldst] = own_intern_ckey(mut ckey_tbl, mut ckey_next, CK_ARG, m.in_imm[iid], 0)
-                } else if (op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT) && ldst >= 0 {
-                    lv_ckey[ldst] = own_intern_ckey(mut ckey_tbl, mut ckey_next, CK_HEAP, iid, 0)
-                } else if op == MOP_COPY && ldst >= 0 {
-                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                    if la >= 0 && lv_ckey[la] >= 0 { lv_ckey[ldst] = lv_ckey[la] }
-                } else if op == MOP_STORE && m.in_imm[iid] == 0 {
-                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                    let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
-                    if la >= 0 && lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 && lb >= 0 && lv_is_zero[lb] == 0 {
-                        let ai = lv_alloca[la]
-                        let ck = lv_ckey[lb]
-                        if ck >= 0 {
-                            if slot_ckey[ai] < 0 {
-                                slot_ckey[ai] = ck
-                            } else if slot_ckey[ai] != ck {
-                                slot_ckey_multi[ai] = 1
-                            }
-                        } else {
+            if op == MOP_ALLOCA && ldst >= 0 {
+                lv_ckey[ldst] = (1 << 52) | lv_alloca[ldst]
+            } else if op == MOP_ARG && ldst >= 0 {
+                lv_ckey[ldst] = (2 << 52) | (m.in_imm[iid] & 0xFFFFFFFF)
+            } else if (op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT) && ldst >= 0 {
+                let ty = m.in_ty[iid]
+                if ty == MT_PTR || ty == MT_I64 {
+                    lv_ckey[ldst] = (3 << 52) | iid
+                }
+            } else if op == MOP_COPY && ldst >= 0 {
+                let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                if la >= 0 && lv_ckey[la] >= 0 { lv_ckey[ldst] = lv_ckey[la] }
+            } else if op == MOP_STORE && m.in_imm[iid] == 0 {
+                let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                if la >= 0 && lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 && lb >= 0 && lv_is_zero[lb] == 0 {
+                    let ai = lv_alloca[la]
+                    let ck = lv_ckey[lb]
+                    if ck >= 0 {
+                        if slot_ckey[ai] < 0 {
+                            slot_ckey[ai] = ck
+                            if slot_loaded[ai] != 0 { slot_dirty[ai] = 1 }
+                        } else if slot_ckey[ai] != ck && slot_ckey_multi[ai] == 0 {
                             slot_ckey_multi[ai] = 1
+                            if slot_loaded[ai] != 0 { slot_dirty[ai] = 1 }
                         }
+                    } else if slot_ckey_multi[ai] == 0 {
+                        slot_ckey_multi[ai] = 1
+                        if slot_loaded[ai] != 0 { slot_dirty[ai] = 1 }
                     }
-                } else if op == MOP_LOAD && ldst >= 0 && pass_c > 0 {
+                }
+            } else if op == MOP_LOAD && ldst >= 0 && m.in_imm[iid] == 0 {
+                let ty = m.in_ty[iid]
+                if ty == MT_PTR || ty == MT_I64 {
                     let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                    if la >= 0 {
-                        if lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 && m.in_imm[iid] == 0 {
-                            let ai = lv_alloca[la]
-                            if slot_ckey_multi[ai] == 0 && slot_ckey[ai] >= 0 {
-                                lv_ckey[ldst] = slot_ckey[ai]
-                            } else {
-                                lv_ckey[ldst] = own_intern_ckey(mut ckey_tbl, mut ckey_next, CK_SLOT, ai, 0)
-                            }
-                        } else if lv_ckey[la] >= 0 && m.in_imm[iid] >= 0 {
-                            lv_ckey[ldst] = own_intern_ckey(mut ckey_tbl, mut ckey_next, CK_FIELD, lv_ckey[la], m.in_imm[iid])
+                    if la >= 0 && lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 {
+                        let ai = lv_alloca[la]
+                        slot_loaded[ai] = 1
+                        if slot_ckey_multi[ai] == 0 && slot_ckey[ai] >= 0 {
+                            lv_ckey[ldst] = slot_ckey[ai]
+                        } else {
+                            lv_ckey[ldst] = (4 << 52) | ai
                         }
                     }
                 }
-                iid = m.in_next[iid]
             }
-            r += 1
+            iid = m.in_next[iid]
         }
-        pass_c += 1
+        r += 1
+    }
+
+    // Check if any `OFN_VEC_REALLOC` call passes a `CK_FIELD` load (non-alloca MOP_LOAD)
+    // or reads a slot whose identity changed after an earlier load in RPO.
+    r = 0
+    while r < n_rpo && !need_slow_ckey {
+        let bb = cfg.rpo[r]
+        var iid = m.bb_first[bb]
+        while iid >= 0 {
+            if m.in_op[iid] == MOP_CALL && m.in_aux_len[iid] >= 1 {
+                let callee = m.in_imm[iid]
+                if callee >= 0 && callee < fn_kind.len() && (fn_kind[callee] & OFN_VEC_REALLOC) != 0 {
+                    let arg0_v = m.aux_a[m.in_aux_start[iid]]
+                    if arg0_v >= 0 {
+                        let l0 = v2l[arg0_v]
+                        let ck = lv_ckey[l0]
+                        if ck < 0 {
+                            var v = arg0_v
+                            var hops: i64 = 0
+                            while hops < 4 && v >= 0 && v < m.vreg_def.len() {
+                                let d = m.vreg_def[v]
+                                if d < 0 { break }
+                                let dop = m.in_op[d]
+                                if dop == MOP_COPY { v = m.in_a[d]; hops += 1 }
+                                else {
+                                    if dop == MOP_LOAD {
+                                        let base_v = m.in_a[d]
+                                        let bd = if base_v >= 0 && base_v < m.vreg_def.len() { m.vreg_def[base_v] } else { -1 }
+                                        if bd < 0 || m.in_op[bd] != MOP_CONST_GLOBAL {
+                                            need_slow_ckey = true
+                                        }
+                                    }
+                                    break
+                                }
+                            }
+                        } else if (ck >> 52) == 4 {
+                            let ai = ck & 0xFFFFFFFFFFFFF
+                            if ai >= 0 && ai < n_allocas && (slot_dirty[ai] != 0 || (slot_ckey_multi[ai] != 0 && slot_ckey[ai] < 0)) {
+                                need_slow_ckey = true
+                            }
+                        } else {
+                            // Also check if `arg0_v` was loaded from a slot that became dirty later.
+                            let d0 = if arg0_v < m.vreg_def.len() { m.vreg_def[arg0_v] } else { -1 }
+                            if d0 >= 0 && m.in_op[d0] == MOP_LOAD && m.in_imm[d0] == 0 {
+                                let la0 = if m.in_a[d0] >= 0 { v2l[m.in_a[d0]] } else { -1 }
+                                if la0 >= 0 && lv_alloca[la0] >= 0 && slot_dirty[lv_alloca[la0]] != 0 {
+                                    need_slow_ckey = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            iid = m.in_next[iid]
+        }
+        r += 1
+    }
+
+    if need_slow_ckey {
+        var ckey_tbl = HashMap.with_capacity(8)
+        var ckey_next = Vec[i64].with_capacity(1)
+        ckey_next.push(0)
+        i = 0
+        while i < n_lv { lv_ckey[i] = -1; i += 1 }
+        i = 0
+        while i < n_allocas { slot_ckey[i] = -1; slot_ckey_multi[i] = 0; i += 1 }
+
+        var pass_c: i64 = 0
+        while pass_c < 3 {
+            var pass_changed = false
+            r = 0
+            while r < n_rpo {
+                let bb = cfg.rpo[r]
+                var iid = m.bb_first[bb]
+                while iid >= 0 {
+                    let op = m.in_op[iid]
+                    let dst = m.in_dst[iid]
+                    let ldst = if dst >= 0 { v2l[dst] } else { -1 }
+
+                    if pass_c == 0 && op == MOP_ALLOCA && ldst >= 0 {
+                        lv_ckey[ldst] = (1 << 52) | lv_alloca[ldst]
+                    } else if pass_c == 0 && op == MOP_ARG && ldst >= 0 {
+                        lv_ckey[ldst] = (2 << 52) | (m.in_imm[iid] & 0xFFFFFFFF)
+                    } else if pass_c == 0 && (op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT) && ldst >= 0 {
+                        let ty = m.in_ty[iid]
+                        if ty == MT_PTR || ty == MT_I64 {
+                            lv_ckey[ldst] = (3 << 52) | iid
+                        }
+                    } else if op == MOP_COPY && ldst >= 0 && lv_ckey[ldst] < 0 {
+                        let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                        if la >= 0 && lv_ckey[la] >= 0 { lv_ckey[ldst] = lv_ckey[la]; pass_changed = true }
+                    } else if op == MOP_STORE && m.in_imm[iid] == 0 {
+                        let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                        let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                        if la >= 0 && lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 && lb >= 0 && lv_is_zero[lb] == 0 {
+                            let ai = lv_alloca[la]
+                            let ck = lv_ckey[lb]
+                            if ck >= 0 {
+                                if slot_ckey[ai] < 0 {
+                                    slot_ckey[ai] = ck
+                                    pass_changed = true
+                                } else if slot_ckey[ai] != ck && slot_ckey_multi[ai] == 0 {
+                                    slot_ckey_multi[ai] = 1
+                                    pass_changed = true
+                                }
+                            } else if slot_ckey_multi[ai] == 0 {
+                                slot_ckey_multi[ai] = 1
+                                pass_changed = true
+                            }
+                        }
+                    } else if op == MOP_LOAD && ldst >= 0 && pass_c > 0 && lv_ckey[ldst] < 0 {
+                        let ty = m.in_ty[iid]
+                        if ty == MT_PTR || ty == MT_I64 {
+                            let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                            if la >= 0 {
+                                if lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 && m.in_imm[iid] == 0 {
+                                    let ai = lv_alloca[la]
+                                    if slot_ckey_multi[ai] == 0 && slot_ckey[ai] >= 0 {
+                                        lv_ckey[ldst] = slot_ckey[ai]
+                                    } else {
+                                        lv_ckey[ldst] = (4 << 52) | ai
+                                    }
+                                    pass_changed = true
+                                } else if lv_ckey[la] >= 0 && m.in_imm[iid] >= 0 {
+                                    lv_ckey[ldst] = (5 << 52) | own_intern_ckey(mut ckey_tbl, mut ckey_next, CK_FIELD, lv_ckey[la], m.in_imm[iid])
+                                    pass_changed = true
+                                }
+                            }
+                        }
+                    }
+                    iid = m.in_next[iid]
+                }
+                r += 1
+            }
+            if pass_c > 0 && !pass_changed { break }
+            pass_c += 1
+        }
     }
 
     // Step 2: Register ONLY containers actually passed as arg 0 to a realloc/free routine.
     var ckey_to_cid = HashMap.with_capacity(16)
     var n_conts: i64 = 0
-    var r: i64 = 0
+    r = 0
     while r < n_rpo {
         let bb = cfg.rpo[r]
         var iid = m.bb_first[bb]
@@ -1155,9 +1569,13 @@ fn own_check_container_borrows(
 
     var grow = true
     var g_iter: i64 = 0
+    var any_bv = false
+    var any_bs = false
     while grow && g_iter < MAX_DATAFLOW_ITERS {
         grow = false
         g_iter += 1
+        var saw_phi = false
+        var slot_changed = false
         r = 0
         while r < n_rpo {
             let bb = cfg.rpo[r]
@@ -1179,6 +1597,7 @@ fn own_check_container_borrows(
                                 if nm != lv_bmask[ldst] || lv_is_buf_load[ldst] == 0 {
                                     lv_bmask[ldst] = nm
                                     lv_is_buf_load[ldst] = 1
+                                    any_bv = true
                                     grow = true
                                 }
                             } else if lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 {
@@ -1187,6 +1606,7 @@ fn own_check_container_borrows(
                                     let nm = lv_bmask[ldst] | sm
                                     if nm != lv_bmask[ldst] {
                                         lv_bmask[ldst] = nm
+                                        any_bv = true
                                         grow = true
                                     }
                                 }
@@ -1197,7 +1617,7 @@ fn own_check_container_borrows(
                     let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
                     if la >= 0 && lv_bmask[la] != 0 {
                         let nm = lv_bmask[ldst] | lv_bmask[la]
-                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; grow = true }
+                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; any_bv = true; grow = true }
                     }
                 } else if op == MOP_ADD && ldst >= 0 {
                     let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
@@ -1205,7 +1625,7 @@ fn own_check_container_borrows(
                     let mm = (if la >= 0 { lv_bmask[la] } else { 0 }) | (if lb >= 0 { lv_bmask[lb] } else { 0 })
                     if mm != 0 {
                         let nm = lv_bmask[ldst] | mm
-                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; grow = true }
+                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; any_bv = true; grow = true }
                     }
                 } else if op == MOP_SUB && ldst >= 0 {
                     let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
@@ -1214,7 +1634,7 @@ fn own_check_container_borrows(
                     let mb = if lb >= 0 { lv_bmask[lb] } else { 0 }
                     if ma != 0 && mb == 0 {
                         let nm = lv_bmask[ldst] | ma
-                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; grow = true }
+                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; any_bv = true; grow = true }
                     }
                 } else if op == MOP_SELECT && ldst >= 0 {
                     let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
@@ -1222,9 +1642,10 @@ fn own_check_container_borrows(
                     let mm = (if lb >= 0 { lv_bmask[lb] } else { 0 }) | (if lc >= 0 { lv_bmask[lc] } else { 0 })
                     if mm != 0 {
                         let nm = lv_bmask[ldst] | mm
-                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; grow = true }
+                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; any_bv = true; grow = true }
                     }
                 } else if op == MOP_PHI && ldst >= 0 {
+                    saw_phi = true
                     let st = m.in_aux_start[iid]
                     let ln = m.in_aux_len[iid]
                     var mm: i64 = 0
@@ -1236,7 +1657,7 @@ fn own_check_container_borrows(
                     }
                     if mm != 0 {
                         let nm = lv_bmask[ldst] | mm
-                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; grow = true }
+                        if nm != lv_bmask[ldst] { lv_bmask[ldst] = nm; any_bv = true; grow = true }
                     }
                 } else if op == MOP_STORE && m.in_imm[iid] == 0 {
                     let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
@@ -1244,13 +1665,89 @@ fn own_check_container_borrows(
                     if la >= 0 && lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 && lb >= 0 && lv_bmask[lb] != 0 {
                         let ai = lv_alloca[la]
                         let nm = slot_bmask[ai] | lv_bmask[lb]
-                        if nm != slot_bmask[ai] { slot_bmask[ai] = nm; grow = true }
+                        if nm != slot_bmask[ai] { slot_bmask[ai] = nm; any_bs = true; slot_changed = true; grow = true }
                     }
                 }
                 iid = m.in_next[iid]
             }
             r += 1
         }
+        if !saw_phi && !slot_changed { break }
+    }
+
+    if !any_bv { return 0 }
+
+    // Fast path BEFORE allocating `lv_to_bv`/`bv_mask`/`ai_to_bs`:
+    // when no buffer borrow is stored in a stack slot (`!any_bs`), if every
+    // buffer-derived vreg is only used within its own defining BB and never
+    // after a realloc call in that BB, no borrow can ever be invalidated!
+    if !any_bs {
+        var need_cfg = false
+        r = 0
+        while r < n_rpo && !need_cfg {
+            let bb = cfg.rpo[r]
+            var saw_realloc = false
+            var iid = m.bb_first[bb]
+            while iid >= 0 {
+                let op = m.in_op[iid]
+                if op == MOP_CALL {
+                    let st = m.in_aux_start[iid]
+                    let ln = m.in_aux_len[iid]
+                    var k: i64 = 0
+                    while k < ln {
+                        let av = m.aux_a[st + k]
+                        if av >= 0 && lv_bmask[v2l[av]] != 0 {
+                            let d = if av < m.vreg_def.len() { m.vreg_def[av] } else { -1 }
+                            if d < 0 || m.in_bb[d] != bb || saw_realloc { need_cfg = true; break }
+                        }
+                        k += 1
+                    }
+                    if need_cfg { break }
+                    let callee = m.in_imm[iid]
+                    if callee >= 0 && callee < fn_kind.len() && (fn_kind[callee] & OFN_VEC_REALLOC) != 0 {
+                        saw_realloc = true
+                    }
+                } else if own_is_mem_deref_op(op) {
+                    let va = m.in_a[iid]
+                    if va >= 0 && lv_bmask[v2l[va]] != 0 {
+                        let d = if va < m.vreg_def.len() { m.vreg_def[va] } else { -1 }
+                        if d < 0 || m.in_bb[d] != bb || saw_realloc { need_cfg = true; break }
+                    }
+                } else if op == MOP_CALL_IND || op == MOP_CALL_EXT {
+                    let st = m.in_aux_start[iid]
+                    let ln = m.in_aux_len[iid]
+                    var k: i64 = 0
+                    while k < ln {
+                        let av = m.aux_a[st + k]
+                        if av >= 0 && lv_bmask[v2l[av]] != 0 {
+                            let d = if av < m.vreg_def.len() { m.vreg_def[av] } else { -1 }
+                            if d < 0 || m.in_bb[d] != bb || saw_realloc { need_cfg = true; break }
+                        }
+                        k += 1
+                    }
+                    if need_cfg { break }
+                } else if op == MOP_RET && m.in_a[iid] >= 0 {
+                    let va = m.in_a[iid]
+                    if lv_bmask[v2l[va]] != 0 {
+                        let d = if va < m.vreg_def.len() { m.vreg_def[va] } else { -1 }
+                        if d < 0 || m.in_bb[d] != bb || saw_realloc { need_cfg = true; break }
+                    }
+                } else if op == MOP_PHI {
+                    let st = m.in_aux_start[iid]
+                    let ln = m.in_aux_len[iid]
+                    var k: i64 = 0
+                    while k < ln {
+                        let av = m.aux_b[st + k]
+                        if av >= 0 && lv_bmask[v2l[av]] != 0 { need_cfg = true; break }
+                        k += 1
+                    }
+                    if need_cfg { break }
+                }
+                iid = m.in_next[iid]
+            }
+            r += 1
+        }
+        if !need_cfg { return 0 }
     }
 
     // Step 4: Index only buffer-derived vregs and borrow-holding slots.
@@ -1373,7 +1870,7 @@ fn own_check_container_borrows(
                         while pi < ln {
                             let pbb = m.aux_a[st + pi]
                             let av = m.aux_b[st + pi]
-                            let pr = cfg.bb_to_rpo.get_or(pbb, -1)
+                            let pr = fcfg_bb_rpo(cfg, sc, pbb)
                             if pr >= 0 && av >= 0 {
                                 let abv = lv_to_bv[v2l[av]]
                                 if abv >= 0 && bs_get(out_bits, pr * nwords, abv) != 0 {
@@ -1571,7 +2068,7 @@ fn own_check_container_borrows(
                     while pi < ln {
                         let pbb = m.aux_a[st + pi]
                         let av = m.aux_b[st + pi]
-                        let pr = cfg.bb_to_rpo.get_or(pbb, -1)
+                        let pr = fcfg_bb_rpo(cfg, sc, pbb)
                         if pr >= 0 && av >= 0 {
                             let abv = lv_to_bv[v2l[av]]
                             if abv >= 0 && bs_get(out_bits, pr * nwords, abv) != 0 {
@@ -1635,8 +2132,17 @@ fn own_check_fn(
     fid: i64,
     fn_kind: Vec[i64],
     op_tbl: Bytes,
+    mut fcfg: MirFastCfg,
+    mut sc: MirScratch,
     mut v2l: Vec[i64],
     mut l2v: Vec[i64],
+    mut alloca_vregs: Vec[i64],
+    mut lv_alloca: Vec[i64],
+    mut lv_alloca_off: Vec[i64],
+    mut lv_is_zero: Vec[i64],
+    mut lv_root: Vec[i64],
+    mut lv_from_slot: Vec[i64],
+    mut lv_derived: Vec[i64],
     mut out_msgs: StrVec,
     emit_diags: bool,
 ) -> i64 {
@@ -1644,10 +2150,12 @@ fn own_check_fn(
     if (fn_kind[fid] & OFN_IS_RT) != 0 { return 0 }
 
     // Fast linear pre-scan across live blocks to check which passes apply.
-    var has_alloca = false
+    let can_ret_ptr = m.fn_ret_ty[fid] == MT_PTR || m.fn_ret_ty[fid] == MT_I64
     var has_ret_val = false
     var has_free = false
     var has_vec_realloc = false
+    var has_alloca_val_use = false
+    alloca_vregs.clear()
 
     var bb = m.fn_bb_first[fid]
     while bb >= 0 {
@@ -1656,15 +2164,86 @@ fn own_check_fn(
             while iid >= 0 {
                 let op = m.in_op[iid]
                 if op == MOP_ALLOCA {
-                    has_alloca = true
+                    let dst = m.in_dst[iid]
+                    if can_ret_ptr && dst >= 0 {
+                        v2l[dst] = -2
+                        alloca_vregs.push(dst)
+                    }
                 } else if op == MOP_RET && m.in_a[iid] >= 0 {
-                    has_ret_val = true
+                    let rv = m.in_a[iid]
+                    if can_ret_ptr {
+                        if v2l[rv] == -2 {
+                            has_ret_val = true
+                            has_alloca_val_use = true
+                        } else if !has_ret_val {
+                            let rd = if rv < m.vreg_def.len() { m.vreg_def[rv] } else { -1 }
+                            if rd < 0 {
+                                has_ret_val = true
+                            } else {
+                                let rop = m.in_op[rd]
+                                if rop == MOP_ALLOCA || rop == MOP_COPY || rop == MOP_LEA ||
+                                    rop == MOP_ADD || rop == MOP_SUB || rop == MOP_SELECT ||
+                                    rop == MOP_PHI || rop == MOP_LOAD
+                                {
+                                    has_ret_val = true
+                                }
+                            }
+                        }
+                    }
                 } else if op == MOP_CALL {
                     let callee = m.in_imm[iid]
                     if callee >= 0 && callee < fn_kind.len() {
                         let ck = fn_kind[callee]
                         if (ck & OFN_FREE_PTR) != 0 { has_free = true }
-                        if (ck & OFN_VEC_REALLOC) != 0 { has_vec_realloc = true }
+                        if (ck & OFN_VEC_REALLOC) != 0 && !has_vec_realloc && m.in_aux_len[iid] >= 1 {
+                            var a0 = m.aux_a[m.in_aux_start[iid]]
+                            var skip_g = false
+                            var hops: i64 = 0
+                            while hops < 4 && a0 >= 0 && a0 < m.vreg_def.len() {
+                                let d = m.vreg_def[a0]
+                                if d < 0 { break }
+                                let dop = m.in_op[d]
+                                if dop == MOP_COPY { a0 = m.in_a[d]; hops += 1 }
+                                else {
+                                    if dop == MOP_CONST_GLOBAL || dop == MOP_CONST_I64 {
+                                        skip_g = true
+                                    } else if dop == MOP_LOAD {
+                                        let base_v = m.in_a[d]
+                                        let bd = if base_v >= 0 && base_v < m.vreg_def.len() { m.vreg_def[base_v] } else { -1 }
+                                        if bd >= 0 && m.in_op[bd] == MOP_CONST_GLOBAL {
+                                            skip_g = true
+                                        }
+                                    }
+                                    break
+                                }
+                            }
+                            if !skip_g { has_vec_realloc = true }
+                        }
+                    }
+                } else if can_ret_ptr && !has_alloca_val_use && alloca_vregs.len() > 0 {
+                    if op == MOP_STORE {
+                        let vb = m.in_b[iid]
+                        if vb >= 0 && v2l[vb] == -2 { has_alloca_val_use = true }
+                    } else if op == MOP_COPY || op == MOP_LEA {
+                        let va = m.in_a[iid]
+                        if va >= 0 && v2l[va] == -2 { has_alloca_val_use = true }
+                    } else if op == MOP_ADD || op == MOP_SUB {
+                        let va = m.in_a[iid]
+                        let vb = m.in_b[iid]
+                        if (va >= 0 && v2l[va] == -2) || (vb >= 0 && v2l[vb] == -2) { has_alloca_val_use = true }
+                    } else if op == MOP_SELECT {
+                        let vb = m.in_b[iid]
+                        let vc = m.in_c[iid]
+                        if (vb >= 0 && v2l[vb] == -2) || (vc >= 0 && v2l[vc] == -2) { has_alloca_val_use = true }
+                    } else if op == MOP_PHI {
+                        let st = m.in_aux_start[iid]
+                        let ln = m.in_aux_len[iid]
+                        var k: i64 = 0
+                        while k < ln {
+                            let av = m.aux_b[st + k]
+                            if av >= 0 && v2l[av] == -2 { has_alloca_val_use = true; break }
+                            k += 1
+                        }
                     }
                 }
                 iid = m.in_next[iid]
@@ -1673,17 +2252,39 @@ fn own_check_fn(
         bb = m.bb_fn_next[bb]
     }
 
-    let need_escape = has_alloca && has_ret_val && m.fn_ret_ty[fid] != MT_VOID
+    // Handle synthetic MIR where an MOP_ALLOCA appears after a block that used it (e.g. PHI).
+    if can_ret_ptr && has_ret_val && !has_alloca_val_use && alloca_vregs.len() > 0 {
+        // Check if any alloca was outside the entry block (rare; synthetic tests).
+        let entry = m.fn_entry_bb[fid]
+        var ai: i64 = 0
+        while ai < alloca_vregs.len() {
+            let av = alloca_vregs[ai]
+            if av < m.vreg_def.len() && m.vreg_def[av] >= 0 && m.in_bb[m.vreg_def[av]] != entry {
+                has_alloca_val_use = true
+                break
+            }
+            ai += 1
+        }
+    }
+
+    // Clear alloca markers in v2l before proceeding or returning.
+    var ai: i64 = 0
+    while ai < alloca_vregs.len() {
+        v2l[alloca_vregs[ai]] = -1
+        ai += 1
+    }
+
+    let need_escape = has_alloca_val_use && has_ret_val && can_ret_ptr
     if !need_escape && !has_free && !has_vec_realloc { return 0 }
 
-    let cfg = mir_analyze_cfg(m, fid, CFG_EDGES)
-    if cfg.n_rpo == 0 { return 0 }
+    mir_fcfg_ensure(m, fid, CFG_EDGES, mut fcfg, mut sc)
+    if fcfg.n_rpo == 0 { return 0 }
 
     // Assign compact local vreg IDs `0..n_lv-1` over reachable instructions.
     l2v.clear()
     var r: i64 = 0
-    while r < cfg.n_rpo {
-        let rbb = cfg.rpo[r]
+    while r < fcfg.n_rpo {
+        let rbb = fcfg.rpo[r]
         var iid = m.bb_first[rbb]
         while iid >= 0 {
             let op = m.in_op[iid]
@@ -1715,27 +2316,35 @@ fn own_check_fn(
     }
 
     let n_lv = l2v.len()
-    var lv_alloca = Vec[i64].with_capacity(n_lv)
-    var lv_alloca_off = Vec[i64].zeroed(n_lv)
-    var lv_is_zero = Vec[i64].zeroed(n_lv)
-    var lv_root = Vec[i64].with_capacity(n_lv)
-    var lv_from_slot = Vec[i64].with_capacity(n_lv)
-    var lv_derived = Vec[i64].with_capacity(n_lv)
+    lv_alloca.clear()
+    lv_alloca_off.clear()
+    lv_is_zero.clear()
 
     var li: i64 = 0
     while li < n_lv {
         lv_alloca.push(-1)
-        lv_root.push(li)
-        lv_from_slot.push(-1)
-        lv_derived.push(li)
+        lv_alloca_off.push(0)
+        lv_is_zero.push(0)
         li += 1
     }
+    if has_free {
+        lv_root.clear()
+        lv_from_slot.clear()
+        lv_derived.clear()
+        li = 0
+        while li < n_lv {
+            lv_root.push(li)
+            lv_from_slot.push(-1)
+            lv_derived.push(li)
+            li += 1
+        }
+    }
 
-    // Build local alloca indices, zero constants, copy roots, and slot origins in RPO order.
+    // Build local alloca indices, zero constants, and (when `has_free`) copy roots / slot origins in RPO order.
     var n_allocas: i64 = 0
     r = 0
-    while r < cfg.n_rpo {
-        let rbb = cfg.rpo[r]
+    while r < fcfg.n_rpo {
+        let rbb = fcfg.rpo[r]
         var iid = m.bb_first[rbb]
         while iid >= 0 {
             let op = m.in_op[iid]
@@ -1754,26 +2363,28 @@ fn own_check_fn(
                         lv_is_zero[ldst] = lv_is_zero[la]
                         lv_alloca[ldst] = lv_alloca[la]
                         lv_alloca_off[ldst] = lv_alloca_off[la]
-                        lv_root[ldst] = lv_root[la]
-                        lv_from_slot[ldst] = lv_from_slot[la]
-                        lv_derived[ldst] = lv_derived[la]
+                        if has_free {
+                            lv_root[ldst] = lv_root[la]
+                            lv_from_slot[ldst] = lv_from_slot[la]
+                            lv_derived[ldst] = lv_derived[la]
+                        }
                     }
                 } else if op == MOP_LEA {
                     let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
                     if la >= 0 {
-                        lv_derived[ldst] = lv_derived[la]
+                        if has_free { lv_derived[ldst] = lv_derived[la] }
                         if m.in_b[iid] < 0 {
                             if lv_alloca[la] >= 0 {
                                 lv_alloca[ldst] = lv_alloca[la]
                                 lv_alloca_off[ldst] = lv_alloca_off[la] + m.in_imm[iid]
                             }
-                            if m.in_imm[iid] == 0 {
+                            if has_free && m.in_imm[iid] == 0 {
                                 lv_root[ldst] = lv_root[la]
                                 lv_from_slot[ldst] = lv_from_slot[la]
                             }
                         }
                     }
-                } else if op == MOP_LOAD && m.in_imm[iid] == 0 {
+                } else if has_free && op == MOP_LOAD && m.in_imm[iid] == 0 {
                     let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
                     if la >= 0 && lv_alloca[la] >= 0 && lv_alloca_off[la] == 0 {
                         lv_from_slot[ldst] = lv_alloca[la]
@@ -1789,18 +2400,18 @@ fn own_check_fn(
     var errs: i64 = 0
 
     if need_escape && n_allocas > 0 {
-        errs += own_check_stack_escape(m, fid, fname, cfg, v2l, n_lv, lv_alloca, lv_alloca_off, mut out_msgs, emit_diags)
+        errs += own_check_stack_escape(m, fid, fname, fcfg, v2l, n_lv, lv_alloca, lv_alloca_off, mut out_msgs, emit_diags)
     }
     if has_free {
         errs += own_check_uaf_double_free(
-            m, fname, cfg, fn_kind, v2l, n_lv, n_allocas,
+            m, fname, fcfg, sc, fn_kind, v2l, n_lv, n_allocas,
             lv_alloca, lv_alloca_off, lv_is_zero, lv_root, lv_from_slot, lv_derived,
             mut out_msgs, emit_diags
         )
     }
     if has_vec_realloc {
         errs += own_check_container_borrows(
-            m, fname, cfg, fn_kind, v2l, n_lv, n_allocas,
+            m, fname, fcfg, sc, fn_kind, v2l, n_lv, n_allocas,
             lv_alloca, lv_alloca_off, lv_is_zero,
             mut out_msgs, emit_diags
         )
@@ -1835,11 +2446,26 @@ fn own_run_module(m: MirMod, mut out_msgs: StrVec, emit_diags: bool) -> i64 {
         vi += 1
     }
     var l2v = Vec[i64].with_capacity(256)
+    var alloca_vregs = Vec[i64].with_capacity(64)
+    var lv_alloca = Vec[i64].with_capacity(256)
+    var lv_alloca_off = Vec[i64].with_capacity(256)
+    var lv_is_zero = Vec[i64].with_capacity(256)
+    var lv_root = Vec[i64].with_capacity(256)
+    var lv_from_slot = Vec[i64].with_capacity(256)
+    var lv_derived = Vec[i64].with_capacity(256)
+    var fcfg = mir_fcfg_new()
+    var sc = mir_scratch_new(m.bb_first.len(), 0)
 
     var total_errs: i64 = 0
     fid = 0
     while fid < nfns {
-        total_errs += own_check_fn(m, fid, fn_kind, op_tbl, mut v2l, mut l2v, mut out_msgs, emit_diags)
+        total_errs += own_check_fn(
+            m, fid, fn_kind, op_tbl, mut fcfg, mut sc,
+            mut v2l, mut l2v, mut alloca_vregs,
+            mut lv_alloca, mut lv_alloca_off, mut lv_is_zero,
+            mut lv_root, mut lv_from_slot, mut lv_derived,
+            mut out_msgs, emit_diags
+        )
         fid += 1
     }
     total_errs

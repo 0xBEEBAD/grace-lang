@@ -2413,21 +2413,29 @@ fn emit_compute_sib_addr(
         return
     }
 
-    if bloc >= 0 && iloc >= 0 && valid_scale && fits_i32(disp) {
-        lea_sib(mut a, target, bloc, iloc, scale, disp)
-        return
-    }
-
-    if bloc < 0 && ra.vreg_remat_kind[vbase] == 1 && iloc >= 0 && valid_scale {
+    if ra.vreg_remat_kind[vbase] == 1 && valid_scale {
         let total = ra.vreg_remat_val[vbase] + disp
         if fits_i32(total) {
-            if scale == 1 && total == 0 {
-                if target != iloc { mov_rr(mut a, target, iloc) }
+            if iloc >= 0 {
+                if scale == 1 && total == 0 {
+                    if target != iloc { mov_rr(mut a, target, iloc) }
+                } else {
+                    lea_sib(mut a, target, -1, iloc, scale, total)
+                }
             } else {
-                lea_sib(mut a, target, -1, iloc, scale, total)
+                load_gpr_into(mut a, ra, vidx, target)
+                if scale == 2 { shl_ri(mut a, target, 1) }
+                else if scale == 4 { shl_ri(mut a, target, 2) }
+                else if scale == 8 { shl_ri(mut a, target, 3) }
+                if total != 0 { add_ri(mut a, target, total) }
             }
             return
         }
+    }
+
+    if bloc >= 0 && iloc >= 0 && valid_scale && fits_i32(disp) {
+        lea_sib(mut a, target, bloc, iloc, scale, disp)
+        return
     }
 
     // General fallback handling spilled base/idx, non-SIB scale, or 64-bit disp
@@ -4870,10 +4878,12 @@ fn detect_jump_tables(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult) {
             }
         }
 
-        // Pick index register: reuse `v`'s own GPR if `v` is dead after the switch!
+        // Pick index register: reuse `v`'s own GPR only if `v` is dead after the switch
+        // (and not live across an enclosing loop back-edge!).
         let rv = ra.vreg_loc[v]
         var idx_reg: i64 = -1
-        if ra.vreg_uses[v] == clen {
+        let v_same_bb = v >= 0 && v < m.vreg_def.len() && m.vreg_def[v] >= 0 && m.in_bb[m.vreg_def[v]] == b0
+        if ra.vreg_uses[v] == clen && (ra.cfg_loop_depth[r0] == 0 || v_same_bb) {
             idx_reg = rv
         } else {
             idx_reg = x64_ra_find_free_gpr_at_out(ra, r0, rv, a.darwin)

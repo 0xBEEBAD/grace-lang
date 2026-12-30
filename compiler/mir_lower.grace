@@ -343,6 +343,8 @@ static mut g_ml_fn_ast: i64            = -1
 static mut g_ml_fn_has_ens: i64        = 0
 static mut g_ml_in_ens: i64            = 0
 static mut g_ml_cur_fn_body: i64       = -1
+static mut g_ml_last_block_node: i64   = -1
+static mut g_ml_last_block_ftag: i64   = 0
 static mut g_ml_fn_has_non_i64_loc: i64 = 0
 static mut g_ml_any_non_i64_field: i64 = 0
 static mut g_ml_any_int_flat_vec: i64  = 0
@@ -866,6 +868,8 @@ fn ml_init() {
     g_ml_fn_ast = -1
     g_ml_fn_has_ens = 0
     g_ml_in_ens = 0
+    g_ml_last_block_node = -1
+    g_ml_last_block_ftag = FT_I64
     g_ml_fn_has_non_i64_loc = 0
     g_ml_any_non_i64_field = 0
     g_ml_any_int_flat_vec = 0
@@ -2011,6 +2015,7 @@ fn ml_emit_arena_pops(mut m: MirMod, count: i64) {
 
 fn ml_emit_refined_check(mut m: MirMod, ty: i64, val: i64, kind: i64, mt: i64, sub: i64, st: i64, tk: i64, ve: i64, ft: i64, is_ref: i64) {
     if ty < 0 || g_n_kind[ty] != NK_TY_REFINED || g_ml_terminated != 0 { return }
+    if g_chk_ran != 0 && !g_refine_unproved.contains(ty) { return }
     let base_ty: i64 = g_n_i0[ty]
     if base_ty >= 0 && g_n_kind[base_ty] == NK_TY_REFINED {
         ml_emit_refined_check(mut m, base_ty, val, kind, mt, sub, st, tk, ve, ft, is_ref)
@@ -2253,6 +2258,48 @@ fn ml_tkinds_elem_sub(tks: str, idx: i64) -> i64 {
         i += 1
     }
     0
+}
+
+fn ml_tkinds_elem_ft(tks: str, idx: i64) -> i64 {
+    let n = str.len(tks)
+    if n == 0 || idx < 0 { return FT_I64 }
+    var cur: i64 = 0
+    var start: i64 = 0
+    var depth: i64 = 0
+    var i: i64 = 0
+    while i <= n {
+        let c = if i < n { str.byte_at(tks, i) } else { 44 }
+        if c == 40 { depth += 1 }
+        else if c == 41 { if depth > 0 { depth -= 1 } }
+        else if c == 44 && depth == 0 {
+            if cur == idx {
+                var hp = start
+                while hp < i {
+                    let b = str.byte_at(tks, hp)
+                    if b == 40 { return FT_I64 }
+                    if b == 35 {
+                        var he = hp + 1
+                        while he < i {
+                            let dc = str.byte_at(tks, he)
+                            if dc < 48 || dc > 57 { break }
+                            he += 1
+                        }
+                        if he > hp + 1 {
+                            let ft = str.parse_i64_or(str.slice(tks, hp + 1, he), FT_I64)
+                            if ft >= FT_I64 && ft <= FT_U64 { return ft }
+                        }
+                        return FT_I64
+                    }
+                    hp += 1
+                }
+                return FT_I64
+            }
+            cur += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    FT_I64
 }
 
 fn ml_fn_tk_arity(tks: str) -> i64 {
@@ -2564,6 +2611,14 @@ fn ml_encode_tuple_type_kinds(ty: i64) -> i64 {
         var ek = ml_infer_type_node_kind(et)
         if ek == LK_OWNED_STR { ek = LK_STR }
         sb.push_i64(ek)
+        if ek == LK_SCALAR {
+            let eft = ml_ftag_from_type_node(et)
+            if ml_ftag_is_int(eft) && eft != FT_I64 {
+                sb.push_byte(35)
+                sb.push_i64(eft)
+                g_ml_any_non_i64_field = 1
+            }
+        }
         let sub_tk = ml_encode_tuple_type_kinds(et)
         if sub_tk > 0 {
             sb.push_byte(40)
@@ -3729,6 +3784,14 @@ fn ml_infer_expr_tkinds(e: i64) -> i64 {
             var ek = ml_infer_expr_kind(ce)
             if ek == LK_OWNED_STR { ek = LK_STR }
             sb.push_i64(ek)
+            if ek == LK_SCALAR {
+                let eft = ml_infer_expr_ftag(ce)
+                if ml_ftag_is_int(eft) && eft != FT_I64 {
+                    sb.push_byte(35)
+                    sb.push_i64(eft)
+                    g_ml_any_non_i64_field = 1
+                }
+            }
             let sub_tk = ml_infer_expr_tkinds(ce)
             if sub_tk > 0 {
                 sb.push_byte(40)
@@ -4751,6 +4814,12 @@ fn ml_infer_expr_ftag(e: i64) -> i64 {
             }
         }
         if g_ml_any_non_i64_field != 0 {
+            let tidx = sym_parse_tuple_idx(fsym)
+            if tidx >= 0 {
+                let btks = ml_infer_expr_tkinds(base)
+                if btks > 0 { return ml_tkinds_elem_ft(sym_str(btks), tidx) }
+                return FT_I64
+            }
             let st = ml_infer_expr_stype(base)
             if st > 0 {
                 let ft = g_ml_struct_ftag.get_or(ml_pack2(st, fsym), FT_I64)
@@ -4832,15 +4901,27 @@ fn ml_infer_expr_ftag(e: i64) -> i64 {
         if tft != FT_I64 && ml_infer_expr_ftag(g_n_i2[e]) == tft { return tft }
         return FT_I64
     }
-    if k == NK_BLOCK { return ml_infer_expr_ftag(g_n_i0[e]) }
+    if k == NK_MATCH {
+        let na = ast_clen(e)
+        var ai: i64 = 0
+        while ai < na {
+            let arm = ast_child(e, ai)
+            let aft = ml_infer_expr_ftag(g_n_i2[arm])
+            if aft != FT_I64 { return aft }
+            ai += 1
+        }
+        return FT_I64
+    }
+    if k == NK_BLOCK {
+        if e == g_ml_last_block_node { return g_ml_last_block_ftag }
+        return ml_infer_expr_ftag(g_n_i0[e])
+    }
     if k == NK_TRY || k == NK_COMPTIME { return ml_infer_expr_ftag(g_n_i0[e]) }
     FT_I64
 }
 
-fn ml_bin_result_ftag(op: i64, le: i64, re: i64) -> i64 {
-    let lft = ml_infer_expr_ftag(le)
+fn ml_bin_combine_ftag(op: i64, le: i64, lft: i64, re: i64, rft: i64) -> i64 {
     if op == BOP_SHL || op == BOP_SHR { return lft }
-    let rft = ml_infer_expr_ftag(re)
     if lft == rft { return lft }
     if lft != FT_I64 && re >= 0 && g_n_kind[re] == NK_LIT_INT && g_n_sym1[re] == 0 {
         if lft == FT_U64 || !ml_ftag_is_unsigned(lft) || g_n_i0[re] >= 0 { return lft }
@@ -4850,6 +4931,13 @@ fn ml_bin_result_ftag(op: i64, le: i64, re: i64) -> i64 {
     }
     if ml_ftag_is_unsigned(lft) && ml_ftag_is_unsigned(rft) { return FT_U64 }
     FT_I64
+}
+
+fn ml_bin_result_ftag(op: i64, le: i64, re: i64) -> i64 {
+    let lft = ml_infer_expr_ftag(le)
+    if op == BOP_SHL || op == BOP_SHR { return lft }
+    let rft = ml_infer_expr_ftag(re)
+    ml_bin_combine_ftag(op, le, lft, re, rft)
 }
 
 fn ml_narrow_int(mut m: MirMod, v0: i64, ft: i64) -> i64 {
@@ -7592,6 +7680,8 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     g_ml_fn_ast = -1
     g_ml_fn_has_ens = 0
     g_ml_in_ens = 0
+    g_ml_last_block_node = -1
+    g_ml_last_block_ftag = FT_I64
     g_ml_fn_has_non_i64_loc = 0
 
     // Emit MOP_ARG instructions first in entry block
@@ -9016,7 +9106,7 @@ fn ml_lower_body(mut m: MirMod, fid: i64, f: i64, root: i64) {
             }
             j += 1
         } else if pk == NK_CLAUSE_ENS {
-            has_ens = 1
+            if g_chk_ran == 0 || g_ens_unproved_fns.contains(f) { has_ens = 1 }
         }
         i += 1
     }
@@ -9696,6 +9786,10 @@ fn ml_emit_block(mut m: MirMod, blk: i64, want_ref: bool) -> i64 {
                 v = ml_emit_expr(mut m, tail)
             }
         }
+    }
+    if g_ml_terminated == 0 && tail >= 0 {
+        g_ml_last_block_node = blk
+        g_ml_last_block_ftag = ml_infer_expr_ftag(tail)
     }
     if g_ml_terminated == 0 {
         let skip = if tail >= 0 && g_n_kind[tail] == NK_PATH { g_n_sym0[tail] } else { 0 }
@@ -10616,7 +10710,7 @@ fn ml_read_field(mut m: MirMod, e: i64) -> i64 {
 
 // Pattern bindings are borrowed locals. Alternatives of one pattern write the
 // same slots, but a binding must never overwrite a shadowed outer local.
-fn ml_pat_bind_sym(mut m: MirMod, sym: i64, v: i64, lk: i64, tk: i64, mark: i64) {
+fn ml_pat_bind_sym_ft(mut m: MirMod, sym: i64, v: i64, lk: i64, tk: i64, ft: i64, mark: i64) {
     if mark < 0 || sym <= 0 || sym == SYM_UNDERSCORE { return }
     let prev = ml_loc_find_sym(sym)
     if prev >= mark {
@@ -10629,6 +10723,14 @@ fn ml_pat_bind_sym(mut m: MirMod, sym: i64, v: i64, lk: i64, tk: i64, mark: i64)
     let slot = ml_value_slot(mut m, mt, sub)
     ml_store_slot(mut m, slot, mt, sub, v)
     ml_loc_push_all_sym(sym, slot, kind, mt, sub, 0, tk, 0, 0)
+    if ml_ftag_is_int(ft) && ft != FT_I64 {
+        g_ml_loc_ftag[g_ml_loc_ftag.len() - 1] = ft
+        g_ml_fn_has_non_i64_loc = 1
+    }
+}
+
+fn ml_pat_bind_sym(mut m: MirMod, sym: i64, v: i64, lk: i64, tk: i64, mark: i64) {
+    ml_pat_bind_sym_ft(mut m, sym, v, lk, tk, FT_I64, mark)
 }
 
 // A tuple declaration is irrefutable. Even an identifier which happens to
@@ -10648,12 +10750,13 @@ fn ml_bind_pat(mut m: MirMod, pat: i64, v: i64, tk: i64) {
         if kind == NK_PAT_IDENT || kind == NK_PAT_TUPLE {
             let lk = if tk > 0 { ml_tkinds_elem_lk(tk_s, i, LK_SCALAR) } else { LK_SCALAR }
             let sub_tk = if tk > 0 { ml_tkinds_elem_sub(tk_s, i) } else { 0 }
+            let eft = if tk > 0 && lk == LK_SCALAR { ml_tkinds_elem_ft(tk_s, i) } else { FT_I64 }
             let ft = if lk == LK_FLOAT { FT_F64 } else { FT_I64 }
             let field = ml_emit_field_load(mut m, v, i * 8, ft, lk)
             if kind == NK_PAT_TUPLE {
                 ml_bind_pat(mut m, sub, field, sub_tk)
             } else {
-                ml_pat_bind_sym(mut m, g_n_sym0[sub], field, lk, sub_tk, g_ml_loc_kind.len())
+                ml_pat_bind_sym_ft(mut m, g_n_sym0[sub], field, lk, sub_tk, eft, g_ml_loc_kind.len())
             }
         }
         i += 1
@@ -11316,6 +11419,7 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
         let lhs = ml_emit_expr(mut m, b)
         if g_ml_terminated != 0 { return -1 }
         let lk = ml_vreg_fast_kind(m, lhs, b)
+        let lft = if lk == LK_FLOAT || lk_is_str(lk) { FT_I64 } else { ml_infer_expr_ftag(b) }
         let right = g_n_i2[e]
         if a == BOP_OR || a == BOP_COALESCE { return ml_short_circuit(mut m, a, lhs, lk, right) }
         let rhs = ml_emit_expr(mut m, right)
@@ -11323,8 +11427,10 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
         let rk = ml_vreg_fast_kind(m, rhs, right)
         let bft = if lk == LK_FLOAT || rk == LK_FLOAT || lk_is_str(lk) || lk_is_str(rk) {
             FT_I64
+        } else if a == BOP_SHL || a == BOP_SHR {
+            lft
         } else {
-            ml_bin_result_ftag(a, b, right)
+            ml_bin_combine_ftag(a, b, lft, right, ml_infer_expr_ftag(right))
         }
         let result = ml_bin_value_ft(mut m, e, a, lhs, lk, rhs, rk, bft)
         if lk_is_str(lk) && lk_is_str(rk) {

@@ -584,7 +584,7 @@ test "abort early-exit unwinding runs defers LIFO, restores handlers, and suppor
 }
 
 test "thread-safe isolated scoped handlers across concurrent threads" {
-    let t1 = thread.spawn(|| -> i64 {
+    var t1 = thread.spawn(|| -> i64 {
         with Ask.Fixed(11) {
             var acc: i64 = 0
             var i: i64 = 0
@@ -595,7 +595,7 @@ test "thread-safe isolated scoped handlers across concurrent threads" {
             acc
         }
     })
-    let t2 = thread.spawn(|| -> i64 {
+    var t2 = thread.spawn(|| -> i64 {
         with Ask.Fixed(29) {
             var acc: i64 = 0
             var i: i64 = 0
