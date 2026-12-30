@@ -1552,6 +1552,7 @@ fn ml_emit_rt_call_sym(mut m: MirMod, sym_id: i64, ret_ty: i64, args: Vec[i64]) 
         if release_struct { let _ = ml_emit_rt_call_sym(mut m, ML_RT_FREE, MT_VOID, args) }
         if ret_ty == MT_VOID { return -1 }
         if dst < 0 { return ml_zero_val(mut m, ret_ty, VSUB_I64X2) }
+        if (actual_ret == MT_F64 || actual_ret == MT_F32) && ret_ty == MT_I64 { return dst }
         return ml_ensure_ty(mut m, dst, ret_ty)
     }
     let f = g_ml_defined_fns.get_or(g_ml_fn_sym, -1)
@@ -2920,7 +2921,8 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
             return LK_STRVEC
         }
         if (lk_is_str(rk) && (msym == SYM_PARSE_F64 || msym == SYM_PARSE_F64_OR)) ||
-            (rk == LK_JSON && (msym == SYM_GET_F64 || msym == SYM_AT_F64))
+            (rk == LK_JSON && (msym == SYM_GET_F64 || msym == SYM_AT_F64 || str.eq(sym_str(msym), "get_path_f64"))) ||
+            (rk == LK_CLI && msym == SYM_GET_F64)
         {
             g_ml_infer_owned = 0
             return LK_FLOAT
@@ -5442,7 +5444,8 @@ fn ml_emit_instance_stdlib_sym(mut m: MirMod, rk: i64, rv: i64, msym: i64, av: V
         return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
     } else if rk == LK_CLI {
         let is_str = msym == SYM_GET || msym == SYM_POS || msym == SYM_SUBCOMMAND || msym == SYM_HELP_TEXT
-        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_cli_", msym), if is_str { MT_PTR } else { MT_I64 }, g_ml_tmp_args)
+        let rty = if is_str { MT_PTR } else if msym == SYM_GET_F64 { MT_F64 } else { MT_I64 }
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_cli_", msym), rty, g_ml_tmp_args)
     } else if rk == LK_HTTP {
         let method = sym_str(msym)
         if av.len() == 2 && (str.eq(method, "get") || str.eq(method, "post") || str.eq(method, "put") ||
@@ -5480,6 +5483,9 @@ fn ml_emit_instance_stdlib_sym(mut m: MirMod, rk: i64, rv: i64, msym: i64, av: V
         let rsym = ml_inst_rt_sym(rk, "grace_json_", msym)
         if msym == SYM_GET_STR || msym == SYM_GET_PATH || msym == SYM_AT_STR {
             return ml_emit_rt_call_sym(mut m, rsym, MT_PTR, g_ml_tmp_args)
+        }
+        if msym == SYM_GET_F64 || msym == SYM_AT_F64 || str.eq(sym_str(msym), "get_path_f64") {
+            return ml_emit_rt_call_sym(mut m, rsym, MT_F64, g_ml_tmp_args)
         }
         return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
     } else if rk == LK_JSON_BUILDER {

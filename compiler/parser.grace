@@ -3138,8 +3138,9 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
            g_mod_by_key.contains("std.time") || g_mod_by_key.contains("std.sqlite") {
             let _ = ensure_module_loaded("std.rt_fs_sys_time", entry_dir)
         }
-        if g_mod_by_key.contains("std.collections") || g_mod_by_key.contains("std.web_pure") ||
-           g_mod_by_key.contains("std.prelude") {
+        if g_mod_by_key.contains("std.collections") || g_mod_by_key.contains("std.hash") ||
+           g_mod_by_key.contains("std.web_pure") || g_mod_by_key.contains("std.prelude") ||
+           g_mod_by_key.contains("std.rt_net_http") || g_mod_by_key.contains("std.rt_ui_core") {
             let _ = ensure_module_loaded("std.rt_swisstable", entry_dir)
         }
     }
