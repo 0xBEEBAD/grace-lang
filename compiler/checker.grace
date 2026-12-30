@@ -15,7 +15,14 @@ static mut g_chk_inited: i64 = 0
 static mut g_eff_map: HashMap    = 0 // eff_sym -> 1
 static mut g_global_mut: HashMap = 0 // (mid << 32) | sym -> 1 (const/static) | 2 (static mut)
 static mut g_global_ty: HashMap  = 0 // (mid << 32) | sym -> TY_*
+static mut g_global_tn: HashMap  = 0 // (mid << 32) | sym -> tname SymId
+static mut g_global_tnode: HashMap = 0 // (mid << 32) | sym -> canonical tnode
+static mut g_global_tup: HashMap = 0 // (mid << 32) | sym -> tuple signature SymId
+static mut g_global_ity: HashMap = 0 // (mid << 32) | sym -> ITY_*
 static mut g_impl_fn: HashMap    = 0 // (mid << 32) | sym_concat_dot(target, method) -> fn_node
+static mut g_var_seen: HashMap   = 0 // (mid << 32) | vsym -> first enum node
+static mut g_var_ambig: HashMap  = 0 // (mid << 32) | vsym -> 1 if ambiguous across enums in mid
+static mut g_chk_has_alias: i64  = 0 // 1 if any NK_TYPE_ALIAS exists in the program
 
 // Static checker type tags
 const TY_ANY: i64   = 0
@@ -26,6 +33,24 @@ const TY_STR: i64   = 4
 const TY_FN: i64    = 5
 const TY_NAMED: i64 = 6
 const TY_SIMD: i64  = 7
+
+// Canonical nominal type IDs:
+//   0         = unknown / generic / trait / unconstrained
+//   >= 1      = AST node (tnode - 1) of NK_STRUCT or NK_ENUM
+//   -1        = tuple type (structural signature in g_loc_tup / g_chk_last_tup)
+//   <= -101   = ambient builtin concrete type (sym = -(tnode + 100))
+const TNODE_NONE: i64  = 0
+const TNODE_TUPLE: i64 = -1
+
+// Narrow & unsigned integer subtype tags
+const ITY_NONE: i64 = 0
+const ITY_I8: i64   = 1
+const ITY_U8: i64   = 2
+const ITY_I16: i64  = 3
+const ITY_U16: i64  = 4
+const ITY_I32: i64  = 5
+const ITY_U32: i64  = 6
+const ITY_U64: i64  = 7
 
 // Per-function local variable stack — 100% flat integer `Vec`s + O(1) `g_sym_to_loc[sym]`!
 static mut g_sym_to_loc: Vec    = 0 // sym_id -> top slot index in g_loc_* (-1 if unbound)
@@ -42,6 +67,10 @@ static mut g_loc_len_of: Vec    = 0 // DBM `== v.len()`: 0=none, >0=vec SymId, <
 static mut g_loc_const: Vec     = 0
 static mut g_loc_ty: Vec        = 0
 static mut g_loc_tname: Vec     = 0 // named type SymId (0 if none)
+static mut g_loc_tnode: Vec     = 0 // canonical nominal ID (0 if none)
+static mut g_loc_tup: Vec       = 0 // tuple signature SymId (0 if non-tuple)
+static mut g_loc_ity: Vec       = 0 // narrow/unsigned integer subtype (ITY_*)
+static mut g_loc_refine: Vec    = 0 // NK_TY_REFINED AST node (-1 if none)
 static mut g_loc_velem: Vec     = 0 // Vec element TY_* (TY_ANY if unresolved / non-Vec)
 static mut g_loc_stmt_id: Vec   = 0 // NK_STMT_LET/VAR node for bare Vec.new() (-1 otherwise)
 static mut g_chk_fn_has_velem: i64 = 0
@@ -74,10 +103,19 @@ static mut g_chk_ce_ok: i64 = 0
 
 // Current function context
 static mut g_cur_mod: i64 = 0
+static mut g_cur_fn_node: i64 = -1
+static mut g_cur_fn_has_ens: i64 = 0
 static mut g_cur_fn_body: i64 = -1
 static mut g_cur_fn_is_main_or_test: i64 = 0
 static mut g_cur_fn_ret_is_ref: i64 = 0
 static mut g_cur_fn_ret_ty: i64 = 0
+static mut g_cur_fn_ret_ty_node: i64 = -1
+static mut g_cur_fn_ret_tnode: i64 = 0
+static mut g_cur_fn_ret_tup: i64 = 0
+static mut g_cur_fn_ret_ity: i64 = 0
+static mut g_cur_fn_ret_refine: i64 = -1
+static mut g_cur_owner_sym: i64 = 0
+static mut g_cur_owner_tnode: i64 = 0
 static mut g_cur_fn_effs: Vec = 0      // SymIds
 static mut g_active_with_effs: Vec = 0 // SymIds
 static mut g_loop_starts: Vec = 0
@@ -87,6 +125,15 @@ static mut g_chk_cl_hint_p0: i64 = 0
 static mut g_chk_cl_hint_p1: i64 = 0
 static mut g_chk_cl_hint_tn0: i64 = 0 // SymId
 static mut g_chk_last_tn: i64 = 0     // auxiliary return channel for check_expr() -> tname SymId
+static mut g_chk_last_tnode: i64 = 0  // auxiliary return channel -> canonical tnode
+static mut g_chk_last_tup: i64 = 0    // auxiliary return channel -> tuple signature SymId
+static mut g_chk_last_ity: i64 = 0    // auxiliary return channel -> ITY_*
+static mut g_chk_last_field_ty: i64 = -1 // auxiliary return channel -> NK_FIELD type node
+static mut g_chk_checking_tail: i64 = 0
+static mut g_chk_bind_sym: i64 = 0
+static mut g_chk_bind_expr: i64 = -1
+static mut g_dbm_subst_from: i64 = 0
+static mut g_dbm_subst_to: i64 = 0
 static mut g_chk_mod_std_str: i64 = -2
 static mut g_chk_mod_std_ui: i64 = -1
 
@@ -147,6 +194,18 @@ static mut CS_AS_U8X32: i64 = 0
 static mut CS_CONCAT: i64 = 0
 static mut CS_WINDOW_L: i64 = 0
 static mut CS_ROUTER_L: i64 = 0
+static mut CS_RESULT: i64 = 0
+static mut CS_SELF_UPPER: i64 = 0
+static mut CS_NAMED_STUB: i64 = 0
+static mut CS_I8: i64 = 0
+static mut CS_U8: i64 = 0
+static mut CS_I16: i64 = 0
+static mut CS_U16: i64 = 0
+static mut CS_I32: i64 = 0
+static mut CS_U32: i64 = 0
+static mut CS_U64: i64 = 0
+static mut CS_USIZE: i64 = 0
+static mut CS_FROM_STR: i64 = 0
 
 // RouteCtx & Router method return-type maps (SymId -> TY_*)
 static mut g_rctx_mth_ty: HashMap = 0
@@ -209,6 +268,18 @@ fn chk_init_syms() {
     CS_CONCAT = sym_intern_str("concat")
     CS_WINDOW_L = sym_intern_str("window")
     CS_ROUTER_L = sym_intern_str("router")
+    CS_RESULT = sym_intern_str("result")
+    CS_SELF_UPPER = sym_intern_str("Self")
+    CS_NAMED_STUB = sym_intern_str("__named")
+    CS_I8 = sym_intern_str("i8")
+    CS_U8 = sym_intern_str("u8")
+    CS_I16 = sym_intern_str("i16")
+    CS_U16 = sym_intern_str("u16")
+    CS_I32 = sym_intern_str("i32")
+    CS_U32 = sym_intern_str("u32")
+    CS_U64 = sym_intern_str("u64")
+    CS_USIZE = sym_intern_str("usize")
+    CS_FROM_STR = sym_intern_str("from_str")
 
     g_rctx_mth_ty = HashMap.with_capacity(64)
     g_rctx_mth_ty.insert(sym_intern_str("param_i64"), TY_INT)
@@ -278,16 +349,25 @@ fn chk_init() {
     g_proved_refines = 0
     g_req_unproved_fns.clear()
     g_req_called_fns.clear()
+    g_ens_unproved_fns.clear()
+    g_refine_unproved.clear()
     g_chk_f64_vecs.clear()
     g_chk_ran = 1
     g_chk_fn_has_velem = 0
+    g_chk_has_alias = 0
     g_chk_mod_std_str = g_mod_by_key.get_or("std.str", -2)
     g_chk_mod_std_ui = g_mod_by_key.get_or("std.ui", -1)
     if g_chk_inited == 1 {
         g_eff_map.clear()
         g_global_mut.clear()
         g_global_ty.clear()
+        g_global_tn.clear()
+        g_global_tnode.clear()
+        g_global_tup.clear()
+        g_global_ity.clear()
         g_impl_fn.clear()
+        g_var_seen.clear()
+        g_var_ambig.clear()
         loc_truncate(0)
         g_chk_str_pool.clear()
         g_snap_fl.clear()
@@ -304,16 +384,39 @@ fn chk_init() {
         g_chk_cl_hint_p1 = TY_ANY
         g_chk_cl_hint_tn0 = 0
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         g_cur_mod = 0
+        g_cur_fn_node = -1
+        g_cur_fn_has_ens = 0
         g_cur_fn_body = -1
         g_cur_fn_ret_ty = TY_ANY
+        g_cur_fn_ret_ty_node = -1
+        g_cur_fn_ret_tnode = 0
+        g_cur_fn_ret_tup = 0
+        g_cur_fn_ret_ity = 0
+        g_cur_fn_ret_refine = -1
+        g_cur_owner_sym = 0
+        g_cur_owner_tnode = 0
+        g_chk_checking_tail = 0
+        g_chk_bind_sym = 0
+        g_chk_bind_expr = -1
+        g_dbm_subst_from = 0
+        g_dbm_subst_to = 0
         chk_ensure_sym_table()
         return
     }
-    g_eff_map    = HashMap.with_capacity(32)
-    g_global_mut = HashMap.with_capacity(256)
-    g_global_ty  = HashMap.with_capacity(256)
-    g_impl_fn    = HashMap.with_capacity(256)
+    g_eff_map      = HashMap.with_capacity(32)
+    g_global_mut   = HashMap.with_capacity(256)
+    g_global_ty    = HashMap.with_capacity(256)
+    g_global_tn    = HashMap.with_capacity(256)
+    g_global_tnode = HashMap.with_capacity(256)
+    g_global_tup   = HashMap.with_capacity(64)
+    g_global_ity   = HashMap.with_capacity(64)
+    g_impl_fn      = HashMap.with_capacity(256)
+    g_var_seen     = HashMap.with_capacity(64)
+    g_var_ambig    = HashMap.with_capacity(16)
     g_sym_to_loc = Vec.with_capacity(sym_count() + 256)
     g_loc_sym    = Vec.with_capacity(128)
     g_loc_prev   = Vec.with_capacity(128)
@@ -328,6 +431,10 @@ fn chk_init() {
     g_loc_const  = Vec.with_capacity(128)
     g_loc_ty     = Vec.with_capacity(128)
     g_loc_tname  = Vec.with_capacity(128)
+    g_loc_tnode  = Vec.with_capacity(128)
+    g_loc_tup    = Vec.with_capacity(128)
+    g_loc_ity    = Vec.with_capacity(128)
+    g_loc_refine = Vec.with_capacity(128)
     g_loc_velem  = Vec.with_capacity(128)
     g_loc_stmt_id = Vec.with_capacity(128)
     g_chk_str_pool = StrVec.with_capacity(64)
@@ -345,9 +452,26 @@ fn chk_init() {
     g_chk_cl_hint_p1 = TY_ANY
     g_chk_cl_hint_tn0 = 0
     g_chk_last_tn = 0
+    g_chk_last_tnode = 0
+    g_chk_last_tup = 0
+    g_chk_last_ity = 0
     g_cur_mod = 0
+    g_cur_fn_node = -1
+    g_cur_fn_has_ens = 0
     g_cur_fn_body = -1
     g_cur_fn_ret_ty = TY_ANY
+    g_cur_fn_ret_ty_node = -1
+    g_cur_fn_ret_tnode = 0
+    g_cur_fn_ret_tup = 0
+    g_cur_fn_ret_ity = 0
+    g_cur_fn_ret_refine = -1
+    g_cur_owner_sym = 0
+    g_cur_owner_tnode = 0
+    g_chk_checking_tail = 0
+    g_chk_bind_sym = 0
+    g_chk_bind_expr = -1
+    g_dbm_subst_from = 0
+    g_dbm_subst_to = 0
     chk_ensure_sym_table()
     g_chk_inited = 1
 }
@@ -380,8 +504,21 @@ fn loc_push_ty(sym: i64, flags: i64, prov: i64, lt_len: i64, len_of: i64, cval: 
     g_loc_const.push(cval)
     g_loc_ty.push(ty)
     g_loc_tname.push(tname)
+    g_loc_tnode.push(0)
+    g_loc_tup.push(0)
+    g_loc_ity.push(ITY_NONE)
+    g_loc_refine.push(-1)
     g_loc_velem.push(TY_ANY)
     g_loc_stmt_id.push(-1)
+}
+
+fn loc_push_full(sym: i64, flags: i64, prov: i64, lt_len: i64, len_of: i64, cval: i64, ty: i64, tname: i64, tnode: i64, tup: i64, ity: i64, refine: i64) {
+    loc_push_ty(sym, flags, prov, lt_len, len_of, cval, ty, tname)
+    let slot = g_loc_flags.len() - 1
+    g_loc_tnode[slot] = tnode
+    g_loc_tup[slot] = tup
+    g_loc_ity[slot] = ity
+    g_loc_refine[slot] = refine
 }
 
 fn loc_push(sym: i64, flags: i64, prov: i64, lt_len: i64, len_of: i64, cval: i64) {
@@ -411,6 +548,10 @@ fn loc_truncate(mark: i64) {
     g_loc_const.set_len(mark)
     g_loc_ty.set_len(mark)
     g_loc_tname.set_len(mark)
+    g_loc_tnode.set_len(mark)
+    g_loc_tup.set_len(mark)
+    g_loc_ity.set_len(mark)
+    g_loc_refine.set_len(mark)
     g_loc_velem.set_len(mark)
     g_loc_stmt_id.set_len(mark)
 }
@@ -476,31 +617,385 @@ fn chk_is_vec_init(e: i64) -> bool {
     false
 }
 
+@inline
+fn chk_is_ambient_builtin_sym(sym: i64) -> bool {
+    sym == SYM_VEC || sym == SYM_BYTES || sym == SYM_STRVEC || sym == SYM_SB || sym == SYM_ARENA
+}
+
+fn chk_resolve_type_path_def(ty: i64) -> i64 {
+    let full_sym: i64 = g_n_sym0[ty]
+    let last_sym: i64 = g_n_sym1[ty]
+    let tmod: i64 = g_n_mod[ty]
+    if full_sym != last_sym {
+        let dot = sym_find_dot(full_sym)
+        if dot > 0 {
+            let target = mod_resolve_alias_sym(tmod, sym_prefix_sym(full_sym, dot))
+            if target >= 0 { return mod_resolve_member_sym(target, last_sym) }
+        }
+        return -1
+    }
+    mod_resolve_local_sym(tmod, last_sym)
+}
+
+fn chk_unwrap_type_alias(ty: i64) -> i64 {
+    if ty < 0 || g_chk_has_alias == 0 { return ty }
+    var cur = ty
+    var depth: i64 = 0
+    while cur >= 0 && depth < 8 && g_n_kind[cur] == NK_TY_PATH {
+        let last_sym: i64 = g_n_sym1[cur]
+        if (sym_flags(last_sym) & (SYMF_PRIM_ANY | SYMF_SIMD)) != 0 { return cur }
+        if chk_is_ambient_builtin_sym(last_sym) { return cur }
+        let nid = chk_resolve_type_path_def(cur)
+        if nid >= 0 && g_n_kind[nid] == NK_TYPE_ALIAS && g_n_i0[nid] >= 0 {
+            cur = g_n_i0[nid]
+            depth += 1
+        } else {
+            break
+        }
+    }
+    cur
+}
+
 fn chk_ty_from_type_node(ty: i64) -> i64 {
     if ty < 0 { return TY_ANY }
-    let k: i64 = g_n_kind[ty]
+    let t = chk_unwrap_type_alias(ty)
+    let k: i64 = g_n_kind[t]
     if k == NK_TY_PATH {
-        let fl = sym_flags(g_n_sym1[ty])
+        let last_sym: i64 = g_n_sym1[t]
+        let fl = sym_flags(last_sym)
         if (fl & SYMF_PRIM_INT) != 0 { return TY_INT }
         if (fl & SYMF_PRIM_FLOAT) != 0 { return TY_FLOAT }
         if (fl & SYMF_PRIM_BOOL) != 0 { return TY_BOOL }
         if (fl & SYMF_PRIM_STR) != 0 { return TY_STR }
         if (fl & SYMF_SIMD) != 0 { return TY_SIMD }
-        return TY_NAMED
+        if chk_is_ambient_builtin_sym(last_sym) || (fl & SYMF_MOD_OWNED_RT) != 0 ||
+            last_sym == CS_SELF_UPPER || last_sym == CS_NAMED_STUB {
+            return TY_NAMED
+        }
+        let nid = chk_resolve_type_path_def(t)
+        if nid >= 0 {
+            let nk: i64 = g_n_kind[nid]
+            if nk == NK_STRUCT || nk == NK_ENUM || nk == NK_TRAIT { return TY_NAMED }
+        }
+        return TY_ANY
     }
-    if k == NK_TY_REF { return chk_ty_from_type_node(g_n_i1[ty]) }
-    if k == NK_TY_REFINED { return chk_ty_from_type_node(g_n_i0[ty]) }
+    if k == NK_TY_REF { return chk_ty_from_type_node(g_n_i1[t]) }
+    if k == NK_TY_REFINED { return chk_ty_from_type_node(g_n_i0[t]) }
     if k == NK_TY_FN { return TY_FN }
-    if k == NK_TY_SLICE || k == NK_TY_ARRAY || k == NK_TY_TUPLE { return TY_NAMED }
+    if k == NK_TY_SLICE || k == NK_TY_ARRAY { return TY_NAMED }
+    if k == NK_TY_TUPLE { return if ast_clen(t) > 0 { TY_NAMED } else { TY_ANY } }
     TY_ANY
 }
 
 fn chk_tname_from_type_node(ty: i64) -> i64 {
     if ty < 0 { return 0 }
-    let k: i64 = g_n_kind[ty]
-    if k == NK_TY_PATH { return g_n_sym1[ty] }
-    if k == NK_TY_REF { return chk_tname_from_type_node(g_n_i1[ty]) }
+    let t = chk_unwrap_type_alias(ty)
+    let k: i64 = g_n_kind[t]
+    if k == NK_TY_PATH {
+        let s: i64 = g_n_sym1[t]
+        if s == CS_SELF_UPPER && g_cur_owner_sym > 0 { return g_cur_owner_sym }
+        return s
+    }
+    if k == NK_TY_REF { return chk_tname_from_type_node(g_n_i1[t]) }
+    if k == NK_TY_REFINED { return chk_tname_from_type_node(g_n_i0[t]) }
     0
+}
+
+fn chk_tnode_from_type_node(ty: i64) -> i64 {
+    if ty < 0 { return TNODE_NONE }
+    let t = chk_unwrap_type_alias(ty)
+    let k: i64 = g_n_kind[t]
+    if k == NK_TY_REF { return chk_tnode_from_type_node(g_n_i1[t]) }
+    if k == NK_TY_REFINED { return chk_tnode_from_type_node(g_n_i0[t]) }
+    if k == NK_TY_TUPLE { return if ast_clen(t) > 0 { TNODE_TUPLE } else { TNODE_NONE } }
+    if k == NK_TY_PATH {
+        let last_sym: i64 = g_n_sym1[t]
+        if last_sym == CS_SELF_UPPER && g_cur_owner_tnode != 0 { return g_cur_owner_tnode }
+        if chk_is_ambient_builtin_sym(last_sym) { return 0 - last_sym - 100 }
+        if (sym_flags(last_sym) & (SYMF_PRIM_ANY | SYMF_SIMD)) != 0 { return TNODE_NONE }
+        let nid = chk_resolve_type_path_def(t)
+        if nid >= 0 && (g_n_kind[nid] == NK_STRUCT || g_n_kind[nid] == NK_ENUM) {
+            return nid + 1
+        }
+    }
+    TNODE_NONE
+}
+
+fn chk_ity_from_sym(sym: i64) -> i64 {
+    if sym <= 0 { return ITY_NONE }
+    if sym == CS_U8 { return ITY_U8 }
+    if sym == CS_I8 { return ITY_I8 }
+    if sym == CS_U16 { return ITY_U16 }
+    if sym == CS_I16 { return ITY_I16 }
+    if sym == CS_U32 { return ITY_U32 }
+    if sym == CS_I32 { return ITY_I32 }
+    if sym == CS_U64 || sym == CS_USIZE { return ITY_U64 }
+    ITY_NONE
+}
+
+fn chk_ity_from_type_node(ty: i64) -> i64 {
+    if ty < 0 { return ITY_NONE }
+    let t = chk_unwrap_type_alias(ty)
+    let k: i64 = g_n_kind[t]
+    if k == NK_TY_REF { return chk_ity_from_type_node(g_n_i1[t]) }
+    if k == NK_TY_REFINED { return chk_ity_from_type_node(g_n_i0[t]) }
+    if k == NK_TY_PATH { return chk_ity_from_sym(g_n_sym1[t]) }
+    ITY_NONE
+}
+
+fn chk_ity_label(ity: i64) -> str {
+    if ity == ITY_I8 { return "i8" }
+    if ity == ITY_U8 { return "u8" }
+    if ity == ITY_I16 { return "i16" }
+    if ity == ITY_U16 { return "u16" }
+    if ity == ITY_I32 { return "i32" }
+    if ity == ITY_U32 { return "u32" }
+    if ity == ITY_U64 { return "u64" }
+    "i64"
+}
+
+fn chk_refine_from_type_node(ty: i64) -> i64 {
+    if ty < 0 { return -1 }
+    let t = chk_unwrap_type_alias(ty)
+    let k: i64 = g_n_kind[t]
+    if k == NK_TY_REFINED { return t }
+    if k == NK_TY_REF { return chk_refine_from_type_node(g_n_i1[t]) }
+    -1
+}
+
+fn chk_tup_encode_elem(ety: i64, etnode: i64, etup: i64, mut sb: StringBuilder) {
+    if ety == TY_INT { sb.push_byte(105); return }
+    if ety == TY_FLOAT { sb.push_byte(102); return }
+    if ety == TY_BOOL { sb.push_byte(98); return }
+    if ety == TY_STR { sb.push_byte(115); return }
+    if ety == TY_FN { sb.push_str("fn"); return }
+    if ety == TY_SIMD { sb.push_byte(118); return }
+    if ety == TY_NAMED {
+        if etup > 0 { sb.push_str(sym_str(etup)); return }
+        if etnode != 0 {
+            sb.push_byte(110)
+            sb.push_i64(etnode)
+            return
+        }
+        sb.push_str("n0")
+        return
+    }
+    sb.push_byte(63)
+}
+
+fn chk_tup_from_type_node(ty: i64) -> i64 {
+    if ty < 0 { return 0 }
+    let t = chk_unwrap_type_alias(ty)
+    let k: i64 = g_n_kind[t]
+    if k == NK_TY_REF { return chk_tup_from_type_node(g_n_i1[t]) }
+    if k == NK_TY_REFINED { return chk_tup_from_type_node(g_n_i0[t]) }
+    if k != NK_TY_TUPLE { return 0 }
+    let n = ast_clen(t)
+    if n == 0 { return 0 }
+    var sb = StringBuilder.with_capacity(n * 4 + 2)
+    sb.push_byte(40)
+    var i: i64 = 0
+    while i < n {
+        if i > 0 { sb.push_byte(44) }
+        let et = ast_child(t, i)
+        chk_tup_encode_elem(chk_ty_from_type_node(et), chk_tnode_from_type_node(et), chk_tup_from_type_node(et), mut sb)
+        i += 1
+    }
+    sb.push_byte(41)
+    sym_intern_str(sb.finish())
+}
+
+fn chk_tup_scan_elem_end(s: str, pos: i64, end_pos: i64) -> i64 {
+    var i = pos
+    var depth: i64 = 0
+    while i < end_pos {
+        let c = str.byte_at(s, i)
+        if c == 40 { depth += 1 }
+        else if c == 41 { depth -= 1 }
+        else if c == 44 && depth == 0 { return i }
+        i += 1
+    }
+    end_pos
+}
+
+fn chk_tup_elem_slice(ts: str, idx: i64) -> str {
+    let n = str.len(ts)
+    if n < 2 || idx < 0 || str.byte_at(ts, 0) != 40 || str.byte_at(ts, n - 1) != 41 { return "" }
+    var p: i64 = 1
+    let end_p = n - 1
+    var cur: i64 = 0
+    while p < end_p {
+        let ep = chk_tup_scan_elem_end(ts, p, end_p)
+        if cur == idx { return str.slice(ts, p, ep) }
+        cur += 1
+        p = ep + 1
+    }
+    ""
+}
+
+fn chk_tup_arity(ts: str) -> i64 {
+    let n = str.len(ts)
+    if n < 2 || str.byte_at(ts, 0) != 40 || str.byte_at(ts, n - 1) != 41 { return 0 }
+    if n == 2 { return 0 }
+    var p: i64 = 1
+    let end_p = n - 1
+    var cnt: i64 = 0
+    while p < end_p {
+        let ep = chk_tup_scan_elem_end(ts, p, end_p)
+        cnt += 1
+        p = ep + 1
+    }
+    cnt
+}
+
+fn chk_tnodes_same(a: i64, b: i64) -> bool {
+    if a == b { return true }
+    if a >= 1 && b >= 1 {
+        let na = a - 1
+        let nb = b - 1
+        if g_n_kind[na] == g_n_kind[nb] && g_n_sym0[na] == g_n_sym0[nb] {
+            let ma: i64 = g_n_mod[na]
+            let mb: i64 = g_n_mod[nb]
+            if ma >= 0 && mb >= 0 && ma != mb {
+                let fa = g_mod_fpath.get(ma)
+                let fb = g_mod_fpath.get(mb)
+                if str.len(fa) > 0 && str.len(fb) > 0 {
+                    if str.eq(fa, fb) { return true }
+                    if str.ends_with(fa, str.concat("/", fb)) || str.ends_with(fb, str.concat("/", fa)) {
+                        return true
+                    }
+                }
+                let ha = g_mod_src_hash.get(ma)
+                let hb = g_mod_src_hash.get(mb)
+                if str.len(ha) > 0 && str.eq(ha, hb) { return true }
+            }
+        }
+    }
+    false
+}
+
+fn chk_tup_str_compat(a: str, b: str) -> bool {
+    if str.eq(a, b) { return true }
+    let na = str.len(a)
+    let nb = str.len(b)
+    if na < 2 || nb < 2 || str.byte_at(a, 0) != 40 || str.byte_at(b, 0) != 40 { return true }
+    var pa: i64 = 1
+    var pb: i64 = 1
+    let ea = na - 1
+    let eb = nb - 1
+    while pa < ea && pb < eb {
+        let ena = chk_tup_scan_elem_end(a, pa, ea)
+        let enb = chk_tup_scan_elem_end(b, pb, eb)
+        let ta = str.slice(a, pa, ena)
+        let tb = str.slice(b, pb, enb)
+        if !str.eq(ta, "?") && !str.eq(tb, "?") && !str.eq(ta, tb) {
+            let ca = if str.len(ta) > 0 { str.byte_at(ta, 0) } else { 0 }
+            let cb = if str.len(tb) > 0 { str.byte_at(tb, 0) } else { 0 }
+            if ca == 40 && cb == 40 {
+                if !chk_tup_str_compat(ta, tb) { return false }
+            } else if ca == 40 {
+                if !str.eq(tb, "n0") { return false }
+            } else if cb == 40 {
+                if !str.eq(ta, "n0") { return false }
+            } else if ca == 110 && cb == 110 {
+                if !str.eq(ta, "n0") && !str.eq(tb, "n0") {
+                    let tna = chk_tup_elem_tnode(ta)
+                    let tnb = chk_tup_elem_tnode(tb)
+                    if !chk_tnodes_same(tna, tnb) { return false }
+                }
+            } else {
+                return false
+            }
+        }
+        pa = ena + 1
+        pb = enb + 1
+    }
+    pa >= ea && pb >= eb
+}
+
+@inline
+fn chk_tup_compat(exp_tup: i64, act_tup: i64) -> bool {
+    if exp_tup == 0 || act_tup == 0 || exp_tup == act_tup { return true }
+    chk_tup_str_compat(sym_str(exp_tup), sym_str(act_tup))
+}
+
+fn chk_tup_elem_ty(tok: str) -> i64 {
+    let n = str.len(tok)
+    if n == 0 { return TY_ANY }
+    let c = str.byte_at(tok, 0)
+    if c == 105 && n == 1 { return TY_INT }
+    if c == 102 && n == 1 { return TY_FLOAT }
+    if c == 98 && n == 1 { return TY_BOOL }
+    if c == 115 && n == 1 { return TY_STR }
+    if c == 118 && n == 1 { return TY_SIMD }
+    if c == 102 && str.eq(tok, "fn") { return TY_FN }
+    if c == 40 || c == 110 { return TY_NAMED }
+    TY_ANY
+}
+
+fn chk_tup_elem_tnode(tok: str) -> i64 {
+    let n = str.len(tok)
+    if n == 0 { return TNODE_NONE }
+    let c = str.byte_at(tok, 0)
+    if c == 40 { return TNODE_TUPLE }
+    if c == 110 && n > 1 { return str.parse_i64_or(str.slice(tok, 1, n), 0) }
+    TNODE_NONE
+}
+
+fn chk_tup_elem_tup(tok: str) -> i64 {
+    if str.len(tok) >= 2 && str.byte_at(tok, 0) == 40 { return sym_intern_str(tok) }
+    0
+}
+
+fn chk_tup_elem_tname(tok: str) -> i64 {
+    let tn = chk_tup_elem_tnode(tok)
+    if tn >= 1 { return g_n_sym0[tn - 1] }
+    if tn <= -101 { return 0 - tn - 100 }
+    0
+}
+
+fn chk_tup_tok_label(tok: str) -> str {
+    let n = str.len(tok)
+    if n == 0 || str.eq(tok, "?") { return "unknown" }
+    let c = str.byte_at(tok, 0)
+    if c == 105 && n == 1 { return "i64" }
+    if c == 102 && n == 1 { return "f64" }
+    if c == 98 && n == 1 { return "bool" }
+    if c == 115 && n == 1 { return "str" }
+    if c == 118 && n == 1 { return "simd" }
+    if str.eq(tok, "fn") { return "fn" }
+    if c == 40 { return chk_tup_str_label(tok) }
+    if c == 110 && n > 1 {
+        let tn = str.parse_i64_or(str.slice(tok, 1, n), 0)
+        if tn >= 1 { return sym_str(g_n_sym0[tn - 1]) }
+        if tn <= -101 { return sym_str(0 - tn - 100) }
+        return "struct/container"
+    }
+    "unknown"
+}
+
+fn chk_tup_str_label(s: str) -> str {
+    let n = str.len(s)
+    if n < 2 || str.byte_at(s, 0) != 40 || str.byte_at(s, n - 1) != 41 { return "tuple" }
+    var sb = StringBuilder.with_capacity(n * 4)
+    sb.push_byte(40)
+    var p: i64 = 1
+    let end_p = n - 1
+    var first = true
+    while p < end_p {
+        let ep = chk_tup_scan_elem_end(s, p, end_p)
+        if !first { sb.push_str(", ") }
+        first = false
+        sb.push_str(chk_tup_tok_label(str.slice(s, p, ep)))
+        p = ep + 1
+    }
+    sb.push_byte(41)
+    sb.finish()
+}
+
+fn chk_tup_label(tup_sig: i64) -> str {
+    if tup_sig <= 0 { return "tuple" }
+    chk_tup_str_label(sym_str(tup_sig))
 }
 
 fn chk_ty_label(t: i64) -> str {
@@ -512,6 +1007,16 @@ fn chk_ty_label(t: i64) -> str {
     if t == TY_NAMED { return "struct/container" }
     if t == TY_SIMD { return "simd" }
     "unknown"
+}
+
+fn chk_type_label_full(ty: i64, tnode: i64, tup: i64) -> str {
+    if ty == TY_NAMED {
+        if tup > 0 { return chk_tup_label(tup) }
+        if tnode >= 1 { return sym_str(g_n_sym0[tnode - 1]) }
+        if tnode <= -101 { return sym_str(0 - tnode - 100) }
+        if tnode == TNODE_TUPLE { return "tuple" }
+    }
+    chk_ty_label(ty)
 }
 
 @inline
@@ -573,7 +1078,38 @@ fn check_type_node(ty: i64) {
         return
     }
     if k == NK_TY_REF { check_type_node(g_n_i1[ty]); return }
-    if k == NK_TY_REFINED || k == NK_TY_SLICE || k == NK_TY_ARRAY { check_type_node(g_n_i0[ty]); return }
+    if k == NK_TY_REFINED {
+        let base_ty: i64 = g_n_i0[ty]
+        let pred: i64 = g_n_i1[ty]
+        let bsym: i64 = g_n_sym0[ty]
+        check_type_node(base_ty)
+        if pred >= 0 {
+            let mark = g_loc_flags.len()
+            let saved_tail = g_chk_checking_tail
+            g_chk_checking_tail = 0
+            loc_push_full(
+                bsym, 0, 0, 0, 0, 0,
+                chk_ty_from_type_node(base_ty),
+                chk_tname_from_type_node(base_ty),
+                chk_tnode_from_type_node(base_ty),
+                chk_tup_from_type_node(base_ty),
+                chk_ity_from_type_node(base_ty),
+                -1
+            )
+            let pty = check_expr(pred, false)
+            g_chk_checking_tail = saved_tail
+            loc_truncate(mark)
+            if pty != TY_ANY && pty != TY_BOOL {
+                diag_error(
+                    "type_mismatch",
+                    str.concat("refinement predicate must be `bool`, found `", str.concat(chk_ty_label(pty), "`")),
+                    g_n_start[pred], g_n_end[pred], ""
+                )
+            }
+        }
+        return
+    }
+    if k == NK_TY_SLICE || k == NK_TY_ARRAY { check_type_node(g_n_i0[ty]); return }
     if k == NK_TY_TUPLE {
         var i: i64 = 0
         while i < ast_clen(ty) { check_type_node(ast_child(ty, i)); i += 1 }
@@ -589,8 +1125,15 @@ fn check_type_node(ty: i64) {
 
 fn chk_resolve_struct_node(tsym: i64) -> i64 {
     if tsym <= 0 { return -1 }
+    if tsym == CS_SELF_UPPER && g_cur_owner_tnode >= 1 && g_n_kind[g_cur_owner_tnode - 1] == NK_STRUCT {
+        return g_cur_owner_tnode - 1
+    }
     let sym = mod_resolve_local_sym(g_cur_mod, tsym)
     if sym >= 0 && g_n_kind[sym] == NK_STRUCT { return sym }
+    if sym >= 0 && g_n_kind[sym] == NK_TYPE_ALIAS && g_n_i0[sym] >= 0 {
+        let tn = chk_tnode_from_type_node(g_n_i0[sym])
+        if tn >= 1 && g_n_kind[tn - 1] == NK_STRUCT { return tn - 1 }
+    }
     // Handle module-qualified struct name `mod.Struct` if ever present
     let s = sym_str(tsym)
     let dot = str.find(s, ".")
@@ -606,8 +1149,53 @@ fn chk_resolve_struct_node(tsym: i64) -> i64 {
     -1
 }
 
+fn chk_resolve_struct_lit(e: i64) -> i64 {
+    let ssym: i64 = g_n_sym0[e]
+    let ms: i64 = g_n_sym1[e]
+    if ms > 0 {
+        let tmod = mod_resolve_alias_sym(g_cur_mod, ms)
+        if tmod >= 0 {
+            let nid = mod_resolve_member_sym(tmod, ssym)
+            if nid >= 0 && g_n_kind[nid] == NK_STRUCT { return nid }
+        }
+        return -1
+    }
+    chk_resolve_struct_node(ssym)
+}
+
+fn chk_resolve_enum_node(tsym: i64) -> i64 {
+    if tsym <= 0 { return -1 }
+    if tsym == CS_SELF_UPPER && g_cur_owner_tnode >= 1 && g_n_kind[g_cur_owner_tnode - 1] == NK_ENUM {
+        return g_cur_owner_tnode - 1
+    }
+    let sym = mod_resolve_local_sym(g_cur_mod, tsym)
+    if sym >= 0 && g_n_kind[sym] == NK_ENUM { return sym }
+    if sym >= 0 && g_n_kind[sym] == NK_TYPE_ALIAS && g_n_i0[sym] >= 0 {
+        let tn = chk_tnode_from_type_node(g_n_i0[sym])
+        if tn >= 1 && g_n_kind[tn - 1] == NK_ENUM { return tn - 1 }
+    }
+    -1
+}
+
+fn chk_find_enum_variant(en_node: i64, vsym: i64) -> i64 {
+    if en_node < 0 || g_n_kind[en_node] != NK_ENUM || vsym <= 0 { return -1 }
+    let n = ast_clen(en_node)
+    var i: i64 = 0
+    while i < n {
+        let v = ast_child(en_node, i)
+        if g_n_kind[v] == NK_VARIANT && g_n_sym0[v] == vsym { return v }
+        i += 1
+    }
+    -1
+}
+
+@inline
+fn chk_is_var_ambig(mid: i64, vsym: i64) -> bool {
+    g_var_ambig.contains((mid << 32) | (vsym & 0xFFFFFFFF))
+}
+
 fn chk_find_struct_field(snode: i64, fsym: i64) -> i64 {
-    if snode < 0 || g_n_kind[snode] != NK_STRUCT { return -1 }
+    if snode < 0 || (g_n_kind[snode] != NK_STRUCT && g_n_kind[snode] != NK_VARIANT) { return -1 }
     let n = ast_clen(snode)
     var i: i64 = 0
     while i < n {
@@ -618,8 +1206,16 @@ fn chk_find_struct_field(snode: i64, fsym: i64) -> i64 {
     -1
 }
 
+fn chk_impl_method_by_tnode(tnode: i64, msym: i64) -> i64 {
+    if tnode < 1 || msym <= 0 { return -1 }
+    let owner = tnode - 1
+    let pair = sym_concat_dot(g_n_sym0[owner], msym)
+    g_impl_fn.get_or((g_n_mod[owner] << 32) | (pair & 0xFFFFFFFF), -1)
+}
+
 fn chk_impl_method(tsym: i64, msym: i64) -> i64 {
-    let owner = chk_resolve_struct_node(tsym)
+    var owner = chk_resolve_struct_node(tsym)
+    if owner < 0 { owner = chk_resolve_enum_node(tsym) }
     if owner < 0 { return -1 }
     let pair = sym_concat_dot(g_n_sym0[owner], msym)
     g_impl_fn.get_or((g_n_mod[owner] << 32) | (pair & 0xFFFFFFFF), -1)
@@ -1645,6 +2241,24 @@ fn cond_can_narrow_or_bind(cond: i64) -> bool {
     false
 }
 
+@inline
+fn dbm_loc_for_path(e: i64) -> i64 {
+    var s: i64 = g_n_sym0[e]
+    if g_dbm_subst_from > 0 && s == g_dbm_subst_from { s = g_dbm_subst_to }
+    loc_find_sym(s)
+}
+
+fn apply_dbm_guard_subst(cond: i64, from_sym: i64, to_sym: i64) {
+    if cond < 0 || from_sym <= 0 || to_sym <= 0 { return }
+    let sf = g_dbm_subst_from
+    let st = g_dbm_subst_to
+    g_dbm_subst_from = from_sym
+    g_dbm_subst_to = to_sym
+    apply_dbm_guard(cond)
+    g_dbm_subst_from = sf
+    g_dbm_subst_to = st
+}
+
 fn apply_dbm_guard(cond: i64) {
     if cond < 0 { return }
     let k: i64 = g_n_kind[cond]
@@ -1681,7 +2295,7 @@ fn apply_dbm_guard(cond: i64) {
     let rk: i64 = g_n_kind[rhs]
 
     if (op == BOP_LT || op == BOP_LE) && lk == NK_PATH {
-        let lidx = loc_find_sym(g_n_sym0[lhs])
+        let lidx = dbm_loc_for_path(lhs)
         if lidx >= 0 {
             let vid = expr_len_of_vec(rhs)
             if vid != 0 {
@@ -1697,7 +2311,7 @@ fn apply_dbm_guard(cond: i64) {
             var span_w: i64 = g_n_i0[br]
             if op == BOP_LT { span_w += 1 }
             if span_w >= 1 {
-                let lidx = loc_find_sym(g_n_sym0[bl])
+                let lidx = dbm_loc_for_path(bl)
                 if lidx >= 0 {
                     let vid = expr_len_of_vec(rhs)
                     if vid != 0 { dbm_record_lt_len_id(lidx, vid, span_w) }
@@ -1706,7 +2320,7 @@ fn apply_dbm_guard(cond: i64) {
         }
     }
     if op == BOP_GE && lk == NK_PATH && rk == NK_LIT_INT && g_n_i0[rhs] >= 0 {
-        let lidx = loc_find_sym(g_n_sym0[lhs])
+        let lidx = dbm_loc_for_path(lhs)
         if lidx >= 0 {
             let fl: i64 = g_loc_flags[lidx]
             if g_n_i0[rhs] > 0 { g_loc_flags[lidx] = fl | LF_NONNEG | LF_POS | LF_NONZERO }
@@ -1714,17 +2328,21 @@ fn apply_dbm_guard(cond: i64) {
         }
     }
     if op == BOP_GT && lk == NK_PATH && rk == NK_LIT_INT && g_n_i0[rhs] >= 0 {
-        let lidx = loc_find_sym(g_n_sym0[lhs])
+        let lidx = dbm_loc_for_path(lhs)
         if lidx >= 0 {
             g_loc_flags[lidx] = g_loc_flags[lidx] | LF_NONNEG | LF_POS | LF_NONZERO
         }
     }
     if op == BOP_NE && lk == NK_PATH && rk == NK_LIT_INT && g_n_i0[rhs] == 0 {
-        let lidx = loc_find_sym(g_n_sym0[lhs])
+        let lidx = dbm_loc_for_path(lhs)
         if lidx >= 0 { g_loc_flags[lidx] = g_loc_flags[lidx] | LF_NONZERO }
     }
+    if op == BOP_NE && lk == NK_LIT_INT && g_n_i0[lhs] == 0 && rk == NK_PATH {
+        let ridx = dbm_loc_for_path(rhs)
+        if ridx >= 0 { g_loc_flags[ridx] = g_loc_flags[ridx] | LF_NONZERO }
+    }
     if (op == BOP_LE || op == BOP_LT) && lk == NK_LIT_INT && g_n_i0[lhs] >= 0 && rk == NK_PATH {
-        let ridx = loc_find_sym(g_n_sym0[rhs])
+        let ridx = dbm_loc_for_path(rhs)
         if ridx >= 0 {
             var fl: i64 = g_loc_flags[ridx] | LF_NONNEG
             if op == BOP_LT || g_n_i0[lhs] > 0 { fl = fl | LF_POS | LF_NONZERO }
@@ -1909,9 +2527,13 @@ fn chk_find_param_arg(psym: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
 }
 
 fn chk_subst_req_expr(e: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
-    if e >= 0 && fn_node >= 0 && g_n_kind[e] == NK_PATH {
-        let arg = chk_find_param_arg(g_n_sym0[e], fn_node, call_e, recv)
-        if arg >= 0 { return arg }
+    if e >= 0 && g_n_kind[e] == NK_PATH {
+        if fn_node >= 0 {
+            let arg = chk_find_param_arg(g_n_sym0[e], fn_node, call_e, recv)
+            if arg >= 0 { return arg }
+        } else if g_chk_bind_sym > 0 && g_n_sym0[e] == g_chk_bind_sym && g_chk_bind_expr >= 0 {
+            return g_chk_bind_expr
+        }
     }
     e
 }
@@ -1944,6 +2566,16 @@ fn chk_eval_req_int(e: i64, fn_node: i64, call_e: i64, recv: i64, depth: i64) ->
                 return v
             }
             return 0
+        }
+        if g_chk_bind_sym > 0 && sym == g_chk_bind_sym && g_chk_bind_expr >= 0 {
+            let saved_sym = g_chk_bind_sym
+            let saved_expr = g_chk_bind_expr
+            g_chk_bind_sym = 0
+            g_chk_bind_expr = -1
+            let v = chk_eval_req_int(saved_expr, -1, -1, -1, depth + 1)
+            g_chk_bind_sym = saved_sym
+            g_chk_bind_expr = saved_expr
+            return v
         }
         let idx = loc_find_sym(sym)
         if idx >= 0 {
@@ -2046,6 +2678,13 @@ fn chk_eval_precond(req: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
     if k == NK_LIT_BOOL {
         return if g_n_i0[req] != 0 { REQ_PROVED } else { REQ_VIOLATED }
     }
+    if k == NK_PATH {
+        let s = chk_subst_req_expr(req, fn_node, call_e, recv)
+        if s >= 0 && g_n_kind[s] == NK_LIT_BOOL {
+            return if g_n_i0[s] != 0 { REQ_PROVED } else { REQ_VIOLATED }
+        }
+        return REQ_UNKNOWN
+    }
     if k == NK_UNARY && g_n_i0[req] == UOP_NOT {
         let r = chk_eval_precond(g_n_i1[req], fn_node, call_e, recv)
         if r == REQ_PROVED { return REQ_VIOLATED }
@@ -2094,8 +2733,14 @@ fn chk_eval_precond(req: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
         return REQ_VIOLATED
     }
 
-    let lfl = if sl >= 0 && (sl != lhs || fn_node < 0) { chk_req_expr_flags(sl, 0) } else { 0 }
-    let rfl = if sr >= 0 && (sr != rhs || fn_node < 0) { chk_req_expr_flags(sr, 0) } else { 0 }
+    let saved_bsym = g_chk_bind_sym
+    let saved_bexpr = g_chk_bind_expr
+    g_chk_bind_sym = 0
+    g_chk_bind_expr = -1
+    let lfl = if sl >= 0 && (sl != lhs || (fn_node < 0 && saved_bsym == 0)) { chk_req_expr_flags(sl, 0) } else { 0 }
+    let rfl = if sr >= 0 && (sr != rhs || (fn_node < 0 && saved_bsym == 0)) { chk_req_expr_flags(sr, 0) } else { 0 }
+    g_chk_bind_sym = saved_bsym
+    g_chk_bind_expr = saved_bexpr
 
     if rok != 0 {
         if rv == 0 {
@@ -2105,6 +2750,9 @@ fn chk_eval_precond(req: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
             if op == BOP_GT && (lfl & LF_POS) != 0 { return REQ_PROVED }
             if op == BOP_LT && (lfl & LF_NONNEG) != 0 { return REQ_VIOLATED }
             if op == BOP_LE && (lfl & LF_POS) != 0 { return REQ_VIOLATED }
+        } else if rv == 1 {
+            if op == BOP_GE && (lfl & LF_POS) != 0 { return REQ_PROVED }
+            if op == BOP_LT && (lfl & LF_POS) != 0 { return REQ_VIOLATED }
         } else if rv < 0 {
             if (op == BOP_GT || op == BOP_GE || op == BOP_NE) && (lfl & LF_NONNEG) != 0 { return REQ_PROVED }
             if (op == BOP_LT || op == BOP_LE || op == BOP_EQ) && (lfl & LF_NONNEG) != 0 { return REQ_VIOLATED }
@@ -2118,6 +2766,9 @@ fn chk_eval_precond(req: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
             if op == BOP_LT && (rfl & LF_POS) != 0 { return REQ_PROVED }
             if op == BOP_GT && (rfl & LF_NONNEG) != 0 { return REQ_VIOLATED }
             if op == BOP_GE && (rfl & LF_POS) != 0 { return REQ_VIOLATED }
+        } else if lv == 1 {
+            if op == BOP_LE && (rfl & LF_POS) != 0 { return REQ_PROVED }
+            if op == BOP_GT && (rfl & LF_POS) != 0 { return REQ_VIOLATED }
         } else if lv < 0 {
             if (op == BOP_LT || op == BOP_LE || op == BOP_NE) && (rfl & LF_NONNEG) != 0 { return REQ_PROVED }
             if (op == BOP_GT || op == BOP_GE || op == BOP_EQ) && (rfl & LF_NONNEG) != 0 { return REQ_VIOLATED }
@@ -2163,11 +2814,426 @@ fn check_call_preconds(fn_node: i64, call_e: i64, recv: i64, callee_label: str) 
     }
 }
 
+fn chk_eval_pred_with_bind(pred: i64, bsym: i64, val_e: i64) -> i64 {
+    if pred < 0 || bsym <= 0 || val_e < 0 { return REQ_UNKNOWN }
+    let saved_sym = g_chk_bind_sym
+    let saved_expr = g_chk_bind_expr
+    g_chk_bind_sym = bsym
+    g_chk_bind_expr = val_e
+    let res = chk_eval_precond(pred, -1, -1, -1)
+    g_chk_bind_sym = saved_sym
+    g_chk_bind_expr = saved_expr
+    res
+}
+
+fn chk_check_int_lit_range_ity(ity: i64, val_e: i64, err_st: i64, err_en: i64) {
+    if ity == ITY_NONE || val_e < 0 { return }
+    let k: i64 = g_n_kind[val_e]
+    if k == NK_LIT_INT {
+        if ity == ITY_U64 { return }
+        let raw: i64 = g_n_i0[val_e]
+        var ok = false
+        if raw >= 0 {
+            if ity == ITY_I8 { ok = raw <= 127 }
+            else if ity == ITY_U8 { ok = raw <= 255 }
+            else if ity == ITY_I16 { ok = raw <= 32767 }
+            else if ity == ITY_U16 { ok = raw <= 65535 }
+            else if ity == ITY_I32 { ok = raw <= 2147483647 }
+            else if ity == ITY_U32 { ok = raw <= 4294967295 }
+            else { ok = true }
+        }
+        if !ok {
+            let vlbl = if raw >= 0 { str.from_i64(raw) } else { "integer" }
+            let st: i64 = if g_n_start[val_e] > 0 || g_n_end[val_e] > 0 { g_n_start[val_e] } else { err_st }
+            let en: i64 = if g_n_start[val_e] > 0 || g_n_end[val_e] > 0 { g_n_end[val_e] } else { err_en }
+            diag_error(
+                "int_literal_overflow",
+                str.concat("integer literal `", str.concat(vlbl, str.concat("` is out of range for `", str.concat(chk_ity_label(ity), "`")))),
+                st, en,
+                "use a value in range or an explicit cast with `as`"
+            )
+        }
+        return
+    }
+    if k == NK_UNARY && g_n_i0[val_e] == UOP_NEG {
+        let inner: i64 = g_n_i1[val_e]
+        if inner >= 0 && g_n_kind[inner] == NK_LIT_INT {
+            let mag: i64 = g_n_i0[inner]
+            if mag == 0 { return }
+            var ok = false
+            if mag > 0 {
+                if ity == ITY_I8 { ok = mag <= 128 }
+                else if ity == ITY_I16 { ok = mag <= 32768 }
+                else if ity == ITY_I32 { ok = mag <= 2147483648 }
+            }
+            if !ok {
+                let vlbl = if mag > 0 { str.concat("-", str.from_i64(mag)) } else { "negative integer" }
+                let st: i64 = if g_n_start[val_e] > 0 || g_n_end[val_e] > 0 { g_n_start[val_e] } else { err_st }
+                let en: i64 = if g_n_start[val_e] > 0 || g_n_end[val_e] > 0 { g_n_end[val_e] } else { err_en }
+                diag_error(
+                    "int_literal_overflow",
+                    str.concat("integer literal `", str.concat(vlbl, str.concat("` is out of range for `", str.concat(chk_ity_label(ity), "`")))),
+                    st, en,
+                    "use a value in range or an explicit cast with `as`"
+                )
+            }
+        }
+        return
+    }
+    if k == NK_IF {
+        let tb: i64 = g_n_i1[val_e]
+        if tb >= 0 && g_n_i0[tb] >= 0 { chk_check_int_lit_range_ity(ity, g_n_i0[tb], err_st, err_en) }
+        let eb: i64 = g_n_i2[val_e]
+        if eb >= 0 { chk_check_int_lit_range_ity(ity, eb, err_st, err_en) }
+        return
+    }
+    if k == NK_BLOCK {
+        if g_n_i0[val_e] >= 0 { chk_check_int_lit_range_ity(ity, g_n_i0[val_e], err_st, err_en) }
+    }
+}
+
+fn chk_check_int_lit_range_ty(ty_node: i64, val_e: i64, err_st: i64, err_en: i64) {
+    if ty_node < 0 || val_e < 0 { return }
+    let t = chk_unwrap_type_alias(ty_node)
+    let k: i64 = g_n_kind[t]
+    if k == NK_TY_REF { chk_check_int_lit_range_ty(g_n_i1[t], val_e, err_st, err_en); return }
+    if k == NK_TY_REFINED { chk_check_int_lit_range_ty(g_n_i0[t], val_e, err_st, err_en); return }
+    if k == NK_TY_TUPLE && g_n_kind[val_e] == NK_TUPLE {
+        let n = ast_clen(t)
+        let m = ast_clen(val_e)
+        var i: i64 = 0
+        while i < n && i < m {
+            chk_check_int_lit_range_ty(ast_child(t, i), ast_child(val_e, i), err_st, err_en)
+            i += 1
+        }
+        return
+    }
+    let ity = chk_ity_from_type_node(t)
+    if ity != ITY_NONE {
+        chk_check_int_lit_range_ity(ity, val_e, err_st, err_en)
+    }
+}
+
+fn chk_check_refinement(rty: i64, val_e: i64, site_node: i64, ctx_prefix: str) {
+    if rty < 0 || val_e < 0 { return }
+    let pred: i64 = g_n_i1[rty]
+    if pred < 0 { return }
+    let bsym: i64 = g_n_sym0[rty]
+    var res: i64 = REQ_UNKNOWN
+    if g_n_kind[val_e] == NK_PATH {
+        let idx = loc_find_sym(g_n_sym0[val_e])
+        if idx >= 0 && g_loc_refine[idx] == rty {
+            res = REQ_PROVED
+        }
+    }
+    if res == REQ_UNKNOWN {
+        res = chk_eval_pred_with_bind(pred, bsym, val_e)
+    }
+    if res == REQ_PROVED {
+        g_proved_refines += 1
+    } else if res == REQ_VIOLATED {
+        g_refine_unproved.insert(rty)
+        if site_node >= 0 { g_refine_unproved.insert(site_node) }
+        diag_error(
+            "refinement_violated",
+            str.concat(ctx_prefix, "value violates refinement type predicate"),
+            g_n_start[val_e], g_n_end[val_e],
+            "ensure the value satisfies the refinement predicate"
+        )
+    } else {
+        g_refine_unproved.insert(rty)
+        if site_node >= 0 { g_refine_unproved.insert(site_node) }
+    }
+}
+
+fn chk_mark_fn_refines_unproved(fn_node: i64) {
+    if fn_node < 0 || g_n_kind[fn_node] != NK_FN { return }
+    let fcl = ast_clen(fn_node)
+    var i: i64 = 0
+    while i < fcl {
+        let ch = ast_child(fn_node, i)
+        if g_n_kind[ch] == NK_PARAM {
+            let rty = chk_refine_from_type_node(g_n_i1[ch])
+            if rty >= 0 {
+                g_refine_unproved.insert(rty)
+                g_refine_unproved.insert(ch)
+            }
+        }
+        i += 1
+    }
+}
+
+fn chk_check_value_against_type(
+    exp_ty: i64, exp_tnode: i64, exp_tup: i64, exp_ity: i64, exp_ty_node: i64,
+    act_ty: i64, act_tnode: i64, act_tup: i64, act_ity: i64, val_e: i64,
+    site_node: i64, msg_prefix: str, err_st: i64, err_en: i64
+) {
+    if exp_ty != TY_ANY && act_ty != TY_ANY {
+        if exp_ty != act_ty {
+            diag_error(
+                "type_mismatch",
+                str.concat(msg_prefix, str.concat("expected `", str.concat(chk_type_label_full(exp_ty, exp_tnode, exp_tup), str.concat("`, found `", str.concat(chk_type_label_full(act_ty, act_tnode, act_tup), "`"))))),
+                err_st, err_en, ""
+            )
+            return
+        }
+        if exp_ty == TY_INT && exp_ity != ITY_NONE && act_ity != ITY_NONE && exp_ity != act_ity {
+            diag_error(
+                "type_mismatch",
+                str.concat(msg_prefix, str.concat("expected `", str.concat(chk_ity_label(exp_ity), str.concat("`, found `", str.concat(chk_ity_label(act_ity), "`"))))),
+                err_st, err_en,
+                "use an explicit cast with `as`"
+            )
+            return
+        }
+        if exp_ty == TY_NAMED {
+            if exp_tnode != TNODE_NONE && act_tnode != TNODE_NONE && !chk_tnodes_same(exp_tnode, act_tnode) {
+                diag_error(
+                    "type_mismatch",
+                    str.concat(msg_prefix, str.concat("expected `", str.concat(chk_type_label_full(exp_ty, exp_tnode, exp_tup), str.concat("`, found `", str.concat(chk_type_label_full(act_ty, act_tnode, act_tup), "`"))))),
+                    err_st, err_en, ""
+                )
+                return
+            }
+            if exp_tup > 0 && act_tup > 0 && !chk_tup_compat(exp_tup, act_tup) {
+                diag_error(
+                    "type_mismatch",
+                    str.concat(msg_prefix, str.concat("expected `", str.concat(chk_tup_label(exp_tup), str.concat("`, found `", str.concat(chk_tup_label(act_tup), "`"))))),
+                    err_st, err_en, ""
+                )
+                return
+            }
+        }
+    }
+    if val_e >= 0 {
+        if exp_ty_node >= 0 {
+            chk_check_int_lit_range_ty(exp_ty_node, val_e, err_st, err_en)
+            let rty = chk_refine_from_type_node(exp_ty_node)
+            if rty >= 0 {
+                chk_check_refinement(rty, val_e, site_node, msg_prefix)
+            }
+        } else if exp_ity != ITY_NONE {
+            chk_check_int_lit_range_ity(exp_ity, val_e, err_st, err_en)
+        }
+    }
+}
+
+fn chk_check_variant_call(en_node: i64, vnode: i64, call_e: i64, label: str) {
+    let expected: i64 = g_n_i0[vnode]
+    let nargs = ast_clen(call_e)
+    if nargs != expected {
+        diag_error(
+            "arity_mismatch",
+            str.concat("enum variant `", str.concat(label, str.concat("` expects ", str.concat(str.from_i64(expected), str.concat(" argument(s), got ", str.from_i64(nargs)))))),
+            g_n_start[call_e], g_n_end[call_e], ""
+        )
+    }
+    let nf = ast_clen(vnode)
+    var i: i64 = 0
+    while i < nargs {
+        let arg = ast_child(call_e, i)
+        let aval: i64 = g_n_i0[arg]
+        let aty = check_expr(aval, false)
+        let atnode = g_chk_last_tnode
+        let atup = g_chk_last_tup
+        let aity = g_chk_last_ity
+        if i < nf {
+            let fnode = ast_child(vnode, i)
+            let fty: i64 = g_n_i0[fnode]
+            chk_check_value_against_type(
+                chk_ty_from_type_node(fty), chk_tnode_from_type_node(fty),
+                chk_tup_from_type_node(fty), chk_ity_from_type_node(fty), fty,
+                aty, atnode, atup, aity, aval, arg,
+                str.concat("payload argument type mismatch for `", str.concat(label, "`: ")),
+                g_n_start[aval], g_n_end[aval]
+            )
+        }
+        i += 1
+    }
+}
+
+fn chk_pat_is_irrefutable(pat: i64) -> bool {
+    if pat < 0 { return true }
+    let pk: i64 = g_n_kind[pat]
+    if pk == NK_PAT_WILD { return true }
+    if pk == NK_PAT_IDENT {
+        let sym: i64 = g_n_sym0[pat]
+        if sym == SYM_UNDERSCORE { return true }
+        let id = mod_resolve_local_sym(g_cur_mod, sym)
+        if id >= 0 && g_n_kind[id] == NK_CONST { return false }
+        if mod_resolve_variant_sym(g_cur_mod, sym) >= 0 { return false }
+        return true
+    }
+    if pk == NK_PAT_TUPLE {
+        let n = ast_clen(pat)
+        var i: i64 = 0
+        while i < n {
+            if !chk_pat_is_irrefutable(ast_child(pat, i)) { return false }
+            i += 1
+        }
+        return true
+    }
+    false
+}
+
+fn chk_mark_enum_pat(pat: i64, en_node: i64, mut covered: Vec) -> bool {
+    if pat < 0 { return false }
+    let pk: i64 = g_n_kind[pat]
+    if pk == NK_PAT_WILD { return true }
+    if pk == NK_PAT_OR {
+        let n = ast_clen(pat)
+        var i: i64 = 0
+        var catch_all = false
+        while i < n {
+            if chk_mark_enum_pat(ast_child(pat, i), en_node, mut covered) { catch_all = true }
+            i += 1
+        }
+        return catch_all
+    }
+    if pk == NK_PAT_IDENT {
+        let sym: i64 = g_n_sym0[pat]
+        if sym == SYM_UNDERSCORE { return true }
+        let id = mod_resolve_local_sym(g_cur_mod, sym)
+        if id >= 0 && g_n_kind[id] == NK_CONST { return false }
+        let nv = ast_clen(en_node)
+        var vi: i64 = 0
+        while vi < nv {
+            if g_n_sym0[ast_child(en_node, vi)] == sym {
+                covered[vi] = 1
+                return false
+            }
+            vi += 1
+        }
+        if mod_resolve_variant_sym(g_cur_mod, sym) >= 0 { return false }
+        return true
+    }
+    if pk == NK_PAT_VARIANT {
+        let vsym: i64 = g_n_sym0[pat]
+        let full_sym: i64 = g_n_sym1[pat]
+        if full_sym != vsym && full_sym > 0 {
+            let full = sym_str(full_sym)
+            let d1 = str.find(full, ".")
+            if d1 > 0 {
+                let seg0 = sym_intern_str(str.slice(full, 0, d1))
+                let rest = str.slice(full, d1 + 1, str.len(full))
+                let d2 = str.find(rest, ".")
+                var pat_en: i64 = -1
+                if d2 > 0 {
+                    let tmod = mod_resolve_alias_sym(g_cur_mod, seg0)
+                    if tmod >= 0 {
+                        let m = mod_resolve_member_sym(tmod, sym_intern_str(str.slice(rest, 0, d2)))
+                        if m >= 0 && g_n_kind[m] == NK_ENUM { pat_en = m }
+                    }
+                } else {
+                    let m = mod_resolve_local_sym(g_cur_mod, seg0)
+                    if m >= 0 && g_n_kind[m] == NK_ENUM { pat_en = m }
+                }
+                if pat_en >= 0 && pat_en != en_node { return false }
+            }
+        }
+        let nsub = ast_clen(pat)
+        var si: i64 = 0
+        while si < nsub {
+            if !chk_pat_is_irrefutable(ast_child(pat, si)) { return false }
+            si += 1
+        }
+        let nv = ast_clen(en_node)
+        var vi: i64 = 0
+        while vi < nv {
+            if g_n_sym0[ast_child(en_node, vi)] == vsym {
+                covered[vi] = 1
+                return false
+            }
+            vi += 1
+        }
+    }
+    false
+}
+
+fn chk_check_enum_exhaustiveness(match_e: i64, en_node: i64) {
+    let nv = ast_clen(en_node)
+    if nv <= 0 { return }
+    var covered = Vec.with_capacity(nv)
+    var vi: i64 = 0
+    while vi < nv { covered.push(0); vi += 1 }
+    let narms = ast_clen(match_e)
+    var ai: i64 = 0
+    var has_catch_all = false
+    while ai < narms {
+        let arm = ast_child(match_e, ai)
+        if g_n_i1[arm] < 0 {
+            if chk_mark_enum_pat(g_n_i0[arm], en_node, mut covered) {
+                has_catch_all = true
+                break
+            }
+        }
+        ai += 1
+    }
+    if has_catch_all { return }
+    var sb = StringBuilder.with_capacity(64)
+    var missing: i64 = 0
+    let ename = sym_str(g_n_sym0[en_node])
+    vi = 0
+    while vi < nv {
+        if covered[vi] == 0 {
+            if missing > 0 { sb.push_str(", ") }
+            sb.push_byte(96)
+            sb.push_str(ename)
+            sb.push_byte(46)
+            sb.push_str(sym_str(g_n_sym0[ast_child(en_node, vi)]))
+            sb.push_byte(96)
+            missing += 1
+        }
+        vi += 1
+    }
+    if missing > 0 {
+        diag_error(
+            "non_exhaustive_match",
+            str.concat("non-exhaustive `match` on enum `", str.concat(ename, str.concat("`: missing variant(s) ", sb.finish()))),
+            g_n_start[match_e], g_n_end[match_e],
+            "cover all enum variants or add a wildcard `_` arm"
+        )
+    }
+}
+
+fn chk_check_fn_ensures(rv: i64, st: i64, en: i64) {
+    if g_cur_fn_has_ens == 0 || g_cur_fn_node < 0 { return }
+    if rv < 0 {
+        g_ens_unproved_fns.insert(g_cur_fn_node)
+        return
+    }
+    let fcl = ast_clen(g_cur_fn_node)
+    var ci: i64 = 0
+    while ci < fcl {
+        let ch = ast_child(g_cur_fn_node, ci)
+        if g_n_kind[ch] == NK_CLAUSE_ENS {
+            let res = chk_eval_pred_with_bind(g_n_i0[ch], CS_RESULT, rv)
+            if res == REQ_VIOLATED {
+                g_ens_unproved_fns.insert(g_cur_fn_node)
+                diag_error(
+                    "postcondition_violated",
+                    str.concat("return value in `", str.concat(sym_str(g_n_sym0[g_cur_fn_node]), "` violates `ensures` postcondition")),
+                    st, en,
+                    "ensure every return path satisfies the function's `ensures` clause"
+                )
+            } else if res == REQ_UNKNOWN {
+                g_ens_unproved_fns.insert(g_cur_fn_node)
+            }
+        }
+        ci += 1
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Statement & Expression Checking (Single-Pass Bottom-Up Type Propagation!)
 // ---------------------------------------------------------------------------
 fn check_block_with_void(blk: i64, discard_tail: bool) -> i64 {
+    let is_tail = g_chk_checking_tail
+    if is_tail != 0 { g_chk_checking_tail = 0 }
     g_chk_last_tn = 0
+    g_chk_last_tnode = 0
+    g_chk_last_tup = 0
+    g_chk_last_ity = 0
     if blk < 0 { return TY_ANY }
     let mark = g_loc_flags.len()
     let n = ast_clen(blk)
@@ -2178,15 +3244,26 @@ fn check_block_with_void(blk: i64, discard_tail: bool) -> i64 {
     }
     var tail_ty: i64 = TY_ANY
     var tail_tn: i64 = 0
+    var tail_tnode: i64 = 0
+    var tail_tup: i64 = 0
+    var tail_ity: i64 = 0
     let tail: i64 = g_n_i0[blk]
     if tail >= 0 {
+        g_chk_checking_tail = is_tail
         tail_ty = check_expr(tail, discard_tail)
+        g_chk_checking_tail = 0
         tail_tn = g_chk_last_tn
+        tail_tnode = g_chk_last_tnode
+        tail_tup = g_chk_last_tup
+        tail_ity = g_chk_last_ity
     }
     loc_truncate(mark)
     g_cur_fn_body = -1
     g_loop_starts.clear()
     g_chk_last_tn = tail_tn
+    g_chk_last_tnode = tail_tnode
+    g_chk_last_tup = tail_tup
+    g_chk_last_ity = tail_ity
     tail_ty
 }
 
@@ -2206,9 +3283,15 @@ fn check_stmt(st_id: i64) {
         let init_e: i64 = g_n_i1[st_id]
         var init_ty: i64 = TY_ANY
         var init_tn: i64 = 0
+        var init_tnode: i64 = 0
+        var init_tup: i64 = 0
+        var init_ity: i64 = 0
         if init_e >= 0 {
             init_ty = check_expr(init_e, false)
             init_tn = g_chk_last_tn
+            init_tnode = g_chk_last_tnode
+            init_tup = g_chk_last_tup
+            init_ity = g_chk_last_ity
         }
 
         let bsym: i64 = g_n_sym0[st_id]
@@ -2225,10 +3308,20 @@ fn check_stmt(st_id: i64) {
         if init_e >= 0 {
             if is_expr_nonneg(init_e) { fl = fl | LF_NONNEG }
             if is_expr_nonzero(init_e) { fl = fl | LF_NONZERO }
-            if g_n_kind[init_e] == NK_LIT_INT {
+            let ik: i64 = g_n_kind[init_e]
+            if ik == NK_LIT_INT {
                 cval = g_n_i0[init_e]
                 fl = fl | LF_HAS_CONST
                 if cval > 0 { fl = fl | LF_POS }
+            } else if ik == NK_UNARY && g_n_i0[init_e] == UOP_NEG {
+                let cv = chk_eval_req_int(init_e, -1, -1, -1, 0)
+                if g_chk_ce_ok != 0 {
+                    cval = cv
+                    fl = fl | LF_HAS_CONST
+                    if cv > 0 { fl = fl | LF_NONNEG | LF_POS | LF_NONZERO }
+                    else if cv == 0 { fl = fl | LF_NONNEG }
+                    else { fl = fl | LF_NONZERO }
+                }
             }
             len_of = expr_len_of_vec(init_e)
             if is_ref != 0 || (ty_node >= 0 && g_n_kind[ty_node] == NK_TY_REF) {
@@ -2246,27 +3339,36 @@ fn check_stmt(st_id: i64) {
                 }
             }
         }
-        if ty_node >= 0 && g_n_kind[ty_node] == NK_TY_REFINED {
-            g_proved_refines += 1
-        }
         let decl_ty = chk_ty_from_type_node(ty_node)
-        if decl_ty != TY_ANY && init_ty != TY_ANY && decl_ty != init_ty {
-            diag_error(
-                "type_mismatch",
-                str.concat("type mismatch: expected `", str.concat(chk_ty_label(decl_ty), str.concat("`, found `", str.concat(chk_ty_label(init_ty), "`")))),
-                g_n_start[st_id], g_n_end[st_id],
-                ""
+        let decl_tnode = chk_tnode_from_type_node(ty_node)
+        let decl_tup = chk_tup_from_type_node(ty_node)
+        let decl_ity = chk_ity_from_type_node(ty_node)
+        let decl_refine = chk_refine_from_type_node(ty_node)
+        if ty_node >= 0 {
+            chk_check_value_against_type(
+                decl_ty, decl_tnode, decl_tup, decl_ity, ty_node,
+                init_ty, init_tnode, init_tup, init_ity, init_e, st_id,
+                "type mismatch: ", g_n_start[st_id], g_n_end[st_id]
             )
         }
         let final_ty = if decl_ty != TY_ANY { decl_ty } else { init_ty }
         var final_tn = chk_tname_from_type_node(ty_node)
         if final_tn == 0 { final_tn = init_tn }
-        if final_tn == 0 && init_e >= 0 && g_n_kind[init_e] == NK_METHOD_CALL && chk_is_vec_init(init_e) { final_tn = SYM_VEC }
+        var final_tnode = if decl_tnode != TNODE_NONE { decl_tnode } else { init_tnode }
+        let final_tup = if decl_tup > 0 { decl_tup } else { init_tup }
+        let final_ity = if decl_ity != ITY_NONE { decl_ity } else { init_ity }
+        if final_tn == 0 && init_e >= 0 && g_n_kind[init_e] == NK_METHOD_CALL && chk_is_vec_init(init_e) {
+            final_tn = SYM_VEC
+            if final_tnode == TNODE_NONE { final_tnode = 0 - SYM_VEC - 100 }
+        }
         let pat_node: i64 = g_n_i3[st_id]
         if pat_node >= 0 && g_n_kind[pat_node] == NK_PAT_TUPLE {
-            bind_pattern_locals(pat_node)
+            bind_tuple_pat_locals(pat_node, final_tup, k == NK_STMT_VAR)
         } else if bsym > 0 {
-            loc_push_ty(bsym, fl, prov, 0, len_of, cval, final_ty, final_tn)
+            loc_push_full(bsym, fl, prov, 0, len_of, cval, final_ty, final_tn, final_tnode, final_tup, final_ity, decl_refine)
+            if decl_refine >= 0 {
+                apply_dbm_guard_subst(g_n_i1[decl_refine], g_n_sym0[decl_refine], bsym)
+            }
             if final_tn == SYM_VEC {
                 let vidx = g_loc_flags.len() - 1
                 var ve_ty = chk_vec_elem_ty_from_type(ty_node)
@@ -2399,16 +3501,54 @@ fn check_builtin_effect_call_sym(rsym: i64, msym: i64, st: i64, en: i64) {
 }
 
 fn check_expr(e: i64, discarded: bool) -> i64 {
+    if g_chk_checking_tail == 0 { return check_expr_inner(e, discarded) }
+    let k: i64 = if e >= 0 { g_n_kind[e] } else { 0 }
+    if k == NK_BLOCK || k == NK_IF || k == NK_MATCH {
+        return check_expr_inner(e, discarded)
+    }
+    g_chk_checking_tail = 0
+    let ty = check_expr_inner(e, discarded)
+    if e >= 0 && k != NK_RETURN && k != NK_THROW && k != NK_BECOME && k != NK_BREAK && k != NK_CONTINUE {
+        if g_cur_fn_ret_refine >= 0 {
+            chk_check_refinement(g_cur_fn_ret_refine, e, g_cur_fn_node, "return value: ")
+        }
+        if g_cur_fn_has_ens != 0 {
+            chk_check_fn_ensures(e, g_n_start[e], g_n_end[e])
+        }
+    }
+    ty
+}
+
+fn check_expr_inner(e: i64, discarded: bool) -> i64 {
     g_chk_last_tn = 0
+    g_chk_last_tnode = 0
+    g_chk_last_tup = 0
+    g_chk_last_ity = 0
+    g_chk_last_field_ty = -1
     if e < 0 { return TY_ANY }
     let k: i64 = g_n_kind[e]
 
     // Fast literal returns (no recursion, no allocations!)
-    if k == NK_LIT_INT || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return TY_INT }
+    if k == NK_LIT_INT {
+        let sf: i64 = g_n_sym1[e]
+        if sf > 0 {
+            let sity = chk_ity_from_sym(sf)
+            if sity != ITY_NONE {
+                chk_check_int_lit_range_ity(sity, e, g_n_start[e], g_n_end[e])
+                g_chk_last_ity = sity
+            }
+        }
+        return TY_INT
+    }
+    if k == NK_LIT_CHAR || k == NK_LIT_BYTE { return TY_INT }
     if k == NK_LIT_STR || k == NK_LIT_CSTR { return TY_STR }
     if k == NK_LIT_BOOL { return TY_BOOL }
     if k == NK_LIT_FLOAT { return TY_FLOAT }
-    if k == NK_LIT_BSTR { return TY_NAMED }
+    if k == NK_LIT_BSTR {
+        g_chk_last_tn = SYM_BYTES
+        g_chk_last_tnode = 0 - SYM_BYTES - 100
+        return TY_NAMED
+    }
 
     if k == NK_PATH {
         let nsym: i64 = g_n_sym0[e]
@@ -2418,6 +3558,9 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 diag_error("use_after_move", str.concat("use of moved value `", str.concat(sym_str(nsym), "`")), g_n_start[e], g_n_end[e], "")
             }
             g_chk_last_tn = g_loc_tname[idx]
+            g_chk_last_tnode = g_loc_tnode[idx]
+            g_chk_last_tup = g_loc_tup[idx]
+            g_chk_last_ity = g_loc_ity[idx]
             return g_loc_ty[idx]
         }
         let sym = mod_resolve_local_sym(g_cur_mod, nsym)
@@ -2425,15 +3568,29 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             let sk: i64 = g_n_kind[sym]
             if sk == NK_FN {
                 if (g_n_i0[sym] & FN_HAS_REQ) != 0 { g_req_unproved_fns.insert(sym) }
+                chk_mark_fn_refines_unproved(sym)
                 return TY_FN
             }
             if sk == NK_CONST || sk == NK_STATIC {
-                return g_global_ty.get_or((g_res_mod << 32) | (g_res_sym & 0xFFFFFFFF), TY_ANY)
+                let gk = (g_res_mod << 32) | (g_res_sym & 0xFFFFFFFF)
+                g_chk_last_tn = g_global_tn.get_or(gk, 0)
+                g_chk_last_tnode = g_global_tnode.get_or(gk, 0)
+                g_chk_last_tup = g_global_tup.get_or(gk, 0)
+                g_chk_last_ity = g_global_ity.get_or(gk, 0)
+                return g_global_ty.get_or(gk, TY_ANY)
             }
             return TY_ANY
         }
         if mod_resolve_alias_sym(g_cur_mod, nsym) >= 0 { return TY_ANY }
-        if mod_resolve_variant_sym(g_cur_mod, nsym) >= 0 { return TY_ANY }
+        let var_en = mod_resolve_variant_sym(g_cur_mod, nsym)
+        if var_en >= 0 {
+            if !chk_is_var_ambig(g_cur_mod, nsym) {
+                g_chk_last_tn = g_n_sym0[var_en]
+                g_chk_last_tnode = var_en + 1
+                return TY_NAMED
+            }
+            return TY_ANY
+        }
         let nfl = sym_flags(nsym)
         if (nfl & SYMF_STD_INTRINSIC) != 0 && chk_is_std_mod(g_cur_mod) { return TY_ANY }
         if (nfl & SYMF_BUILTIN_NS) != 0 { return TY_ANY }
@@ -2456,8 +3613,10 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let rhs: i64 = g_n_i2[e]
         let lt = check_expr(lhs, false)
         let ltn = g_chk_last_tn
+        let lity = g_chk_last_ity
         var rt: i64 = TY_ANY
         var rtn: i64 = 0
+        var rity: i64 = 0
         if op == BOP_AND && cond_can_narrow_or_bind(lhs) {
             let nloc = g_loc_flags.len()
             let smark = g_snap_fl.len()
@@ -2473,6 +3632,7 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             bind_condition_locals(lhs)
             rt = check_expr(rhs, false)
             rtn = g_chk_last_tn
+            rity = g_chk_last_ity
             loc_truncate(nloc)
             si = 0
             while si < nloc {
@@ -2490,6 +3650,7 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         } else {
             rt = check_expr(rhs, false)
             rtn = g_chk_last_tn
+            rity = g_chk_last_ity
         }
         if op == BOP_ADD {
             if lt != TY_ANY && rt != TY_ANY && lt != TY_SIMD && rt != TY_SIMD {
@@ -2511,13 +3672,22 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         }
         if op == BOP_COALESCE {
             g_chk_last_tn = if (sym_flags(ltn) & SYMF_SIMD) != 0 { ltn } else { rtn }
+            g_chk_last_tnode = 0
+            g_chk_last_tup = 0
+            g_chk_last_ity = 0
             return lt
         }
         if op >= BOP_EQ && op <= BOP_OR {
             g_chk_last_tn = 0
+            g_chk_last_tnode = 0
+            g_chk_last_tup = 0
+            g_chk_last_ity = 0
             return TY_BOOL
         }
         g_chk_last_tn = if (sym_flags(ltn) & SYMF_SIMD) != 0 { ltn } else { rtn }
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = if lity != ITY_NONE && lity == rity { lity } else { ITY_NONE }
         if lt == TY_SIMD || rt == TY_SIMD { return TY_SIMD }
         if op == BOP_ADD && lt == TY_STR && rt == TY_STR { return TY_STR }
         if lt == TY_FLOAT || rt == TY_FLOAT { return TY_FLOAT }
@@ -2543,6 +3713,9 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let _ = check_expr(idx_e, false)
         try_prove_index(e, base, idx_e)
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         if g_chk_fn_has_velem != 0 && base >= 0 && g_n_kind[base] == NK_PATH {
             let bi = loc_find_sym(g_n_sym0[base])
             if bi >= 0 && g_loc_velem[bi] != TY_ANY { return g_loc_velem[bi] }
@@ -2555,6 +3728,9 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let val: i64 = g_n_i2[e]
         let aop: i64 = g_n_i0[e]
         let vt = check_expr(val, false)
+        let vtnode = g_chk_last_tnode
+        let vtup = g_chk_last_tup
+        let vity = g_chk_last_ity
         check_place_mutable(target, g_n_start[target], g_n_end[target])
         check_active_borrows(target, false, g_n_start[target], g_n_end[target])
         if target >= 0 && g_n_kind[target] == NK_PATH {
@@ -2562,31 +3738,44 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             let idx = loc_find_sym(vsym)
             if idx >= 0 {
                 let tt: i64 = g_loc_ty[idx]
+                let tref: i64 = g_loc_refine[idx]
                 if aop == AOP_ADD && vt != TY_ANY && tt != TY_ANY && (tt == TY_STR) != (vt == TY_STR) {
                     diag_error("type_mismatch", "string addition requires two string operands", g_n_start[e], g_n_end[e], "")
                 }
-                if aop == AOP_ASSIGN && tt != TY_ANY && vt != TY_ANY && tt != vt {
-                    diag_error(
-                        "type_mismatch",
-                        str.concat("cannot assign `", str.concat(chk_ty_label(vt), str.concat("` to variable of type `", str.concat(chk_ty_label(tt), "`")))),
-                        g_n_start[e], g_n_end[e], ""
-                    )
-                }
                 if aop == AOP_ASSIGN {
+                    chk_check_value_against_type(
+                        tt, g_loc_tnode[idx], g_loc_tup[idx], g_loc_ity[idx], tref,
+                        vt, vtnode, vtup, vity, val, e,
+                        str.concat("assignment to `", str.concat(sym_str(vsym), "`: ")),
+                        g_n_start[e], g_n_end[e]
+                    )
                     var fl: i64 = g_loc_flags[idx] & ~(LF_MOVED | LF_DBM_MASK)
                     if is_expr_nonneg(val) { fl = fl | LF_NONNEG }
                     if is_expr_nonzero(val) { fl = fl | LF_NONZERO }
-                    if g_n_kind[val] == NK_LIT_INT {
+                    let vk: i64 = g_n_kind[val]
+                    if vk == NK_LIT_INT {
                         let cv: i64 = g_n_i0[val]
                         fl = fl | LF_HAS_CONST
                         g_loc_const[idx] = cv
                         if cv > 0 { fl = fl | LF_POS }
+                    } else if vk == NK_UNARY && g_n_i0[val] == UOP_NEG {
+                        let cv = chk_eval_req_int(val, -1, -1, -1, 0)
+                        if g_chk_ce_ok != 0 {
+                            fl = fl | LF_HAS_CONST
+                            g_loc_const[idx] = cv
+                            if cv > 0 { fl = fl | LF_NONNEG | LF_POS | LF_NONZERO }
+                            else if cv == 0 { fl = fl | LF_NONNEG }
+                            else { fl = fl | LF_NONZERO }
+                        }
                     }
                     g_loc_flags[idx] = fl
                     g_loc_lt_len[idx] = 0
                     g_loc_headroom[idx] = 0
                     g_loc_len_of[idx] = expr_len_of_vec(val)
                     dbm_invalidate_vec_len(vsym)
+                    if tref >= 0 {
+                        apply_dbm_guard_subst(g_n_i1[tref], g_n_sym0[tref], vsym)
+                    }
                 } else if aop == AOP_ADD {
                     var fl: i64 = g_loc_flags[idx] & ~(LF_NONZERO | LF_POS | LF_HAS_CONST)
                     if !is_expr_nonneg(val) { fl = fl & ~LF_NONNEG }
@@ -2594,35 +3783,69 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                     g_loc_lt_len[idx] = 0
                     g_loc_headroom[idx] = 0
                     g_loc_len_of[idx] = 0
+                    if tref >= 0 {
+                        g_refine_unproved.insert(tref)
+                        g_refine_unproved.insert(e)
+                    }
                 } else {
                     g_loc_flags[idx] = g_loc_flags[idx] & ~LF_DBM_MASK
                     g_loc_lt_len[idx] = 0
                     g_loc_headroom[idx] = 0
                     g_loc_len_of[idx] = 0
+                    if tref >= 0 {
+                        g_refine_unproved.insert(tref)
+                        g_refine_unproved.insert(e)
+                    }
                 }
                 dbm_invalidate_borrowed_targets(idx)
-            } else if aop == AOP_ADD && vt != TY_ANY {
-                let tt = chk_infer_expr_ty(target)
-                if tt != TY_ANY && (tt == TY_STR) != (vt == TY_STR) {
-                    diag_error("type_mismatch", "string addition requires two string operands", g_n_start[e], g_n_end[e], "")
+            } else {
+                let gsym = mod_resolve_local_sym(g_cur_mod, vsym)
+                if gsym >= 0 && (g_n_kind[gsym] == NK_STATIC || g_n_kind[gsym] == NK_CONST) {
+                    let gk = (g_res_mod << 32) | (g_res_sym & 0xFFFFFFFF)
+                    let gty = g_global_ty.get_or(gk, TY_ANY)
+                    if aop == AOP_ADD && vt != TY_ANY && gty != TY_ANY && (gty == TY_STR) != (vt == TY_STR) {
+                        diag_error("type_mismatch", "string addition requires two string operands", g_n_start[e], g_n_end[e], "")
+                    } else if aop == AOP_ASSIGN {
+                        let is_zero_handle = gty == TY_NAMED && g_n_kind[val] == NK_LIT_INT && g_n_i0[val] == 0
+                        if !is_zero_handle {
+                            chk_check_value_against_type(
+                                gty, g_global_tnode.get_or(gk, 0), g_global_tup.get_or(gk, 0),
+                                g_global_ity.get_or(gk, 0), g_n_i0[gsym],
+                                vt, vtnode, vtup, vity, val, e,
+                                str.concat("assignment to `", str.concat(sym_str(vsym), "`: ")),
+                                g_n_start[e], g_n_end[e]
+                            )
+                        }
+                    }
+                } else if aop == AOP_ADD && vt != TY_ANY {
+                    let tt = chk_infer_expr_ty(target)
+                    if tt != TY_ANY && (tt == TY_STR) != (vt == TY_STR) {
+                        diag_error("type_mismatch", "string addition requires two string operands", g_n_start[e], g_n_end[e], "")
+                    }
                 }
             }
         } else {
             let tt = check_expr(target, false)
+            let ttnode = g_chk_last_tnode
+            let ttup = g_chk_last_tup
+            let tity = g_chk_last_ity
+            let tfty = g_chk_last_field_ty
             if aop == AOP_ADD && vt != TY_ANY && tt != TY_ANY && (tt == TY_STR) != (vt == TY_STR) {
                 diag_error("type_mismatch", "string addition requires two string operands", g_n_start[e], g_n_end[e], "")
             }
             if target >= 0 && g_n_kind[target] == NK_FIELD_ACCESS && aop == AOP_ASSIGN {
-                if tt != TY_ANY && vt != TY_ANY && tt != vt {
-                    diag_error(
-                        "type_mismatch",
-                        str.concat("cannot assign `", str.concat(chk_ty_label(vt), str.concat("` to field `", str.concat(sym_str(g_n_sym0[target]), str.concat("` of type `", str.concat(chk_ty_label(tt), "`")))))),
-                        g_n_start[e], g_n_end[e], ""
-                    )
-                }
+                chk_check_value_against_type(
+                    tt, ttnode, ttup, tity, tfty,
+                    vt, vtnode, vtup, vity, val, e,
+                    str.concat("assignment to field `", str.concat(sym_str(g_n_sym0[target]), "`: ")),
+                    g_n_start[e], g_n_end[e]
+                )
             }
         }
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_ANY
     }
 
@@ -2630,6 +3853,7 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let callee: i64 = g_n_i0[e]
         let nargs = ast_clen(e)
         var fn_node: i64 = -1
+        var var_en_node: i64 = -1
         var csym: i64 = 0
         var is_known_callable = false
         if callee >= 0 && g_n_kind[callee] == NK_PATH {
@@ -2639,11 +3863,15 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                     let a0: i64 = g_n_i0[ast_child(e, 0)]
                     if a0 >= 0 && g_n_kind[a0] == NK_PATH && (sym_flags(g_n_sym0[a0]) & (SYMF_PRIM_ANY | SYMF_SIMD)) != 0 {
                         g_chk_last_tn = 0
+                        g_chk_last_tnode = 0
+                        g_chk_last_tup = 0
                         return TY_INT
                     }
                     let _ = check_expr(a0, false)
                 }
                 g_chk_last_tn = 0
+                g_chk_last_tnode = 0
+                g_chk_last_tup = 0
                 return TY_INT
             }
             if csym == SYM_PRINTLN || csym == SYM_PRINT || csym == SYM_EPRINTLN || csym == SYM_EPRINT {
@@ -2656,8 +3884,12 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 if sym >= 0 {
                     is_known_callable = true
                     if g_n_kind[sym] == NK_FN { fn_node = sym }
-                } else if mod_resolve_variant_sym(g_cur_mod, csym) >= 0 {
-                    is_known_callable = true
+                } else {
+                    let ven = mod_resolve_variant_sym(g_cur_mod, csym)
+                    if ven >= 0 {
+                        is_known_callable = true
+                        if !chk_is_var_ambig(g_cur_mod, csym) { var_en_node = ven }
+                    }
                 }
             }
             if !is_known_callable {
@@ -2670,6 +3902,18 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             }
         } else {
             let _ = check_expr(callee, false)
+        }
+
+        if var_en_node >= 0 {
+            let vnode = chk_find_enum_variant(var_en_node, csym)
+            if vnode >= 0 {
+                chk_check_variant_call(var_en_node, vnode, e, sym_str(csym))
+                g_chk_last_tn = g_n_sym0[var_en_node]
+                g_chk_last_tnode = var_en_node + 1
+                g_chk_last_tup = 0
+                g_chk_last_ity = 0
+                return TY_NAMED
+            }
         }
 
         if fn_node >= 0 {
@@ -2698,7 +3942,8 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             let arg = ast_child(e, i)
             let aval: i64 = g_n_i0[arg]
             var amode: i64 = g_n_i1[arg]
-            var param_ty: i64 = TY_ANY
+            var param_node: i64 = -1
+            var param_ty_node: i64 = -1
             if fn_node >= 0 {
                 while p_cursor < fcl_cached {
                     let ch = ast_child(fn_node, p_cursor)
@@ -2707,7 +3952,8 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                         if p_idx == i {
                             let pm: i64 = g_n_i0[ch]
                             if pm != PM_READ { amode = pm }
-                            param_ty = chk_ty_from_type_node(g_n_i1[ch])
+                            param_node = ch
+                            param_ty_node = g_n_i1[ch]
                             p_idx += 1
                             break
                         }
@@ -2716,11 +3962,19 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 }
             }
             let aty = check_expr(aval, false)
-            if param_ty != TY_ANY && aty != TY_ANY && param_ty != aty {
-                diag_error(
-                    "type_mismatch",
-                    str.concat("argument type mismatch for `", str.concat(sym_str(csym), str.concat("`: expected `", str.concat(chk_ty_label(param_ty), str.concat("`, found `", str.concat(chk_ty_label(aty), "`")))))),
-                    g_n_start[aval], g_n_end[aval], ""
+            let atnode = g_chk_last_tnode
+            let atup = g_chk_last_tup
+            let aity = g_chk_last_ity
+            if param_ty_node >= 0 {
+                chk_check_value_against_type(
+                    chk_ty_from_type_node(param_ty_node),
+                    chk_tnode_from_type_node(param_ty_node),
+                    chk_tup_from_type_node(param_ty_node),
+                    chk_ity_from_type_node(param_ty_node),
+                    param_ty_node,
+                    aty, atnode, atup, aity, aval, param_node,
+                    str.concat("argument type mismatch for `", str.concat(sym_str(csym), "`: ")),
+                    g_n_start[aval], g_n_end[aval]
                 )
             }
             if amode == PM_MUT {
@@ -2777,10 +4031,17 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             if (g_n_i0[fn_node] & FN_HAS_REQ) != 0 {
                 check_call_preconds(fn_node, e, -1, sym_str(csym))
             }
-            g_chk_last_tn = chk_tname_from_type_node(g_n_i1[fn_node])
-            return chk_ty_from_type_node(g_n_i1[fn_node])
+            let rty_n: i64 = g_n_i1[fn_node]
+            g_chk_last_tn = chk_tname_from_type_node(rty_n)
+            g_chk_last_tnode = chk_tnode_from_type_node(rty_n)
+            g_chk_last_tup = chk_tup_from_type_node(rty_n)
+            g_chk_last_ity = chk_ity_from_type_node(rty_n)
+            return chk_ty_from_type_node(rty_n)
         }
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_ANY
     }
 
@@ -2887,10 +4148,74 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
 
         let recv_ty = check_expr(recv, false)
         let r_tn = g_chk_last_tn
+        let r_tnode = g_chk_last_tnode
         var mod_fn_node: i64 = -1
+        var static_impl_fn: i64 = -1
         var is_mod_call = false
         var recv_is_path = recv >= 0 && g_n_kind[recv] == NK_PATH
         var recv_sym: i64 = if recv_is_path { g_n_sym0[recv] } else { 0 }
+
+        // Enum variant payload construction: `E.Int(...)` or `mod.E.Int(...)`
+        if recv_is_path && loc_find_sym(recv_sym) < 0 {
+            let en = chk_resolve_enum_node(recv_sym)
+            if en >= 0 {
+                let vnode = chk_find_enum_variant(en, msym)
+                if vnode >= 0 {
+                    chk_check_variant_call(en, vnode, e, str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))))
+                    g_chk_last_tn = g_n_sym0[en]
+                    g_chk_last_tnode = en + 1
+                    g_chk_last_tup = 0
+                    g_chk_last_ity = 0
+                    return TY_NAMED
+                }
+                if chk_impl_method_by_tnode(en + 1, msym) < 0 {
+                    diag_error(
+                        "unknown_variant",
+                        str.concat("enum `", str.concat(sym_str(recv_sym), str.concat("` has no variant `", str.concat(sym_str(msym), "`")))),
+                        g_n_start[e], g_n_end[e], ""
+                    )
+                    g_chk_last_tn = g_n_sym0[en]
+                    g_chk_last_tnode = en + 1
+                    g_chk_last_tup = 0
+                    g_chk_last_ity = 0
+                    return TY_NAMED
+                }
+            }
+        } else if recv >= 0 && g_n_kind[recv] == NK_FIELD_ACCESS {
+            let rbase: i64 = g_n_i0[recv]
+            if rbase >= 0 && g_n_kind[rbase] == NK_PATH && loc_find_sym(g_n_sym0[rbase]) < 0 {
+                let tmod = mod_resolve_alias_sym(g_cur_mod, g_n_sym0[rbase])
+                if tmod >= 0 {
+                    let mem = mod_resolve_member_sym(tmod, g_n_sym0[recv])
+                    if mem >= 0 && g_n_kind[mem] == NK_ENUM {
+                        let vnode = chk_find_enum_variant(mem, msym)
+                        if vnode >= 0 {
+                            chk_check_variant_call(mem, vnode, e, str.concat(sym_str(g_n_sym0[mem]), str.concat(".", sym_str(msym))))
+                            g_chk_last_tn = g_n_sym0[mem]
+                            g_chk_last_tnode = mem + 1
+                            g_chk_last_tup = 0
+                            g_chk_last_ity = 0
+                            return TY_NAMED
+                        }
+                        if chk_impl_method_by_tnode(mem + 1, msym) < 0 {
+                            diag_error(
+                                "unknown_variant",
+                                str.concat("enum `", str.concat(sym_str(g_n_sym0[mem]), str.concat("` has no variant `", str.concat(sym_str(msym), "`")))),
+                                g_n_start[e], g_n_end[e], ""
+                            )
+                            g_chk_last_tn = g_n_sym0[mem]
+                            g_chk_last_tnode = mem + 1
+                            g_chk_last_tup = 0
+                            g_chk_last_ity = 0
+                            return TY_NAMED
+                        }
+                    }
+                    if mem >= 0 && (g_n_kind[mem] == NK_STRUCT || g_n_kind[mem] == NK_ENUM) {
+                        static_impl_fn = chk_impl_method_by_tnode(mem + 1, msym)
+                    }
+                }
+            }
+        }
 
         if recv_is_path && loc_find_sym(recv_sym) < 0 {
             let tmod = mod_resolve_alias_sym(g_cur_mod, recv_sym)
@@ -2916,6 +4241,11 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 check_builtin_effect_call_sym(recv_sym, msym, g_n_start[e], g_n_end[e])
                 if g_eff_map.contains(recv_sym) {
                     check_effect_requirement(recv_sym, str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))), g_n_start[e], g_n_end[e])
+                }
+                let sd = chk_resolve_struct_node(recv_sym)
+                let ed = if sd < 0 { chk_resolve_enum_node(recv_sym) } else { sd }
+                if ed >= 0 {
+                    static_impl_fn = chk_impl_method_by_tnode(ed + 1, msym)
                 }
             }
         }
@@ -2963,9 +4293,11 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         var is_ui_handle = false
         var ui_method: i64 = -1
         var impl_fn_node: i64 = -1
-        if !is_mod_call && r_tn > 0 {
-            is_ui_handle = (sym_flags(r_tn) & SYMF_UI_HANDLE) != 0
-            let imf = chk_impl_method(r_tn, msym)
+        if !is_mod_call && (r_tn > 0 || r_tnode >= 1) {
+            is_ui_handle = r_tn > 0 && (sym_flags(r_tn) & SYMF_UI_HANDLE) != 0
+            var imf: i64 = -1
+            if r_tnode >= 1 { imf = chk_impl_method_by_tnode(r_tnode, msym) }
+            if imf < 0 && r_tn > 0 { imf = chk_impl_method(r_tn, msym) }
             impl_fn_node = imf
             if is_ui_handle {
                 ui_method = imf
@@ -2997,14 +4329,26 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 dbm_invalidate_vec_len_eq(rroot)
             }
         }
-        var mfcl: i64 = if mod_fn_node >= 0 { ast_clen(mod_fn_node) } else { 0 }
-        if mod_fn_node >= 0 {
+        var chk_fn_node: i64 = mod_fn_node
+        var chk_fn_skip_self: i64 = 0
+        if chk_fn_node < 0 && static_impl_fn >= 0 && g_n_i2[static_impl_fn] >= 0 {
+            chk_fn_node = static_impl_fn
+        } else if chk_fn_node < 0 && impl_fn_node >= 0 && g_n_i2[impl_fn_node] >= 0 && !is_ui_handle && r_tnode >= 1 {
+            chk_fn_node = impl_fn_node
+            if ast_clen(impl_fn_node) > 0 {
+                let p0 = ast_child(impl_fn_node, 0)
+                if g_n_kind[p0] == NK_PARAM && g_n_i2[p0] != 0 { chk_fn_skip_self = 1 }
+            }
+        }
+        var mfcl: i64 = if chk_fn_node >= 0 { ast_clen(chk_fn_node) } else { 0 }
+        if chk_fn_node >= 0 {
             var expected_params: i64 = 0
             var pi: i64 = 0
             while pi < mfcl {
-                if g_n_kind[ast_child(mod_fn_node, pi)] == NK_PARAM { expected_params += 1 }
+                if g_n_kind[ast_child(chk_fn_node, pi)] == NK_PARAM { expected_params += 1 }
                 pi += 1
             }
+            expected_params -= chk_fn_skip_self
             if nargs != expected_params {
                 let lbl = if recv_is_path { str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))) } else { sym_str(msym) }
                 diag_error(
@@ -3021,15 +4365,18 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             let arg = ast_child(e, i)
             let aval: i64 = g_n_i0[arg]
             var amode: i64 = g_n_i1[arg]
-            var param_ty: i64 = TY_ANY
-            if mod_fn_node >= 0 {
+            var param_node: i64 = -1
+            var param_ty_node: i64 = -1
+            if chk_fn_node >= 0 {
+                let want_idx = i + chk_fn_skip_self
                 while mp_cursor < mfcl {
-                    let ch = ast_child(mod_fn_node, mp_cursor)
+                    let ch = ast_child(chk_fn_node, mp_cursor)
                     mp_cursor += 1
                     if g_n_kind[ch] == NK_PARAM {
-                        if mp_idx == i {
+                        if mp_idx == want_idx {
                             if g_n_i0[ch] != PM_READ { amode = g_n_i0[ch] }
-                            param_ty = chk_ty_from_type_node(g_n_i1[ch])
+                            param_node = ch
+                            param_ty_node = g_n_i1[ch]
                             mp_idx += 1
                             break
                         }
@@ -3051,16 +4398,39 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 }
             }
             let aty = check_expr(aval, false)
+            let atnode = g_chk_last_tnode
+            let atup = g_chk_last_tup
+            let aity = g_chk_last_ity
             g_chk_cl_hint_p0 = sh0
             g_chk_cl_hint_p1 = sh1
             g_chk_cl_hint_tn0 = stn0
-            if param_ty != TY_ANY && aty != TY_ANY && param_ty != aty {
+            if param_ty_node >= 0 {
                 let lbl = if recv_is_path { str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))) } else { sym_str(msym) }
-                diag_error(
-                    "type_mismatch",
-                    str.concat("argument type mismatch for `", str.concat(lbl, str.concat("`: expected `", str.concat(chk_ty_label(param_ty), str.concat("`, found `", str.concat(chk_ty_label(aty), "`")))))),
-                    g_n_start[aval], g_n_end[aval], ""
+                let saved_osym = g_cur_owner_sym
+                let saved_otn = g_cur_owner_tnode
+                if chk_fn_node == impl_fn_node && r_tnode >= 1 {
+                    g_cur_owner_sym = g_n_sym0[r_tnode - 1]
+                    g_cur_owner_tnode = r_tnode
+                } else if chk_fn_node == static_impl_fn {
+                    let osym = g_n_sym1[static_impl_fn]
+                    if osym > 0 {
+                        g_cur_owner_sym = osym
+                        var od = mod_resolve_local_sym(g_n_mod[static_impl_fn], osym)
+                        if od >= 0 && (g_n_kind[od] == NK_STRUCT || g_n_kind[od] == NK_ENUM) { g_cur_owner_tnode = od + 1 }
+                    }
+                }
+                chk_check_value_against_type(
+                    chk_ty_from_type_node(param_ty_node),
+                    chk_tnode_from_type_node(param_ty_node),
+                    chk_tup_from_type_node(param_ty_node),
+                    chk_ity_from_type_node(param_ty_node),
+                    param_ty_node,
+                    aty, atnode, atup, aity, aval, param_node,
+                    str.concat("argument type mismatch for `", str.concat(lbl, "`: ")),
+                    g_n_start[aval], g_n_end[aval]
                 )
+                g_cur_owner_sym = saved_osym
+                g_cur_owner_tnode = saved_otn
             }
             if !is_mod_call && msym == SYM_PUSH && i == 0 && recv_is_path && r_tn == SYM_VEC {
                 let rli = loc_find_sym(recv_sym)
@@ -3115,10 +4485,92 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 let lbl = if recv_is_path { str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))) } else { sym_str(msym) }
                 check_call_preconds(mod_fn_node, e, -1, lbl)
             }
-        } else if impl_fn_node >= 0 && (g_n_i0[impl_fn_node] & FN_HAS_REQ) != 0 {
-            check_call_preconds(impl_fn_node, e, recv, sym_str(msym))
+            let rty_n: i64 = g_n_i1[mod_fn_node]
+            g_chk_last_tn = chk_tname_from_type_node(rty_n)
+            g_chk_last_tnode = chk_tnode_from_type_node(rty_n)
+            g_chk_last_tup = chk_tup_from_type_node(rty_n)
+            g_chk_last_ity = chk_ity_from_type_node(rty_n)
+            return chk_ty_from_type_node(rty_n)
+        } else if static_impl_fn >= 0 {
+            if (g_n_i0[static_impl_fn] & FN_HAS_REQ) != 0 {
+                check_call_preconds(static_impl_fn, e, -1, sym_str(msym))
+            }
+            let rty_n: i64 = g_n_i1[static_impl_fn]
+            if rty_n >= 0 {
+                let saved_osym = g_cur_owner_sym
+                let saved_otn = g_cur_owner_tnode
+                let osym = g_n_sym1[static_impl_fn]
+                if osym > 0 {
+                    g_cur_owner_sym = osym
+                    let od = mod_resolve_local_sym(g_n_mod[static_impl_fn], osym)
+                    if od >= 0 && (g_n_kind[od] == NK_STRUCT || g_n_kind[od] == NK_ENUM) { g_cur_owner_tnode = od + 1 }
+                }
+                g_chk_last_tn = chk_tname_from_type_node(rty_n)
+                g_chk_last_tnode = chk_tnode_from_type_node(rty_n)
+                g_chk_last_tup = chk_tup_from_type_node(rty_n)
+                g_chk_last_ity = chk_ity_from_type_node(rty_n)
+                let res_ty = chk_ty_from_type_node(rty_n)
+                g_cur_owner_sym = saved_osym
+                g_cur_owner_tnode = saved_otn
+                return res_ty
+            }
+        } else if impl_fn_node >= 0 {
+            if (g_n_i0[impl_fn_node] & FN_HAS_REQ) != 0 {
+                check_call_preconds(impl_fn_node, e, recv, sym_str(msym))
+            }
+            if r_tnode >= 1 && !is_ui_handle {
+                let rty_n: i64 = g_n_i1[impl_fn_node]
+                if rty_n >= 0 {
+                    let saved_osym = g_cur_owner_sym
+                    let saved_otn = g_cur_owner_tnode
+                    g_cur_owner_sym = g_n_sym0[r_tnode - 1]
+                    g_cur_owner_tnode = r_tnode
+                    g_chk_last_tn = chk_tname_from_type_node(rty_n)
+                    g_chk_last_tnode = chk_tnode_from_type_node(rty_n)
+                    g_chk_last_tup = chk_tup_from_type_node(rty_n)
+                    g_chk_last_ity = chk_ity_from_type_node(rty_n)
+                    let res_ty = chk_ty_from_type_node(rty_n)
+                    g_cur_owner_sym = saved_osym
+                    g_cur_owner_tnode = saved_otn
+                    return res_ty
+                }
+            }
         }
-        g_chk_last_tn = chk_method_ret_tname(recv, msym, r_tn)
+        // Ambient builtin constructors (`Vec.new()`, `Bytes.new()`, `StrVec.new()`, `StringBuilder.new()`, `Arena.new()`)
+        if chk_is_vec_init(e) {
+            g_chk_last_tn = SYM_VEC
+            g_chk_last_tnode = 0 - SYM_VEC - 100
+            g_chk_last_tup = 0
+            g_chk_last_ity = 0
+            return TY_NAMED
+        }
+        if recv_is_path && loc_find_sym(recv_sym) < 0 {
+            if recv_sym == SYM_BYTES && (msym == SYM_NEW || msym == SYM_WITH_CAPACITY || msym == SYM_ZEROED || msym == CS_FROM_STR) {
+                g_chk_last_tn = SYM_BYTES
+                g_chk_last_tnode = 0 - SYM_BYTES - 100
+                return TY_NAMED
+            }
+            if recv_sym == SYM_STRVEC && (msym == SYM_NEW || msym == SYM_WITH_CAPACITY) {
+                g_chk_last_tn = SYM_STRVEC
+                g_chk_last_tnode = 0 - SYM_STRVEC - 100
+                return TY_NAMED
+            }
+            if recv_sym == SYM_SB && (msym == SYM_NEW || msym == SYM_WITH_CAPACITY) {
+                g_chk_last_tn = SYM_SB
+                g_chk_last_tnode = 0 - SYM_SB - 100
+                return TY_NAMED
+            }
+            if recv_sym == SYM_ARENA && msym == SYM_NEW {
+                g_chk_last_tn = SYM_ARENA
+                g_chk_last_tnode = 0 - SYM_ARENA - 100
+                return TY_NAMED
+            }
+        }
+        let ret_tn = chk_method_ret_tname(recv, msym, r_tn)
+        g_chk_last_tn = ret_tn
+        g_chk_last_tnode = if ret_tn > 0 && chk_is_ambient_builtin_sym(ret_tn) { 0 - ret_tn - 100 } else { TNODE_NONE }
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return chk_method_ret_ty(recv, msym, recv_ty, r_tn, mod_fn_node)
     }
 
@@ -3127,6 +4579,8 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let fsym: i64 = g_n_sym0[e]
         let _ = check_expr(base, false)
         let base_tn = g_chk_last_tn
+        let base_tnode = g_chk_last_tnode
+        let base_tup = g_chk_last_tup
         if base >= 0 && g_n_kind[base] == NK_PATH {
             let bsym: i64 = g_n_sym0[base]
             if loc_find_sym(bsym) < 0 {
@@ -3147,30 +4601,138 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                         )
                     } else if g_n_kind[sym] == NK_FN {
                         if (g_n_i0[sym] & FN_HAS_REQ) != 0 { g_req_unproved_fns.insert(sym) }
+                        chk_mark_fn_refines_unproved(sym)
+                        g_chk_last_tn = 0
+                        g_chk_last_tnode = 0
+                        g_chk_last_tup = 0
+                        g_chk_last_ity = 0
+                        return TY_FN
+                    } else if g_n_kind[sym] == NK_CONST || g_n_kind[sym] == NK_STATIC {
+                        let gk = (tmod << 32) | (g_res_sym & 0xFFFFFFFF)
+                        g_chk_last_tn = g_global_tn.get_or(gk, 0)
+                        g_chk_last_tnode = g_global_tnode.get_or(gk, 0)
+                        g_chk_last_tup = g_global_tup.get_or(gk, 0)
+                        g_chk_last_ity = g_global_ity.get_or(gk, 0)
+                        return g_global_ty.get_or(gk, TY_ANY)
                     }
                     g_chk_last_tn = 0
+                    g_chk_last_tnode = 0
+                    g_chk_last_tup = 0
+                    g_chk_last_ity = 0
                     return TY_ANY
+                }
+                // Enum unit variant access `Color.Red`
+                let en = chk_resolve_enum_node(bsym)
+                if en >= 0 {
+                    let vnode = chk_find_enum_variant(en, fsym)
+                    if vnode >= 0 {
+                        if g_n_i0[vnode] > 0 {
+                            diag_error(
+                                "arity_mismatch",
+                                str.concat("enum variant `", str.concat(sym_str(bsym), str.concat(".", str.concat(sym_str(fsym), str.concat("` expects ", str.concat(str.from_i64(g_n_i0[vnode]), " argument(s), got 0")))))),
+                                g_n_start[e], g_n_end[e], ""
+                            )
+                        }
+                        g_chk_last_tn = g_n_sym0[en]
+                        g_chk_last_tnode = en + 1
+                        g_chk_last_tup = 0
+                        g_chk_last_ity = 0
+                        return TY_NAMED
+                    }
+                    diag_error(
+                        "unknown_variant",
+                        str.concat("enum `", str.concat(sym_str(bsym), str.concat("` has no variant `", str.concat(sym_str(fsym), "`")))),
+                        g_n_start[e], g_n_end[e], ""
+                    )
+                    g_chk_last_tn = g_n_sym0[en]
+                    g_chk_last_tnode = en + 1
+                    g_chk_last_tup = 0
+                    g_chk_last_ity = 0
+                    return TY_NAMED
+                }
+            }
+        } else if base >= 0 && g_n_kind[base] == NK_FIELD_ACCESS {
+            // Module-qualified enum unit variant `mod.Color.Red`
+            let b0: i64 = g_n_i0[base]
+            if b0 >= 0 && g_n_kind[b0] == NK_PATH && loc_find_sym(g_n_sym0[b0]) < 0 {
+                let tmod = mod_resolve_alias_sym(g_cur_mod, g_n_sym0[b0])
+                if tmod >= 0 {
+                    let en = mod_resolve_member_sym(tmod, g_n_sym0[base])
+                    if en >= 0 && g_n_kind[en] == NK_ENUM {
+                        let vnode = chk_find_enum_variant(en, fsym)
+                        if vnode >= 0 {
+                            if g_n_i0[vnode] > 0 {
+                                diag_error(
+                                    "arity_mismatch",
+                                    str.concat("enum variant `", str.concat(sym_str(g_n_sym0[en]), str.concat(".", str.concat(sym_str(fsym), str.concat("` expects ", str.concat(str.from_i64(g_n_i0[vnode]), " argument(s), got 0")))))),
+                                    g_n_start[e], g_n_end[e], ""
+                                )
+                            }
+                            g_chk_last_tn = g_n_sym0[en]
+                            g_chk_last_tnode = en + 1
+                            g_chk_last_tup = 0
+                            g_chk_last_ity = 0
+                            return TY_NAMED
+                        }
+                    }
                 }
             }
         }
-        if base_tn > 0 {
-            let snode = chk_resolve_struct_node(base_tn)
+        // Tuple element projection `t.0`, `t.1`, ...
+        if base_tup > 0 {
+            let tidx = sym_parse_tuple_idx(fsym)
+            if tidx >= 0 {
+                let tok = chk_tup_elem_slice(sym_str(base_tup), tidx)
+                if str.len(tok) > 0 {
+                    g_chk_last_tn = chk_tup_elem_tname(tok)
+                    g_chk_last_tnode = chk_tup_elem_tnode(tok)
+                    g_chk_last_tup = chk_tup_elem_tup(tok)
+                    g_chk_last_ity = ITY_NONE
+                    return chk_tup_elem_ty(tok)
+                }
+            }
+        }
+        var snode: i64 = -1
+        if base_tnode >= 1 && g_n_kind[base_tnode - 1] == NK_STRUCT {
+            snode = base_tnode - 1
+        } else if base_tn > 0 {
+            snode = chk_resolve_struct_node(base_tn)
+        }
+        if snode >= 0 {
             let fnode = chk_find_struct_field(snode, fsym)
             if fnode >= 0 {
                 let fty: i64 = g_n_i0[fnode]
                 g_chk_last_tn = chk_tname_from_type_node(fty)
+                g_chk_last_tnode = chk_tnode_from_type_node(fty)
+                g_chk_last_tup = chk_tup_from_type_node(fty)
+                g_chk_last_ity = chk_ity_from_type_node(fty)
+                g_chk_last_field_ty = fty
                 return chk_ty_from_type_node(fty)
             }
         }
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_ANY
     }
 
     if k == NK_UNARY {
         let op: i64 = g_n_i0[e]
         let inner: i64 = g_n_i1[e]
+        if op == UOP_NEG && inner >= 0 && g_n_kind[inner] == NK_LIT_INT && g_n_sym1[inner] > 0 {
+            let sity = chk_ity_from_sym(g_n_sym1[inner])
+            if sity != ITY_NONE {
+                chk_check_int_lit_range_ity(sity, e, g_n_start[e], g_n_end[e])
+                g_chk_last_ity = sity
+                return TY_INT
+            }
+        }
         let it = check_expr(inner, false)
         let itn = g_chk_last_tn
+        let itnode = g_chk_last_tnode
+        let itup = g_chk_last_tup
+        let iity = g_chk_last_ity
         if op == UOP_TAKE { mark_moved(inner, g_n_start[e], g_n_end[e]) }
         else if op == UOP_MUT { check_place_mutable(inner, g_n_start[e], g_n_end[e]) }
         else if op == UOP_NOT {
@@ -3178,16 +4740,34 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 diag_error("type_mismatch", str.concat("cannot apply `!` to `", str.concat(chk_ty_label(it), "`")), g_n_start[e], g_n_end[e], "")
             }
             g_chk_last_tn = 0
+            g_chk_last_tnode = 0
+            g_chk_last_tup = 0
+            g_chk_last_ity = 0
             return TY_BOOL
         } else if op == UOP_BITNOT {
             g_chk_last_tn = if it == TY_SIMD { itn } else { 0 }
+            g_chk_last_tnode = 0
+            g_chk_last_tup = 0
+            g_chk_last_ity = 0
             return if it == TY_SIMD { TY_SIMD } else { TY_INT }
         }
-        g_chk_last_tn = if op == UOP_MUT || op == UOP_TAKE { itn } else { 0 }
+        if op == UOP_MUT || op == UOP_TAKE {
+            g_chk_last_tn = itn
+            g_chk_last_tnode = itnode
+            g_chk_last_tup = itup
+            g_chk_last_ity = iity
+        } else {
+            g_chk_last_tn = 0
+            g_chk_last_tnode = 0
+            g_chk_last_tup = 0
+            g_chk_last_ity = 0
+        }
         return it
     }
 
     if k == NK_IF {
+        let is_tail = g_chk_checking_tail
+        if is_tail != 0 { g_chk_checking_tail = 0 }
         let cond: i64 = g_n_i0[e]
         let then_b: i64 = g_n_i1[e]
         let else_e: i64 = g_n_i2[e]
@@ -3207,8 +4787,13 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         }
         apply_dbm_guard(cond)
         bind_condition_locals(cond)
-        let then_ty = check_block(then_b)
+        if else_e >= 0 { g_chk_checking_tail = is_tail }
+        let then_ty = check_block_with_void(then_b, discarded)
+        g_chk_checking_tail = 0
         let then_tn = g_chk_last_tn
+        let then_tnode = g_chk_last_tnode
+        let then_tup = g_chk_last_tup
+        let then_ity = g_chk_last_ity
         loc_truncate(nloc)
         let then_mark = g_snap_fl.len()
         i = 0
@@ -3224,16 +4809,41 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             g_loc_len_of[i] = g_snap_lo[pi]
             i += 1
         }
-        if else_e < 0 && expr_always_exits(then_b) {
+        let then_exits = expr_always_exits(then_b)
+        if else_e < 0 && then_exits {
             g_snap_fl.set_len(pre_mark)
             g_snap_lt.set_len(pre_mark)
             g_snap_hr.set_len(pre_mark)
             g_snap_lo.set_len(pre_mark)
             apply_dbm_neg_guard(cond)
             g_chk_last_tn = then_tn
+            g_chk_last_tnode = then_tnode
+            g_chk_last_tup = then_tup
+            g_chk_last_ity = then_ity
             return then_ty
         }
-        if else_e >= 0 { let _ = check_expr(else_e, false) }
+        if else_e < 0 && is_tail != 0 {
+            if g_cur_fn_has_ens != 0 && g_cur_fn_node >= 0 { g_ens_unproved_fns.insert(g_cur_fn_node) }
+            if g_cur_fn_ret_refine >= 0 {
+                g_refine_unproved.insert(g_cur_fn_ret_refine)
+                if g_cur_fn_node >= 0 { g_refine_unproved.insert(g_cur_fn_node) }
+            }
+        }
+        var else_ty: i64 = TY_ANY
+        var else_tn: i64 = 0
+        var else_tnode: i64 = 0
+        var else_tup: i64 = 0
+        var else_ity: i64 = 0
+        if else_e >= 0 {
+            apply_dbm_neg_guard(cond)
+            g_chk_checking_tail = is_tail
+            else_ty = check_expr(else_e, discarded)
+            g_chk_checking_tail = 0
+            else_tn = g_chk_last_tn
+            else_tnode = g_chk_last_tnode
+            else_tup = g_chk_last_tup
+            else_ity = g_chk_last_ity
+        }
         i = 0
         while i < nloc {
             let efl: i64 = g_loc_flags[i]
@@ -3257,20 +4867,58 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         g_snap_lt.set_len(pre_mark)
         g_snap_hr.set_len(pre_mark)
         g_snap_lo.set_len(pre_mark)
+        if then_exits && else_e >= 0 {
+            g_chk_last_tn = else_tn
+            g_chk_last_tnode = else_tnode
+            g_chk_last_tup = else_tup
+            g_chk_last_ity = else_ity
+            return else_ty
+        }
+        if !discarded && else_e >= 0 && !then_exits && !expr_always_exits(else_e) {
+            chk_check_value_against_type(
+                then_ty, then_tnode, then_tup, then_ity, -1,
+                else_ty, else_tnode, else_tup, else_ity, -1,
+                e, "`if`/`else` branch type mismatch: ", g_n_start[else_e], g_n_end[else_e]
+            )
+        }
         g_chk_last_tn = then_tn
+        g_chk_last_tnode = then_tnode
+        g_chk_last_tup = then_tup
+        g_chk_last_ity = then_ity
         return then_ty
     }
 
     if k == NK_RETURN {
         let rv: i64 = g_n_i0[e]
         if rv >= 0 {
+            let need_tail = if g_cur_fn_has_ens != 0 || g_cur_fn_ret_refine >= 0 { 1 } else { 0 }
+            g_chk_checking_tail = need_tail
             let rty = check_expr(rv, false)
+            g_chk_checking_tail = 0
+            let rtnode = g_chk_last_tnode
+            let rtup = g_chk_last_tup
+            let rity = g_chk_last_ity
             check_return_escape(rv, g_n_start[e], g_n_end[e])
-            if g_cur_fn_ret_ty != TY_ANY && rty != TY_ANY && g_cur_fn_ret_ty != rty {
-                diag_error("type_mismatch", str.concat("return type mismatch: expected `", str.concat(chk_ty_label(g_cur_fn_ret_ty), str.concat("`, found `", str.concat(chk_ty_label(rty), "`")))), g_n_start[e], g_n_end[e], "")
+            let pass_ty_node: i64 = if g_cur_fn_ret_refine >= 0 { -1 } else { g_cur_fn_ret_ty_node }
+            chk_check_value_against_type(
+                g_cur_fn_ret_ty, g_cur_fn_ret_tnode, g_cur_fn_ret_tup, g_cur_fn_ret_ity, pass_ty_node,
+                rty, rtnode, rtup, rity, rv, e,
+                "return type mismatch: ", g_n_start[e], g_n_end[e]
+            )
+            if g_cur_fn_ret_refine >= 0 && g_cur_fn_ret_ty_node >= 0 {
+                chk_check_int_lit_range_ty(g_cur_fn_ret_ty_node, rv, g_n_start[e], g_n_end[e])
+            }
+        } else {
+            if g_cur_fn_has_ens != 0 && g_cur_fn_node >= 0 { g_ens_unproved_fns.insert(g_cur_fn_node) }
+            if g_cur_fn_ret_refine >= 0 {
+                g_refine_unproved.insert(g_cur_fn_ret_refine)
+                if g_cur_fn_node >= 0 { g_refine_unproved.insert(g_cur_fn_node) }
             }
         }
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_ANY
     }
 
@@ -3365,26 +5013,92 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
     }
 
     if k == NK_MATCH {
+        let is_tail = g_chk_checking_tail
+        if is_tail != 0 { g_chk_checking_tail = 0 }
         let _ = check_expr(g_n_i0[e], false)
+        let scrut_tnode = g_chk_last_tnode
+        let scrut_tup = g_chk_last_tup
+        var scrut_en: i64 = -1
+        if scrut_tnode >= 1 && g_n_kind[scrut_tnode - 1] == NK_ENUM {
+            scrut_en = scrut_tnode - 1
+            chk_check_enum_exhaustiveness(e, scrut_en)
+        }
         let n = ast_clen(e)
+        var res_ty: i64 = TY_ANY
+        var res_tn: i64 = 0
+        var res_tnode: i64 = 0
+        var res_tup: i64 = 0
+        var res_set = false
+        var res_mixed = false
         var i: i64 = 0
         while i < n {
             let arm = ast_child(e, i)
             let mark = g_loc_flags.len()
-            bind_pattern_locals(g_n_i0[arm])
+            bind_match_pat_locals(g_n_i0[arm], scrut_en, scrut_tup)
             let gd: i64 = g_n_i1[arm]
             if gd >= 0 { let _ = check_expr(gd, false) }
-            let _ = check_expr(g_n_i2[arm], false)
+            let abody: i64 = g_n_i2[arm]
+            g_chk_checking_tail = is_tail
+            let aty = check_expr(abody, false)
+            g_chk_checking_tail = 0
+            let atn = g_chk_last_tn
+            let atnode = g_chk_last_tnode
+            let atup = g_chk_last_tup
+            if !expr_always_exits(abody) && aty != TY_ANY {
+                if !res_set {
+                    res_ty = aty
+                    res_tn = atn
+                    res_tnode = atnode
+                    res_tup = atup
+                    res_set = true
+                } else {
+                    let mism = res_ty != aty ||
+                        (res_ty == TY_NAMED && res_tnode != 0 && atnode != 0 && !chk_tnodes_same(res_tnode, atnode)) ||
+                        (res_ty == TY_NAMED && res_tup > 0 && atup > 0 && !chk_tup_compat(res_tup, atup))
+                    if mism {
+                        res_mixed = true
+                        if !discarded {
+                            chk_check_value_against_type(
+                                res_ty, res_tnode, res_tup, ITY_NONE, -1,
+                                aty, atnode, atup, ITY_NONE, -1,
+                                arm, "`match` arm type mismatch: ", g_n_start[abody], g_n_end[abody]
+                            )
+                        }
+                    }
+                }
+            }
             loc_truncate(mark)
             i += 1
         }
+        if res_set && !res_mixed {
+            g_chk_last_tn = res_tn
+            g_chk_last_tnode = res_tnode
+            g_chk_last_tup = res_tup
+            g_chk_last_ity = 0
+            return res_ty
+        }
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_ANY
     }
 
     if k == NK_STRUCT_LIT {
         let ssym: i64 = g_n_sym0[e]
-        let snode = chk_resolve_struct_node(ssym)
+        let ms: i64 = g_n_sym1[e]
+        var snode = chk_resolve_struct_lit(e)
+        var enum_owner: i64 = -1
+        if snode < 0 && ms > 0 {
+            let en = chk_resolve_enum_node(ms)
+            if en >= 0 {
+                let vn = chk_find_enum_variant(en, ssym)
+                if vn >= 0 {
+                    snode = vn
+                    enum_owner = en
+                }
+            }
+        }
         let n = ast_clen(e)
         var seen_syms = Vec.with_capacity(n)
         var i: i64 = 0
@@ -3394,7 +5108,9 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 let fsym: i64 = g_n_sym0[ch]
                 let fval: i64 = g_n_i0[ch]
                 let act_ty = check_expr(fval, false)
-                let act_tn = g_chk_last_tn
+                let act_tnode = g_chk_last_tnode
+                let act_tup = g_chk_last_tup
+                let act_ity = g_chk_last_ity
                 if snode >= 0 && ast_clen(snode) > 0 && fsym > 0 {
                     var dup = false
                     var si: i64 = 0
@@ -3420,25 +5136,16 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                         )
                     } else {
                         let fty_node: i64 = g_n_i0[fnode]
-                        let exp_ty = chk_ty_from_type_node(fty_node)
-                        if exp_ty != TY_ANY && act_ty != TY_ANY && exp_ty != act_ty {
-                            diag_error(
-                                "type_mismatch",
-                                str.concat("field `", str.concat(sym_str(fsym), str.concat("` of struct `", str.concat(sym_str(ssym), str.concat("`: expected `", str.concat(chk_ty_label(exp_ty), str.concat("`, found `", str.concat(chk_ty_label(act_ty), "`")))))))),
-                                g_n_start[fval], g_n_end[fval], ""
-                            )
-                        } else if exp_ty == TY_NAMED && act_ty == TY_NAMED {
-                            let exp_tn = chk_tname_from_type_node(fty_node)
-                            if exp_tn > 0 && act_tn > 0 && exp_tn != act_tn {
-                                if chk_resolve_struct_node(exp_tn) >= 0 && chk_resolve_struct_node(act_tn) >= 0 {
-                                    diag_error(
-                                        "type_mismatch",
-                                        str.concat("field `", str.concat(sym_str(fsym), str.concat("` of struct `", str.concat(sym_str(ssym), str.concat("`: expected `", str.concat(sym_str(exp_tn), str.concat("`, found `", str.concat(sym_str(act_tn), "`")))))))),
-                                        g_n_start[fval], g_n_end[fval], ""
-                                    )
-                                }
-                            }
-                        }
+                        chk_check_value_against_type(
+                            chk_ty_from_type_node(fty_node),
+                            chk_tnode_from_type_node(fty_node),
+                            chk_tup_from_type_node(fty_node),
+                            chk_ity_from_type_node(fty_node),
+                            fty_node,
+                            act_ty, act_tnode, act_tup, act_ity, fval, ch,
+                            str.concat("field `", str.concat(sym_str(fsym), str.concat("` of struct `", str.concat(sym_str(ssym), "`: ")))),
+                            g_n_start[fval], g_n_end[fval]
+                        )
                     }
                 }
             } else {
@@ -3470,7 +5177,18 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 fi += 1
             }
         }
-        g_chk_last_tn = ssym
+        if enum_owner >= 0 {
+            g_chk_last_tn = g_n_sym0[enum_owner]
+            g_chk_last_tnode = enum_owner + 1
+        } else if snode >= 0 {
+            g_chk_last_tn = g_n_sym0[snode]
+            g_chk_last_tnode = snode + 1
+        } else {
+            g_chk_last_tn = ssym
+            g_chk_last_tnode = TNODE_NONE
+        }
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_NAMED
     }
 
@@ -3480,14 +5198,46 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         var i: i64 = 0
         while i < n { check_view_node(ast_child(e, i), is_html); i += 1 }
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return if is_html { TY_STR } else { TY_NAMED }
     }
 
-    if k == NK_ARRAY_LIT || k == NK_TUPLE {
+    if k == NK_ARRAY_LIT {
         let n = ast_clen(e)
         var i: i64 = 0
         while i < n { let _ = check_expr(ast_child(e, i), false); i += 1 }
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
+        return TY_NAMED
+    }
+
+    if k == NK_TUPLE {
+        let n = ast_clen(e)
+        if n == 0 {
+            g_chk_last_tn = 0
+            g_chk_last_tnode = 0
+            g_chk_last_tup = 0
+            g_chk_last_ity = 0
+            return TY_ANY
+        }
+        var sb = StringBuilder.with_capacity(n * 4 + 2)
+        sb.push_byte(40)
+        var i: i64 = 0
+        while i < n {
+            if i > 0 { sb.push_byte(44) }
+            let ety = check_expr(ast_child(e, i), false)
+            chk_tup_encode_elem(ety, g_chk_last_tnode, g_chk_last_tup, mut sb)
+            i += 1
+        }
+        sb.push_byte(41)
+        g_chk_last_tn = 0
+        g_chk_last_tnode = TNODE_TUPLE
+        g_chk_last_tup = sym_intern_str(sb.finish())
+        g_chk_last_ity = 0
         return TY_NAMED
     }
 
@@ -3495,19 +5245,33 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let _ = check_expr(g_n_i0[e], false)
         let ty: i64 = g_n_i1[e]
         check_type_node(ty)
-        g_chk_last_tn = 0
+        g_chk_last_tn = chk_tname_from_type_node(ty)
+        g_chk_last_tnode = chk_tnode_from_type_node(ty)
+        g_chk_last_tup = chk_tup_from_type_node(ty)
+        g_chk_last_ity = chk_ity_from_type_node(ty)
         return chk_ty_from_type_node(ty)
     }
 
     if k == NK_IS {
         let _ = check_expr(g_n_i0[e], false)
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_BOOL
     }
 
-    if k == NK_TRY || k == NK_THROW || k == NK_BECOME || k == NK_COMPTIME || k == NK_HANDLE {
+    if k == NK_TRY || k == NK_COMPTIME {
+        let inner_ty = check_expr(g_n_i0[e], false)
+        return inner_ty
+    }
+
+    if k == NK_THROW || k == NK_BECOME || k == NK_HANDLE {
         let _ = check_expr(g_n_i0[e], false)
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_ANY
     }
 
@@ -3519,6 +5283,9 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let _ = check_expr(g_n_i1[e], false)
         loc_truncate(mark)
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_ANY
     }
 
@@ -3526,19 +5293,38 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let _ = check_expr(g_n_i0[e], false)
         let _ = check_expr(g_n_i1[e], false)
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_ANY
     }
 
     if k == NK_CLOSURE {
         let mark = g_loc_flags.len()
+        let saved_fn_node = g_cur_fn_node
+        let saved_has_ens = g_cur_fn_has_ens
         let saved_ret_ty = g_cur_fn_ret_ty
+        let saved_ret_ty_node = g_cur_fn_ret_ty_node
+        let saved_ret_tnode = g_cur_fn_ret_tnode
+        let saved_ret_tup = g_cur_fn_ret_tup
+        let saved_ret_ity = g_cur_fn_ret_ity
+        let saved_ret_refine = g_cur_fn_ret_refine
+        let saved_tail = g_chk_checking_tail
         let hp0 = g_chk_cl_hint_p0
         let hp1 = g_chk_cl_hint_p1
         let htn0 = g_chk_cl_hint_tn0
         g_chk_cl_hint_p0 = TY_ANY
         g_chk_cl_hint_p1 = TY_ANY
         g_chk_cl_hint_tn0 = 0
+        g_cur_fn_node = -1
+        g_cur_fn_has_ens = 0
         g_cur_fn_ret_ty = TY_ANY
+        g_cur_fn_ret_ty_node = -1
+        g_cur_fn_ret_tnode = 0
+        g_cur_fn_ret_tup = 0
+        g_cur_fn_ret_ity = 0
+        g_cur_fn_ret_refine = -1
+        g_chk_checking_tail = 0
         let n = ast_clen(e)
         var i: i64 = 0
         while i < n {
@@ -3549,18 +5335,33 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
             if pty >= 0 { check_type_node(pty) }
             var cty = chk_ty_from_type_node(pty)
             var ctn = chk_tname_from_type_node(pty)
+            let ctnode = chk_tnode_from_type_node(pty)
+            let ctup = chk_tup_from_type_node(pty)
+            let city = chk_ity_from_type_node(pty)
+            let cref = chk_refine_from_type_node(pty)
             if cty == TY_ANY {
                 if i == 0 && hp0 != TY_ANY { cty = hp0 }
                 else if i == 1 && hp1 != TY_ANY { cty = hp1 }
             }
             if ctn == 0 && i == 0 && htn0 > 0 { ctn = htn0 }
-            loc_push_ty(g_n_sym0[p], fl, 0, 0, 0, 0, cty, ctn)
+            loc_push_full(g_n_sym0[p], fl, 0, 0, 0, 0, cty, ctn, ctnode, ctup, city, cref)
             i += 1
         }
         let _ = check_expr(g_n_i0[e], false)
+        g_cur_fn_node = saved_fn_node
+        g_cur_fn_has_ens = saved_has_ens
         g_cur_fn_ret_ty = saved_ret_ty
+        g_cur_fn_ret_ty_node = saved_ret_ty_node
+        g_cur_fn_ret_tnode = saved_ret_tnode
+        g_cur_fn_ret_tup = saved_ret_tup
+        g_cur_fn_ret_ity = saved_ret_ity
+        g_cur_fn_ret_refine = saved_ret_refine
+        g_chk_checking_tail = saved_tail
         loc_truncate(mark)
         g_chk_last_tn = 0
+        g_chk_last_tnode = 0
+        g_chk_last_tup = 0
+        g_chk_last_ity = 0
         return TY_FN
     }
 
@@ -3623,6 +5424,135 @@ fn bind_condition_locals(cond: i64) {
     }
 }
 
+fn bind_tuple_pat_locals(pat: i64, tup_sig: i64, force_mut: bool) {
+    if pat < 0 { return }
+    let k: i64 = g_n_kind[pat]
+    if k == NK_PAT_WILD { return }
+    if k == NK_PAT_IDENT {
+        let nsym: i64 = g_n_sym0[pat]
+        if nsym != SYM_UNDERSCORE && nsym > 0 {
+            let fl = if force_mut || g_n_i0[pat] != 0 { LF_MUT } else { 0 }
+            let tnode = if tup_sig > 0 { TNODE_TUPLE } else { TNODE_NONE }
+            let ty = if tup_sig > 0 { TY_NAMED } else { TY_ANY }
+            loc_push_full(nsym, fl, 0, 0, 0, 0, ty, 0, tnode, tup_sig, ITY_NONE, -1)
+        }
+        return
+    }
+    if k == NK_PAT_TUPLE {
+        let n = ast_clen(pat)
+        let ts = if tup_sig > 0 { sym_str(tup_sig) } else { "" }
+        if tup_sig > 0 {
+            let ar = chk_tup_arity(ts)
+            if ar > 0 && ar != n {
+                diag_error(
+                    "type_mismatch",
+                    str.concat("tuple pattern arity mismatch: expected ", str.concat(str.from_i64(ar), str.concat(" element(s), found ", str.from_i64(n)))),
+                    g_n_start[pat], g_n_end[pat], ""
+                )
+            }
+        }
+        var i: i64 = 0
+        while i < n {
+            let sub = ast_child(pat, i)
+            let tok = if tup_sig > 0 { chk_tup_elem_slice(ts, i) } else { "" }
+            if str.len(tok) > 0 {
+                let sk: i64 = g_n_kind[sub]
+                if sk == NK_PAT_IDENT {
+                    let nsym: i64 = g_n_sym0[sub]
+                    if nsym != SYM_UNDERSCORE && nsym > 0 {
+                        let fl = if force_mut || g_n_i0[sub] != 0 { LF_MUT } else { 0 }
+                        loc_push_full(
+                            nsym, fl, 0, 0, 0, 0,
+                            chk_tup_elem_ty(tok), chk_tup_elem_tname(tok),
+                            chk_tup_elem_tnode(tok), chk_tup_elem_tup(tok),
+                            ITY_NONE, -1
+                        )
+                    }
+                } else if sk == NK_PAT_TUPLE {
+                    bind_tuple_pat_locals(sub, chk_tup_elem_tup(tok), force_mut)
+                } else {
+                    bind_pattern_locals(sub)
+                }
+            } else {
+                bind_tuple_pat_locals(sub, 0, force_mut)
+            }
+            i += 1
+        }
+        return
+    }
+    bind_pattern_locals(pat)
+}
+
+fn bind_match_pat_locals(pat: i64, scrut_en: i64, scrut_tup: i64) {
+    if pat < 0 { return }
+    let k: i64 = g_n_kind[pat]
+    if k == NK_PAT_WILD { return }
+    if k == NK_PAT_TUPLE && scrut_tup > 0 {
+        bind_tuple_pat_locals(pat, scrut_tup, false)
+        return
+    }
+    if k == NK_PAT_OR {
+        let n = ast_clen(pat)
+        var i: i64 = 0
+        while i < n { bind_match_pat_locals(ast_child(pat, i), scrut_en, scrut_tup); i += 1 }
+        return
+    }
+    if k == NK_PAT_VARIANT {
+        let vsym: i64 = g_n_sym0[pat]
+        var en = scrut_en
+        if en < 0 {
+            let ven = mod_resolve_variant_sym(g_cur_mod, vsym)
+            if ven >= 0 && !chk_is_var_ambig(g_cur_mod, vsym) { en = ven }
+        }
+        let vnode = if en >= 0 { chk_find_enum_variant(en, vsym) } else { -1 }
+        let n = ast_clen(pat)
+        let nf = if vnode >= 0 { ast_clen(vnode) } else { 0 }
+        var i: i64 = 0
+        while i < n {
+            let sub = ast_child(pat, i)
+            if i < nf {
+                let fty: i64 = g_n_i0[ast_child(vnode, i)]
+                let sk: i64 = g_n_kind[sub]
+                if sk == NK_PAT_IDENT {
+                    let nsym: i64 = g_n_sym0[sub]
+                    if nsym != SYM_UNDERSCORE && nsym > 0 {
+                        let fl = if g_n_i0[sub] != 0 { LF_MUT } else { 0 }
+                        loc_push_full(
+                            nsym, fl, 0, 0, 0, 0,
+                            chk_ty_from_type_node(fty), chk_tname_from_type_node(fty),
+                            chk_tnode_from_type_node(fty), chk_tup_from_type_node(fty),
+                            chk_ity_from_type_node(fty), chk_refine_from_type_node(fty)
+                        )
+                    }
+                } else {
+                    let sub_tn = chk_tnode_from_type_node(fty)
+                    let sub_en = if sub_tn >= 1 && g_n_kind[sub_tn - 1] == NK_ENUM { sub_tn - 1 } else { -1 }
+                    bind_match_pat_locals(sub, sub_en, chk_tup_from_type_node(fty))
+                }
+            } else {
+                bind_pattern_locals(sub)
+            }
+            i += 1
+        }
+        return
+    }
+    if k == NK_PAT_IDENT {
+        let nsym: i64 = g_n_sym0[pat]
+        if nsym != SYM_UNDERSCORE && nsym > 0 {
+            let fl = if g_n_i0[pat] != 0 { LF_MUT } else { 0 }
+            if scrut_en >= 0 && chk_find_enum_variant(scrut_en, nsym) < 0 {
+                loc_push_full(nsym, fl, 0, 0, 0, 0, TY_NAMED, g_n_sym0[scrut_en], scrut_en + 1, 0, ITY_NONE, -1)
+            } else if scrut_tup > 0 {
+                loc_push_full(nsym, fl, 0, 0, 0, 0, TY_NAMED, 0, TNODE_TUPLE, scrut_tup, ITY_NONE, -1)
+            } else {
+                loc_push(nsym, fl, 0, 0, 0, 0)
+            }
+        }
+        return
+    }
+    bind_pattern_locals(pat)
+}
+
 fn bind_pattern_locals(pat: i64) {
     if pat < 0 { return }
     let k: i64 = g_n_kind[pat]
@@ -3673,7 +5603,20 @@ fn check_fn_node(f: i64, owner_sym: i64) {
     if body < 0 { return }
     g_chk_fn_count += 1
     g_cur_mod = g_n_mod[f]
+    g_cur_fn_node = f
+    g_cur_fn_has_ens = if (g_n_i0[f] & FN_HAS_ENS) != 0 { 1 } else { 0 }
     g_cur_fn_body = body
+    g_cur_owner_sym = owner_sym
+    g_cur_owner_tnode = TNODE_NONE
+    if owner_sym > 0 {
+        if chk_is_ambient_builtin_sym(owner_sym) {
+            g_cur_owner_tnode = 0 - owner_sym - 100
+        } else {
+            var od = chk_resolve_struct_node(owner_sym)
+            if od < 0 { od = chk_resolve_enum_node(owner_sym) }
+            if od >= 0 { g_cur_owner_tnode = od + 1 }
+        }
+    }
     g_chk_fn_has_velem = 0
     g_loop_starts.clear()
 
@@ -3682,11 +5625,17 @@ fn check_fn_node(f: i64, owner_sym: i64) {
     let ret_ty: i64 = g_n_i1[f]
     if ret_ty >= 0 { check_type_node(ret_ty) }
     g_cur_fn_ret_is_ref = if ret_ty >= 0 && g_n_kind[ret_ty] == NK_TY_REF { 1 } else { 0 }
+    g_cur_fn_ret_ty_node = ret_ty
     g_cur_fn_ret_ty = chk_ty_from_type_node(ret_ty)
+    g_cur_fn_ret_tnode = chk_tnode_from_type_node(ret_ty)
+    g_cur_fn_ret_tup = chk_tup_from_type_node(ret_ty)
+    g_cur_fn_ret_ity = chk_ity_from_type_node(ret_ty)
+    g_cur_fn_ret_refine = chk_refine_from_type_node(ret_ty)
 
     g_cur_fn_effs.clear()
     g_active_with_effs.clear()
     let mark = g_loc_flags.len()
+    let is_pub_fn = (g_n_i0[f] & (FN_PUB | FN_EXPORT)) != 0
 
     let n = ast_clen(f)
     var i: i64 = 0
@@ -3699,17 +5648,25 @@ fn check_fn_node(f: i64, owner_sym: i64) {
             if g_n_i0[ch] == PM_MUT || g_n_i0[ch] == PM_TAKE { fl = fl | LF_MUT }
             let pty: i64 = g_n_i1[ch]
             if pty >= 0 { check_type_node(pty) }
-            if pty >= 0 && g_n_kind[pty] == NK_TY_REFINED {
-                g_proved_refines += 1
-                apply_dbm_guard(g_n_i1[pty])
-            }
             var pt = chk_ty_from_type_node(pty)
             var ptn = chk_tname_from_type_node(pty)
+            var ptnode = chk_tnode_from_type_node(pty)
+            let ptup = chk_tup_from_type_node(pty)
+            let pity = chk_ity_from_type_node(pty)
+            let prefine = chk_refine_from_type_node(pty)
             if g_n_i2[ch] != 0 && owner_sym > 0 {
                 pt = TY_NAMED
                 ptn = owner_sym
+                ptnode = g_cur_owner_tnode
             }
-            loc_push_ty(psym, fl, 0, 0, 0, 0, pt, ptn)
+            loc_push_full(psym, fl, 0, 0, 0, 0, pt, ptn, ptnode, ptup, pity, prefine)
+            if prefine >= 0 {
+                apply_dbm_guard_subst(g_n_i1[prefine], g_n_sym0[prefine], psym)
+                if is_pub_fn {
+                    g_refine_unproved.insert(prefine)
+                    g_refine_unproved.insert(ch)
+                }
+            }
             if ptn == SYM_VEC {
                 let pve = chk_vec_elem_ty_from_type(pty)
                 if pve != TY_ANY {
@@ -3730,36 +5687,112 @@ fn check_fn_node(f: i64, owner_sym: i64) {
                 )
             }
             apply_dbm_guard(req_e)
+        } else if ck == NK_CLAUSE_ENS {
+            let ens_e: i64 = g_n_i0[ch]
+            let emark = g_loc_flags.len()
+            loc_push_full(
+                CS_RESULT, 0, 0, 0, 0, 0,
+                g_cur_fn_ret_ty, chk_tname_from_type_node(ret_ty),
+                g_cur_fn_ret_tnode, g_cur_fn_ret_tup, g_cur_fn_ret_ity, g_cur_fn_ret_refine
+            )
+            let ety = check_expr(ens_e, false)
+            loc_truncate(emark)
+            if ety != TY_ANY && ety != TY_BOOL {
+                diag_error(
+                    "type_mismatch",
+                    str.concat("`ensures` condition must be `bool`, found `", str.concat(chk_ty_label(ety), "`")),
+                    g_n_start[ens_e], g_n_end[ens_e], ""
+                )
+            }
         }
         i += 1
     }
 
+    let need_tail = if g_cur_fn_has_ens != 0 || g_cur_fn_ret_refine >= 0 { 1 } else { 0 }
     if (g_n_i0[f] & FN_EXPR_BODY) != 0 {
+        g_chk_checking_tail = need_tail
         let bt = check_expr(body, ret_ty < 0)
+        g_chk_checking_tail = 0
+        let btnode = g_chk_last_tnode
+        let btup = g_chk_last_tup
+        let bity = g_chk_last_ity
         check_return_escape(body, g_n_start[body], g_n_end[body])
-        if g_cur_fn_ret_ty != TY_ANY && bt != TY_ANY && g_cur_fn_ret_ty != bt {
-            diag_error("type_mismatch", str.concat("return type mismatch: expected `", str.concat(chk_ty_label(g_cur_fn_ret_ty), str.concat("`, found `", str.concat(chk_ty_label(bt), "`")))), g_n_start[body], g_n_end[body], "")
+        let pass_ty_node: i64 = if g_cur_fn_ret_refine >= 0 { -1 } else { ret_ty }
+        chk_check_value_against_type(
+            g_cur_fn_ret_ty, g_cur_fn_ret_tnode, g_cur_fn_ret_tup, g_cur_fn_ret_ity, pass_ty_node,
+            bt, btnode, btup, bity, body, f,
+            "return type mismatch: ", g_n_start[body], g_n_end[body]
+        )
+        if g_cur_fn_ret_refine >= 0 && ret_ty >= 0 {
+            chk_check_int_lit_range_ty(ret_ty, body, g_n_start[body], g_n_end[body])
         }
     } else {
+        g_chk_checking_tail = need_tail
         let tt = check_block_with_void(body, ret_ty < 0)
+        g_chk_checking_tail = 0
+        let ttnode = g_chk_last_tnode
+        let ttup = g_chk_last_tup
+        let tity = g_chk_last_ity
         let tail: i64 = g_n_i0[body]
         if tail >= 0 {
             check_return_escape(tail, g_n_start[tail], g_n_end[tail])
-            if g_cur_fn_ret_ty != TY_ANY && tt != TY_ANY && g_cur_fn_ret_ty != tt {
-                diag_error("type_mismatch", str.concat("return type mismatch: expected `", str.concat(chk_ty_label(g_cur_fn_ret_ty), str.concat("`, found `", str.concat(chk_ty_label(tt), "`")))), g_n_start[tail], g_n_end[tail], "")
+            let pass_ty_node: i64 = if g_cur_fn_ret_refine >= 0 { -1 } else { ret_ty }
+            chk_check_value_against_type(
+                g_cur_fn_ret_ty, g_cur_fn_ret_tnode, g_cur_fn_ret_tup, g_cur_fn_ret_ity, pass_ty_node,
+                tt, ttnode, ttup, tity, tail, f,
+                "return type mismatch: ", g_n_start[tail], g_n_end[tail]
+            )
+            if g_cur_fn_ret_refine >= 0 && ret_ty >= 0 {
+                chk_check_int_lit_range_ty(ret_ty, tail, g_n_start[tail], g_n_end[tail])
+            }
+        } else if need_tail != 0 && !expr_always_exits(body) {
+            if g_cur_fn_has_ens != 0 { g_ens_unproved_fns.insert(f) }
+            if g_cur_fn_ret_refine >= 0 {
+                g_refine_unproved.insert(g_cur_fn_ret_refine)
+                g_refine_unproved.insert(f)
             }
         }
     }
     loc_truncate(mark)
+    g_cur_fn_node = -1
+    g_cur_fn_has_ens = 0
     g_cur_fn_body = -1
+    g_cur_fn_ret_ty_node = -1
+    g_cur_fn_ret_tnode = 0
+    g_cur_fn_ret_tup = 0
+    g_cur_fn_ret_ity = 0
+    g_cur_fn_ret_refine = -1
+    g_cur_owner_sym = 0
+    g_cur_owner_tnode = 0
+    g_chk_checking_tail = 0
     g_loop_starts.clear()
 }
 
 pub fn check_module(mod_node: i64) -> i64 {
     chk_init()
     let n = ast_clen(mod_node)
-    // Pass 1: register top-level effects, globals, and impl methods per module
+    // Pass 1: register top-level effects, type aliases, enum variant ambiguity, globals, and impl methods
     var i: i64 = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        let k: i64 = g_n_kind[it]
+        if k == NK_TYPE_ALIAS { g_chk_has_alias = 1 }
+        else if k == NK_ENUM {
+            let mid: i64 = g_n_mod[it]
+            let nv = ast_clen(it)
+            var vi: i64 = 0
+            while vi < nv {
+                let vsym: i64 = g_n_sym0[ast_child(it, vi)]
+                let vk = (mid << 32) | (vsym & 0xFFFFFFFF)
+                let prev = g_var_seen.get_or(vk, -1)
+                if prev >= 0 && prev != it { g_var_ambig.insert(vk, 1) }
+                else { g_var_seen.insert(vk, it) }
+                vi += 1
+            }
+        }
+        i += 1
+    }
+    i = 0
     while i < n {
         let it = ast_child(mod_node, i)
         let k: i64 = g_n_kind[it]
@@ -3769,15 +5802,33 @@ pub fn check_module(mod_node: i64) -> i64 {
         } else if k == NK_CONST {
             let mk = (mid << 32) | (g_n_sym0[it] & 0xFFFFFFFF)
             g_global_mut.insert(mk, 1)
-            var cty = chk_ty_from_type_node(g_n_i0[it])
+            let ty_n: i64 = g_n_i0[it]
+            var cty = chk_ty_from_type_node(ty_n)
             if cty == TY_ANY { cty = chk_infer_expr_ty(g_n_i1[it]) }
             g_global_ty.insert(mk, cty)
+            let ctn = chk_tname_from_type_node(ty_n)
+            if ctn > 0 { g_global_tn.insert(mk, ctn) }
+            let ctnode = chk_tnode_from_type_node(ty_n)
+            if ctnode != TNODE_NONE { g_global_tnode.insert(mk, ctnode) }
+            let ctup = chk_tup_from_type_node(ty_n)
+            if ctup > 0 { g_global_tup.insert(mk, ctup) }
+            let city = chk_ity_from_type_node(ty_n)
+            if city != ITY_NONE { g_global_ity.insert(mk, city) }
         } else if k == NK_STATIC {
             let mk = (mid << 32) | (g_n_sym0[it] & 0xFFFFFFFF)
             g_global_mut.insert(mk, if g_n_i2[it] != 0 { 2 } else { 1 })
-            var sty = chk_ty_from_type_node(g_n_i0[it])
+            let ty_n: i64 = g_n_i0[it]
+            var sty = chk_ty_from_type_node(ty_n)
             if sty == TY_ANY { sty = chk_infer_expr_ty(g_n_i1[it]) }
             g_global_ty.insert(mk, sty)
+            let stn = chk_tname_from_type_node(ty_n)
+            if stn > 0 { g_global_tn.insert(mk, stn) }
+            let stnode = chk_tnode_from_type_node(ty_n)
+            if stnode != TNODE_NONE { g_global_tnode.insert(mk, stnode) }
+            let stup = chk_tup_from_type_node(ty_n)
+            if stup > 0 { g_global_tup.insert(mk, stup) }
+            let sity = chk_ity_from_type_node(ty_n)
+            if sity != ITY_NONE { g_global_ity.insert(mk, sity) }
         } else if k == NK_IMPL {
             let target_sym: i64 = g_n_sym0[it]
             let mn = ast_clen(it)
@@ -3792,7 +5843,7 @@ pub fn check_module(mod_node: i64) -> i64 {
         i += 1
     }
 
-    // Pass 2: check all function, impl method, struct/global type annotations, and test bodies
+    // Pass 2: check all function, impl method, struct/enum/alias/global type annotations, and test bodies
     i = 0
     while i < n {
         let it = ast_child(mod_node, i)
@@ -3815,22 +5866,60 @@ pub fn check_module(mod_node: i64) -> i64 {
                 check_type_node(g_n_i0[ast_child(it, fi)])
                 fi += 1
             }
+        } else if k == NK_ENUM && g_mod_from_gmeta[mid] == 0 {
+            g_cur_mod = mid
+            var vi: i64 = 0
+            while vi < ast_clen(it) {
+                let vn = ast_child(it, vi)
+                var fi: i64 = 0
+                while fi < ast_clen(vn) {
+                    check_type_node(g_n_i0[ast_child(vn, fi)])
+                    fi += 1
+                }
+                vi += 1
+            }
+        } else if k == NK_TYPE_ALIAS && g_mod_from_gmeta[mid] == 0 {
+            g_cur_mod = mid
+            check_type_node(g_n_i0[it])
         } else if (k == NK_CONST || k == NK_STATIC) && g_mod_from_gmeta[mid] == 0 {
             g_cur_mod = mid
+            g_cur_fn_node = -1
+            g_cur_fn_has_ens = 0
             g_cur_fn_is_main_or_test = 0
             g_cur_fn_effs.clear()
             g_active_with_effs.clear()
-            check_type_node(g_n_i0[it])
-            if g_n_i1[it] >= 0 { let _ = check_expr(g_n_i1[it], false) }
+            let ty_n: i64 = g_n_i0[it]
+            let init_e: i64 = g_n_i1[it]
+            check_type_node(ty_n)
+            if init_e >= 0 {
+                let _ = check_expr(init_e, false)
+                if ty_n >= 0 {
+                    chk_check_int_lit_range_ty(ty_n, init_e, g_n_start[it], g_n_end[it])
+                    let rty = chk_refine_from_type_node(ty_n)
+                    if rty >= 0 {
+                        chk_check_refinement(rty, init_e, it, "initializer: ")
+                    }
+                }
+            }
         } else if k == NK_TEST {
             g_chk_fn_count += 1
             g_cur_mod = g_n_mod[it]
+            g_cur_fn_node = -1
+            g_cur_fn_has_ens = 0
             g_cur_fn_body = g_n_i0[it]
             g_chk_fn_has_velem = 0
             g_loop_starts.clear()
             g_cur_fn_is_main_or_test = 1
             g_cur_fn_ret_is_ref = 0
             g_cur_fn_ret_ty = TY_ANY
+            g_cur_fn_ret_ty_node = -1
+            g_cur_fn_ret_tnode = 0
+            g_cur_fn_ret_tup = 0
+            g_cur_fn_ret_ity = 0
+            g_cur_fn_ret_refine = -1
+            g_cur_owner_sym = 0
+            g_cur_owner_tnode = 0
+            g_chk_checking_tail = 0
             g_cur_fn_effs.clear()
             g_active_with_effs.clear()
             let _ = check_block(g_n_i0[it])

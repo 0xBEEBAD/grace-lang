@@ -350,7 +350,8 @@ test "issue #8: comptime/const/static eval, unsigned & narrow ints, f64/f32 indi
     assert((u32v as i64) == 0)
     let i32v: i32 = (0x7FFFFFFF as i32) + (1 as i32)
     assert((i32v as i64) == -2147483648)
-    assert(issue8_take_u8(256) == 0)
+    let big_u8: i64 = 256
+    assert(issue8_take_u8(big_u8) == 0)
     assert((issue8_ret_u8(257) as i64) == 1)
     assert('\0' == 0 && b'\0' == 0)
 
