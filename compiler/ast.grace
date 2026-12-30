@@ -314,6 +314,7 @@ pub static mut SYM_RE: i64 = 0
 pub static mut SYM_SQL: i64 = 0
 pub static mut SYM_UNDERSCORE: i64 = 0
 pub static mut SYM_SELF: i64 = 0
+pub static mut SYM_SELF_UPPER: i64 = 0
 pub static mut SYM_TEST: i64 = 0
 pub static mut SYM_DIV: i64 = 0
 pub static mut SYM_VEC: i64 = 0
@@ -557,6 +558,21 @@ pub static mut g_refine_unproved: HashSet  = 0
 pub static mut g_chk_f64_vecs: HashSet     = 0
 pub static mut g_chk_ran: i64              = 0
 
+// Lightweight side tables for user generics, trait bounds, explicit type args, and `dyn Trait`
+// (zero cost when empty; existing AST node layouts remain completely unchanged)
+pub static mut g_gp_map: HashMap         = 0 // decl node_id -> (start << 16) | count
+pub static mut g_gp_name: Vec            = 0 // SymId of type parameter (`T`, `U`, ...)
+pub static mut g_gp_bstart: Vec          = 0 // start index into g_gp_bounds
+pub static mut g_gp_blen: Vec            = 0 // count of trait bounds on this type param
+pub static mut g_gp_bounds: Vec          = 0 // SymId of trait bound (`Display`, ...)
+pub static mut g_targ_map: HashMap       = 0 // expr/pat node_id -> (start << 16) | count
+pub static mut g_targ_nodes: Vec         = 0 // AST type node IDs for explicit type arguments
+pub static mut g_impl_target_ty: HashMap = 0 // NK_IMPL node_id -> target NK_TY_* node ID
+pub static mut g_impl_trait_ty: HashMap  = 0 // NK_IMPL node_id -> trait NK_TY_* node ID
+pub static mut g_dyn_ty_set: HashSet     = 0 // NK_TY_PATH node_ids marked with `dyn`
+pub static mut g_ast_has_trait: i64      = 0
+pub static mut g_ast_has_generic: i64    = 0
+
 fn sym_ht_grow() {
     let old_cap = g_sym_ht_mask + 1
     let new_cap = old_cap * 2
@@ -796,6 +812,7 @@ pub fn sym_init() {
     SYM_SQL = sym_intern_str("sql")
     SYM_UNDERSCORE = sym_intern_str("_")
     SYM_SELF = sym_intern_str("self")
+    SYM_SELF_UPPER = sym_intern_str("Self")
     SYM_TEST = sym_intern_str("test")
     SYM_DIV = sym_intern_str("div")
     SYM_VEC = sym_intern_str("Vec")
@@ -1355,6 +1372,18 @@ pub fn ast_init() {
         g_ast_has_derive = 0
         g_ast_has_derive_json = 0
         g_ast_has_comptime_for = 0
+        g_gp_map.clear()
+        g_gp_name.clear()
+        g_gp_bstart.clear()
+        g_gp_blen.clear()
+        g_gp_bounds.clear()
+        g_targ_map.clear()
+        g_targ_nodes.clear()
+        g_impl_target_ty.clear()
+        g_impl_trait_ty.clear()
+        g_dyn_ty_set.clear()
+        g_ast_has_trait = 0
+        g_ast_has_generic = 0
         return
     }
     g_n_kind   = Vec.with_capacity(32768)
@@ -1463,6 +1492,18 @@ pub fn ast_init() {
     g_derive_syms      = Vec.with_capacity(4)
     g_derive_st        = Vec.with_capacity(4)
     g_derive_en        = Vec.with_capacity(4)
+    g_gp_map           = HashMap.with_capacity(8)
+    g_gp_name          = Vec.with_capacity(16)
+    g_gp_bstart        = Vec.with_capacity(16)
+    g_gp_blen          = Vec.with_capacity(16)
+    g_gp_bounds        = Vec.with_capacity(16)
+    g_targ_map         = HashMap.with_capacity(8)
+    g_targ_nodes       = Vec.with_capacity(16)
+    g_impl_target_ty   = HashMap.with_capacity(8)
+    g_impl_trait_ty    = HashMap.with_capacity(8)
+    g_dyn_ty_set       = HashSet.with_capacity(8)
+    g_ast_has_trait    = 0
+    g_ast_has_generic  = 0
     g_ast_inited = 1
 }
 
@@ -1839,6 +1880,51 @@ pub fn ast_clen(id: i64) -> i64 {
 
 pub fn ast_span_key(id: i64) -> i64 {
     (g_n_start[id] << 32) | (g_n_end[id] & 0xFFFFFFFF)
+}
+
+pub fn ast_set_gparams(nid: i64, start: i64, cnt: i64) {
+    if cnt <= 0 { return }
+    g_gp_map.insert(nid, (start << 16) | (cnt & 0xFFFF))
+    g_ast_has_generic = 1
+}
+
+pub fn ast_gparam_count(nid: i64) -> i64 {
+    let v = g_gp_map.get_or(nid, -1)
+    if v < 0 { return 0 }
+    v & 0xFFFF
+}
+
+pub fn ast_gparam_start(nid: i64) -> i64 {
+    let v = g_gp_map.get_or(nid, -1)
+    if v < 0 { return 0 }
+    v >> 16
+}
+
+pub fn ast_set_targs(nid: i64, start: i64, cnt: i64) {
+    if cnt <= 0 { return }
+    g_targ_map.insert(nid, (start << 16) | (cnt & 0xFFFF))
+    g_ast_has_generic = 1
+}
+
+pub fn ast_targ_count(nid: i64) -> i64 {
+    let v = g_targ_map.get_or(nid, -1)
+    if v < 0 { return 0 }
+    v & 0xFFFF
+}
+
+pub fn ast_targ_at(nid: i64, idx: i64) -> i64 {
+    let v = g_targ_map.get_or(nid, -1)
+    if v < 0 { return -1 }
+    let st = v >> 16
+    g_targ_nodes[st + idx]
+}
+
+pub fn ast_mark_dyn_ty(nid: i64) {
+    if nid >= 0 { g_dyn_ty_set.insert(nid) }
+}
+
+pub fn ast_is_dyn_ty(nid: i64) -> bool {
+    nid >= 0 && g_dyn_ty_set.contains(nid)
 }
 
 pub fn ast_register_source(base: i64, end_pos: i64, path: str, src_text: str) {

@@ -10,6 +10,7 @@ use std.enc
 use compiler.ast.*
 use compiler.elf_direct.*
 use compiler.checker.*
+use compiler.mono.*
 use compiler.parser.*
 use compiler.derive.{expand_derives_and_comptime}
 use compiler.mir.*
@@ -97,7 +98,8 @@ pub fn native_compile(
         }
     }
     expand_derives_and_comptime(root)
-    let errs = check_module(root)
+    let mono_errs = mono_module(root)
+    let errs = if mono_errs > 0 { diag_error_count() } else { check_module(root) }
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
     if errs > 0 { return false }
