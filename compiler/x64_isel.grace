@@ -240,7 +240,7 @@ fn load_xmm(mut a: X64Asm, m: MirMod, ra: RegAllocResult, v: i64, scratch: i64) 
     } else if ty == MT_V128 {
         vmovdqu_xm(mut a, scratch, RBP, off)
     } else {
-        movsd_xm(mut a, scratch, RBP, off)
+        vmovsd_xm(mut a, scratch, RBP, off)
     }
     scratch
 }
@@ -255,7 +255,7 @@ fn load_xmm_into(mut a: X64Asm, m: MirMod, ra: RegAllocResult, v: i64, dst_x: i6
             } else if ty == MT_V128 {
                 vmovdqu_xx(mut a, dst_x, loc)
             } else {
-                movsd_xx(mut a, dst_x, loc)
+                vmovapd_xx(mut a, dst_x, loc)
             }
         }
     } else {
@@ -265,7 +265,7 @@ fn load_xmm_into(mut a: X64Asm, m: MirMod, ra: RegAllocResult, v: i64, dst_x: i6
         } else if ty == MT_V128 {
             vmovdqu_xm(mut a, dst_x, RBP, off)
         } else {
-            movsd_xm(mut a, dst_x, RBP, off)
+            vmovsd_xm(mut a, dst_x, RBP, off)
         }
     }
 }
@@ -281,7 +281,7 @@ fn store_xmm(mut a: X64Asm, m: MirMod, ra: RegAllocResult, v: i64, src_x: i64) {
             } else if ty == MT_V128 {
                 vmovdqu_xx(mut a, loc, src_x)
             } else {
-                movsd_xx(mut a, loc, src_x)
+                vmovapd_xx(mut a, loc, src_x)
             }
         }
     } else {
@@ -291,7 +291,7 @@ fn store_xmm(mut a: X64Asm, m: MirMod, ra: RegAllocResult, v: i64, src_x: i64) {
         } else if ty == MT_V128 {
             vmovdqu_mx(mut a, RBP, off, src_x)
         } else {
-            movsd_mx(mut a, RBP, off, src_x)
+            vmovsd_mx(mut a, RBP, off, src_x)
         }
     }
 }
@@ -786,12 +786,12 @@ fn isel_const_copy_alloca(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64
         let bits = m.in_imm[iid]
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
         if bits == 0 {
-            xorpd(mut a, dx, dx)
+            vxorpd_128(mut a, dx, dx, dx)
         } else {
             mov_ri64(mut a, SCRATCH_GPR, bits)
-            movq_xr(mut a, dx, SCRATCH_GPR)
+            vmovq_xr(mut a, dx, SCRATCH_GPR)
             if ty == MT_F32 {
-                cvtsd2ss(mut a, dx, dx)
+                vcvtsd2ss(mut a, dx, dx, dx)
             }
         }
         store_xmm(mut a, m, ra, dst, dx)
@@ -1295,21 +1295,21 @@ fn isel_icmp_select(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
 // 7. Scalar Floating-Point (`f64` / `f32`) & Casts
 // ===========================================================================
 
-fn emit_scalar_fp_binop(mut a: X64Asm, op: i64, is_f32: bool, dst: i64, src: i64) {
+fn emit_scalar_fp_binop3(mut a: X64Asm, op: i64, is_f32: bool, dst: i64, s1: i64, s2: i64) {
     if is_f32 {
-        if op == MOP_FADD { addss(mut a, dst, src) }
-        else if op == MOP_FSUB { subss(mut a, dst, src) }
-        else if op == MOP_FMUL { mulss(mut a, dst, src) }
-        else if op == MOP_FDIV { divss(mut a, dst, src) }
-        else if op == MOP_FMIN { vminps_128(mut a, dst, dst, src) }
-        else if op == MOP_FMAX { vmaxps_128(mut a, dst, dst, src) }
+        if op == MOP_FADD { vaddss(mut a, dst, s1, s2) }
+        else if op == MOP_FSUB { vsubss(mut a, dst, s1, s2) }
+        else if op == MOP_FMUL { vmulss(mut a, dst, s1, s2) }
+        else if op == MOP_FDIV { vdivss(mut a, dst, s1, s2) }
+        else if op == MOP_FMIN { vminss(mut a, dst, s1, s2) }
+        else if op == MOP_FMAX { vmaxss(mut a, dst, s1, s2) }
     } else {
-        if op == MOP_FADD { addsd(mut a, dst, src) }
-        else if op == MOP_FSUB { subsd(mut a, dst, src) }
-        else if op == MOP_FMUL { mulsd(mut a, dst, src) }
-        else if op == MOP_FDIV { divsd(mut a, dst, src) }
-        else if op == MOP_FMIN { minsd(mut a, dst, src) }
-        else if op == MOP_FMAX { maxsd(mut a, dst, src) }
+        if op == MOP_FADD { vaddsd(mut a, dst, s1, s2) }
+        else if op == MOP_FSUB { vsubsd(mut a, dst, s1, s2) }
+        else if op == MOP_FMUL { vmulsd(mut a, dst, s1, s2) }
+        else if op == MOP_FDIV { vdivsd(mut a, dst, s1, s2) }
+        else if op == MOP_FMIN { vminsd(mut a, dst, s1, s2) }
+        else if op == MOP_FMAX { vmaxsd(mut a, dst, s1, s2) }
     }
 }
 
@@ -1324,51 +1324,44 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
 
     let is_f32 = ty == MT_F32
 
-    // Binary float ALU: FADD, FSUB, FMUL, FDIV, FMIN, FMAX
+    // 3-address AVX scalar float ALU: FADD, FSUB, FMUL, FDIV, FMIN, FMAX
     if op == MOP_FADD || op == MOP_FSUB || op == MOP_FMUL || op == MOP_FDIV ||
        op == MOP_FMIN || op == MOP_FMAX
     {
-        let dloc = ra.vreg_loc[dst]
-        let bloc = ra.vreg_loc[vb]
-        let br = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
-        if dloc >= 0 && dloc != br {
-            load_xmm_into(mut a, m, ra, va, dloc)
-            emit_scalar_fp_binop(mut a, op, is_f32, dloc, br)
-        } else {
-            load_xmm_into(mut a, m, ra, va, SCRATCH_XMM0)
-            emit_scalar_fp_binop(mut a, op, is_f32, SCRATCH_XMM0, br)
-            store_xmm(mut a, m, ra, dst, SCRATCH_XMM0)
-        }
-        let _ = bloc
+        let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
+        let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
+        let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
+        emit_scalar_fp_binop3(mut a, op, is_f32, dx, ax, bx)
+        store_xmm(mut a, m, ra, dst, dx)
         return
     }
 
     if op == MOP_FNEG {
+        let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        load_xmm_into(mut a, m, ra, va, dx)
         if is_f32 {
             mov_ri64(mut a, SCRATCH_GPR, 0x80000000)
-            movd_xr(mut a, SCRATCH_XMM1, SCRATCH_GPR)
+            vmovd_xr(mut a, SCRATCH_XMM1, SCRATCH_GPR)
         } else {
             mov_ri64(mut a, SCRATCH_GPR, 1 << 63)
-            movq_xr(mut a, SCRATCH_XMM1, SCRATCH_GPR)
+            vmovq_xr(mut a, SCRATCH_XMM1, SCRATCH_GPR)
         }
-        xorpd(mut a, dx, SCRATCH_XMM1)
+        vxorpd_128(mut a, dx, ax, SCRATCH_XMM1)
         store_xmm(mut a, m, ra, dst, dx)
         return
     }
 
     if op == MOP_FABS {
+        let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        load_xmm_into(mut a, m, ra, va, dx)
         if is_f32 {
             mov_ri64(mut a, SCRATCH_GPR, 0x7FFFFFFF)
-            movd_xr(mut a, SCRATCH_XMM1, SCRATCH_GPR)
+            vmovd_xr(mut a, SCRATCH_XMM1, SCRATCH_GPR)
         } else {
             mov_ri64(mut a, SCRATCH_GPR, 0x7FFFFFFFFFFFFFFF)
-            movq_xr(mut a, SCRATCH_XMM1, SCRATCH_GPR)
+            vmovq_xr(mut a, SCRATCH_XMM1, SCRATCH_GPR)
         }
-        andpd(mut a, dx, SCRATCH_XMM1)
+        vandpd_128(mut a, dx, ax, SCRATCH_XMM1)
         store_xmm(mut a, m, ra, dst, dx)
         return
     }
@@ -1376,7 +1369,7 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     if op == MOP_FSQRT {
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        if is_f32 { sqrtss(mut a, dx, ax) } else { sqrtsd(mut a, dx, ax) }
+        if is_f32 { vsqrtss(mut a, dx, ax, ax) } else { vsqrtsd(mut a, dx, ax, ax) }
         store_xmm(mut a, m, ra, dst, dx)
         return
     }
@@ -1397,13 +1390,30 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             load_xmm_into(mut a, m, ra, vc, dloc)
             if is_f32 { vfmadd231ss(mut a, dloc, SCRATCH_XMM0, SCRATCH_XMM1) }
             else { vfmadd231sd(mut a, dloc, SCRATCH_XMM0, SCRATCH_XMM1) }
+        } else if aloc >= 0 {
+            let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM0)
+            load_xmm_into(mut a, m, ra, vc, SCRATCH_XMM1)
+            if is_f32 { vfmadd231ss(mut a, SCRATCH_XMM1, aloc, bx) }
+            else { vfmadd231sd(mut a, SCRATCH_XMM1, aloc, bx) }
+            store_xmm(mut a, m, ra, dst, SCRATCH_XMM1)
+        } else if bloc >= 0 {
+            let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
+            load_xmm_into(mut a, m, ra, vc, SCRATCH_XMM1)
+            if is_f32 { vfmadd231ss(mut a, SCRATCH_XMM1, ax, bloc) }
+            else { vfmadd231sd(mut a, SCRATCH_XMM1, ax, bloc) }
+            store_xmm(mut a, m, ra, dst, SCRATCH_XMM1)
         } else {
+            // All three of dst, va, vb are spilled; temporarily borrow XMM0 via frame scratch
+            if ra.uses_ymm { vmovdqu_my(mut a, RBP, ra.scratch_off, XMM0) }
+            else { vmovdqu_mx(mut a, RBP, ra.scratch_off, XMM0) }
             load_xmm_into(mut a, m, ra, va, SCRATCH_XMM0)
             load_xmm_into(mut a, m, ra, vb, SCRATCH_XMM1)
-            load_xmm_into(mut a, m, ra, vc, SCRATCH_XMM2)
-            if is_f32 { vfmadd231ss(mut a, SCRATCH_XMM2, SCRATCH_XMM0, SCRATCH_XMM1) }
-            else { vfmadd231sd(mut a, SCRATCH_XMM2, SCRATCH_XMM0, SCRATCH_XMM1) }
-            store_xmm(mut a, m, ra, dst, SCRATCH_XMM2)
+            load_xmm_into(mut a, m, ra, vc, XMM0)
+            if is_f32 { vfmadd231ss(mut a, XMM0, SCRATCH_XMM0, SCRATCH_XMM1) }
+            else { vfmadd231sd(mut a, XMM0, SCRATCH_XMM0, SCRATCH_XMM1) }
+            store_xmm(mut a, m, ra, dst, XMM0)
+            if ra.uses_ymm { vmovdqu_ym(mut a, XMM0, RBP, ra.scratch_off) }
+            else { vmovdqu_xm(mut a, XMM0, RBP, ra.scratch_off) }
         }
         return
     }
@@ -1417,18 +1427,18 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
         if is_f32 {
-            cvtss2sd(mut a, dx, ax)
-            roundsd(mut a, dx, dx, mode)
-            cvtsd2ss(mut a, dx, dx)
+            vcvtss2sd(mut a, dx, ax, ax)
+            vroundsd(mut a, dx, dx, dx, mode)
+            vcvtsd2ss(mut a, dx, dx, dx)
         } else {
-            roundsd(mut a, dx, ax, mode)
+            vroundsd(mut a, dx, ax, ax, mode)
         }
         store_xmm(mut a, m, ra, dst, dx)
         return
     }
 
     if op == MOP_FCMP {
-        // Full IEEE-754 NaN-safe comparison via `ucomisd` / `ucomiss`
+        // Full IEEE-754 NaN-safe comparison via `vucomisd` / `vucomiss`
         let cc = m.in_sub[iid]
         let cmp_f32 = m.vreg_ty[va] == MT_F32
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
@@ -1437,7 +1447,7 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
 
         if cc == CC_EQ {
             // Ordered equal: ZF == 1 && PF == 0
-            if cmp_f32 { ucomiss(mut a, ax, bx) } else { ucomisd(mut a, ax, bx) }
+            if cmp_f32 { vucomiss(mut a, ax, bx) } else { vucomisd(mut a, ax, bx) }
             if dr == SCRATCH_GPR {
                 push_r(mut a, RAX)
                 setcc(mut a, XCC_E, RAX)
@@ -1453,7 +1463,7 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             }
         } else if cc == CC_NE {
             // Unordered or not-equal: ZF == 0 || PF == 1
-            if cmp_f32 { ucomiss(mut a, ax, bx) } else { ucomisd(mut a, ax, bx) }
+            if cmp_f32 { vucomiss(mut a, ax, bx) } else { vucomisd(mut a, ax, bx) }
             if dr == SCRATCH_GPR {
                 push_r(mut a, RAX)
                 setcc(mut a, XCC_NE, RAX)
@@ -1468,21 +1478,21 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
                 movzx_r64_r8(mut a, dr, dr)
             }
         } else if cc == CC_SGT || cc == CC_UGT {
-            if cmp_f32 { ucomiss(mut a, ax, bx) } else { ucomisd(mut a, ax, bx) }
+            if cmp_f32 { vucomiss(mut a, ax, bx) } else { vucomisd(mut a, ax, bx) }
             setcc(mut a, XCC_A, dr)
             movzx_r64_r8(mut a, dr, dr)
         } else if cc == CC_SGE || cc == CC_UGE {
-            if cmp_f32 { ucomiss(mut a, ax, bx) } else { ucomisd(mut a, ax, bx) }
+            if cmp_f32 { vucomiss(mut a, ax, bx) } else { vucomisd(mut a, ax, bx) }
             setcc(mut a, XCC_AE, dr)
             movzx_r64_r8(mut a, dr, dr)
         } else if cc == CC_SLT || cc == CC_ULT {
             // Swap operands + `seta` guarantees NaN returns 0 (false)!
-            if cmp_f32 { ucomiss(mut a, bx, ax) } else { ucomisd(mut a, bx, ax) }
+            if cmp_f32 { vucomiss(mut a, bx, ax) } else { vucomisd(mut a, bx, ax) }
             setcc(mut a, XCC_A, dr)
             movzx_r64_r8(mut a, dr, dr)
         } else {
             // CC_SLE / CC_ULE: swap operands + `setae` guarantees NaN returns 0!
-            if cmp_f32 { ucomiss(mut a, bx, ax) } else { ucomisd(mut a, bx, ax) }
+            if cmp_f32 { vucomiss(mut a, bx, ax) } else { vucomisd(mut a, bx, ax) }
             setcc(mut a, XCC_AE, dr)
             movzx_r64_r8(mut a, dr, dr)
         }
@@ -1494,42 +1504,44 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     if op == MOP_I64_TO_F64 {
         let ar = load_gpr(mut a, ra, va, SCRATCH_GPR)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        if is_f32 { cvtsi2ss_xr(mut a, dx, ar) } else { cvtsi2sd_xr(mut a, dx, ar) }
+        // Break false dependency on previous upper lanes of `dx` (zero-cost idiom)
+        vxorpd_128(mut a, dx, dx, dx)
+        if is_f32 { vcvtsi2ss_xr(mut a, dx, dx, ar) } else { vcvtsi2sd_xr(mut a, dx, dx, ar) }
         store_xmm(mut a, m, ra, dst, dx)
     } else if op == MOP_F64_TO_I64 {
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
-        if m.vreg_ty[va] == MT_F32 { cvttss2si_rx(mut a, dr, ax) } else { cvttsd2si_rx(mut a, dr, ax) }
+        if m.vreg_ty[va] == MT_F32 { vcvttss2si_rx(mut a, dr, ax) } else { vcvttsd2si_rx(mut a, dr, ax) }
         store_gpr(mut a, ra, dst, dr)
     } else if op == MOP_F64_TO_F32 {
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        cvtsd2ss(mut a, dx, ax)
+        vcvtsd2ss(mut a, dx, ax, ax)
         store_xmm(mut a, m, ra, dst, dx)
     } else if op == MOP_F32_TO_F64 {
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        cvtss2sd(mut a, dx, ax)
+        vcvtss2sd(mut a, dx, ax, ax)
         store_xmm(mut a, m, ra, dst, dx)
     } else if op == MOP_F64_TO_BITS {
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
-        movq_rx(mut a, dr, ax)
+        vmovq_rx(mut a, dr, ax)
         store_gpr(mut a, ra, dst, dr)
     } else if op == MOP_BITS_TO_F64 {
         let ar = load_gpr(mut a, ra, va, SCRATCH_GPR)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        movq_xr(mut a, dx, ar)
+        vmovq_xr(mut a, dx, ar)
         store_xmm(mut a, m, ra, dst, dx)
     } else if op == MOP_F32_TO_BITS {
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
-        movd_rx(mut a, dr, ax)
+        vmovd_rx(mut a, dr, ax)
         store_gpr(mut a, ra, dst, dr)
     } else if op == MOP_BITS_TO_F32 {
         let ar = load_gpr(mut a, ra, va, SCRATCH_GPR)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        movd_xr(mut a, dx, ar)
+        vmovd_xr(mut a, dx, ar)
         store_xmm(mut a, m, ra, dst, dx)
     } else if op == MOP_F16_TO_F32 {
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
@@ -1538,7 +1550,7 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             vcvtph2ps_128(mut a, dx, ax)
         } else {
             let ar = load_gpr(mut a, ra, va, SCRATCH_GPR)
-            movd_xr(mut a, SCRATCH_XMM0, ar)
+            vmovd_xr(mut a, SCRATCH_XMM0, ar)
             vcvtph2ps_128(mut a, dx, SCRATCH_XMM0)
         }
         store_xmm(mut a, m, ra, dst, dx)
@@ -1563,8 +1575,8 @@ fn isel_float_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
 fn emit_load_mw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, mw: i64, dst: i64, base: i64, disp: i64) {
     if mw == MW_F32 || mw == MW_F64 || mw == MW_V128 || mw == MW_V256 {
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        if mw == MW_F32 { movss_xm(mut a, dx, base, disp) }
-        else if mw == MW_F64 { movsd_xm(mut a, dx, base, disp) }
+        if mw == MW_F32 { vmovss_xm(mut a, dx, base, disp) }
+        else if mw == MW_F64 { vmovsd_xm(mut a, dx, base, disp) }
         else if mw == MW_V128 { vmovdqu_xm(mut a, dx, base, disp) }
         else { vmovdqu_ym(mut a, dx, base, disp) }
         store_xmm(mut a, m, ra, dst, dx)
@@ -1582,8 +1594,8 @@ fn emit_load_mw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, mw: i64, dst: i64,
 }
 
 fn emit_store_mw_reg(mut a: X64Asm, mw: i64, base: i64, disp: i64, val_reg: i64) {
-    if mw == MW_F32 { movss_mx(mut a, base, disp, val_reg) }
-    else if mw == MW_F64 { movsd_mx(mut a, base, disp, val_reg) }
+    if mw == MW_F32 { vmovss_mx(mut a, base, disp, val_reg) }
+    else if mw == MW_F64 { vmovsd_mx(mut a, base, disp, val_reg) }
     else if mw == MW_V128 { vmovdqu_mx(mut a, base, disp, val_reg) }
     else if mw == MW_V256 { vmovdqu_my(mut a, base, disp, val_reg) }
     else if mw == MW_I64 { mov_mr(mut a, base, disp, val_reg) }
@@ -1593,6 +1605,30 @@ fn emit_store_mw_reg(mut a: X64Asm, mw: i64, base: i64, disp: i64, val_reg: i64)
 }
 
 // Materializes `base + idx * scale + disp` into `target_gpr` (may use `target_gpr`).
+// For a `[base + idx*scale + disp]` access where exactly one of `vbase`/`vidx` lacks a
+// register, loads that operand into `SCRATCH_GPR` (only when `sib_ok`) and returns the
+// register to use for the requested side (`want_base`), or the plain location otherwise.
+// Call once with `want_base = true` and then with `false`; only the spilled side emits code.
+fn sib_spill_fixup(mut a: X64Asm, ra: RegAllocResult, vbase: i64, vidx: i64, sib_ok: bool, want_base: bool) -> i64 {
+    let bloc = ra.vreg_loc[vbase]
+    let iloc = ra.vreg_loc[vidx]
+    if !sib_ok || (bloc < 0 && iloc < 0) || (bloc >= 0 && iloc >= 0) {
+        return if want_base { bloc } else { iloc }
+    }
+    if want_base {
+        if bloc < 0 {
+            load_gpr_into(mut a, ra, vbase, SCRATCH_GPR)
+            return SCRATCH_GPR
+        }
+        return bloc
+    }
+    if iloc < 0 {
+        load_gpr_into(mut a, ra, vidx, SCRATCH_GPR)
+        return SCRATCH_GPR
+    }
+    iloc
+}
+
 fn emit_compute_sib_addr(
     mut a: X64Asm,
     ra: RegAllocResult,
@@ -1739,12 +1775,14 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     if op == MOP_LOAD_IDX {
         if dst < 0 { return }
         let scale = vc
-        let bloc = ra.vreg_loc[va]
-        let iloc = ra.vreg_loc[vb]
-        let valid_sib = bloc >= 0 && iloc >= 0 &&
-            (scale == 1 || scale == 2 || scale == 4 || scale == 8) &&
-            fits_i32(disp)
         let is_x = sub == MW_F32 || sub == MW_F64 || sub == MW_V128 || sub == MW_V256
+        let sib_ok = (scale == 1 || scale == 2 || scale == 4 || scale == 8) && fits_i32(disp) &&
+                     (!is_x || sub == MW_F64 || sub == MW_F32)
+        // Exactly one spilled operand: reload it into the scratch GPR and keep the SIB form
+        // (avoids the push/pop + shl/add address-materialization fallback in hot loops).
+        let bloc = sib_spill_fixup(mut a, ra, va, vb, sib_ok, true)
+        let iloc = sib_spill_fixup(mut a, ra, va, vb, sib_ok, false)
+        let valid_sib = bloc >= 0 && iloc >= 0 && sib_ok
         if valid_sib && !is_x {
             let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
             if sub == MW_I64 { mov_rm_sib(mut a, dr, bloc, iloc, scale, disp) }
@@ -1755,6 +1793,11 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             else if sub == MW_U32 { mov_r32_m32_sib(mut a, dr, bloc, iloc, scale, disp) }
             else { movsx_r64_m32_sib(mut a, dr, bloc, iloc, scale, disp) }
             store_gpr(mut a, ra, dst, dr)
+        } else if valid_sib && (sub == MW_F64 || sub == MW_F32) {
+            let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
+            if sub == MW_F64 { vmovsd_xm_sib(mut a, dx, bloc, iloc, scale, disp) }
+            else { vmovss_xm_sib(mut a, dx, bloc, iloc, scale, disp) }
+            store_xmm(mut a, m, ra, dst, dx)
         } else {
             emit_compute_sib_addr(mut a, ra, va, vb, scale, disp, SCRATCH_GPR)
             emit_load_mw(mut a, m, ra, sub, dst, SCRATCH_GPR, 0)
@@ -1766,12 +1809,13 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         let mw = mir_unpack_store_idx_mw(sub)
         let scale = mir_unpack_store_idx_scale(sub)
         let is_x = mw == MW_F32 || mw == MW_F64 || mw == MW_V128 || mw == MW_V256
-        let bloc = ra.vreg_loc[va]
-        let iloc = ra.vreg_loc[vb]
         let vloc = ra.vreg_loc[vc]
-        let valid_sib = bloc >= 0 && iloc >= 0 &&
-            (scale == 1 || scale == 2 || scale == 4 || scale == 8) &&
-            fits_i32(disp)
+        let val_ok = if is_x { mw == MW_F64 || mw == MW_F32 }
+                     else { vloc >= 0 || (ra.vreg_remat_kind[vc] == 1 && fits_i32(ra.vreg_remat_val[vc])) }
+        let sib_ok = (scale == 1 || scale == 2 || scale == 4 || scale == 8) && fits_i32(disp) && val_ok
+        let bloc = sib_spill_fixup(mut a, ra, va, vb, sib_ok, true)
+        let iloc = sib_spill_fixup(mut a, ra, va, vb, sib_ok, false)
+        let valid_sib = bloc >= 0 && iloc >= 0 && sib_ok
         if valid_sib && !is_x && vloc >= 0 {
             if mw == MW_I64 { mov_mr_sib(mut a, bloc, iloc, scale, disp, vloc) }
             else if mw == MW_U8 || mw == MW_I8 { mov_m8_r_sib(mut a, bloc, iloc, scale, disp, vloc) }
@@ -1783,6 +1827,10 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             else if mw == MW_U8 || mw == MW_I8 { mov_m8_i_sib(mut a, bloc, iloc, scale, disp, imm) }
             else if mw == MW_U16 || mw == MW_I16 { mov_m16_i_sib(mut a, bloc, iloc, scale, disp, imm) }
             else { mov_m32_i_sib(mut a, bloc, iloc, scale, disp, imm) }
+        } else if valid_sib && (mw == MW_F64 || mw == MW_F32) {
+            let vx = load_xmm(mut a, m, ra, vc, SCRATCH_XMM0)
+            if mw == MW_F64 { vmovsd_mx_sib(mut a, bloc, iloc, scale, disp, vx) }
+            else { vmovss_mx_sib(mut a, bloc, iloc, scale, disp, vx) }
         } else if is_x {
             emit_compute_sib_addr(mut a, ra, va, vb, scale, disp, SCRATCH_GPR)
             let vx = load_xmm(mut a, m, ra, vc, SCRATCH_XMM0)
@@ -2019,7 +2067,7 @@ fn isel_call(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64, is_tail: bo
                 let ax = load_xmm(mut a, m, ra, av, SCRATCH_XMM0)
                 if ty == MT_V256 { vmovdqu_my(mut a, RSP, off, ax) }
                 else if ty == MT_V128 { vmovdqu_mx(mut a, RSP, off, ax) }
-                else { movsd_mx(mut a, RSP, off, ax) }
+                else { vmovsd_mx(mut a, RSP, off, ax) }
             } else if ra.vreg_remat_kind[av] == 1 {
                 mov_ri64(mut a, SCRATCH_GPR, ra.vreg_remat_val[av])
                 mov_mr(mut a, RSP, off, SCRATCH_GPR)
@@ -2671,15 +2719,24 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
         let aoff = try_alloca_rbp_off(m, ra, va)
         if aoff < 0 && fits_i32(aoff + imm) {
-            if is_256 { vmovdqu_ym(mut a, dx, RBP, aoff + imm) }
+            if sub == VSUB_F64X4 { vmovupd_ym(mut a, dx, RBP, aoff + imm) }
+            else if sub == VSUB_F64X2 { vmovupd_xm(mut a, dx, RBP, aoff + imm) }
+            else if sub == VSUB_F32X8 { vmovups_ym(mut a, dx, RBP, aoff + imm) }
+            else if is_256 { vmovdqu_ym(mut a, dx, RBP, aoff + imm) }
             else { vmovdqu_xm(mut a, dx, RBP, aoff + imm) }
         } else if fits_i32(imm) {
             let br = load_gpr(mut a, ra, va, SCRATCH_GPR)
-            if is_256 { vmovdqu_ym(mut a, dx, br, imm) }
+            if sub == VSUB_F64X4 { vmovupd_ym(mut a, dx, br, imm) }
+            else if sub == VSUB_F64X2 { vmovupd_xm(mut a, dx, br, imm) }
+            else if sub == VSUB_F32X8 { vmovups_ym(mut a, dx, br, imm) }
+            else if is_256 { vmovdqu_ym(mut a, dx, br, imm) }
             else { vmovdqu_xm(mut a, dx, br, imm) }
         } else {
             emit_compute_sib_addr(mut a, ra, va, -1, 1, imm, SCRATCH_GPR)
-            if is_256 { vmovdqu_ym(mut a, dx, SCRATCH_GPR, 0) }
+            if sub == VSUB_F64X4 { vmovupd_ym(mut a, dx, SCRATCH_GPR, 0) }
+            else if sub == VSUB_F64X2 { vmovupd_xm(mut a, dx, SCRATCH_GPR, 0) }
+            else if sub == VSUB_F32X8 { vmovups_ym(mut a, dx, SCRATCH_GPR, 0) }
+            else if is_256 { vmovdqu_ym(mut a, dx, SCRATCH_GPR, 0) }
             else { vmovdqu_xm(mut a, dx, SCRATCH_GPR, 0) }
         }
         store_xmm(mut a, m, ra, dst, dx)
@@ -2691,15 +2748,24 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         let vx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM0)
         let aoff = try_alloca_rbp_off(m, ra, va)
         if aoff < 0 && fits_i32(aoff + imm) {
-            if vec_256 { vmovdqu_my(mut a, RBP, aoff + imm, vx) }
+            if sub == VSUB_F64X4 { vmovupd_my(mut a, RBP, aoff + imm, vx) }
+            else if sub == VSUB_F64X2 { vmovupd_mx(mut a, RBP, aoff + imm, vx) }
+            else if sub == VSUB_F32X8 { vmovups_my(mut a, RBP, aoff + imm, vx) }
+            else if vec_256 { vmovdqu_my(mut a, RBP, aoff + imm, vx) }
             else { vmovdqu_mx(mut a, RBP, aoff + imm, vx) }
         } else if fits_i32(imm) {
             let br = load_gpr(mut a, ra, va, SCRATCH_GPR)
-            if vec_256 { vmovdqu_my(mut a, br, imm, vx) }
+            if sub == VSUB_F64X4 { vmovupd_my(mut a, br, imm, vx) }
+            else if sub == VSUB_F64X2 { vmovupd_mx(mut a, br, imm, vx) }
+            else if sub == VSUB_F32X8 { vmovups_my(mut a, br, imm, vx) }
+            else if vec_256 { vmovdqu_my(mut a, br, imm, vx) }
             else { vmovdqu_mx(mut a, br, imm, vx) }
         } else {
             emit_compute_sib_addr(mut a, ra, va, -1, 1, imm, SCRATCH_GPR)
-            if vec_256 { vmovdqu_my(mut a, SCRATCH_GPR, 0, vx) }
+            if sub == VSUB_F64X4 { vmovupd_my(mut a, SCRATCH_GPR, 0, vx) }
+            else if sub == VSUB_F64X2 { vmovupd_mx(mut a, SCRATCH_GPR, 0, vx) }
+            else if sub == VSUB_F32X8 { vmovups_my(mut a, SCRATCH_GPR, 0, vx) }
+            else if vec_256 { vmovdqu_my(mut a, SCRATCH_GPR, 0, vx) }
             else { vmovdqu_mx(mut a, SCRATCH_GPR, 0, vx) }
         }
         return
@@ -2710,21 +2776,23 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     if op == MOP_VSPLAT {
         if ra.vreg_loc[dst] < 0 && ra.vreg_spill_off[dst] == 0 { return }
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        // Put scalar into low lane of SCRATCH_XMM0
+        var sx = SCRATCH_XMM0
         if x64_ty_is_xmm(m.vreg_ty[va]) {
-            load_xmm_into(mut a, m, ra, va, SCRATCH_XMM0)
+            sx = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         } else {
             let ar = load_gpr(mut a, ra, va, SCRATCH_GPR)
-            movq_xr(mut a, SCRATCH_XMM0, ar)
+            vmovq_xr(mut a, SCRATCH_XMM0, ar)
         }
-        if sub == VSUB_U8X16 { vpbroadcastb_128(mut a, dx, SCRATCH_XMM0) }
-        else if sub == VSUB_U8X32 { vpbroadcastb(mut a, dx, SCRATCH_XMM0) }
-        else if sub == VSUB_I32X4 { vpbroadcastd_128(mut a, dx, SCRATCH_XMM0) }
-        else if sub == VSUB_I32X8 { vpbroadcastd(mut a, dx, SCRATCH_XMM0) }
-        else if sub == VSUB_I64X2 || sub == VSUB_F64X2 { vpbroadcastq_128(mut a, dx, SCRATCH_XMM0) }
-        else if sub == VSUB_I64X4 || sub == VSUB_F64X4 { vpbroadcastq(mut a, dx, SCRATCH_XMM0) }
-        else if sub == VSUB_F32X4 { vbroadcastss_128(mut a, dx, SCRATCH_XMM0) }
-        else { vbroadcastss(mut a, dx, SCRATCH_XMM0) }
+        if sub == VSUB_U8X16 { vpbroadcastb_128(mut a, dx, sx) }
+        else if sub == VSUB_U8X32 { vpbroadcastb(mut a, dx, sx) }
+        else if sub == VSUB_I32X4 { vpbroadcastd_128(mut a, dx, sx) }
+        else if sub == VSUB_I32X8 { vpbroadcastd(mut a, dx, sx) }
+        else if sub == VSUB_I64X2 { vpbroadcastq_128(mut a, dx, sx) }
+        else if sub == VSUB_I64X4 { vpbroadcastq(mut a, dx, sx) }
+        else if sub == VSUB_F64X2 { vmovddup_128(mut a, dx, sx) }
+        else if sub == VSUB_F64X4 { vbroadcastsd(mut a, dx, sx) }
+        else if sub == VSUB_F32X4 { vbroadcastss_128(mut a, dx, sx) }
+        else { vbroadcastss(mut a, dx, sx) }
         store_xmm(mut a, m, ra, dst, dx)
         return
     }
@@ -2862,15 +2930,36 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             else if sub == VSUB_F32X8 { vfmadd231ps(mut a, dloc, SCRATCH_XMM0, SCRATCH_XMM1) }
             else if sub == VSUB_F64X2 { vfmadd231pd_128(mut a, dloc, SCRATCH_XMM0, SCRATCH_XMM1) }
             else { vfmadd231pd(mut a, dloc, SCRATCH_XMM0, SCRATCH_XMM1) }
+        } else if aloc >= 0 {
+            let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM0)
+            load_xmm_into(mut a, m, ra, vc, SCRATCH_XMM1)
+            if sub == VSUB_F32X4 { vfmadd231ps_128(mut a, SCRATCH_XMM1, aloc, bx) }
+            else if sub == VSUB_F32X8 { vfmadd231ps(mut a, SCRATCH_XMM1, aloc, bx) }
+            else if sub == VSUB_F64X2 { vfmadd231pd_128(mut a, SCRATCH_XMM1, aloc, bx) }
+            else { vfmadd231pd(mut a, SCRATCH_XMM1, aloc, bx) }
+            store_xmm(mut a, m, ra, dst, SCRATCH_XMM1)
+        } else if bloc >= 0 {
+            let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
+            load_xmm_into(mut a, m, ra, vc, SCRATCH_XMM1)
+            if sub == VSUB_F32X4 { vfmadd231ps_128(mut a, SCRATCH_XMM1, ax, bloc) }
+            else if sub == VSUB_F32X8 { vfmadd231ps(mut a, SCRATCH_XMM1, ax, bloc) }
+            else if sub == VSUB_F64X2 { vfmadd231pd_128(mut a, SCRATCH_XMM1, ax, bloc) }
+            else { vfmadd231pd(mut a, SCRATCH_XMM1, ax, bloc) }
+            store_xmm(mut a, m, ra, dst, SCRATCH_XMM1)
         } else {
+            // All three of dst, va, vb are spilled; temporarily borrow XMM0 via frame scratch
+            if ra.uses_ymm { vmovdqu_my(mut a, RBP, ra.scratch_off, XMM0) }
+            else { vmovdqu_mx(mut a, RBP, ra.scratch_off, XMM0) }
             load_xmm_into(mut a, m, ra, va, SCRATCH_XMM0)
             load_xmm_into(mut a, m, ra, vb, SCRATCH_XMM1)
-            load_xmm_into(mut a, m, ra, vc, SCRATCH_XMM2)
-            if sub == VSUB_F32X4 { vfmadd231ps_128(mut a, SCRATCH_XMM2, SCRATCH_XMM0, SCRATCH_XMM1) }
-            else if sub == VSUB_F32X8 { vfmadd231ps(mut a, SCRATCH_XMM2, SCRATCH_XMM0, SCRATCH_XMM1) }
-            else if sub == VSUB_F64X2 { vfmadd231pd_128(mut a, SCRATCH_XMM2, SCRATCH_XMM0, SCRATCH_XMM1) }
-            else { vfmadd231pd(mut a, SCRATCH_XMM2, SCRATCH_XMM0, SCRATCH_XMM1) }
-            store_xmm(mut a, m, ra, dst, SCRATCH_XMM2)
+            load_xmm_into(mut a, m, ra, vc, XMM0)
+            if sub == VSUB_F32X4 { vfmadd231ps_128(mut a, XMM0, SCRATCH_XMM0, SCRATCH_XMM1) }
+            else if sub == VSUB_F32X8 { vfmadd231ps(mut a, XMM0, SCRATCH_XMM0, SCRATCH_XMM1) }
+            else if sub == VSUB_F64X2 { vfmadd231pd_128(mut a, XMM0, SCRATCH_XMM0, SCRATCH_XMM1) }
+            else { vfmadd231pd(mut a, XMM0, SCRATCH_XMM0, SCRATCH_XMM1) }
+            store_xmm(mut a, m, ra, dst, XMM0)
+            if ra.uses_ymm { vmovdqu_ym(mut a, XMM0, RBP, ra.scratch_off) }
+            else { vmovdqu_xm(mut a, XMM0, RBP, ra.scratch_off) }
         }
         return
     }
@@ -3177,18 +3266,34 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         let lane = imm
         let lbytes = vsub_lane_bytes(sub)
         let is_flt = vsub_is_float(sub)
+        // Register-only fast paths for f64x2 / f64x4 extraction (zero memory traffic!)
+        if is_flt && (sub == VSUB_F64X2 || sub == VSUB_F64X4) {
+            let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
+            if lane == 0 {
+                if dx != ax { vmovapd_xx(mut a, dx, ax) }
+            } else if lane == 1 {
+                vunpckhpd_128(mut a, dx, ax, ax)
+            } else if lane == 2 {
+                vextractf128(mut a, dx, ax, 1)
+            } else {
+                vextractf128(mut a, SCRATCH_XMM0, ax, 1)
+                vunpckhpd_128(mut a, dx, SCRATCH_XMM0, SCRATCH_XMM0)
+            }
+            store_xmm(mut a, m, ra, dst, dx)
+            return
+        }
         // Lane 0 register fast path (zero memory traffic!)
         if lane == 0 {
             if is_flt {
                 let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-                if lbytes == 4 { movss_xx(mut a, dx, ax) } else { movsd_xx(mut a, dx, ax) }
-                if lbytes == 4 && ty == MT_F64 { cvtss2sd(mut a, dx, dx) }
+                if dx != ax { vmovapd_xx(mut a, dx, ax) }
+                if lbytes == 4 && ty == MT_F64 { vcvtss2sd(mut a, dx, dx, dx) }
                 store_xmm(mut a, m, ra, dst, dx)
             } else {
                 let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
-                if lbytes == 8 { movq_rx(mut a, dr, ax) }
-                else if lbytes == 4 { movd_rx(mut a, dr, ax); movsx_r64_r32(mut a, dr, dr) }
-                else { movd_rx(mut a, dr, ax); and_ri(mut a, dr, 0xFF) }
+                if lbytes == 8 { vmovq_rx(mut a, dr, ax) }
+                else if lbytes == 4 { vmovd_rx(mut a, dr, ax); movsx_r64_r32(mut a, dr, dr) }
+                else { vmovd_rx(mut a, dr, ax); and_ri(mut a, dr, 0xFF) }
                 store_gpr(mut a, ra, dst, dr)
             }
             return
@@ -3199,9 +3304,9 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         let loff = ra.scratch_off + lane * lbytes
         if is_flt {
             let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-            if lbytes == 4 { movss_xm(mut a, dx, RBP, loff) }
-            else { movsd_xm(mut a, dx, RBP, loff) }
-            if lbytes == 4 && ty == MT_F64 { cvtss2sd(mut a, dx, dx) }
+            if lbytes == 4 { vmovss_xm(mut a, dx, RBP, loff) }
+            else { vmovsd_xm(mut a, dx, RBP, loff) }
+            if lbytes == 4 && ty == MT_F64 { vcvtss2sd(mut a, dx, dx, dx) }
             store_xmm(mut a, m, ra, dst, dx)
         } else {
             let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
@@ -3221,8 +3326,8 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         else { vmovdqu_mx(mut a, RBP, ra.scratch_off, ax) }
         if vsub_is_float(sub) {
             let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
-            if lbytes == 4 { movss_mx(mut a, RBP, loff, bx) }
-            else { movsd_mx(mut a, RBP, loff, bx) }
+            if lbytes == 4 { vmovss_mx(mut a, RBP, loff, bx) }
+            else { vmovsd_mx(mut a, RBP, loff, bx) }
         } else {
             let br = load_gpr(mut a, ra, vb, SCRATCH_GPR)
             if lbytes == 8 { mov_mr(mut a, RBP, loff, br) }
@@ -3298,11 +3403,11 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
                 vextractf128(mut a, SCRATCH_XMM1, ax, 1)
                 vaddpd_128(mut a, dx, ax, SCRATCH_XMM1)
             } else if dx != ax {
-                movsd_xx(mut a, dx, ax)
+                vmovapd_xx(mut a, dx, ax)
             }
             let pair = if vec_256 { dx } else { ax }
-            vshufps_128(mut a, SCRATCH_XMM1, pair, pair, 0x4E)
-            addsd(mut a, dx, SCRATCH_XMM1)
+            vunpckhpd_128(mut a, SCRATCH_XMM1, pair, pair)
+            vaddsd(mut a, dx, dx, SCRATCH_XMM1)
             store_xmm(mut a, m, ra, dst, dx)
             return
         }
@@ -3847,6 +3952,31 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                 }
                 isel_icmp_select(mut a, m, ra, iid)
             } else if op >= MOP_FADD && op <= MOP_F32_TO_F16 {
+                // Fuse single-use `MOP_FMUL` + `MOP_FSUB` (`c - a*b`) into `vfnmadd231sd`!
+                if op == MOP_FMUL && m.in_ty[iid] == MT_F64 && m.in_dst[iid] >= 0 {
+                    let nxt_i = m.in_next[iid]
+                    let mv = m.in_dst[iid]
+                    if nxt_i >= 0 && m.in_op[nxt_i] == MOP_FSUB && m.in_ty[nxt_i] == MT_F64 &&
+                       m.in_dst[nxt_i] >= 0 && m.in_b[nxt_i] == mv && m.in_a[nxt_i] != mv &&
+                       !vreg_used_outside_sel_chain(m, cfg, mv, nxt_i, m.in_next[nxt_i])
+                    {
+                        let va = m.in_a[iid]
+                        let vb = m.in_b[iid]
+                        let vc = m.in_a[nxt_i]
+                        let fdst = m.in_dst[nxt_i]
+                        let dloc = ra.vreg_loc[fdst]
+                        let aloc = ra.vreg_loc[va]
+                        let bloc = ra.vreg_loc[vb]
+                        if dloc >= 0 && dloc != aloc && dloc != bloc {
+                            load_xmm_into(mut a, m, ra, vc, dloc)
+                            let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
+                            let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
+                            vfnmadd231sd(mut a, dloc, ax, bx)
+                            iid = m.in_next[nxt_i]
+                            continue
+                        }
+                    }
+                }
                 isel_float_op(mut a, m, ra, iid)
             } else if op >= MOP_LOAD && op <= MOP_PREFETCH {
                 isel_mem_op(mut a, m, ra, iid)
@@ -3857,6 +3987,161 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
             } else if op >= MOP_SYSCALL && op <= MOP_SET_THREAD_PTR {
                 isel_sys_atomic_hw(mut a, m, ra, iid)
             } else if op >= MOP_VSPLAT && op <= MOP_VSHL {
+                // Fuse `vextract.f64x4/f64x2 (lane 0)` + `fadd`/`fsub` (eliminates redundant lane-0 `vmovapd`!)
+                if op == MOP_VEXTRACT && (m.in_sub[iid] == VSUB_F64X2 || m.in_sub[iid] == VSUB_F64X4) &&
+                   m.in_imm[iid] == 0 && m.in_dst[iid] >= 0
+                {
+                    let ev0 = m.in_dst[iid]
+                    let i1 = m.in_next[iid]
+                    if i1 >= 0 && (m.in_op[i1] == MOP_FADD || m.in_op[i1] == MOP_FSUB) &&
+                       m.in_ty[i1] == MT_F64 && m.in_dst[i1] >= 0 &&
+                       ((m.in_b[i1] == ev0 && m.in_a[i1] != ev0) ||
+                        (m.in_op[i1] == MOP_FADD && m.in_a[i1] == ev0 && m.in_b[i1] != ev0)) &&
+                       !vreg_used_outside_sel_chain(m, cfg, ev0, i1, m.in_next[i1])
+                    {
+                        let other_v = if m.in_b[i1] == ev0 { m.in_a[i1] } else { m.in_b[i1] }
+                        let vx = load_xmm(mut a, m, ra, m.in_a[iid], SCRATCH_XMM0)
+                        let ox = load_xmm(mut a, m, ra, other_v, SCRATCH_XMM1)
+                        let dx = dst_xmm_or(ra, m.in_dst[i1], SCRATCH_XMM0)
+                        if m.in_op[i1] == MOP_FADD { vaddsd(mut a, dx, ox, vx) }
+                        else { vsubsd(mut a, dx, ox, vx) }
+                        store_xmm(mut a, m, ra, m.in_dst[i1], dx)
+                        iid = m.in_next[i1]
+                        continue
+                    }
+                }
+                // Fuse `vextract.f64x4 (lane 2) + fadd/fsub + vextract.f64x4 (lane 3) + fadd/fsub`
+                // into a single `vextractf128` + `vaddsd/vsubsd` + `vunpckhpd` + `vaddsd/vsubsd`!
+                if op == MOP_VEXTRACT && m.in_sub[iid] == VSUB_F64X4 && m.in_imm[iid] == 2 && m.in_dst[iid] >= 0 {
+                    let vec_v = m.in_a[iid]
+                    let ev2 = m.in_dst[iid]
+                    let i1 = m.in_next[iid]
+                    if i1 >= 0 && (m.in_op[i1] == MOP_FADD || m.in_op[i1] == MOP_FSUB) &&
+                       m.in_ty[i1] == MT_F64 && m.in_dst[i1] >= 0 &&
+                       ((m.in_b[i1] == ev2 && m.in_a[i1] != ev2) ||
+                        (m.in_op[i1] == MOP_FADD && m.in_a[i1] == ev2 && m.in_b[i1] != ev2))
+                    {
+                        let acc1 = if m.in_b[i1] == ev2 { m.in_a[i1] } else { m.in_b[i1] }
+                        let acc2 = m.in_dst[i1]
+                        let i2 = m.in_next[i1]
+                        if i2 >= 0 && m.in_op[i2] == MOP_VEXTRACT && m.in_sub[i2] == VSUB_F64X4 &&
+                           m.in_imm[i2] == 3 && m.in_a[i2] == vec_v && m.in_dst[i2] >= 0
+                        {
+                            let ev3 = m.in_dst[i2]
+                            let i3 = m.in_next[i2]
+                            if i3 >= 0 && (m.in_op[i3] == MOP_FADD || m.in_op[i3] == MOP_FSUB) &&
+                               m.in_ty[i3] == MT_F64 && m.in_dst[i3] >= 0 &&
+                               ((m.in_a[i3] == acc2 && m.in_b[i3] == ev3) ||
+                                (m.in_op[i3] == MOP_FADD && m.in_a[i3] == ev3 && m.in_b[i3] == acc2)) &&
+                               !vreg_used_outside_sel_chain(m, cfg, ev2, i1, m.in_next[i1]) &&
+                               !vreg_used_outside_sel_chain(m, cfg, acc2, i3, m.in_next[i3]) &&
+                               !vreg_used_outside_sel_chain(m, cfg, ev3, i3, m.in_next[i3])
+                            {
+                                let vx = load_xmm(mut a, m, ra, vec_v, SCRATCH_XMM0)
+                                vextractf128(mut a, SCRATCH_XMM1, vx, 1)
+                                let ax = load_xmm(mut a, m, ra, acc1, SCRATCH_XMM0)
+                                let dx = dst_xmm_or(ra, m.in_dst[i3], SCRATCH_XMM0)
+                                if m.in_op[i1] == MOP_FADD { vaddsd(mut a, dx, ax, SCRATCH_XMM1) }
+                                else { vsubsd(mut a, dx, ax, SCRATCH_XMM1) }
+                                vunpckhpd_128(mut a, SCRATCH_XMM1, SCRATCH_XMM1, SCRATCH_XMM1)
+                                if m.in_op[i3] == MOP_FADD { vaddsd(mut a, dx, dx, SCRATCH_XMM1) }
+                                else { vsubsd(mut a, dx, dx, SCRATCH_XMM1) }
+                                store_xmm(mut a, m, ra, m.in_dst[i3], dx)
+                                iid = m.in_next[i3]
+                                continue
+                            }
+                        }
+                    }
+                }
+                // Fuse register-only `VSPLAT + VINSERT*` packing of f64x4 / f64x2 (zero memory!)
+                if op == MOP_VSPLAT && m.in_dst[iid] >= 0 &&
+                   (m.in_sub[iid] == VSUB_F64X4 || m.in_sub[iid] == VSUB_F64X2)
+                {
+                    let psub = m.in_sub[iid]
+                    let v0 = m.in_dst[iid]
+                    let i1 = m.in_next[iid]
+                    if i1 >= 0 && m.in_op[i1] == MOP_VINSERT && m.in_sub[i1] == psub &&
+                       m.in_a[i1] == v0 && m.in_imm[i1] == 1 && m.in_dst[i1] >= 0 &&
+                       !vreg_used_outside_sel_chain(m, cfg, v0, i1, m.in_next[i1])
+                    {
+                        if psub == VSUB_F64X2 {
+                            let ax = load_xmm(mut a, m, ra, m.in_a[iid], SCRATCH_XMM0)
+                            let bx = load_xmm(mut a, m, ra, m.in_b[i1], SCRATCH_XMM1)
+                            let dx = dst_xmm_or(ra, m.in_dst[i1], SCRATCH_XMM0)
+                            vunpcklpd_128(mut a, dx, ax, bx)
+                            store_xmm(mut a, m, ra, m.in_dst[i1], dx)
+                            iid = m.in_next[i1]
+                            continue
+                        }
+                        let v1 = m.in_dst[i1]
+                        let i2 = m.in_next[i1]
+                        if i2 >= 0 && m.in_op[i2] == MOP_VINSERT && m.in_sub[i2] == VSUB_F64X4 &&
+                           m.in_a[i2] == v1 && m.in_imm[i2] == 2 && m.in_dst[i2] >= 0 &&
+                           !vreg_used_outside_sel_chain(m, cfg, v1, i2, m.in_next[i2])
+                        {
+                            let v2 = m.in_dst[i2]
+                            let i3 = m.in_next[i2]
+                            if i3 >= 0 && m.in_op[i3] == MOP_VINSERT && m.in_sub[i3] == VSUB_F64X4 &&
+                               m.in_a[i3] == v2 && m.in_imm[i3] == 3 && m.in_dst[i3] >= 0 &&
+                               !vreg_used_outside_sel_chain(m, cfg, v2, i3, m.in_next[i3])
+                            {
+                                let dloc = ra.vreg_loc[m.in_dst[i3]]
+                                let cloc = ra.vreg_loc[m.in_b[i2]]
+                                let eloc = ra.vreg_loc[m.in_b[i3]]
+                                let ax = load_xmm(mut a, m, ra, m.in_a[iid], SCRATCH_XMM0)
+                                let bx = load_xmm(mut a, m, ra, m.in_b[i1], SCRATCH_XMM1)
+                                if dloc >= 0 && dloc != cloc && dloc != eloc {
+                                    vunpcklpd_128(mut a, dloc, ax, bx)
+                                    let cx = load_xmm(mut a, m, ra, m.in_b[i2], SCRATCH_XMM0)
+                                    let ex = load_xmm(mut a, m, ra, m.in_b[i3], SCRATCH_XMM1)
+                                    vunpcklpd_128(mut a, SCRATCH_XMM0, cx, ex)
+                                    vinsertf128(mut a, dloc, dloc, SCRATCH_XMM0, 1)
+                                } else {
+                                    vunpcklpd_128(mut a, SCRATCH_XMM0, ax, bx)
+                                    vmovdqu_mx(mut a, RBP, ra.scratch_off, SCRATCH_XMM0)
+                                    let cx = load_xmm(mut a, m, ra, m.in_b[i2], SCRATCH_XMM0)
+                                    let ex = load_xmm(mut a, m, ra, m.in_b[i3], SCRATCH_XMM1)
+                                    vunpcklpd_128(mut a, SCRATCH_XMM1, cx, ex)
+                                    vmovdqu_xm(mut a, SCRATCH_XMM0, RBP, ra.scratch_off)
+                                    let dx = dst_xmm_or(ra, m.in_dst[i3], SCRATCH_XMM0)
+                                    vinsertf128(mut a, dx, SCRATCH_XMM0, SCRATCH_XMM1, 1)
+                                    store_xmm(mut a, m, ra, m.in_dst[i3], dx)
+                                }
+                                iid = m.in_next[i3]
+                                continue
+                            }
+                        }
+                    }
+                }
+                // Fuse single-use `MOP_VLOAD.f64x4` + `MOP_VFMA.f64x4` into memory-operand `vfmadd231pd`!
+                if op == MOP_VLOAD && m.in_sub[iid] == VSUB_F64X4 && m.in_dst[iid] >= 0 {
+                    let nxt_i = m.in_next[iid]
+                    let ld_v = m.in_dst[iid]
+                    let disp = m.in_imm[iid]
+                    let base_v = m.in_a[iid]
+                    if nxt_i >= 0 && m.in_op[nxt_i] == MOP_VFMA && m.in_sub[nxt_i] == VSUB_F64X4 &&
+                       m.in_dst[nxt_i] >= 0 && fits_i32(disp) && try_alloca_rbp_off(m, ra, base_v) == 0 &&
+                       m.in_c[nxt_i] != ld_v &&
+                       ((m.in_a[nxt_i] == ld_v && m.in_b[nxt_i] != ld_v) ||
+                        (m.in_b[nxt_i] == ld_v && m.in_a[nxt_i] != ld_v))
+                    {
+                        let other_v = if m.in_a[nxt_i] == ld_v { m.in_b[nxt_i] } else { m.in_a[nxt_i] }
+                        let acc_v = m.in_c[nxt_i]
+                        let fma_dst = m.in_dst[nxt_i]
+                        let dloc = ra.vreg_loc[fma_dst]
+                        let oloc = ra.vreg_loc[other_v]
+                        if dloc >= 0 && dloc != oloc &&
+                           !vreg_used_outside_sel_chain(m, cfg, ld_v, nxt_i, m.in_next[nxt_i])
+                        {
+                            load_xmm_into(mut a, m, ra, acc_v, dloc)
+                            let ox = load_xmm(mut a, m, ra, other_v, SCRATCH_XMM0)
+                            let br = load_gpr(mut a, ra, base_v, SCRATCH_GPR)
+                            vfmadd231pd_m(mut a, dloc, ox, br, disp)
+                            iid = m.in_next[nxt_i]
+                            continue
+                        }
+                    }
+                }
                 isel_simd_op(mut a, m, ra, iid)
             }
             iid = m.in_next[iid]

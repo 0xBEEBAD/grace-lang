@@ -9,7 +9,8 @@
 use std.math
 use std.str
 use std.time
-use std.ui_pure.{StyleBase}
+use std.ui_pure.{StyleBase, ui_set_text_measure, ui_has_text_measure}
+use std.collections.{StrMap}
 use std.web_pure.{PureUiNode}
 use std.rt_ui_core.*
 use std.rt_alloc.{grace_calloc, grace_free}
@@ -270,15 +271,30 @@ fn mac_color(packed: i64) -> i64 {
     __mem.foreign_i64(mac_send, cls("NSColor"), sel("colorWithSRGBRed:green:blue:alpha:"), r, g, b, a)
 }
 
-fn mac_font(st: StyleBase) -> i64 {
+fn mac_font_sized(st: StyleBase, size: f64) -> i64 {
+    // NSFontWeight constants, matching the CSS weights of the web renderer.
     var weight = 0.0
-    if st.font_weight >= 700 { weight = 0.4 }
+    if st.font_weight >= 900 { weight = 0.62 }
+    else if st.font_weight >= 800 { weight = 0.56 }
+    else if st.font_weight >= 700 { weight = 0.4 }
     else if st.font_weight >= 600 { weight = 0.3 }
     else if st.font_weight >= 500 { weight = 0.23 }
     else if st.font_weight > 0 && st.font_weight <= 300 { weight = -0.4 }
     let method = if st.font_mono != 0 { "monospacedSystemFontOfSize:weight:" }
         else { "systemFontOfSize:weight:" }
-    pair(cls("NSFont"), method, st.font_size, weight)
+    pair(cls("NSFont"), method, size, weight)
+}
+
+fn mac_font(st: StyleBase) -> i64 {
+    mac_font_sized(st, st.font_size)
+}
+
+// TargetConditionals sets TARGET_ABI_USES_IOS_VALUES on arm64 macOS
+// (Center=1, Right=2), whereas x86_64 AppKit uses Right=1, Center=2.
+fn mac_align(align: i64) -> i64 {
+    if align == 1 { return if ARCH_ARM64 != 0 { 1 } else { 2 } }
+    if align == 2 { return if ARCH_ARM64 != 0 { 2 } else { 1 } }
+    0
 }
 
 fn foreground(st: StyleBase) -> i64 {
@@ -364,30 +380,134 @@ fn mac_border(st: StyleBase, w: f64, h: f64, radius: f64) {
     if r > 0.0 { fill(shape(w - r, 0.0, r, h, 0.0), color) }
 }
 
-fn mac_text(text: str, st: StyleBase, button: bool, w: f64, h: f64) {
-    if str.len(text) == 0 { return }
+fn mac_line_height(st: StyleBase) -> f64 {
+    st.font_size * (if st.line_height > 0.0 { st.line_height } else { 1.2 })
+}
+
+// Font and tracking shared by painting and by layout measurement.
+fn mac_attrs(st: StyleBase, size: f64, font: i64) -> i64 {
     let attrs = msg(cls("NSMutableDictionary"), "dictionary")
-    let paragraph = msg(alloc("NSMutableParagraphStyle"), "init")
-    var align = st.text_align
-    // StyleBase text-align is bit 47. AppKit orders Right before Center.
-    if button && (st.mask_hi & (1 << 15)) == 0 { align = st.justify }
-    let _ = send(paragraph, "setAlignment:", if align == 1 { 2 } else if align == 2 { 1 } else { 0 })
-    if st.truncate != 0 { let _ = send(paragraph, "setLineBreakMode:", 4) }
-    if st.line_height > 0.0 { let _ = scalar(paragraph, "setLineHeightMultiple:", st.line_height) }
     if st.letter_spacing != 0.0 && mac_kern_key != 0 {
-        let spacing = scalar(cls("NSNumber"), "numberWithDouble:", st.letter_spacing * st.font_size)
+        let spacing = scalar(cls("NSNumber"), "numberWithDouble:", st.letter_spacing * size)
         let _ = send2(attrs, "setObject:forKey:", spacing, mac_kern_key)
     }
-    let _ = send2(attrs, "setObject:forKey:", mac_font(st), mac_font_key)
+    let _ = send2(attrs, "setObject:forKey:", font, mac_font_key)
+    attrs
+}
+
+// Text measurement for the layout engine with CoreText's typesetter. Every
+// call returns a scalar (CFRange is two integer registers on both ABIs).
+static mut ct_typesetter: i64 = 0
+static mut ct_break: i64 = 0
+static mut ct_line: i64 = 0
+static mut ct_bounds: i64 = 0
+static mut ct_trailing: i64 = 0
+static mut ct_release: i64 = 0
+static mut mac_measures: StrMap = 0
+static mut mac_measured: i64 = 0
+
+fn mac_measure(text: str, st: StyleBase, size_bits: i64, wrap_bits: i64) -> i64 {
+    let size = math.f64_from_bits(size_bits)
+    let wrap = math.f64_from_bits(wrap_bits)
+    var key = StringBuilder.with_capacity(str.len(text) + 64)
+    key.push_i64(size_bits); key.push_byte(47)
+    key.push_i64(wrap_bits); key.push_byte(47)
+    key.push_i64(__cpu.f64_to_bits(st.letter_spacing)); key.push_byte(47)
+    key.push_i64(st.font_weight * 2 + (if st.font_mono != 0 { 1 } else { 0 })); key.push_byte(47)
+    key.push_str(text)
+    let k = key.finish()
+    let hit = mac_measures.get_or(k, -1)
+    if hit >= 0 { return hit }
+    let token = pool()
+    let font = mac_font_sized(st, size)
+    let line = send2(alloc("NSAttributedString"), "initWithString:attributes:", ns(text), mac_attrs(st, size, font))
+    let n = msg(line, "length")
+    let ts = __mem.foreign_i64(ct_typesetter, line)
+    let limit = if wrap > 0.0 { wrap } else { 1.0e7 }
+    var start: i64 = 0
+    var lines: i64 = 0
+    var widest = 0.0
+    while ts != 0 && start < n {
+        let count = __mem.foreign_i64(ct_break, ts, start, limit)
+        if count <= 0 { break }
+        let ln = __mem.foreign_i64(ct_line, ts, start, count)
+        if ln != 0 {
+            var w = __mem.foreign_f64(ct_bounds, ln, 0, 0, 0)
+            // Strip soft-wrap break whitespace, but preserve explicit spaces on
+            // unwrapped tokens (such as syntax-highlighted indentation) and last lines.
+            if wrap > 0.0 && start + count < n {
+                w -= __mem.foreign_f64(ct_trailing, ln)
+            }
+            widest = math.fmax(widest, w)
+            let _ = __mem.foreign_i64(ct_release, ln)
+        }
+        start += count
+        lines += 1
+    }
+    if n > 0 && str.len(text) > 0 && str.byte_at(text, str.len(text) - 1) == 10 {
+        lines += 1
+    }
+    if ts != 0 { let _ = __mem.foreign_i64(ct_release, ts) }
+    release(line)
+    drain(token)
+    let w64 = if widest > 0.0 { (math.ceil(widest * 64.0) as i64) + 4 } else { 0 }
+    let packed = (math.max(1, lines) << 32) | w64
+    if mac_measured > 20000 { mac_measures.clear(); mac_measured = 0 }
+    mac_measures.insert(k, packed)
+    mac_measured += 1
+    packed
+}
+
+/// Returns true when shaped measurement replaced the layout estimate.
+fn mac_install_measure() -> bool {
+    if ui_has_text_measure() { return false }
+    let _ = mac_load("/System/Library/Frameworks/CoreText.framework/CoreText")
+    ct_typesetter = mac_symbol("CTTypesetterCreateWithAttributedString")
+    ct_break = mac_symbol("CTTypesetterSuggestLineBreak")
+    ct_line = mac_symbol("CTTypesetterCreateLine")
+    ct_bounds = mac_symbol("CTLineGetTypographicBounds")
+    ct_trailing = mac_symbol("CTLineGetTrailingWhitespaceWidth")
+    ct_release = mac_symbol("CFRelease")
+    if ct_typesetter == 0 || ct_break == 0 || ct_line == 0 || ct_bounds == 0 ||
+       ct_trailing == 0 || ct_release == 0 { return false }
+    mac_measures = StrMap.with_capacity(1024)
+    ui_set_text_measure(__mem.addr_of(mac_measure))
+    true
+}
+
+fn mac_text(text: str, st: StyleBase, button: bool, w: f64, h: f64) {
+    if str.len(text) == 0 { return }
+    let font = mac_font(st)
+    let attrs = mac_attrs(st, st.font_size, font)
+    let paragraph = msg(alloc("NSMutableParagraphStyle"), "init")
+    var align = st.text_align
+    // StyleBase text-align is bit 47.
+    if button && (st.mask_hi & (1 << 15)) == 0 { align = st.justify }
+    let _ = send(paragraph, "setAlignment:", mac_align(align))
+    if st.truncate != 0 { let _ = send(paragraph, "setLineBreakMode:", 4) }
+    // A fixed line box, as CSS line-height, so measured and drawn heights agree.
+    // AppKit puts all extra (or negative) leading above the ascender, anchoring
+    // each line's baseline at draw_y + k*lh + lh + descender; shift draw_y by
+    // half the difference to match CSS half-leading for both loose and tight lh.
+    let lh = mac_line_height(st)
+    let _ = scalar(paragraph, "setMinimumLineHeight:", lh)
+    let _ = scalar(paragraph, "setMaximumLineHeight:", lh)
+    let natural = number(font, "ascender") - number(font, "descender")
     let _ = send2(attrs, "setObject:forKey:", foreground(st), mac_color_key)
     let _ = send2(attrs, "setObject:forKey:", paragraph, mac_paragraph_key)
     release(paragraph)
     let line = send2(alloc("NSAttributedString"), "initWithString:attributes:", ns(text), attrs)
-    let width = math.fmax(1.0, w - st.pad_l - st.pad_r)
-    let height = math.fmax(1.0, h - st.pad_t - st.pad_b)
-    var y = st.pad_t
-    if button { y += math.fmax(0.0, (height - st.font_size * 1.2) * 0.5) }
-    let _ = rect(line, "drawInRect:", st.pad_l, y, width, math.fmax(st.font_size * 1.5, height))
+    let left = st.pad_l + st.bdr_l
+    let width = math.fmax(1.0, w - left - st.pad_r - st.bdr_r)
+    let height = math.fmax(1.0, h - st.pad_t - st.pad_b - st.bdr_t - st.bdr_b)
+    var lines: i64 = 1
+    if ui_has_text_measure() && st.truncate == 0 {
+        lines = mac_measure(text, st, __cpu.f64_to_bits(st.font_size), __cpu.f64_to_bits(width)) >> 32
+    }
+    let used = (lines as f64) * lh
+    let y = st.pad_t + st.bdr_t + (height - used) * 0.5 - (lh - natural) * 0.5
+    let draw_w = if align == 0 && st.truncate == 0 { width + 0.5 } else { width }
+    let _ = rect(line, "drawInRect:", left, y, draw_w, math.fmax(used, height) + math.fmax(lh, natural))
     release(line)
 }
 
@@ -455,8 +575,15 @@ fn paint_content(host: MacHost, index: i64, st: StyleBase, w: f64, h: f64, r: f6
         }
     } else if str.eq(tag, "Switch") || str.eq(tag, "Toggle") || str.eq(tag, "Checkbox") ||
               str.eq(tag, "Slider") || str.eq(tag, "Progress") {
+        var value = layout.toggle_at(index)
+        if str.eq(tag, "Slider") || str.eq(tag, "Progress") {
+            let lo = node.prop_f64("min", 0.0)
+            let hi = node.prop_f64("max", 1.0)
+            let raw = node.prop_f64("value", lo)
+            value = if hi > lo { math.fmin(1.0, math.fmax(0.0, (raw - lo) / (hi - lo))) } else { 0.0 }
+        }
         paint_control(if str.eq(tag, "Toggle") { "Switch" } else { tag }, st, w, h, r,
-            layout.toggle_at(index), grace_nui_window_is_dark(host.win))
+            value, grace_nui_window_is_dark(host.win))
     } else if index + 1 >= layout.node_count() || layout.parent_at(index + 1) != index {
         // Text children are folded into their parent by PureLayout.
         let button = str.eq(tag, "Button") || str.eq(tag, "Link") || str.eq(tag, "A") ||
@@ -680,7 +807,7 @@ fn canvas_text(cmd: NuiCanvasCmd, width: f64) {
     let _ = send2(attrs, "setObject:forKey:", mac_color(cmd.color), mac_color_key)
     if right {
         let p = msg(alloc("NSMutableParagraphStyle"), "init")
-        let _ = send(p, "setAlignment:", 1)
+        let _ = send(p, "setAlignment:", mac_align(2))
         let _ = send2(attrs, "setObject:forKey:", p, mac_paragraph_key)
         release(p)
     }
@@ -1394,6 +1521,13 @@ pub fn host_run(mut a: NuiApp) -> i64 {
     }
     mac_tls = __cpu.thread_ptr()
     let outer = pool()
+    if mac_install_measure() {
+        var dirty = a.first
+        while __mem.ptr_of(dirty) != 0 {
+            if dirty.renders > 0 { nui_layout(mut dirty, false) }
+            dirty = dirty.next
+        }
+    }
     let app = msg(cls("NSApplication"), "sharedApplication")
     if app == 0 || !mac_register() { drain(outer); return 1 }
     let _ = send(app, "setActivationPolicy:", 0)

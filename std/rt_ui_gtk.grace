@@ -6,7 +6,8 @@ use std.math
 use std.str
 use std.sys
 use std.rt_alloc.{grace_calloc, grace_free}
-use std.ui_pure.{PureLayout, StyleBase}
+use std.ui_pure.{PureLayout, StyleBase, ui_set_text_measure, ui_has_text_measure}
+use std.collections.{StrMap}
 use std.web_pure.{PureUiNode}
 use std.rt_ui_core.*
 
@@ -314,40 +315,116 @@ fn solid(cr: i64, x: f64, y: f64, w: f64, h: f64, radius: f64, color: i64) {
     fill(cr, color)
 }
 
-fn draw_text(cr: i64, text: str, x: f64, y: f64, w: f64, h: f64, size: f64,
-             weight: i64, mono: bool, align: i64, truncate: bool, spacing: f64, color: i64) {
-    if str.len(text) == 0 || size <= 0.0 { return }
-    let layout = g1("pango_cairo_create_layout", cr)
+// Font, tracking and CSS-style line height shared by painting and by the
+// layout engine's measurements, so a box is sized for the glyphs it shows.
+fn pango_style(layout: i64, text: str, size: f64, weight: i64, mono: bool, spacing: f64, line: f64) {
     let font = g0("pango_font_description_new")
-    let family = if mono { "Monospace" } else { "Sans" }
+    let family = if mono { "JetBrains Mono,JetBrainsMono Nerd Font,Monospace" } else { "Inter,Helvetica Neue,Sans" }
     let _ = g2("pango_font_description_set_family", font, __mem.ptr_of(family))
     let _ = __mem.foreign_i64(gtk("pango_font_description_set_absolute_size"), font, size * 1024.0)
     if weight > 0 { let _ = g2("pango_font_description_set_weight", font, weight) }
     let _ = g2("pango_layout_set_font_description", layout, font)
     let _ = g1("pango_font_description_free", font)
     let _ = g3("pango_layout_set_text", layout, __mem.ptr_of(text), -1)
+    let attrs = g0("pango_attr_list_new")
     if spacing != 0.0 {
-        let attrs = g0("pango_attr_list_new")
-        let attr = g1("pango_attr_letter_spacing_new", (spacing * size * 1024.0) as i64)
-        let _ = g2("pango_attr_list_insert", attrs, attr)
-        let _ = g2("pango_layout_set_attributes", layout, attrs)
-        let _ = g1("pango_attr_list_unref", attrs)
+        let _ = g2("pango_attr_list_insert", attrs, g1("pango_attr_letter_spacing_new", (spacing * size * 1024.0) as i64))
     }
-    if w > 0.0 {
-        let _ = g2("pango_layout_set_width", layout, (w * 1024.0) as i64)
-        let _ = g2("pango_layout_set_alignment", layout, align)
-        let _ = g2("pango_layout_set_wrap", layout, 2)
-        if truncate { let _ = g2("pango_layout_set_ellipsize", layout, 3) }
+    // Pango 1.50+: an absolute line height matches CSS line-height, with the
+    // leading split above and below each line.
+    if line > 0.0 && gtk("pango_attr_line_height_new_absolute") != 0 {
+        let _ = g2("pango_attr_list_insert", attrs, g1("pango_attr_line_height_new_absolute", (line * size * 1024.0) as i64))
     }
+    let _ = g2("pango_layout_set_attributes", layout, attrs)
+    let _ = g1("pango_attr_list_unref", attrs)
+}
+
+fn draw_text(cr: i64, text: str, x: f64, y: f64, w: f64, h: f64, size: f64,
+             weight: i64, mono: bool, align: i64, truncate: bool, spacing: f64, line: f64, color: i64) {
+    if str.len(text) == 0 || size <= 0.0 { return }
+    let layout = g1("pango_cairo_create_layout", cr)
+    pango_style(layout, text, size, weight, mono, spacing, line)
     var tw: i64 = 0
     var th: i64 = 0
     let _ = g3("pango_layout_get_pixel_size", layout, __mem.addr_of(tw), __mem.addr_of(th))
-    let left = if w <= 0.0 && align == 2 { x - (tw as f64) } else { x }
-    move_to(cr, left, y + math.fmax(0.0, (h - (th as f64)) * 0.5))
+    var left = x
+    if w <= 0.0 {
+        if align == 2 { left = x - (tw as f64) }
+    } else if truncate || (tw as f64) > w + 1.0 {
+        // Wrap only at word boundaries. The layout engine sized this box with
+        // the same shaping, so a word never needs to be split or hyphenated.
+        let _ = g2("pango_layout_set_width", layout, math.ceil((w + 1.0) * 1024.0) as i64)
+        let _ = g2("pango_layout_set_alignment", layout, align)
+        let _ = g2("pango_layout_set_wrap", layout, 0)
+        if truncate { let _ = g2("pango_layout_set_ellipsize", layout, 3) }
+        let _ = g3("pango_layout_get_pixel_size", layout, __mem.addr_of(tw), __mem.addr_of(th))
+    } else if align == 1 {
+        left = x + (w - (tw as f64)) * 0.5
+    } else if align == 2 {
+        left = x + w - (tw as f64)
+    }
+    // Centre the line boxes like CSS half-leading, even when a tight line
+    // height makes them taller than the element box.
+    move_to(cr, left, y + (h - (th as f64)) * 0.5)
     source(cr, color)
     let _ = g2("pango_cairo_show_layout", cr, layout)
     let _ = g1("cairo_new_path", cr)
     g_unref(layout)
+}
+
+// Text measurement for the layout engine. A Pango context does not need a
+// display, so offscreen screenshots measure exactly as a mapped window does.
+static mut pango_context: i64 = 0
+static mut pango_cache: StrMap = 0
+static mut pango_cached: i64 = 0
+
+fn gtk_measure(text: str, st: StyleBase, size_bits: i64, wrap_bits: i64) -> i64 {
+    let size = math.f64_from_bits(size_bits)
+    let wrap = math.f64_from_bits(wrap_bits)
+    let line = if st.line_height > 0.0 { st.line_height } else { 1.2 }
+    var key = StringBuilder.with_capacity(str.len(text) + 64)
+    key.push_i64(size_bits); key.push_byte(47)
+    key.push_i64(wrap_bits); key.push_byte(47)
+    key.push_i64(__cpu.f64_to_bits(st.letter_spacing)); key.push_byte(47)
+    key.push_i64(__cpu.f64_to_bits(line)); key.push_byte(47)
+    key.push_i64(st.font_weight * 2 + (if st.font_mono != 0 { 1 } else { 0 })); key.push_byte(47)
+    key.push_str(text)
+    let k = key.finish()
+    let hit = pango_cache.get_or(k, -1)
+    if hit >= 0 { return hit }
+    let layout = g1("pango_layout_new", pango_context)
+    pango_style(layout, text, size, st.font_weight, st.font_mono != 0, st.letter_spacing, line)
+    if wrap > 0.0 {
+        let _ = g2("pango_layout_set_width", layout, math.floor(wrap * 1024.0) as i64)
+        let _ = g2("pango_layout_set_wrap", layout, 0)
+    }
+    // Logical extents in Pango units, rounded up with one pixel of slack for
+    // the hinting differences between this context and a Cairo surface.
+    let rect = __mem.stack_alloc(32)
+    let _ = g3("pango_layout_get_extents", layout, 0, rect)
+    let width = ((__mem.load_u32(rect, 8) & 0x7fffffff) as f64) / 1024.0
+    let lines = g1("pango_layout_get_line_count", layout) & 0xffffffff
+    g_unref(layout)
+    let w64 = if width > 0.0 { (math.ceil(width * 64.0) as i64) + 16 } else { 0 }
+    let packed = (lines << 32) | w64
+    if pango_cached > 20000 { pango_cache.clear(); pango_cached = 0 }
+    pango_cache.insert(k, packed)
+    pango_cached += 1
+    packed
+}
+
+/// Installs shaped text measurement once Pango can be loaded. Returns true
+/// when the layout engine switched from its estimate and must relayout.
+fn gtk_install_measure() -> bool {
+    if ui_has_text_measure() { return false }
+    if !gtk_load() || gtk("pango_cairo_font_map_get_default") == 0 { return false }
+    let map = g0("pango_cairo_font_map_get_default")
+    if map == 0 { return false }
+    pango_context = g1("pango_font_map_create_context", map)
+    if pango_context == 0 { return false }
+    pango_cache = StrMap.with_capacity(1024)
+    ui_set_text_measure(__mem.addr_of(gtk_measure))
+    true
 }
 
 fn draw_canvas(cr: i64, win: NuiWindow, node: PureUiNode) {
@@ -403,7 +480,7 @@ fn draw_canvas(cr: i64, win: NuiWindow, node: PureUiNode) {
         } else if str.starts_with(op, "fill_text") {
             let align = if str.ends_with(op, "_right") { 2 } else { 0 }
             draw_text(cr, cmd.text, cmd.x, cmd.y, 0.0, 0.0, cmd.h, 400, str.contains(op, "mono"),
-                      align, false, 0.0, cmd.color)
+                      align, false, 0.0, 0.0, cmd.color)
         } else {
             if str.ends_with(op, "_circle") {
                 arc(cr, cmd.x, cmd.y, math.fmax(0.0, cmd.radius), 0.0, 2.0 * math.PI)
@@ -560,7 +637,7 @@ fn draw_contents(cr: i64, win: NuiWindow, i: i64, st: StyleBase, w: f64, h: f64,
     } else if str.eq(tag, "WebView") {
         if offline || !host_has_webview() {
             let msg = if offline { "WebView requires a desktop session" } else { "Install WebKitGTK 6.0 to display this view" }
-            draw_text(cr, msg, 12.0, 0.0, w - 24.0, h, 14.0, 500, false, 1, false, 0.0, st.color)
+            draw_text(cr, msg, 12.0, 0.0, w - 24.0, h, 14.0, 500, false, 1, false, 0.0, 0.0, st.color)
         }
     } else if editor_tag(tag) {
         if offline {
@@ -569,7 +646,7 @@ fn draw_contents(cr: i64, win: NuiWindow, i: i64, st: StyleBase, w: f64, h: f64,
                        else if password(node, tag) { str.repeat("•", str.len(value)) }
                        else { value }
             draw_text(cr, text, st.pad_l, 0.0, w - st.pad_l - st.pad_r, h,
-                      st.font_size, st.font_weight, st.font_mono != 0, 0, true, st.letter_spacing, st.color)
+                      st.font_size, st.font_weight, st.font_mono != 0, 0, true, st.letter_spacing, 0.0, st.color)
         }
     } else if i + 1 >= win.layout.node_count() || win.layout.parent_at(i + 1) != i {
         if node.child_count() == 0 && !str.eq(tag, "#text") && !node.has_prop("text") { return }
@@ -579,9 +656,11 @@ fn draw_contents(cr: i64, win: NuiWindow, i: i64, st: StyleBase, w: f64, h: f64,
             str.eq(tag, "Pill") || str.eq(tag, "Badge")) {
             if st.justify <= 2 { align = st.justify }
         }
-        draw_text(cr, text, st.pad_l, st.pad_t, math.fmax(1.0, w - st.pad_l - st.pad_r),
-                  h - st.pad_t - st.pad_b, st.font_size, st.font_weight, st.font_mono != 0,
-                  align, st.truncate != 0, st.letter_spacing, st.color)
+        draw_text(cr, text, st.pad_l + st.bdr_l, st.pad_t + st.bdr_t,
+                  math.fmax(1.0, w - st.pad_l - st.pad_r - st.bdr_l - st.bdr_r),
+                  h - st.pad_t - st.pad_b - st.bdr_t - st.bdr_b, st.font_size, st.font_weight, st.font_mono != 0,
+                  align, st.truncate != 0, st.letter_spacing,
+                  if st.line_height > 0.0 { st.line_height } else { 1.2 }, st.color)
     }
 }
 
@@ -1229,6 +1308,13 @@ pub fn host_run(mut a: NuiApp) -> i64 {
         let _ = g1("g_set_application_name", __mem.ptr_of(a.name))
         gtk_named = true
     }
+    if gtk_install_measure() {
+        var w = a.first
+        while __mem.ptr_of(w) != 0 {
+            if w.renders > 0 { nui_layout(mut w, false) }
+            w = w.next
+        }
+    }
     let provider = gtk_style()
     let settings = g0("gtk_settings_get_default")
     gtk_theme_changed(settings, 0, mut a)
@@ -1285,6 +1371,7 @@ pub fn host_screenshot(mut win: NuiWindow, path: str) -> bool {
     if str.len(path) == 0 || win.closed || win.width <= 0 || win.height <= 0 || !gtk_load() { return false }
     let host = gtk_host(win)
     if __mem.ptr_of(host) != 0 && gtk_capture(host, path) { return true }
+    if gtk_install_measure() && win.renders > 0 { nui_layout(mut win, false) }
     nui_step(mut win, 0)
     let surface = g3("cairo_image_surface_create", 0, win.width, win.height)
     let cr = g1("cairo_create", surface)

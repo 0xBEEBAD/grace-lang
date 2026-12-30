@@ -175,3 +175,112 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("${total}\n")?
     0
 }
+
+namespace blood_std.sha512
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 67_108_864u64
+    let b: Vec<u8> = Vec.zeroed_u8(n)
+    let i: u64 = 0u64
+    while i < n {
+        b[i] = ((i * 31u64 + 17u64) & 255u64).to_u8()
+        i += 4096u64
+    }
+    let d: [u8; 64] = std.crypto.sha512(b)
+    let hex: str = std.enc.hex_str(d)
+    std.sys.Stdio.write_out("${hex}\n")?
+    0
+}
+
+namespace blood_std.crc32
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 100_000_000u64
+    let b: Vec<u8> = Vec.zeroed_u8(n)
+    let i: u64 = 0u64
+    while i < n {
+        b[i] = ((i * 19u64 + 7u64) & 255u64).to_u8()
+        i += 4096u64
+    }
+    let c: u32 = std.hash.crc32(b)
+    std.sys.Stdio.write_out("${c}\n")?
+    0
+}
+
+namespace blood_std.aes_gcm
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.crypto.AeadError } {
+    let n: u64 = 33_554_432u64
+    let key: Vec<u8> = Vec.zeroed_u8(32u64)
+    for i in 0u64..32u64 { key[i] = ((i * 7u64 + 3u64) & 255u64).to_u8() }
+    let nonce: Vec<u8> = Vec.zeroed_u8(12u64)
+    for i in 0u64..12u64 { nonce[i] = ((i * 11u64 + 5u64) & 255u64).to_u8() }
+    let aad: Vec<u8> = Vec.zeroed_u8(16u64)
+    for i in 0u64..16u64 { aad[i] = ((i * 13u64 + 1u64) & 255u64).to_u8() }
+    let pt: Vec<u8> = Vec.zeroed_u8(n)
+    let i: u64 = 0u64
+    while i < n {
+        pt[i] = ((i * 17u64 + 9u64) & 255u64).to_u8()
+        i += 4096u64
+    }
+
+    let k = std.crypto.AesGcmKey.new(key)?
+    let sealed: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 16u64)
+    std.crypto.AesGcmKey.seal(k, nonce, aad, pt, mut sealed)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    std.crypto.AesGcmKey.open(k, nonce, aad, sealed.view_of(), mut out)?
+    let out_v = out.view_of()
+    let sealed_v = sealed.view_of()
+    if out_v.len() != n { return 2 }
+
+    let sum: i64 = out_v.len().to_i64()
+    for t in 0u64..16u64 {
+        sum += sealed_v[n + t].to_i64()
+    }
+    let j: u64 = 0u64
+    while j < n {
+        sum += out_v[j].to_i64()
+        j += 4096u64
+    }
+    std.sys.Stdio.write_out("${sum}\n")?
+    0
+}
+
+namespace blood_std.hex
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let n: u64 = 33_554_432u64
+    let b: Vec<u8> = Vec.zeroed_u8(n)
+    let i: u64 = 0u64
+    while i < n {
+        b[i] = ((i * 13u64 + 5u64) & 255u64).to_u8()
+        i += 4096u64
+    }
+    let encoded: str = std.enc.hex_str(b)
+    let dec: Vec<u8> = std.enc.hex_decode_vec(encoded)?
+    let sum: i64 = dec.len().to_i64()
+    let j: u64 = 0u64
+    while j < dec.len() {
+        sum += dec[j].to_i64()
+        j += 4096u64
+    }
+    std.sys.Stdio.write_out("${sum}\n")?
+    0
+}
+
+namespace blood_std.gzip
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.compress.gzip.Error } {
+    let raw: Vec<u8> = std.sys.Fs.read("/tmp/grace_std_bench/payload_4m.txt")?
+    let gz: Vec<u8> = std.compress.gzip.compress(raw)
+    let dec: Vec<u8> = std.compress.gzip.decompress(gz, 16_777_216u64)?
+    if dec.len() != raw.len() { return 2 }
+    let sum: i64 = dec.len().to_i64()
+    let i: u64 = 0u64
+    while i < dec.len() {
+        sum += dec[i].to_i64()
+        i += 4096u64
+    }
+    std.sys.Stdio.write_out("${sum}\n")?
+    0
+}

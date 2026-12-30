@@ -12,6 +12,8 @@ use std.sys
 use std.time
 use std.bytes
 use std.http
+use std.thread
+use std.thread.{Thread}
 use compiler.embedded.*
 use compiler.ast.*
 use compiler.parser.*
@@ -201,7 +203,39 @@ fn web_compile_client(path: str, level: i64, checked: bool) -> str with fs.Read 
 }
 
 fn web_ssr_prerender(entry_path: str, out_dir: str, js_url: str, wasm_url: str) -> i64 with fs.Read + fs.Write {
-    let bin = web_compile_native_server_bin(entry_path, 0, false)
+    web_ssr_prerender_bin(entry_path, out_dir, js_url, wasm_url, "")
+}
+
+// The compiler keeps its front-end state in globals, so a concurrent build
+// runs in a child compiler: `/proc/self/exe` survives an atomic self-update.
+fn web_self_exe() -> str with fs.Read {
+    if sys.os() == "linux" && fs.is_file("/proc/self/exe") { return "/proc/self/exe" }
+    if sys.os() == "windows" { return "" }
+    let resolved = sys.find_in_path(sys.arg(0))
+    if str.len(resolved) == 0 { return "" }
+    fs.abs_path(resolved)
+}
+
+// Start the -O0 native prerender binary in a child compiler. It shares the
+// native build cache, so an unchanged program is restored in either process.
+fn web_spawn_ssr_build(entry_path: str, bin: str) -> Thread with fs.Read {
+    let exe = web_self_exe()
+    let entry = entry_path
+    let out = bin
+    thread.spawn(|| {
+        if str.len(exe) == 0 { return 1 }
+        var argv = StrVec.with_capacity(5)
+        argv.push(exe)
+        argv.push("build")
+        argv.push(entry)
+        argv.push("-o")
+        argv.push(out)
+        sys.exec_capture(argv)
+    })
+}
+
+fn web_ssr_prerender_bin(entry_path: str, out_dir: str, js_url: str, wasm_url: str, prebuilt: str) -> i64 with fs.Read + fs.Write {
+    let bin = if str.len(prebuilt) > 0 { prebuilt } else { web_compile_native_server_bin(entry_path, 0, false) }
     if str.len(bin) == 0 {
         if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
         return -1
@@ -647,8 +681,34 @@ fn copy_dir_recursive(src_dir: str, dst_dir: str) -> i64 with fs.Read + fs.Write
     count
 }
 
+// `GRACE_WEB_PROFILE=1` prints the duration of each `grace web build` phase.
+fn web_phase(name: str, t: i64) -> i64 {
+    let now = time.now_ns()
+    if sys.has_env("GRACE_WEB_PROFILE") {
+        io.eprintln(str.concat("  phase   ", str.concat(name, str.concat(" ", format_ms_tenths(now - t)))))
+    }
+    now
+}
+
+// The generated API docs are current when their index is newer than every
+// stdlib source and than the compiler which generated them.
+fn web_std_docs_fresh(src_dir: str, index: str) -> bool with fs.Read {
+    let stamp = fs.mtime_sec(index)
+    if stamp <= 0 { return false }
+    if sys.os() == "linux" && fs.mtime_sec("/proc/self/exe") >= stamp { return false }
+    let files = fs.list_dir(src_dir)
+    var i: i64 = 0
+    while i < files.len() {
+        let name = files.get(i)
+        if str.ends_with(name, ".grace") && fs.mtime_sec(fs.path_join(src_dir, name)) >= stamp { return false }
+        i += 1
+    }
+    true
+}
+
 fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs.Read + fs.Write {
     let t0 = time.now_ns()
+    var tp = t0
     if !fs.mkdir_all(out_dir) {
         io.eprintln(str.concat("error: cannot create ", out_dir))
         return 1
@@ -656,7 +716,7 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
 
     // 0. If building the official Grace site, auto-refresh Markdown stdlib API docs (`docs/std/*.md`)
     //    so `site/pages/std_docs.grace` embeds up-to-date API docs directly into the unified `std.ui` app.
-    if str.eq(site_dir, "site") && fs.is_dir("std") {
+    if str.eq(site_dir, "site") && fs.is_dir("std") && !web_std_docs_fresh("std", "docs/std/INDEX.md") {
         let _ = doc_generate_md_dir(
             "std",
             "docs/std",
@@ -664,6 +724,7 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
             "Grace Standard Library",
             "https://github.com/egoist/grace/blob/master/std"
         )
+        tp = web_phase("docs", tp)
     }
 
     // 1. If `<site_dir>/app.grace` exists, build the full `std.ui` WebAssembly app (`--target web --release`)
@@ -675,8 +736,14 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
     var srv_fn_count: i64 = 0
     var is_fullstack = false
     if fs.is_file(app_entry) {
+        // The static prerender binary compiles concurrently with the client.
+        let ssr_pre = native_tmp(bp_cache_dir())
+        var ssr_job: Thread = web_spawn_ssr_build(app_entry, ssr_pre)
+        // The child publishes its output atomically, so presence means success.
+        defer { let _ = ssr_job.join(); let _ = fs.remove(ssr_pre) }
         let cached_wasm = web_compile_client(app_entry, 3, false)
         if str.len(cached_wasm) == 0 { return 1 }
+        tp = web_phase("wasm", tp)
         defer { let _ = fs.remove(cached_wasm) }
         srv_fn_count = mod_server_fn_count(g_mod_root[0])
         is_fullstack = force_server || srv_fn_count > 0
@@ -691,6 +758,7 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
             return 1
         }
         app_wasm_bytes = fs.file_size(cached_wasm)
+        tp = web_phase("bundle", tp)
         var ln = StringBuilder.with_capacity(96)
         ln.push_str("  ui app  ")
         ln.push_str(app_entry)
@@ -725,7 +793,11 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
             println(fln.finish())
         } else {
             // 1b. Static Site Generation (SSR): prerender every route registered on `Router` to real static HTML!
-            ssr_route_count = web_ssr_prerender(app_entry, out_dir, "/grace_web.js", "/app.wasm")
+            let _ = ssr_job.join()
+            let ready = fs.is_file(ssr_pre) && fs.file_size(ssr_pre) > 0
+            tp = web_phase("ssr-build", tp)
+            ssr_route_count = web_ssr_prerender_bin(app_entry, out_dir, "/grace_web.js", "/app.wasm", if ready { ssr_pre } else { "" })
+            tp = web_phase("ssr", tp)
             if ssr_route_count < 0 {
                 io.eprintln("error: static SSR prerendering failed")
                 return 1
@@ -816,6 +888,7 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
         argv.push(bin)
         let rc = sys.exec_argv(argv)
         if rc != 0 { return rc }
+        tp = web_phase("site", tp)
     }
 
     let dt = time.now_ns() - t0

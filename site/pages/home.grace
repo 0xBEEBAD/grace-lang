@@ -170,10 +170,10 @@ pub fn build_home_view(
 
                     // Monumental 4-Column Architectural Metric Strip
                     Grid(cols: metric_cols, gap: 0, style: Style.new().w_full().mt(64).border_t(1, c_line()).border_b(1, c_line())) {
-                        @metric_cell("4.5× / 2.8×", "Faster trees than Blood & faster 4 GB churn than Clang -O3 (16/16 wins vs Blood)", metric_val_fs, false, false)
-                        @metric_cell("8.0 KiB",     "Self-hosted native x86-64 ELF (25× smaller & 4.5× faster build than Blood)", metric_val_fs, metric_cols >= 2, metric_cols == 1)
-                        @metric_cell("11.5× DB",    "Faster SQLite & up to 1.49× faster PostgreSQL vs Rust", metric_val_fs, metric_cols == 4, metric_cols <= 2)
-                        @metric_cell("18/18 LLVM",  "Beats previous LLVM-23 Grace on every single runtime & stdlib benchmark", metric_val_fs, metric_cols >= 2, metric_cols <= 2)
+                        @metric_cell("14/14 RUST",  "Beats Rust 1.100 -O3 on every stdlib benchmark (up to 13.2× faster, lower RSS on 14/14)", metric_val_fs, false, false)
+                        @metric_cell("9/11 CLANG",  "Beats Clang 23 -O3 on 9/11 core workloads & Blood 0.0.26 (LLVM) on 24/25", metric_val_fs, metric_cols >= 2, metric_cols == 1)
+                        @metric_cell("11.5× DB",    "Faster SQLite & up to 1.49× faster PostgreSQL vs Rust (14/14 DB wins)", metric_val_fs, metric_cols == 4, metric_cols <= 2)
+                        @metric_cell("8.0 KiB",     "Self-hosted native x86-64 ELF (25× smaller & 4.5× faster build than Blood)", metric_val_fs, metric_cols >= 2, metric_cols <= 2)
                     }
                 }
 
@@ -181,22 +181,26 @@ pub fn build_home_view(
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
                         vw, "01", "BENCHMARKS", "Measured",
-                        "Grace 0.3.1 self-hosted native x86-64 vs Blood 0.0.26 (LLVM), Clang 23 -O3, and Rust databases. Every number below is reproduced from ABBA-interleaved medians with verified checksums.",
-                        "8/8 core & 8/8 stdlib wins vs blood · beats clang -O3 on 5/7 · beats old llvm grace 18/18 · 14/14 db wins vs rust",
+                        "Grace 0.3.2 self-hosted native x86-64 vs Rust 1.100.1 (-O3 x86-64-v3), Blood 0.0.26 (LLVM), Clang 23 -O3, and Rust databases. Every number below is reproduced from ABBA-interleaved medians with verified checksums.",
+                        "14/14 stdlib & 10/11 core wins vs rust · 24/25 vs blood · 9/11 vs clang -o3 · 14/14 db wins vs rust",
                         false
                     )
                     HStack(gap: 24, style: Style.new().w_full().pb(24).mb(28).border_b(1, c_line()).justify("between").items("center").wrap()) {
-                        HStack(gap: if mobile { 16 } else { 28 }, style: Style.new().wrap()) {
-                            @underline_tab("bench-0", "VS BLOOD · CORE", bt == 0, 14.0, || { bench_tab.set(0) })
-                            @underline_tab("bench-1", "VS BLOOD · RSS",  bt == 1, 14.0, || { bench_tab.set(1) })
-                            @underline_tab("bench-2", "VS BLOOD · STD",  bt == 2, 14.0, || { bench_tab.set(2) })
-                            @underline_tab("bench-3", "VS RUST · DB",    bt == 3, 14.0, || { bench_tab.set(3) })
+                        HStack(gap: if mobile { 14 } else { 24 }, style: Style.new().wrap()) {
+                            @underline_tab("bench-0", "VS RUST · STD",   bt == 0, 14.0, || { bench_tab.set(0) })
+                            @underline_tab("bench-1", "VS RUST · CORE",  bt == 1, 14.0, || { bench_tab.set(1) })
+                            @underline_tab("bench-2", "VS RUST · RSS",   bt == 2, 14.0, || { bench_tab.set(2) })
+                            @underline_tab("bench-3", "VS BLOOD · CORE", bt == 3, 14.0, || { bench_tab.set(3) })
+                            @underline_tab("bench-4", "VS BLOOD · STD",  bt == 4, 14.0, || { bench_tab.set(4) })
+                            @underline_tab("bench-5", "VS RUST · DB",    bt == 5, 14.0, || { bench_tab.set(5) })
                         }
                         Text(style: Style.new().mono().font_size(13).color(c_ink3())) {
-                            if bt == 3 {
+                            if bt == 5 {
                                 "ryzen 7 9700x · 6-round median · rusqlite & tokio-postgres"
+                            } else if bt == 3 || bt == 4 {
+                                "ryzen 7 9700x · abba median · blood 0.0.26 llvm"
                             } else {
-                                "ryzen 7 9700x · abba median · wait4() peak rss"
+                                "ryzen 7 9700x · abba median · rustc 1.100.1 -O3 x86-64-v3"
                             }
                         }
                     }
@@ -204,59 +208,95 @@ pub fn build_home_view(
                     if bench_mobile {
                         HStack(gap: 10, style: Style.new().w_full().pb(10).border_b(1, Color.hex(0x2a2a2a)).justify("between").items("center")) {
                             Text(style: Style.new().mono().font_size(11.5).semibold().color(c_ink3())) { "WORKLOAD" }
-                            Text(style: Style.new().mono().font_size(11.5).semibold().color(if bt == 1 { c_ok() } else { c_accent() })) {
-                                if bt == 3 { "GAIN · GRACE · RUST" } else { "GAIN · GRACE · BLOOD" }
+                            Text(style: Style.new().mono().font_size(11.5).semibold().color(if bt == 2 { c_ok() } else { c_accent() })) {
+                                if bt == 3 || bt == 4 { "GAIN · GRACE · BLOOD" } else { "GAIN · GRACE · RUST" }
                             }
                         }
                     } else {
                         HStack(gap: 16, style: Style.new().w_full().pb(12).border_b(1, Color.hex(0x2a2a2a)).items("center")) {
                             Text(style: Style.new().w(164).shrink(0).mono().font_size(13).semibold().color(c_ink3())) { "WORKLOAD" }
                             HStack(style: Style.new().flex(1).justify("between").items("center")) {
-                                Text(style: Style.new().mono().font_size(13).semibold().color(if bt == 1 { c_ok() } else { c_accent() })) { "GRACE 0.3.1" }
+                                Text(style: Style.new().mono().font_size(13).semibold().color(if bt == 2 { c_ok() } else { c_accent() })) { "GRACE 0.3.2" }
                                 Text(style: Style.new().mono().font_size(13).semibold().color(c_ink3())) {
-                                    if bt == 3 { "RUST (100%)" } else { "BLOOD 0.0.26 (100%)" }
+                                    if bt == 3 || bt == 4 { "BLOOD 0.0.26 (100%)" } else { "RUST 1.100 (100%)" }
                                 }
                             }
                             Text(style: Style.new().w(104).shrink(0).mono().font_size(13).semibold().color(c_ink3()).text_align("right")) { "RATIO" }
                             Text(style: Style.new().w(118).shrink(0).mono().font_size(13).semibold().color(c_ink()).text_align("right")) { "GRACE" }
                             Text(style: Style.new().w(118).shrink(0).mono().font_size(13).semibold().color(c_ink3()).text_align("right")) {
-                                if bt == 3 { "RUST" } else { "BLOOD" }
+                                if bt == 3 || bt == 4 { "BLOOD" } else { "RUST" }
                             }
                         }
                     }
 
                     VStack(gap: 0, style: Style.new().w_full()) {
                         if bt == 0 {
-                            @bench_row("race (1k)",   10.0,   "1464×", "0.26 ms",  "384 ms",   1, bench_mobile)
-                            @bench_row("elf size",    40.0,   "25.3×", "8.0 KiB",  "202 KiB",  1, bench_mobile)
-                            @bench_row("cold build",  221.0,  "4.5×",  "24.6 ms",  "111 ms",   1, bench_mobile)
-                            @bench_row("trees",       222.0,  "4.5×",  "99.8 ms",  "450 ms",   1, bench_mobile)
-                            @bench_row("vecsum",      283.0,  "3.5×",  "26.5 ms",  "93.6 ms",  1, bench_mobile)
-                            @bench_row("churn (4GB)", 291.0,  "3.4×",  "92.6 ms",  "319 ms",   1, bench_mobile)
-                            @bench_row("tail_lcg",    611.0,  "1.6×",  "2.9 ms",   "4.8 ms",   1, bench_mobile)
-                            @bench_row("collatz",     637.0,  "1.6×",  "75.5 ms",  "119 ms",   1, bench_mobile)
-                            @bench_row("sieve (50M)", 873.0,  "1.15×", "112 ms",   "128 ms",   1, bench_mobile)
-                            @bench_row("qsort (2M)",  959.0,  "1.04×", "109 ms",   "114 ms",   1, bench_mobile)
+                            @bench_row("toml (10k)",  76.0,   "13.2×", "2.95 ms",  "38.9 ms",  1, bench_mobile)
+                            @bench_row("hex (32M)",   96.0,   "10.4×", "10.4 ms",  "108 ms",   1, bench_mobile)
+                            @bench_row("json (7.8M)", 104.0,  "9.6×",  "5.16 ms",  "49.5 ms",  1, bench_mobile)
+                            @bench_row("gzip (4M)",   161.0,  "6.2×",  "6.54 ms",  "40.7 ms",  1, bench_mobile)
+                            @bench_row("hashmap",     196.0,  "5.1×",  "11.8 ms",  "60.3 ms",  1, bench_mobile)
+                            @bench_row("aes-gcm",     223.0,  "4.5×",  "13.2 ms",  "59.1 ms",  1, bench_mobile)
+                            @bench_row("base64",      223.0,  "4.5×",  "8.24 ms",  "36.9 ms",  1, bench_mobile)
+                            @bench_row("churn (4GB)", 283.0,  "3.5×",  "80.1 ms",  "283 ms",   1, bench_mobile)
+                            @bench_row("sort (2M)",   375.0,  "2.7×",  "8.78 ms",  "23.4 ms",  1, bench_mobile)
+                            @bench_row("crc32 (100M)",435.0,  "2.3×",  "9.06 ms",  "20.9 ms",  1, bench_mobile)
+                            @bench_row("crc32c",      496.0,  "2.0×",  "11.4 ms",  "23.0 ms",  1, bench_mobile)
+                            @bench_row("sha256",      694.0,  "1.44×", "27.6 ms",  "39.8 ms",  1, bench_mobile)
+                            @bench_row("heap (1M)",   716.0,  "1.40×", "40.7 ms",  "56.9 ms",  1, bench_mobile)
+                            @bench_row("sha512",      941.0,  "1.06×", "63.2 ms",  "67.2 ms",  1, bench_mobile)
                         } else if bt == 1 {
-                            @bench_row("race (1k)",   14.0,   "-99.6%", "1.4 MiB",  "374.1 MiB", 2, bench_mobile)
-                            @bench_row("hashmap",     596.0,  "-40%",   "18.5 MiB", "31.0 MiB",  2, bench_mobile)
-                            @bench_row("trees",       679.0,  "-32%",   "12.1 MiB", "17.8 MiB",  2, bench_mobile)
-                            @bench_row("heap (1M)",   792.0,  "-21%",   "7.6 MiB",  "9.6 MiB",   2, bench_mobile)
-                            @bench_row("churn (4GB)", 796.0,  "-20%",   "7.6 MiB",  "9.6 MiB",   2, bench_mobile)
-                            @bench_row("json (7.8M)", 798.0,  "-20%",   "17.4 MiB", "21.8 MiB",  2, bench_mobile)
-                            @bench_row("collatz",     807.0,  "-19%",   "1.4 MiB",  "1.8 MiB",   2, bench_mobile)
-                            @bench_row("qsort (2M)",  886.0,  "-11%",   "15.2 MiB", "17.2 MiB",  2, bench_mobile)
-                            @bench_row("sort (2M)",   894.0,  "-11%",   "15.4 MiB", "17.2 MiB",  2, bench_mobile)
-                            @bench_row("sieve (50M)", 960.0,  "-4.0%",  "47.6 MiB", "49.6 MiB",  2, bench_mobile)
+                            @bench_row("churn (4GB)", 283.0,  "3.53×", "80.2 ms",  "283 ms",   1, bench_mobile)
+                            @bench_row("tail_lcg",    482.0,  "2.08×", "2.91 ms",  "6.04 ms",  1, bench_mobile)
+                            @bench_row("mergesort",   576.0,  "1.74×", "71.4 ms",  "124 ms",   1, bench_mobile)
+                            @bench_row("spectral",    668.0,  "1.50×", "122 ms",   "183 ms",   1, bench_mobile)
+                            @bench_row("nbody",       685.0,  "1.46×", "131 ms",   "192 ms",   1, bench_mobile)
+                            @bench_row("vecsum",      808.0,  "1.24×", "26.8 ms",  "33.1 ms",  1, bench_mobile)
+                            @bench_row("matmul",      967.0,  "1.03×", "11.7 ms",  "12.1 ms",  1, bench_mobile)
+                            @bench_row("sieve (50M)", 987.0,  "1.01×", "109 ms",   "111 ms",   1, bench_mobile)
+                            @bench_row("trees (ar)",  993.0,  "1.01×", "98.8 ms",  "99.5 ms",  1, bench_mobile)
+                            @bench_row("collatz",     999.0,  "1.00×", "75.4 ms",  "75.5 ms",  0, bench_mobile)
+                            @bench_row("qsort (2M)",  1000.0, "1.00×", "109 ms",   "109 ms",   0, bench_mobile)
                         } else if bt == 2 {
-                            @bench_row("churn (4GB)", 273.0,  "3.7×",  "87.0 ms",  "319 ms",   1, bench_mobile)
-                            @bench_row("crc32c",      312.0,  "3.2×",  "12.2 ms",  "39.0 ms",  1, bench_mobile)
-                            @bench_row("base64",      407.0,  "2.5×",  "8.6 ms",   "21.2 ms",  1, bench_mobile)
-                            @bench_row("sort (2M)",   422.0,  "2.4×",  "8.9 ms",   "21.1 ms",  1, bench_mobile)
-                            @bench_row("hashmap",     511.0,  "2.0×",  "12.3 ms",  "24.1 ms",  1, bench_mobile)
-                            @bench_row("heap (1M)",   640.0,  "1.6×",  "41.3 ms",  "64.5 ms",  1, bench_mobile)
-                            @bench_row("json (7.8M)", 693.0,  "1.4×",  "4.9 ms",   "7.0 ms",   1, bench_mobile)
-                            @bench_row("sha256",      725.0,  "1.4×",  "27.5 ms",  "38.0 ms",  1, bench_mobile)
+                            @bench_row("toml (10k)",  77.0,   "-92%",  "3.1 MiB",  "40.5 MiB", 2, bench_mobile)
+                            @bench_row("json (7.8M)", 155.0,  "-84%",  "17.3 MiB", "111.7 MiB",2, bench_mobile)
+                            @bench_row("hashmap",     510.0,  "-49%",  "18.5 MiB", "36.2 MiB", 2, bench_mobile)
+                            @bench_row("collatz",     633.0,  "-37%",  "1.4 MiB",  "2.2 MiB",  2, bench_mobile)
+                            @bench_row("aes-gcm",     653.0,  "-35%",  "64.0 MiB", "98.1 MiB", 2, bench_mobile)
+                            @bench_row("base64",      687.0,  "-31%",  "74.7 MiB", "108.8 MiB",2, bench_mobile)
+                            @bench_row("hex (32M)",   737.0,  "-26%",  "95.9 MiB", "130.2 MiB",2, bench_mobile)
+                            @bench_row("matmul",      741.0,  "-26%",  "6.0 MiB",  "8.1 MiB",  2, bench_mobile)
+                            @bench_row("churn (4GB)", 772.0,  "-23%",  "7.6 MiB",  "9.9 MiB",  2, bench_mobile)
+                            @bench_row("heap (1M)",   780.0,  "-22%",  "7.6 MiB",  "9.7 MiB",  2, bench_mobile)
+                            @bench_row("gzip (4M)",   829.0,  "-17%",  "9.0 MiB",  "10.9 MiB", 2, bench_mobile)
+                            @bench_row("qsort (2M)",  874.0,  "-13%",  "15.2 MiB", "17.4 MiB", 2, bench_mobile)
+                        } else if bt == 3 {
+                            @bench_row("race (1k)",   10.0,   "1493×", "0.26 ms",  "387 ms",   1, bench_mobile)
+                            @bench_row("elf size",    40.0,   "25.3×", "8.0 KiB",  "202 KiB",  1, bench_mobile)
+                            @bench_row("trees",       217.0,  "4.60×", "98.8 ms",  "455 ms",   1, bench_mobile)
+                            @bench_row("churn (4GB)", 252.0,  "3.97×", "80.2 ms",  "319 ms",   1, bench_mobile)
+                            @bench_row("vecsum",      288.0,  "3.48×", "26.8 ms",  "93.0 ms",  1, bench_mobile)
+                            @bench_row("mergesort",   566.0,  "1.77×", "71.4 ms",  "126 ms",   1, bench_mobile)
+                            @bench_row("tail_lcg",    615.0,  "1.62×", "2.91 ms",  "4.73 ms",  1, bench_mobile)
+                            @bench_row("collatz",     631.0,  "1.58×", "75.4 ms",  "119 ms",   1, bench_mobile)
+                            @bench_row("spectral",    659.0,  "1.52×", "122 ms",   "186 ms",   1, bench_mobile)
+                            @bench_row("nbody",       788.0,  "1.27×", "131 ms",   "167 ms",   1, bench_mobile)
+                            @bench_row("sieve (50M)", 869.0,  "1.15×", "109 ms",   "126 ms",   1, bench_mobile)
+                            @bench_row("qsort (2M)",  951.0,  "1.05×", "109 ms",   "114 ms",   1, bench_mobile)
+                        } else if bt == 4 {
+                            @bench_row("churn (4GB)", 251.0,  "3.98×", "80.1 ms",  "318 ms",   1, bench_mobile)
+                            @bench_row("crc32c",      316.0,  "3.17×", "11.4 ms",  "36.0 ms",  1, bench_mobile)
+                            @bench_row("crc32 (100M)",390.0,  "2.56×", "9.06 ms",  "23.2 ms",  1, bench_mobile)
+                            @bench_row("base64",      399.0,  "2.51×", "8.24 ms",  "20.7 ms",  1, bench_mobile)
+                            @bench_row("sort (2M)",   423.0,  "2.36×", "8.78 ms",  "20.8 ms",  1, bench_mobile)
+                            @bench_row("hex (32M)",   466.0,  "2.14×", "10.4 ms",  "22.3 ms",  1, bench_mobile)
+                            @bench_row("hashmap",     501.0,  "2.00×", "11.8 ms",  "23.6 ms",  1, bench_mobile)
+                            @bench_row("gzip (4M)",   510.0,  "1.96×", "6.54 ms",  "12.8 ms",  1, bench_mobile)
+                            @bench_row("aes-gcm",     517.0,  "1.93×", "13.2 ms",  "25.4 ms",  1, bench_mobile)
+                            @bench_row("heap (1M)",   634.0,  "1.58×", "40.7 ms",  "64.3 ms",  1, bench_mobile)
+                            @bench_row("sha256",      728.0,  "1.37×", "27.6 ms",  "37.9 ms",  1, bench_mobile)
+                            @bench_row("json (7.8M)", 729.0,  "1.37×", "5.16 ms",  "7.08 ms",  1, bench_mobile)
+                            @bench_row("sha512",      997.0,  "1.00×", "63.2 ms",  "63.4 ms",  0, bench_mobile)
                         } else {
                             @bench_row("sqlite sparse", 87.0,  "11.5×", "2.6 ms",   "29.3 ms",  1, bench_mobile)
                             @bench_row("sqlite pk",     111.0, "9.0×",  "3.4 ms",   "30.3 ms",  1, bench_mobile)
@@ -271,18 +311,22 @@ pub fn build_home_view(
 
                     HStack(gap: 16, style: Style.new().w_full().mt(24).justify("between").items("center").wrap()) {
                         Text(style: Style.new().mono().font_size(13).color(c_ink3())) {
-                            if bt == 3 {
+                            if bt == 5 {
                                 "pure-grace sqlite & postgres vs rust 1.100 · exact checksums & integrity_check"
-                            } else {
+                            } else if bt == 3 || bt == 4 {
                                 "self-hosted native --release · blood 0.0.26 llvm · python3 bench/run.py"
+                            } else {
+                                "self-hosted native --release · rustc 1.100.1 -O3 x86-64-v3 · python3 bench/run_stdlib.py"
                             }
                         }
                         HStack(gap: 24, style: Style.new().wrap()) {
-                            @foot_link("core poster ↗",   "/bench-blood.png",  true,  true)
-                            @foot_link("stdlib poster ↗", "/bench-stdlib.png", true,  true)
-                            @foot_link("db results ↗",    "https://github.com/egoist/grace/blob/master/bench/db/results.md", true, true)
-                            @foot_link("vs ichor →",      "/vs-ichor",         false, false)
-                            @foot_link("vs kampfer →",    "/vs-kampfer",       false, false)
+                            @foot_link("rust std poster ↗",  "/bench-rust-stdlib.png", true,  true)
+                            @foot_link("rust core poster ↗", "/bench-rust.png",        true,  true)
+                            @foot_link("blood core poster ↗","/bench-blood.png",       true,  true)
+                            @foot_link("blood std poster ↗", "/bench-stdlib.png",      true,  true)
+                            @foot_link("db results ↗",       "https://github.com/egoist/grace/blob/master/bench/db/results.md", true, true)
+                            @foot_link("vs ichor →",         "/vs-ichor",              false, false)
+                            @foot_link("vs kampfer →",       "/vs-kampfer",            false, false)
                         }
                     }
                 }

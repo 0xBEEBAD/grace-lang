@@ -174,13 +174,17 @@ fn store_entry(cache: str, mut body: Bytes) with fs.Write {
     let _ = publish(cache, body, false)
 }
 
-pub fn native_cache_restore(cache: str, out: str) -> bool with fs.Read + fs.Write {
+pub fn native_cache_restore_ex(cache: str, out: str, executable: bool) -> bool with fs.Read + fs.Write {
     let entry = read_entry(cache)
     if entry.len() == 0 { return false }
     // Never hard-link a writable output to the cache or to another build.
-    if !publish(out, entry, true) { return false }
+    if !publish(out, entry, executable) { return false }
     if sys.has_env("GRACE_CACHE_TRACE") { io.eprintln("native cache hit " + cache) }
     true
+}
+
+pub fn native_cache_restore(cache: str, out: str) -> bool with fs.Read + fs.Write {
+    native_cache_restore_ex(cache, out, true)
 }
 
 pub fn native_cache_store(cache: str, tmp: str) with fs.Read + fs.Write {

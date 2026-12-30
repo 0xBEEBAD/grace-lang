@@ -63,36 +63,26 @@ fn is_space_or_tab(c: i64) -> bool {
     c == 32 || c == 9
 }
 
-fn push_escaped_html_slice(mut sb: StringBuilder, s: str, start: i64, end: i64) {
+fn push_escaped_html_byte(mut sb: StringBuilder, c: i64) {
+    if c == 38 { sb.push_str("&amp;") }
+    else if c == 60 { sb.push_str("&lt;") }
+    else if c == 62 { sb.push_str("&gt;") }
+    else if c == 34 { sb.push_str("&quot;") }
+    else if c == 39 { sb.push_str("&#39;") }
+    else { sb.push_byte(c) }
+}
+
+fn push_escaped_html_slice(mut sb: StringBuilder, s: str, start0: i64, end0: i64) {
+    let n = str.len(s)
+    let start = if start0 < 0 { 0 } else { start0 }
+    let end = if end0 > n { n } else { end0 }
     if end <= start { return }
-    var seg: i64 = start
+    let p = __mem.ptr_of(s)
     var i: i64 = start
     while i < end {
-        let c = s[i]
-        if c == 38 { // '&'
-            if i > seg { sb.push_slice(s, seg, i) }
-            sb.push_str("&amp;")
-            seg = i + 1
-        } else if c == 60 { // '<'
-            if i > seg { sb.push_slice(s, seg, i) }
-            sb.push_str("&lt;")
-            seg = i + 1
-        } else if c == 62 { // '>'
-            if i > seg { sb.push_slice(s, seg, i) }
-            sb.push_str("&gt;")
-            seg = i + 1
-        } else if c == 34 { // '"'
-            if i > seg { sb.push_slice(s, seg, i) }
-            sb.push_str("&quot;")
-            seg = i + 1
-        } else if c == 39 { // '\''
-            if i > seg { sb.push_slice(s, seg, i) }
-            sb.push_str("&#39;")
-            seg = i + 1
-        }
+        push_escaped_html_byte(mut sb, __mem.load_u8(p, i))
         i += 1
     }
-    if end > seg { sb.push_slice(s, seg, end) }
 }
 
 fn push_escaped_html_str(mut sb: StringBuilder, s: str) {
@@ -176,9 +166,11 @@ fn push_json_escaped_bytes(mut sb: StringBuilder, b: Bytes, off: i64, slen: i64)
 fn seg_eq(s: str, start: i64, slen: i64, target: str) -> bool {
     let tlen = str.len(target)
     if slen != tlen { return false }
+    let sp = __mem.ptr_of(s)
+    let tp = __mem.ptr_of(target)
     var i: i64 = 0
     while i < slen {
-        if s[start + i] != target[i] { return false }
+        if __mem.load_u8(sp, start + i) != __mem.load_u8(tp, i) { return false }
         i += 1
     }
     true
@@ -190,7 +182,7 @@ fn seg_eq(s: str, start: i64, slen: i64, target: str) -> bool {
 
 fn is_grace_keyword(s: str, st: i64, n: i64) -> bool {
     if n < 2 || n > 8 { return false }
-    let c0 = s[st]
+    let c0 = __mem.load_u8(__mem.ptr_of(s), st)
     if n == 2 {
         return seg_eq(s, st, n, "fn") || seg_eq(s, st, n, "if") ||
             seg_eq(s, st, n, "in") || seg_eq(s, st, n, "as") ||
@@ -278,29 +270,41 @@ fn is_grace_builtin_type(s: str, st: i64, n: i64) -> bool {
     false
 }
 
-fn highlight_grace_into(mut sb: StringBuilder, code: str, start: i64, end: i64) {
+fn push_escaped_ptr(mut sb: StringBuilder, p: i64, start: i64, end: i64) {
     var i: i64 = start
     while i < end {
-        let c = code[i]
+        push_escaped_html_byte(mut sb, __mem.load_u8(p, i))
+        i += 1
+    }
+}
+
+fn highlight_grace_into(mut sb: StringBuilder, code: str, start0: i64, end0: i64) {
+    let clen = str.len(code)
+    let start = if start0 < 0 { 0 } else { start0 }
+    let end = if end0 > clen { clen } else { end0 }
+    let p = __mem.ptr_of(code)
+    var i: i64 = start
+    while i < end {
+        let c = __mem.load_u8(p, i)
         // Line comment `//...`
-        if c == 47 && i + 1 < end && code[i + 1] == 47 {
+        if c == 47 && i + 1 < end && __mem.load_u8(p, i + 1) == 47 {
             let st = i
-            while i < end && code[i] != 10 { i += 1 }
+            while i < end && __mem.load_u8(p, i) != 10 { i += 1 }
             sb.push_str("<span class=\"tok-cm\">")
-            push_escaped_html_slice(mut sb, code, st, i)
+            push_escaped_ptr(mut sb, p, st, i)
             sb.push_str("</span>")
             continue
         }
         // Nestable block comment `/* ... */`
-        if c == 47 && i + 1 < end && code[i + 1] == 42 {
+        if c == 47 && i + 1 < end && __mem.load_u8(p, i + 1) == 42 {
             let st = i
             var depth: i64 = 1
             i += 2
             while i < end && depth > 0 {
-                if code[i] == 47 && i + 1 < end && code[i + 1] == 42 {
+                if __mem.load_u8(p, i) == 47 && i + 1 < end && __mem.load_u8(p, i + 1) == 42 {
                     depth += 1
                     i += 2
-                } else if code[i] == 42 && i + 1 < end && code[i + 1] == 47 {
+                } else if __mem.load_u8(p, i) == 42 && i + 1 < end && __mem.load_u8(p, i + 1) == 47 {
                     depth -= 1
                     i += 2
                 } else {
@@ -308,7 +312,7 @@ fn highlight_grace_into(mut sb: StringBuilder, code: str, start: i64, end: i64) 
                 }
             }
             sb.push_str("<span class=\"tok-cm\">")
-            push_escaped_html_slice(mut sb, code, st, i)
+            push_escaped_ptr(mut sb, p, st, i)
             sb.push_str("</span>")
             continue
         }
@@ -316,8 +320,8 @@ fn highlight_grace_into(mut sb: StringBuilder, code: str, start: i64, end: i64) 
         if c == 34 {
             let st = i
             i += 1
-            while i < end && code[i] != 34 {
-                if code[i] == 92 && i + 1 < end {
+            while i < end && __mem.load_u8(p, i) != 34 {
+                if __mem.load_u8(p, i) == 92 && i + 1 < end {
                     i += 2
                 } else {
                     i += 1
@@ -325,17 +329,17 @@ fn highlight_grace_into(mut sb: StringBuilder, code: str, start: i64, end: i64) 
             }
             if i < end { i += 1 }
             sb.push_str("<span class=\"tok-str\">")
-            push_escaped_html_slice(mut sb, code, st, i)
+            push_escaped_ptr(mut sb, p, st, i)
             sb.push_str("</span>")
             continue
         }
         // Attribute `@ident`
-        if c == 64 && i + 1 < end && is_ident_start(code[i + 1]) {
+        if c == 64 && i + 1 < end && is_ident_start(__mem.load_u8(p, i + 1)) {
             let st = i
             i += 1
-            while i < end && is_ident_cont(code[i]) { i += 1 }
+            while i < end && is_ident_cont(__mem.load_u8(p, i)) { i += 1 }
             sb.push_str("<span class=\"tok-at\">")
-            push_escaped_html_slice(mut sb, code, st, i)
+            push_escaped_ptr(mut sb, p, st, i)
             sb.push_str("</span>")
             continue
         }
@@ -344,17 +348,17 @@ fn highlight_grace_into(mut sb: StringBuilder, code: str, start: i64, end: i64) 
             let st = i
             i += 1
             while i < end {
-                let nc = code[i]
+                let nc = __mem.load_u8(p, i)
                 if is_ident_cont(nc) {
                     i += 1
-                } else if nc == 46 && i + 1 < end && is_ascii_digit(code[i + 1]) {
+                } else if nc == 46 && i + 1 < end && is_ascii_digit(__mem.load_u8(p, i + 1)) {
                     i += 1
                 } else {
                     break
                 }
             }
             sb.push_str("<span class=\"tok-num\">")
-            push_escaped_html_slice(mut sb, code, st, i)
+            push_escaped_ptr(mut sb, p, st, i)
             sb.push_str("</span>")
             continue
         }
@@ -362,27 +366,27 @@ fn highlight_grace_into(mut sb: StringBuilder, code: str, start: i64, end: i64) 
         if is_ident_start(c) {
             let st = i
             i += 1
-            while i < end && is_ident_cont(code[i]) { i += 1 }
+            while i < end && is_ident_cont(__mem.load_u8(p, i)) { i += 1 }
             let n = i - st
             if is_grace_keyword(code, st, n) {
                 sb.push_str("<span class=\"tok-kw\">")
-                push_escaped_html_slice(mut sb, code, st, i)
+                push_escaped_ptr(mut sb, p, st, i)
                 sb.push_str("</span>")
-            } else if is_grace_builtin_type(code, st, n) || (code[st] >= 65 && code[st] <= 90) {
+            } else if is_grace_builtin_type(code, st, n) || (__mem.load_u8(p, st) >= 65 && __mem.load_u8(p, st) <= 90) {
                 sb.push_str("<span class=\"tok-ty\">")
-                push_escaped_html_slice(mut sb, code, st, i)
+                push_escaped_ptr(mut sb, p, st, i)
                 sb.push_str("</span>")
-            } else if i < end && code[i] == 40 { // '('
+            } else if i < end && __mem.load_u8(p, i) == 40 { // '('
                 sb.push_str("<span class=\"tok-fn\">")
-                push_escaped_html_slice(mut sb, code, st, i)
+                push_escaped_ptr(mut sb, p, st, i)
                 sb.push_str("</span>")
             } else {
-                push_escaped_html_slice(mut sb, code, st, i)
+                push_escaped_ptr(mut sb, p, st, i)
             }
             continue
         }
         // Single character
-        push_escaped_html_slice(mut sb, code, i, i + 1)
+        push_escaped_html_byte(mut sb, c)
         i += 1
     }
 }
@@ -1532,41 +1536,41 @@ pub fn highlight_grace(code: str) -> str {
 // 6. CommonMark / GFM Markdown -> Semantic HTML
 // ===========================================================================
 
-fn md_render_inline(mut sb: StringBuilder, s: str, start: i64, end: i64) {
+fn md_render_inline_ptr(mut sb: StringBuilder, p: i64, start: i64, end: i64) {
     var i: i64 = start
     while i < end {
-        let c = s[i]
+        let c = __mem.load_u8(p, i)
         // Inline code `...`
         if c == 96 { // '`'
             var j = i + 1
-            while j < end && s[j] != 96 { j += 1 }
+            while j < end && __mem.load_u8(p, j) != 96 { j += 1 }
             if j < end {
                 sb.push_str("<code>")
-                push_escaped_html_slice(mut sb, s, i + 1, j)
+                push_escaped_ptr(mut sb, p, i + 1, j)
                 sb.push_str("</code>")
                 i = j + 1
                 continue
             }
         }
         // Bold **...**
-        if c == 42 && i + 3 < end && s[i + 1] == 42 {
+        if c == 42 && i + 3 < end && __mem.load_u8(p, i + 1) == 42 {
             var j = i + 2
-            while j + 1 < end && !(s[j] == 42 && s[j + 1] == 42) { j += 1 }
+            while j + 1 < end && !(__mem.load_u8(p, j) == 42 && __mem.load_u8(p, j + 1) == 42) { j += 1 }
             if j + 1 < end {
                 sb.push_str("<strong>")
-                md_render_inline(mut sb, s, i + 2, j)
+                md_render_inline_ptr(mut sb, p, i + 2, j)
                 sb.push_str("</strong>")
                 i = j + 2
                 continue
             }
         }
         // Italic *...*
-        if c == 42 && i + 2 < end && s[i + 1] != 32 && s[i + 1] != 42 {
+        if c == 42 && i + 2 < end && __mem.load_u8(p, i + 1) != 32 && __mem.load_u8(p, i + 1) != 42 {
             var j = i + 1
-            while j < end && s[j] != 42 { j += 1 }
+            while j < end && __mem.load_u8(p, j) != 42 { j += 1 }
             if j < end {
                 sb.push_str("<em>")
-                md_render_inline(mut sb, s, i + 1, j)
+                md_render_inline_ptr(mut sb, p, i + 1, j)
                 sb.push_str("</em>")
                 i = j + 1
                 continue
@@ -1575,34 +1579,34 @@ fn md_render_inline(mut sb: StringBuilder, s: str, start: i64, end: i64) {
         // Link [text](url)
         if c == 91 { // '['
             var close_b = i + 1
-            while close_b < end && s[close_b] != 93 { close_b += 1 }
-            if close_b + 2 < end && s[close_b + 1] == 40 { // '('
+            while close_b < end && __mem.load_u8(p, close_b) != 93 { close_b += 1 }
+            if close_b + 2 < end && __mem.load_u8(p, close_b + 1) == 40 { // '('
                 var close_p = close_b + 2
-                while close_p < end && s[close_p] != 41 { close_p += 1 }
+                while close_p < end && __mem.load_u8(p, close_p) != 41 { close_p += 1 }
                 if close_p < end {
                     sb.push_str("<a href=\"")
-                    push_escaped_html_slice(mut sb, s, close_b + 2, close_p)
+                    push_escaped_ptr(mut sb, p, close_b + 2, close_p)
                     sb.push_str("\">")
-                    md_render_inline(mut sb, s, i + 1, close_b)
+                    md_render_inline_ptr(mut sb, p, i + 1, close_b)
                     sb.push_str("</a>")
                     i = close_p + 1
                     continue
                 }
             }
         }
-        push_escaped_html_slice(mut sb, s, i, i + 1)
+        push_escaped_html_byte(mut sb, c)
         i += 1
     }
 }
 
-fn md_is_table_sep(md: str, start: i64, end: i64) -> bool {
+fn md_is_table_sep(p: i64, start: i64, end: i64) -> bool {
     var lead = start
-    while lead < end && is_space_or_tab(md[lead]) { lead += 1 }
-    if end - lead < 3 || md[lead] != 124 { return false } // '|'
+    while lead < end && is_space_or_tab(__mem.load_u8(p, lead)) { lead += 1 }
+    if end - lead < 3 || __mem.load_u8(p, lead) != 124 { return false } // '|'
     var dashes: i64 = 0
     var i = lead
     while i < end {
-        let c = md[i]
+        let c = __mem.load_u8(p, i)
         if c == 45 {
             dashes += 1
         } else if c != 124 && c != 58 && c != 32 && c != 9 { // '|' ':' ' ' '\t'
@@ -1613,25 +1617,25 @@ fn md_is_table_sep(md: str, start: i64, end: i64) -> bool {
     dashes >= 2
 }
 
-fn md_emit_table_row(mut sb: StringBuilder, md: str, start: i64, end_in: i64, cell_tag: str) {
+fn md_emit_table_row(mut sb: StringBuilder, p: i64, start: i64, end_in: i64, cell_tag: str) {
     sb.push_str("<tr>")
     var i = start
-    while i < end_in && is_space_or_tab(md[i]) { i += 1 }
-    if i < end_in && md[i] == 124 { i += 1 }
+    while i < end_in && is_space_or_tab(__mem.load_u8(p, i)) { i += 1 }
+    if i < end_in && __mem.load_u8(p, i) == 124 { i += 1 }
     var end = end_in
-    while end > i && is_space_or_tab(md[end - 1]) { end -= 1 }
-    if end > i && md[end - 1] == 124 { end -= 1 }
+    while end > i && is_space_or_tab(__mem.load_u8(p, end - 1)) { end -= 1 }
+    if end > i && __mem.load_u8(p, end - 1) == 124 { end -= 1 }
     while i <= end {
         var j = i
-        while j < end && md[j] != 124 { j += 1 }
+        while j < end && __mem.load_u8(p, j) != 124 { j += 1 }
         var a = i
         var b = j
-        while a < b && is_space_or_tab(md[a]) { a += 1 }
-        while b > a && is_space_or_tab(md[b - 1]) { b -= 1 }
+        while a < b && is_space_or_tab(__mem.load_u8(p, a)) { a += 1 }
+        while b > a && is_space_or_tab(__mem.load_u8(p, b - 1)) { b -= 1 }
         sb.push_byte(60) // '<'
         sb.push_str(cell_tag)
         sb.push_byte(62) // '>'
-        md_render_inline(mut sb, md, a, b)
+        md_render_inline_ptr(mut sb, p, a, b)
         sb.push_str("</")
         sb.push_str(cell_tag)
         sb.push_byte(62) // '>'
@@ -1645,6 +1649,7 @@ fn md_emit_table_row(mut sb: StringBuilder, md: str, start: i64, end_in: i64, ce
 /// blockquotes, horizontal rules, inline emphasis/code/links) to semantic HTML.
 pub fn markdown_to_html(md: str) -> str {
     let n = str.len(md)
+    let p = __mem.ptr_of(md)
     var sb = StringBuilder.with_capacity(n * 2 + 256)
     var pos: i64 = 0
     var in_ul = false
@@ -1653,14 +1658,14 @@ pub fn markdown_to_html(md: str) -> str {
 
     while pos < n {
         let lstart = pos
-        while pos < n && md[pos] != 10 { pos += 1 }
+        while pos < n && __mem.load_u8(p, pos) != 10 { pos += 1 }
         var lend = pos
-        if lend > lstart && md[lend - 1] == 13 { lend -= 1 }
-        if pos < n && md[pos] == 10 { pos += 1 }
+        if lend > lstart && __mem.load_u8(p, lend - 1) == 13 { lend -= 1 }
+        if pos < n && __mem.load_u8(p, pos) == 10 { pos += 1 }
 
         // Leading whitespace
         var lead = lstart
-        while lead < lend && is_space_or_tab(md[lead]) { lead += 1 }
+        while lead < lend && is_space_or_tab(__mem.load_u8(p, lead)) { lead += 1 }
         if lead == lend {
             if in_ul { sb.push_str("</ul>\n"); in_ul = false }
             if in_ol { sb.push_str("</ol>\n"); in_ol = false }
@@ -1669,58 +1674,76 @@ pub fn markdown_to_html(md: str) -> str {
         }
 
         // Fenced code block ```lang
-        if lend - lead >= 3 && md[lead] == 96 && md[lead + 1] == 96 && md[lead + 2] == 96 {
+        if lend - lead >= 3 && __mem.load_u8(p, lead) == 96 && __mem.load_u8(p, lead + 1) == 96 && __mem.load_u8(p, lead + 2) == 96 {
             if in_ul { sb.push_str("</ul>\n"); in_ul = false }
             if in_ol { sb.push_str("</ol>\n"); in_ol = false }
             if in_bq { sb.push_str("</p></blockquote>\n"); in_bq = false }
             var lang_end = lend
-            while lang_end > lead + 3 && is_space_or_tab(md[lang_end - 1]) { lang_end -= 1 }
+            while lang_end > lead + 3 && is_space_or_tab(__mem.load_u8(p, lang_end - 1)) { lang_end -= 1 }
             let is_grace = seg_eq(md, lead + 3, lang_end - (lead + 3), "grace")
             let cstart = pos
             var cend = pos
             while pos < n {
                 let nl = pos
-                while pos < n && md[pos] != 10 { pos += 1 }
+                while pos < n && __mem.load_u8(p, pos) != 10 { pos += 1 }
                 var ne = pos
-                if ne > nl && md[ne - 1] == 13 { ne -= 1 }
-                if pos < n && md[pos] == 10 { pos += 1 }
+                if ne > nl && __mem.load_u8(p, ne - 1) == 13 { ne -= 1 }
+                if pos < n && __mem.load_u8(p, pos) == 10 { pos += 1 }
                 var cl = nl
-                while cl < ne && is_space_or_tab(md[cl]) { cl += 1 }
-                if ne - cl >= 3 && md[cl] == 96 && md[cl + 1] == 96 && md[cl + 2] == 96 {
+                while cl < ne && is_space_or_tab(__mem.load_u8(p, cl)) { cl += 1 }
+                if ne - cl >= 3 && __mem.load_u8(p, cl) == 96 && __mem.load_u8(p, cl + 1) == 96 && __mem.load_u8(p, cl + 2) == 96 {
                     cend = nl
                     break
                 }
                 cend = pos
             }
-            if cend > cstart && md[cend - 1] == 10 { cend -= 1 }
-            if cend > cstart && md[cend - 1] == 13 { cend -= 1 }
+            if cend > cstart && __mem.load_u8(p, cend - 1) == 10 { cend -= 1 }
+            if cend > cstart && __mem.load_u8(p, cend - 1) == 13 { cend -= 1 }
             sb.push_str("<pre class=\"gr-code\"><code>")
             if is_grace {
                 highlight_grace_into(mut sb, md, cstart, cend)
             } else {
-                push_escaped_html_slice(mut sb, md, cstart, cend)
+                push_escaped_ptr(mut sb, p, cstart, cend)
             }
             sb.push_str("</code></pre>\n")
             continue
         }
 
         // Headings `#`..`######`
-        if md[lead] == 35 { // '#'
+        if __mem.load_u8(p, lead) == 35 { // '#'
             if in_ul { sb.push_str("</ul>\n"); in_ul = false }
             if in_ol { sb.push_str("</ol>\n"); in_ol = false }
             if in_bq { sb.push_str("</p></blockquote>\n"); in_bq = false }
             var h: i64 = 0
-            while lead + h < lend && md[lead + h] == 35 && h < 6 { h += 1 }
-            if lead + h < lend && md[lead + h] == 32 {
+            while lead + h < lend && __mem.load_u8(p, lead + h) == 35 && h < 6 { h += 1 }
+            if lead + h < lend && __mem.load_u8(p, lead + h) == 32 {
                 let hstart = lead + h + 1
-                let htxt = str.slice(md, hstart, lend)
-                let slug = slugify(htxt)
+                var slug_sb = StringBuilder.with_capacity(lend - hstart + 4)
+                var prev_dash = false
+                var si = hstart
+                while si < lend {
+                    var sc = __mem.load_u8(p, si)
+                    if sc >= 65 && sc <= 90 { sc = sc + 32 }
+                    if (sc >= 97 && sc <= 122) || (sc >= 48 && sc <= 57) {
+                        slug_sb.push_byte(sc)
+                        prev_dash = false
+                    } else if !prev_dash && slug_sb.len() > 0 {
+                        slug_sb.push_byte(45)
+                        prev_dash = true
+                    }
+                    si += 1
+                }
+                let slug = slug_sb.finish()
+                var slug_len = str.len(slug)
+                while slug_len > 0 && __mem.load_u8(__mem.ptr_of(slug), slug_len - 1) == 45 { slug_len -= 1 }
                 sb.push_str("<h")
                 sb.push_byte(48 + h)
                 sb.push_str(" id=\"")
-                sb.push_str(slug)
+                var sk: i64 = 0
+                let slug_p = __mem.ptr_of(slug)
+                while sk < slug_len { sb.push_byte(__mem.load_u8(slug_p, sk)); sk += 1 }
                 sb.push_str("\">")
-                md_render_inline(mut sb, md, hstart, lend)
+                md_render_inline_ptr(mut sb, p, hstart, lend)
                 sb.push_str("</h")
                 sb.push_byte(48 + h)
                 sb.push_str(">\n")
@@ -1729,7 +1752,7 @@ pub fn markdown_to_html(md: str) -> str {
         }
 
         // Horizontal rule `---`
-        if lend - lead >= 3 && md[lead] == 45 && md[lead + 1] == 45 && md[lead + 2] == 45 {
+        if lend - lead >= 3 && __mem.load_u8(p, lead) == 45 && __mem.load_u8(p, lead + 1) == 45 && __mem.load_u8(p, lead + 2) == 45 {
             if in_ul { sb.push_str("</ul>\n"); in_ul = false }
             if in_ol { sb.push_str("</ol>\n"); in_ol = false }
             if in_bq { sb.push_str("</p></blockquote>\n"); in_bq = false }
@@ -1738,7 +1761,7 @@ pub fn markdown_to_html(md: str) -> str {
         }
 
         // Blockquote `> ...`
-        if md[lead] == 62 && (lead + 1 == lend || md[lead + 1] == 32) {
+        if __mem.load_u8(p, lead) == 62 && (lead + 1 == lend || __mem.load_u8(p, lead + 1) == 32) {
             if in_ul { sb.push_str("</ul>\n"); in_ul = false }
             if in_ol { sb.push_str("</ol>\n"); in_ol = false }
             if !in_bq {
@@ -1748,8 +1771,8 @@ pub fn markdown_to_html(md: str) -> str {
                 sb.push_byte(32)
             }
             var off = lead + 1
-            if off < lend && md[off] == 32 { off += 1 }
-            md_render_inline(mut sb, md, off, lend)
+            if off < lend && __mem.load_u8(p, off) == 32 { off += 1 }
+            md_render_inline_ptr(mut sb, p, off, lend)
             continue
         } else if in_bq {
             sb.push_str("</p></blockquote>\n")
@@ -1757,31 +1780,31 @@ pub fn markdown_to_html(md: str) -> str {
         }
 
         // GFM Pipe Table
-        if md[lead] == 124 { // '|'
+        if __mem.load_u8(p, lead) == 124 { // '|'
             var p2 = pos
-            while p2 < n && md[p2] != 10 { p2 += 1 }
+            while p2 < n && __mem.load_u8(p, p2) != 10 { p2 += 1 }
             var p2e = p2
-            if p2e > pos && md[p2e - 1] == 13 { p2e -= 1 }
-            if pos < n && md_is_table_sep(md, pos, p2e) {
+            if p2e > pos && __mem.load_u8(p, p2e - 1) == 13 { p2e -= 1 }
+            if pos < n && md_is_table_sep(p, pos, p2e) {
                 if in_ul { sb.push_str("</ul>\n"); in_ul = false }
                 if in_ol { sb.push_str("</ol>\n"); in_ol = false }
                 sb.push_str("<div class=\"gr-table-wrap\"><table><thead>\n")
-                md_emit_table_row(mut sb, md, lead, lend, "th")
+                md_emit_table_row(mut sb, p, lead, lend, "th")
                 sb.push_str("</thead><tbody>\n")
-                pos = if p2 < n && md[p2] == 10 { p2 + 1 } else { p2 }
+                pos = if p2 < n && __mem.load_u8(p, p2) == 10 { p2 + 1 } else { p2 }
                 while pos < n {
                     let rs = pos
-                    while pos < n && md[pos] != 10 { pos += 1 }
+                    while pos < n && __mem.load_u8(p, pos) != 10 { pos += 1 }
                     var re = pos
-                    if re > rs && md[re - 1] == 13 { re -= 1 }
+                    if re > rs && __mem.load_u8(p, re - 1) == 13 { re -= 1 }
                     var rlead = rs
-                    while rlead < re && is_space_or_tab(md[rlead]) { rlead += 1 }
-                    if rlead >= re || md[rlead] != 124 {
+                    while rlead < re && is_space_or_tab(__mem.load_u8(p, rlead)) { rlead += 1 }
+                    if rlead >= re || __mem.load_u8(p, rlead) != 124 {
                         pos = rs
                         break
                     }
-                    if pos < n && md[pos] == 10 { pos += 1 }
-                    md_emit_table_row(mut sb, md, rlead, re, "td")
+                    if pos < n && __mem.load_u8(p, pos) == 10 { pos += 1 }
+                    md_emit_table_row(mut sb, p, rlead, re, "td")
                 }
                 sb.push_str("</tbody></table></div>\n")
                 continue
@@ -1789,28 +1812,28 @@ pub fn markdown_to_html(md: str) -> str {
         }
 
         // Unordered list `- ` or `* `
-        if (md[lead] == 45 || md[lead] == 42) && lead + 1 < lend && md[lead + 1] == 32 {
+        if (__mem.load_u8(p, lead) == 45 || __mem.load_u8(p, lead) == 42) && lead + 1 < lend && __mem.load_u8(p, lead + 1) == 32 {
             if in_ol { sb.push_str("</ol>\n"); in_ol = false }
             if !in_ul {
                 sb.push_str("<ul>\n")
                 in_ul = true
             }
             sb.push_str("<li>")
-            md_render_inline(mut sb, md, lead + 2, lend)
+            md_render_inline_ptr(mut sb, p, lead + 2, lend)
             sb.push_str("</li>\n")
             continue
         }
 
         // Ordered list `1. ...`
         var d = lead
-        while d < lend && is_ascii_digit(md[d]) { d += 1 }
-        if d > lead && d + 1 < lend && md[d] == 46 && md[d + 1] == 32 {
+        while d < lend && is_ascii_digit(__mem.load_u8(p, d)) { d += 1 }
+        if d > lead && d + 1 < lend && __mem.load_u8(p, d) == 46 && __mem.load_u8(p, d + 1) == 32 {
             if in_ul { sb.push_str("</ul>\n"); in_ul = false }
             if !in_ol {
                 var start_num: i64 = 0
                 var k = lead
                 while k < d {
-                    start_num = start_num * 10 + (md[k] - 48)
+                    start_num = start_num * 10 + (__mem.load_u8(p, k) - 48)
                     k += 1
                 }
                 if start_num > 1 {
@@ -1823,7 +1846,7 @@ pub fn markdown_to_html(md: str) -> str {
                 in_ol = true
             }
             sb.push_str("<li>")
-            md_render_inline(mut sb, md, d + 2, lend)
+            md_render_inline_ptr(mut sb, p, d + 2, lend)
             sb.push_str("</li>\n")
             continue
         }
@@ -1832,7 +1855,7 @@ pub fn markdown_to_html(md: str) -> str {
         if in_ul { sb.push_str("</ul>\n"); in_ul = false }
         if in_ol { sb.push_str("</ol>\n"); in_ol = false }
         sb.push_str("<p>")
-        md_render_inline(mut sb, md, lead, lend)
+        md_render_inline_ptr(mut sb, p, lead, lend)
         sb.push_str("</p>\n")
     }
 

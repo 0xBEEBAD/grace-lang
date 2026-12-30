@@ -11,7 +11,8 @@
 //!   - HMAC-SHA256 / HMAC-SHA384 / HMAC-SHA512 (RFC 2104 / RFC 4231)
 //!   - Argon2id (RFC 9106): `argon2id_raw`, `argon2id_raw_full`, `argon2id_hash_password`, `argon2id_verify`
 //! - **Symmetric AEAD Ciphers**:
-//!   - AES-128-GCM & AES-256-GCM (NIST SP 800-38D, 32-bit T-tables + 4-bit Shoup GHASH):
+//!   - AES-128-GCM & AES-256-GCM (NIST SP 800-38D, hardware AES-NI + PCLMULQDQ 8-way
+//!     stitched CTR + aggregated Karatsuba GHASH on x86-64, 32-bit T-tables + 4-bit Shoup fallback):
 //!     `aes_gcm_seal`, `aes_gcm_seal_into`, `aes_gcm_open_into`
 //!   - ChaCha20 + Poly1305 AEAD (RFC 8439):
 //!     `chacha20_block`, `chacha20_xor`, `poly1305_mac`,
@@ -26,6 +27,7 @@
 use std.bits
 use std.str
 use std.crypto
+use std.simd.{u8x16, i32x4}
 use std.rt_arch.{ARCH_X64, ARCH_ARM64, rt_sha256_has_hw, rt_sha256_compress_blocks_hw}
 use std.rt_os.{os_has_arm64_sha2}
 
@@ -197,15 +199,8 @@ fn cp_bytes_resize(mut b: Bytes, n: i64) {
         b.truncate(n)
         return
     }
-    var rem = n - cur
-    while rem >= 8 {
-        b.push_u64_le(0)
-        rem -= 8
-    }
-    while rem > 0 {
-        b.push(0)
-        rem -= 1
-    }
+    b.reserve(n - cur)
+    b.set_len(n)
 }
 
 // ===========================================================================
@@ -743,96 +738,935 @@ pub fn sha256_str(s: str) -> str {
 // 3. SHA-384 & SHA-512 & Streaming Sha512 (FIPS 180-4)
 // ===========================================================================
 
-static mut g_sha512_ready: i64 = 0
-static mut g_sha512_k: Vec[i64] = 0
-
-fn ensure_sha512_k() {
-    if g_sha512_ready != 0 { return }
-    g_sha512_k = Vec[i64].zeroed(80)
-    g_sha512_k[0]  = 0x428a2f98d728ae22; g_sha512_k[1]  = 0x7137449123ef65cd
-    g_sha512_k[2]  = 0xb5c0fbcfec4d3b2f; g_sha512_k[3]  = 0xe9b5dba58189dbbc
-    g_sha512_k[4]  = 0x3956c25bf348b538; g_sha512_k[5]  = 0x59f111f1b605d019
-    g_sha512_k[6]  = 0x923f82a4af194f9b; g_sha512_k[7]  = 0xab1c5ed5da6d8118
-    g_sha512_k[8]  = 0xd807aa98a3030242; g_sha512_k[9]  = 0x12835b0145706fbe
-    g_sha512_k[10] = 0x243185be4ee4b28c; g_sha512_k[11] = 0x550c7dc3d5ffb4e2
-    g_sha512_k[12] = 0x72be5d74f27b896f; g_sha512_k[13] = 0x80deb1fe3b1696b1
-    g_sha512_k[14] = 0x9bdc06a725c71235; g_sha512_k[15] = 0xc19bf174cf692694
-    g_sha512_k[16] = 0xe49b69c19ef14ad2; g_sha512_k[17] = 0xefbe4786384f25e3
-    g_sha512_k[18] = 0x0fc19dc68b8cd5b5; g_sha512_k[19] = 0x240ca1cc77ac9c65
-    g_sha512_k[20] = 0x2de92c6f592b0275; g_sha512_k[21] = 0x4a7484aa6ea6e483
-    g_sha512_k[22] = 0x5cb0a9dcbd41fbd4; g_sha512_k[23] = 0x76f988da831153b5
-    g_sha512_k[24] = 0x983e5152ee66dfab; g_sha512_k[25] = 0xa831c66d2db43210
-    g_sha512_k[26] = 0xb00327c898fb213f; g_sha512_k[27] = 0xbf597fc7beef0ee4
-    g_sha512_k[28] = 0xc6e00bf33da88fc2; g_sha512_k[29] = 0xd5a79147930aa725
-    g_sha512_k[30] = 0x06ca6351e003826f; g_sha512_k[31] = 0x142929670a0e6e70
-    g_sha512_k[32] = 0x27b70a8546d22ffc; g_sha512_k[33] = 0x2e1b21385c26c926
-    g_sha512_k[34] = 0x4d2c6dfc5ac42aed; g_sha512_k[35] = 0x53380d139d95b3df
-    g_sha512_k[36] = 0x650a73548baf63de; g_sha512_k[37] = 0x766a0abb3c77b2a8
-    g_sha512_k[38] = 0x81c2c92e47edaee6; g_sha512_k[39] = 0x92722c851482353b
-    g_sha512_k[40] = 0xa2bfe8a14cf10364; g_sha512_k[41] = 0xa81a664bbc423001
-    g_sha512_k[42] = 0xc24b8b70d0f89791; g_sha512_k[43] = 0xc76c51a30654be30
-    g_sha512_k[44] = 0xd192e819d6ef5218; g_sha512_k[45] = 0xd69906245565a910
-    g_sha512_k[46] = 0xf40e35855771202a; g_sha512_k[47] = 0x106aa07032bbd1b8
-    g_sha512_k[48] = 0x19a4c116b8d2d0c8; g_sha512_k[49] = 0x1e376c085141ab53
-    g_sha512_k[50] = 0x2748774cdf8eeb99; g_sha512_k[51] = 0x34b0bcb5e19b48a8
-    g_sha512_k[52] = 0x391c0cb3c5c95a63; g_sha512_k[53] = 0x4ed8aa4ae3418acb
-    g_sha512_k[54] = 0x5b9cca4f7763e373; g_sha512_k[55] = 0x682e6ff3d6b2b8a3
-    g_sha512_k[56] = 0x748f82ee5defb2fc; g_sha512_k[57] = 0x78a5636f43172f60
-    g_sha512_k[58] = 0x84c87814a1f0ab72; g_sha512_k[59] = 0x8cc702081a6439ec
-    g_sha512_k[60] = 0x90befffa23631e28; g_sha512_k[61] = 0xa4506cebde82bde9
-    g_sha512_k[62] = 0xbef9a3f7b2c67915; g_sha512_k[63] = 0xc67178f2e372532b
-    g_sha512_k[64] = 0xca273eceea26619c; g_sha512_k[65] = 0xd186b8c721c0c207
-    g_sha512_k[66] = 0xeada7dd6cde0eb1e; g_sha512_k[67] = 0xf57d4f7fee6ed178
-    g_sha512_k[68] = 0x06f067aa72176fba; g_sha512_k[69] = 0x0a637dc5a2c898a6
-    g_sha512_k[70] = 0x113f9804bef90dae; g_sha512_k[71] = 0x1b710b35131c471b
-    g_sha512_k[72] = 0x28db77f523047d84; g_sha512_k[73] = 0x32caab7b40c72493
-    g_sha512_k[74] = 0x3c9ebe0a15c9bebc; g_sha512_k[75] = 0x431d67c49c100d4c
-    g_sha512_k[76] = 0x4cc5d4becb3e42b6; g_sha512_k[77] = 0x597f299cfc657e2a
-    g_sha512_k[78] = 0x5fcb6fab3ad6faec; g_sha512_k[79] = 0x6c44198c4a475817
-    g_sha512_ready = 1
+@hot
+fn sha512_compress_blocks_ptr(st_ptr: i64, data_ptr: i64, nblocks: i64, w_ptr: i64) {
+    // Fully unrolled FIPS 180-4 rounds: state in locals, K as immediates, message
+    // schedule fused into the rounds over a 16-word stack ring buffer.
+    if nblocks <= 0 { return }
+    var p = data_ptr
+    let end_p = data_ptr + (nblocks << 7)
+    while p < end_p {
+        var a = __mem.load_i64(st_ptr, 0)
+        var b = __mem.load_i64(st_ptr, 8)
+        var c = __mem.load_i64(st_ptr, 16)
+        var d = __mem.load_i64(st_ptr, 24)
+        var e = __mem.load_i64(st_ptr, 32)
+        var f = __mem.load_i64(st_ptr, 40)
+        var g = __mem.load_i64(st_ptr, 48)
+        var h = __mem.load_i64(st_ptr, 56)
+        var bc = b ^ c
+        var t: i64 = 0
+        var wv: i64 = 0
+        wv = __cpu.bswap64(__mem.load_i64(p, 0))
+        __mem.store_i64(w_ptr, 0, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0x428a2f98d728ae22), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 8))
+        __mem.store_i64(w_ptr, 8, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0x7137449123ef65cd), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 16))
+        __mem.store_i64(w_ptr, 16, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0xb5c0fbcfec4d3b2f), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 24))
+        __mem.store_i64(w_ptr, 24, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0xe9b5dba58189dbbc), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 32))
+        __mem.store_i64(w_ptr, 32, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0x3956c25bf348b538), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 40))
+        __mem.store_i64(w_ptr, 40, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0x59f111f1b605d019), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 48))
+        __mem.store_i64(w_ptr, 48, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0x923f82a4af194f9b), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 56))
+        __mem.store_i64(w_ptr, 56, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0xab1c5ed5da6d8118), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 64))
+        __mem.store_i64(w_ptr, 64, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0xd807aa98a3030242), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 72))
+        __mem.store_i64(w_ptr, 72, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0x12835b0145706fbe), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 80))
+        __mem.store_i64(w_ptr, 80, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0x243185be4ee4b28c), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 88))
+        __mem.store_i64(w_ptr, 88, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0x550c7dc3d5ffb4e2), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 96))
+        __mem.store_i64(w_ptr, 96, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0x72be5d74f27b896f), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 104))
+        __mem.store_i64(w_ptr, 104, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0x80deb1fe3b1696b1), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 112))
+        __mem.store_i64(w_ptr, 112, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0x9bdc06a725c71235), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        wv = __cpu.bswap64(__mem.load_i64(p, 120))
+        __mem.store_i64(w_ptr, 120, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0xc19bf174cf692694), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        t = __mem.load_i64(w_ptr, 8)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 0), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 72))
+        t = __mem.load_i64(w_ptr, 112)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 0, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0xe49b69c19ef14ad2), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        t = __mem.load_i64(w_ptr, 16)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 8), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 80))
+        t = __mem.load_i64(w_ptr, 120)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 8, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0xefbe4786384f25e3), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        t = __mem.load_i64(w_ptr, 24)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 16), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 88))
+        t = __mem.load_i64(w_ptr, 0)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 16, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0x0fc19dc68b8cd5b5), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        t = __mem.load_i64(w_ptr, 32)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 24), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 96))
+        t = __mem.load_i64(w_ptr, 8)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 24, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0x240ca1cc77ac9c65), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        t = __mem.load_i64(w_ptr, 40)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 32), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 104))
+        t = __mem.load_i64(w_ptr, 16)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 32, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0x2de92c6f592b0275), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        t = __mem.load_i64(w_ptr, 48)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 40), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 112))
+        t = __mem.load_i64(w_ptr, 24)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 40, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0x4a7484aa6ea6e483), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        t = __mem.load_i64(w_ptr, 56)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 48), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 120))
+        t = __mem.load_i64(w_ptr, 32)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 48, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0x5cb0a9dcbd41fbd4), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        t = __mem.load_i64(w_ptr, 64)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 56), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 0))
+        t = __mem.load_i64(w_ptr, 40)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 56, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0x76f988da831153b5), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        t = __mem.load_i64(w_ptr, 72)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 64), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 8))
+        t = __mem.load_i64(w_ptr, 48)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 64, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0x983e5152ee66dfab), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        t = __mem.load_i64(w_ptr, 80)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 72), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 16))
+        t = __mem.load_i64(w_ptr, 56)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 72, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0xa831c66d2db43210), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        t = __mem.load_i64(w_ptr, 88)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 80), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 24))
+        t = __mem.load_i64(w_ptr, 64)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 80, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0xb00327c898fb213f), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        t = __mem.load_i64(w_ptr, 96)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 88), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 32))
+        t = __mem.load_i64(w_ptr, 72)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 88, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0xbf597fc7beef0ee4), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        t = __mem.load_i64(w_ptr, 104)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 96), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 40))
+        t = __mem.load_i64(w_ptr, 80)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 96, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0xc6e00bf33da88fc2), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        t = __mem.load_i64(w_ptr, 112)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 104), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 48))
+        t = __mem.load_i64(w_ptr, 88)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 104, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0xd5a79147930aa725), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        t = __mem.load_i64(w_ptr, 120)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 112), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 56))
+        t = __mem.load_i64(w_ptr, 96)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 112, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0x06ca6351e003826f), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        t = __mem.load_i64(w_ptr, 0)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 120), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 64))
+        t = __mem.load_i64(w_ptr, 104)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 120, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0x142929670a0e6e70), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        t = __mem.load_i64(w_ptr, 8)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 0), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 72))
+        t = __mem.load_i64(w_ptr, 112)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 0, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0x27b70a8546d22ffc), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        t = __mem.load_i64(w_ptr, 16)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 8), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 80))
+        t = __mem.load_i64(w_ptr, 120)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 8, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0x2e1b21385c26c926), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        t = __mem.load_i64(w_ptr, 24)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 16), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 88))
+        t = __mem.load_i64(w_ptr, 0)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 16, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0x4d2c6dfc5ac42aed), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        t = __mem.load_i64(w_ptr, 32)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 24), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 96))
+        t = __mem.load_i64(w_ptr, 8)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 24, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0x53380d139d95b3df), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        t = __mem.load_i64(w_ptr, 40)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 32), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 104))
+        t = __mem.load_i64(w_ptr, 16)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 32, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0x650a73548baf63de), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        t = __mem.load_i64(w_ptr, 48)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 40), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 112))
+        t = __mem.load_i64(w_ptr, 24)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 40, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0x766a0abb3c77b2a8), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        t = __mem.load_i64(w_ptr, 56)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 48), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 120))
+        t = __mem.load_i64(w_ptr, 32)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 48, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0x81c2c92e47edaee6), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        t = __mem.load_i64(w_ptr, 64)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 56), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 0))
+        t = __mem.load_i64(w_ptr, 40)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 56, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0x92722c851482353b), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        t = __mem.load_i64(w_ptr, 72)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 64), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 8))
+        t = __mem.load_i64(w_ptr, 48)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 64, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0xa2bfe8a14cf10364), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        t = __mem.load_i64(w_ptr, 80)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 72), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 16))
+        t = __mem.load_i64(w_ptr, 56)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 72, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0xa81a664bbc423001), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        t = __mem.load_i64(w_ptr, 88)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 80), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 24))
+        t = __mem.load_i64(w_ptr, 64)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 80, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0xc24b8b70d0f89791), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        t = __mem.load_i64(w_ptr, 96)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 88), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 32))
+        t = __mem.load_i64(w_ptr, 72)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 88, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0xc76c51a30654be30), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        t = __mem.load_i64(w_ptr, 104)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 96), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 40))
+        t = __mem.load_i64(w_ptr, 80)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 96, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0xd192e819d6ef5218), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        t = __mem.load_i64(w_ptr, 112)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 104), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 48))
+        t = __mem.load_i64(w_ptr, 88)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 104, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0xd69906245565a910), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        t = __mem.load_i64(w_ptr, 120)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 112), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 56))
+        t = __mem.load_i64(w_ptr, 96)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 112, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0xf40e35855771202a), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        t = __mem.load_i64(w_ptr, 0)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 120), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 64))
+        t = __mem.load_i64(w_ptr, 104)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 120, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0x106aa07032bbd1b8), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        t = __mem.load_i64(w_ptr, 8)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 0), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 72))
+        t = __mem.load_i64(w_ptr, 112)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 0, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0x19a4c116b8d2d0c8), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        t = __mem.load_i64(w_ptr, 16)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 8), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 80))
+        t = __mem.load_i64(w_ptr, 120)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 8, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0x1e376c085141ab53), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        t = __mem.load_i64(w_ptr, 24)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 16), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 88))
+        t = __mem.load_i64(w_ptr, 0)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 16, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0x2748774cdf8eeb99), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        t = __mem.load_i64(w_ptr, 32)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 24), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 96))
+        t = __mem.load_i64(w_ptr, 8)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 24, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0x34b0bcb5e19b48a8), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        t = __mem.load_i64(w_ptr, 40)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 32), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 104))
+        t = __mem.load_i64(w_ptr, 16)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 32, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0x391c0cb3c5c95a63), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        t = __mem.load_i64(w_ptr, 48)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 40), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 112))
+        t = __mem.load_i64(w_ptr, 24)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 40, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0x4ed8aa4ae3418acb), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        t = __mem.load_i64(w_ptr, 56)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 48), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 120))
+        t = __mem.load_i64(w_ptr, 32)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 48, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0x5b9cca4f7763e373), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        t = __mem.load_i64(w_ptr, 64)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 56), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 0))
+        t = __mem.load_i64(w_ptr, 40)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 56, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0x682e6ff3d6b2b8a3), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        t = __mem.load_i64(w_ptr, 72)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 64), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 8))
+        t = __mem.load_i64(w_ptr, 48)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 64, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0x748f82ee5defb2fc), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        t = __mem.load_i64(w_ptr, 80)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 72), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 16))
+        t = __mem.load_i64(w_ptr, 56)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 72, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0x78a5636f43172f60), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        t = __mem.load_i64(w_ptr, 88)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 80), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 24))
+        t = __mem.load_i64(w_ptr, 64)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 80, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0x84c87814a1f0ab72), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        t = __mem.load_i64(w_ptr, 96)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 88), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 32))
+        t = __mem.load_i64(w_ptr, 72)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 88, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0x8cc702081a6439ec), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        t = __mem.load_i64(w_ptr, 104)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 96), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 40))
+        t = __mem.load_i64(w_ptr, 80)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 96, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0x90befffa23631e28), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        t = __mem.load_i64(w_ptr, 112)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 104), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 48))
+        t = __mem.load_i64(w_ptr, 88)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 104, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0xa4506cebde82bde9), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        t = __mem.load_i64(w_ptr, 120)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 112), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 56))
+        t = __mem.load_i64(w_ptr, 96)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 112, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0xbef9a3f7b2c67915), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        t = __mem.load_i64(w_ptr, 0)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 120), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 64))
+        t = __mem.load_i64(w_ptr, 104)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 120, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0xc67178f2e372532b), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        t = __mem.load_i64(w_ptr, 8)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 0), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 72))
+        t = __mem.load_i64(w_ptr, 112)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 0, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0xca273eceea26619c), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        t = __mem.load_i64(w_ptr, 16)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 8), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 80))
+        t = __mem.load_i64(w_ptr, 120)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 8, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0xd186b8c721c0c207), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        t = __mem.load_i64(w_ptr, 24)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 16), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 88))
+        t = __mem.load_i64(w_ptr, 0)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 16, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0xeada7dd6cde0eb1e), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        t = __mem.load_i64(w_ptr, 32)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 24), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 96))
+        t = __mem.load_i64(w_ptr, 8)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 24, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0xf57d4f7fee6ed178), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        t = __mem.load_i64(w_ptr, 40)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 32), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 104))
+        t = __mem.load_i64(w_ptr, 16)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 32, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0x06f067aa72176fba), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        t = __mem.load_i64(w_ptr, 48)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 40), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 112))
+        t = __mem.load_i64(w_ptr, 24)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 40, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0x0a637dc5a2c898a6), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        t = __mem.load_i64(w_ptr, 56)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 48), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 120))
+        t = __mem.load_i64(w_ptr, 32)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 48, wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0x113f9804bef90dae), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        t = __mem.load_i64(w_ptr, 64)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 56), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 0))
+        t = __mem.load_i64(w_ptr, 40)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 56, wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0x1b710b35131c471b), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        t = __mem.load_i64(w_ptr, 72)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 64), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 8))
+        t = __mem.load_i64(w_ptr, 48)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 64, wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, 0x28db77f523047d84), wv)
+        h = __rt.bits_add_wrap(__rt.bits_add_wrap(h, ((f ^ g) & e) ^ g), __cpu.rotr(e, 14) ^ __cpu.rotr(e, 18) ^ __cpu.rotr(e, 41))
+        d = __rt.bits_add_wrap(d, h)
+        t = a ^ b
+        h = __rt.bits_add_wrap(h, __rt.bits_add_wrap(__cpu.rotr(a, 28) ^ __cpu.rotr(a, 34) ^ __cpu.rotr(a, 39), (t & bc) ^ b))
+        bc = t
+        t = __mem.load_i64(w_ptr, 80)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 72), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 16))
+        t = __mem.load_i64(w_ptr, 56)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 72, wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, 0x32caab7b40c72493), wv)
+        g = __rt.bits_add_wrap(__rt.bits_add_wrap(g, ((e ^ f) & d) ^ f), __cpu.rotr(d, 14) ^ __cpu.rotr(d, 18) ^ __cpu.rotr(d, 41))
+        c = __rt.bits_add_wrap(c, g)
+        t = h ^ a
+        g = __rt.bits_add_wrap(g, __rt.bits_add_wrap(__cpu.rotr(h, 28) ^ __cpu.rotr(h, 34) ^ __cpu.rotr(h, 39), (t & bc) ^ a))
+        bc = t
+        t = __mem.load_i64(w_ptr, 88)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 80), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 24))
+        t = __mem.load_i64(w_ptr, 64)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 80, wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, 0x3c9ebe0a15c9bebc), wv)
+        f = __rt.bits_add_wrap(__rt.bits_add_wrap(f, ((d ^ e) & c) ^ e), __cpu.rotr(c, 14) ^ __cpu.rotr(c, 18) ^ __cpu.rotr(c, 41))
+        b = __rt.bits_add_wrap(b, f)
+        t = g ^ h
+        f = __rt.bits_add_wrap(f, __rt.bits_add_wrap(__cpu.rotr(g, 28) ^ __cpu.rotr(g, 34) ^ __cpu.rotr(g, 39), (t & bc) ^ h))
+        bc = t
+        t = __mem.load_i64(w_ptr, 96)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 88), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 32))
+        t = __mem.load_i64(w_ptr, 72)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 88, wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, 0x431d67c49c100d4c), wv)
+        e = __rt.bits_add_wrap(__rt.bits_add_wrap(e, ((c ^ d) & b) ^ d), __cpu.rotr(b, 14) ^ __cpu.rotr(b, 18) ^ __cpu.rotr(b, 41))
+        a = __rt.bits_add_wrap(a, e)
+        t = f ^ g
+        e = __rt.bits_add_wrap(e, __rt.bits_add_wrap(__cpu.rotr(f, 28) ^ __cpu.rotr(f, 34) ^ __cpu.rotr(f, 39), (t & bc) ^ g))
+        bc = t
+        t = __mem.load_i64(w_ptr, 104)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 96), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 40))
+        t = __mem.load_i64(w_ptr, 80)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 96, wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, 0x4cc5d4becb3e42b6), wv)
+        d = __rt.bits_add_wrap(__rt.bits_add_wrap(d, ((b ^ c) & a) ^ c), __cpu.rotr(a, 14) ^ __cpu.rotr(a, 18) ^ __cpu.rotr(a, 41))
+        h = __rt.bits_add_wrap(h, d)
+        t = e ^ f
+        d = __rt.bits_add_wrap(d, __rt.bits_add_wrap(__cpu.rotr(e, 28) ^ __cpu.rotr(e, 34) ^ __cpu.rotr(e, 39), (t & bc) ^ f))
+        bc = t
+        t = __mem.load_i64(w_ptr, 112)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 104), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 48))
+        t = __mem.load_i64(w_ptr, 88)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        __mem.store_i64(w_ptr, 104, wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, 0x597f299cfc657e2a), wv)
+        c = __rt.bits_add_wrap(__rt.bits_add_wrap(c, ((a ^ b) & h) ^ b), __cpu.rotr(h, 14) ^ __cpu.rotr(h, 18) ^ __cpu.rotr(h, 41))
+        g = __rt.bits_add_wrap(g, c)
+        t = d ^ e
+        c = __rt.bits_add_wrap(c, __rt.bits_add_wrap(__cpu.rotr(d, 28) ^ __cpu.rotr(d, 34) ^ __cpu.rotr(d, 39), (t & bc) ^ e))
+        bc = t
+        t = __mem.load_i64(w_ptr, 120)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 112), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 56))
+        t = __mem.load_i64(w_ptr, 96)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, 0x5fcb6fab3ad6faec), wv)
+        b = __rt.bits_add_wrap(__rt.bits_add_wrap(b, ((h ^ a) & g) ^ a), __cpu.rotr(g, 14) ^ __cpu.rotr(g, 18) ^ __cpu.rotr(g, 41))
+        f = __rt.bits_add_wrap(f, b)
+        t = c ^ d
+        b = __rt.bits_add_wrap(b, __rt.bits_add_wrap(__cpu.rotr(c, 28) ^ __cpu.rotr(c, 34) ^ __cpu.rotr(c, 39), (t & bc) ^ d))
+        bc = t
+        t = __mem.load_i64(w_ptr, 0)
+        wv = __rt.bits_add_wrap(__mem.load_i64(w_ptr, 120), __cpu.rotr(__cpu.rotr(t, 7) ^ t, 1) ^ __rt.bits_lshr(t, 7))
+        wv = __rt.bits_add_wrap(wv, __mem.load_i64(w_ptr, 64))
+        t = __mem.load_i64(w_ptr, 104)
+        wv = __rt.bits_add_wrap(wv, __cpu.rotr(__cpu.rotr(t, 42) ^ t, 19) ^ __rt.bits_lshr(t, 6))
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, 0x6c44198c4a475817), wv)
+        a = __rt.bits_add_wrap(__rt.bits_add_wrap(a, ((g ^ h) & f) ^ h), __cpu.rotr(f, 14) ^ __cpu.rotr(f, 18) ^ __cpu.rotr(f, 41))
+        e = __rt.bits_add_wrap(e, a)
+        t = b ^ c
+        a = __rt.bits_add_wrap(a, __rt.bits_add_wrap(__cpu.rotr(b, 28) ^ __cpu.rotr(b, 34) ^ __cpu.rotr(b, 39), (t & bc) ^ c))
+        bc = t
+        __mem.store_i64(st_ptr, 0,  __rt.bits_add_wrap(__mem.load_i64(st_ptr, 0),  a))
+        __mem.store_i64(st_ptr, 8,  __rt.bits_add_wrap(__mem.load_i64(st_ptr, 8),  b))
+        __mem.store_i64(st_ptr, 16, __rt.bits_add_wrap(__mem.load_i64(st_ptr, 16), c))
+        __mem.store_i64(st_ptr, 24, __rt.bits_add_wrap(__mem.load_i64(st_ptr, 24), d))
+        __mem.store_i64(st_ptr, 32, __rt.bits_add_wrap(__mem.load_i64(st_ptr, 32), e))
+        __mem.store_i64(st_ptr, 40, __rt.bits_add_wrap(__mem.load_i64(st_ptr, 40), f))
+        __mem.store_i64(st_ptr, 48, __rt.bits_add_wrap(__mem.load_i64(st_ptr, 48), g))
+        __mem.store_i64(st_ptr, 56, __rt.bits_add_wrap(__mem.load_i64(st_ptr, 56), h))
+        p += 128
+    }
 }
 
-@hot
-fn sha512_compress_vec(mut st: Vec[i64], data: Bytes, off: i64, mut w: Vec[i64]) {
-    var i: i64 = 0
-    while i < 16 {
-        w[i] = data.read_u64_be(off + (i << 3))
-        i += 1
-    }
-    while i < 80 {
-        let w15 = w[i - 15]
-        let w2 = w[i - 2]
-        let s0 = bits.rotr(w15, 1) ^ bits.rotr(w15, 8) ^ bits.lshr(w15, 7)
-        let s1 = bits.rotr(w2, 19) ^ bits.rotr(w2, 61) ^ bits.lshr(w2, 6)
-        w[i] = bits.add_wrap(bits.add_wrap(w[i - 16], s0), bits.add_wrap(w[i - 7], s1))
-        i += 1
-    }
-
-    var a = st[0]; var b = st[1]; var c = st[2]; var d = st[3]
-    var e = st[4]; var f = st[5]; var g = st[6]; var h = st[7]
-
-    i = 0
-    while i < 80 {
-        let s1 = bits.rotr(e, 14) ^ bits.rotr(e, 18) ^ bits.rotr(e, 41)
-        let ch = (e & f) ^ ((e ^ -1) & g)
-        let t1 = bits.add_wrap(bits.add_wrap(bits.add_wrap(h, s1), bits.add_wrap(ch, g_sha512_k[i])), w[i])
-        let s0 = bits.rotr(a, 28) ^ bits.rotr(a, 34) ^ bits.rotr(a, 39)
-        let maj = (a & b) ^ (a & c) ^ (b & c)
-        let t2 = bits.add_wrap(s0, maj)
-
-        h = g; g = f; f = e; e = bits.add_wrap(d, t1)
-        d = c; c = b; b = a; a = bits.add_wrap(t1, t2)
-        i += 1
-    }
-
-    st[0] = bits.add_wrap(st[0], a)
-    st[1] = bits.add_wrap(st[1], b)
-    st[2] = bits.add_wrap(st[2], c)
-    st[3] = bits.add_wrap(st[3], d)
-    st[4] = bits.add_wrap(st[4], e)
-    st[5] = bits.add_wrap(st[5], f)
-    st[6] = bits.add_wrap(st[6], g)
-    st[7] = bits.add_wrap(st[7], h)
+fn sha512_compress_blocks(st_ptr: i64, data_ptr: i64, nblocks: i64) {
+    if nblocks <= 0 { return }
+    let w_ptr = __mem.stack_alloc(128)
+    sha512_compress_blocks_ptr(st_ptr, data_ptr, nblocks, w_ptr)
 }
 
 /// Incremental streaming SHA-512 / SHA-384 hasher (FIPS 180-4).
@@ -848,7 +1682,6 @@ pub struct Sha512 {
 impl Sha512 {
     /// Creates a new SHA-512 streaming hasher (64-byte digest).
     pub fn new() -> Sha512 {
-        ensure_sha512_k()
         Sha512 {
             h0: 0x6a09e667f3bcc908, h1: 0xbb67ae8584caa73b,
             h2: 0x3c6ef372fe94f82b, h3: 0xa54ff53a5f1d36f1,
@@ -863,7 +1696,6 @@ impl Sha512 {
 
     /// Creates a new SHA-384 streaming hasher (48-byte digest).
     pub fn new_384() -> Sha512 {
-        ensure_sha512_k()
         Sha512 {
             h0: 0xcbbb9d5dc1059ed8, h1: 0x629a292a367cd507,
             h2: 0x9159015a3070dd17, h3: 0x152fecd8f70e5939,
@@ -893,86 +1725,50 @@ impl Sha512 {
         self.total_len = 0
     }
 
-    @hot
-    fn compress_block(mut self, data: Bytes, off: i64, mut w: Vec[i64]) {
-        var i: i64 = 0
-        while i < 16 {
-            w[i] = data.read_u64_be(off + (i << 3))
-            i += 1
-        }
-        while i < 80 {
-            let w15 = w[i - 15]
-            let w2 = w[i - 2]
-            let s0 = bits.rotr(w15, 1) ^ bits.rotr(w15, 8) ^ bits.lshr(w15, 7)
-            let s1 = bits.rotr(w2, 19) ^ bits.rotr(w2, 61) ^ bits.lshr(w2, 6)
-            w[i] = bits.add_wrap(bits.add_wrap(w[i - 16], s0), bits.add_wrap(w[i - 7], s1))
-            i += 1
-        }
-
-        var a = self.h0; var b = self.h1; var c = self.h2; var d = self.h3
-        var e = self.h4; var f = self.h5; var g = self.h6; var h = self.h7
-
-        i = 0
-        while i < 80 {
-            let s1 = bits.rotr(e, 14) ^ bits.rotr(e, 18) ^ bits.rotr(e, 41)
-            let ch = (e & f) ^ ((e ^ -1) & g)
-            let t1 = bits.add_wrap(bits.add_wrap(bits.add_wrap(h, s1), bits.add_wrap(ch, g_sha512_k[i])), w[i])
-            let s0 = bits.rotr(a, 28) ^ bits.rotr(a, 34) ^ bits.rotr(a, 39)
-            let maj = (a & b) ^ (a & c) ^ (b & c)
-            let t2 = bits.add_wrap(s0, maj)
-
-            h = g; g = f; f = e; e = bits.add_wrap(d, t1)
-            d = c; c = b; b = a; a = bits.add_wrap(t1, t2)
-            i += 1
-        }
-
-        self.h0 = bits.add_wrap(self.h0, a)
-        self.h1 = bits.add_wrap(self.h1, b)
-        self.h2 = bits.add_wrap(self.h2, c)
-        self.h3 = bits.add_wrap(self.h3, d)
-        self.h4 = bits.add_wrap(self.h4, e)
-        self.h5 = bits.add_wrap(self.h5, f)
-        self.h6 = bits.add_wrap(self.h6, g)
-        self.h7 = bits.add_wrap(self.h7, h)
-    }
-
     /// Feeds `len` bytes from `data[off..off+len]` into the SHA-512/384 state.
     pub fn update_slice(mut self, data: Bytes, off: i64, len: i64) {
         if len <= 0 { return }
-        ensure_sha512_k()
         self.total_len += len
         var pos = off
         let end = off + len
-        var w = Vec[i64].zeroed(80)
+
+        let stp = __mem.stack_alloc(64)
+        __mem.store_i64(stp, 0,  self.h0); __mem.store_i64(stp, 8,  self.h1)
+        __mem.store_i64(stp, 16, self.h2); __mem.store_i64(stp, 24, self.h3)
+        __mem.store_i64(stp, 32, self.h4); __mem.store_i64(stp, 40, self.h5)
+        __mem.store_i64(stp, 48, self.h6); __mem.store_i64(stp, 56, self.h7)
+        let dp = __mem.load_i64(__mem.ptr_of(data), 0)
+        let bufp = __mem.load_i64(__mem.ptr_of(self.buf), 0)
 
         if self.buf_len > 0 {
             let need = 128 - self.buf_len
             let avail = end - pos
             let ncopy = if avail < need { avail } else { need }
-            var i: i64 = 0
-            while i < ncopy {
-                self.buf[self.buf_len + i] = data[pos + i]
-                i += 1
-            }
+            __mem.memcpy(bufp + self.buf_len, dp + pos, ncopy)
             self.buf_len += ncopy
             pos += ncopy
             if self.buf_len == 128 {
-                let blk = self.buf.slice_copy(0, 128)
-                self.compress_block(blk, 0, mut w)
+                sha512_compress_blocks(stp, bufp, 1)
                 self.buf_len = 0
             }
         }
 
-        while pos + 128 <= end {
-            self.compress_block(data, pos, mut w)
-            pos += 128
+        let nblocks = (end - pos) >> 7
+        if nblocks > 0 {
+            sha512_compress_blocks(stp, dp + pos, nblocks)
+            pos += nblocks << 7
         }
 
-        while pos < end {
-            self.buf[self.buf_len] = data[pos]
-            self.buf_len += 1
-            pos += 1
+        if pos < end {
+            let tail = end - pos
+            __mem.memcpy(bufp + self.buf_len, dp + pos, tail)
+            self.buf_len += tail
         }
+
+        self.h0 = __mem.load_i64(stp, 0);  self.h1 = __mem.load_i64(stp, 8)
+        self.h2 = __mem.load_i64(stp, 16); self.h3 = __mem.load_i64(stp, 24)
+        self.h4 = __mem.load_i64(stp, 32); self.h5 = __mem.load_i64(stp, 40)
+        self.h6 = __mem.load_i64(stp, 48); self.h7 = __mem.load_i64(stp, 56)
     }
 
     /// Feeds all bytes of `data` into the SHA-512/384 state.
@@ -989,33 +1785,30 @@ impl Sha512 {
 
     /// Computes and returns the raw digest (48 bytes for SHA-384, 64 bytes for SHA-512) without mutating `self`.
     pub fn finalize(self) -> Bytes {
-        ensure_sha512_k()
-        var st = Vec[i64].zeroed(8)
-        st[0] = self.h0; st[1] = self.h1; st[2] = self.h2; st[3] = self.h3
-        st[4] = self.h4; st[5] = self.h5; st[6] = self.h6; st[7] = self.h7
-        var w = Vec[i64].zeroed(80)
+        let stp = __mem.stack_alloc(64)
+        __mem.store_i64(stp, 0,  self.h0); __mem.store_i64(stp, 8,  self.h1)
+        __mem.store_i64(stp, 16, self.h2); __mem.store_i64(stp, 24, self.h3)
+        __mem.store_i64(stp, 32, self.h4); __mem.store_i64(stp, 40, self.h5)
+        __mem.store_i64(stp, 48, self.h6); __mem.store_i64(stp, 56, self.h7)
 
         let rem = self.buf_len
         let pad_len = if rem < 112 { 128 } else { 256 }
-        var pad = Bytes.zeroed(pad_len)
-        var i: i64 = 0
-        while i < rem {
-            pad[i] = self.buf[i]
-            i += 1
+        let padp = __mem.stack_alloc(256)
+        __mem.memset(padp, 0, pad_len)
+        if rem > 0 {
+            let bufp = __mem.load_i64(__mem.ptr_of(self.buf), 0)
+            __mem.memcpy(padp, bufp, rem)
         }
-        pad[rem] = 0x80
-        pad.write_u64_be(pad_len - 16, bits.lshr(self.total_len, 61))
-        pad.write_u64_be(pad_len - 8, self.total_len << 3)
-        sha512_compress_vec(mut st, pad, 0, mut w)
-        if pad_len == 256 {
-            sha512_compress_vec(mut st, pad, 128, mut w)
-        }
+        __mem.store_u8(padp, rem, 0x80)
+        __mem.store_i64(padp, pad_len - 16, bits.bswap64(bits.lshr(self.total_len, 61)))
+        __mem.store_i64(padp, pad_len - 8,  bits.bswap64(self.total_len << 3))
+        sha512_compress_blocks(stp, padp, pad_len >> 7)
 
         let words = if self.is_384 { 6 } else { 8 }
         var out = Bytes.with_capacity(words << 3)
-        i = 0
+        var i: i64 = 0
         while i < words {
-            out.push_u64_be(st[i])
+            out.push_u64_be(__mem.load_i64(stp, i << 3))
             i += 1
         }
         out
@@ -1028,49 +1821,44 @@ impl Sha512 {
 }
 
 fn sha512_family_raw(b: Bytes, is_384: bool) -> Bytes {
-    ensure_sha512_k()
-    var st = Vec[i64].zeroed(8)
+    let stp = __mem.stack_alloc(64)
     if is_384 {
-        st[0] = 0xcbbb9d5dc1059ed8; st[1] = 0x629a292a367cd507
-        st[2] = 0x9159015a3070dd17; st[3] = 0x152fecd8f70e5939
-        st[4] = 0x67332667ffc00b31; st[5] = 0x8eb44a8768581511
-        st[6] = 0xdb0c2e0d64f98fa7; st[7] = 0x47b5481dbefa4fa4
+        __mem.store_i64(stp, 0,  0xcbbb9d5dc1059ed8); __mem.store_i64(stp, 8,  0x629a292a367cd507)
+        __mem.store_i64(stp, 16, 0x9159015a3070dd17); __mem.store_i64(stp, 24, 0x152fecd8f70e5939)
+        __mem.store_i64(stp, 32, 0x67332667ffc00b31); __mem.store_i64(stp, 40, 0x8eb44a8768581511)
+        __mem.store_i64(stp, 48, 0xdb0c2e0d64f98fa7); __mem.store_i64(stp, 56, 0x47b5481dbefa4fa4)
     } else {
-        st[0] = 0x6a09e667f3bcc908; st[1] = 0xbb67ae8584caa73b
-        st[2] = 0x3c6ef372fe94f82b; st[3] = 0xa54ff53a5f1d36f1
-        st[4] = 0x510e527fade682d1; st[5] = 0x9b05688c2b3e6c1f
-        st[6] = 0x1f83d9abfb41bd6b; st[7] = 0x5be0cd19137e2179
+        __mem.store_i64(stp, 0,  0x6a09e667f3bcc908); __mem.store_i64(stp, 8,  0xbb67ae8584caa73b)
+        __mem.store_i64(stp, 16, 0x3c6ef372fe94f82b); __mem.store_i64(stp, 24, 0xa54ff53a5f1d36f1)
+        __mem.store_i64(stp, 32, 0x510e527fade682d1); __mem.store_i64(stp, 40, 0x9b05688c2b3e6c1f)
+        __mem.store_i64(stp, 48, 0x1f83d9abfb41bd6b); __mem.store_i64(stp, 56, 0x5be0cd19137e2179)
     }
-    var w = Vec[i64].zeroed(80)
 
     let n = b.len()
-    var off: i64 = 0
-    while off + 128 <= n {
-        sha512_compress_vec(mut st, b, off, mut w)
-        off += 128
+    let dp = __mem.load_i64(__mem.ptr_of(b), 0)
+    let nblocks = n >> 7
+    if nblocks > 0 {
+        sha512_compress_blocks(stp, dp, nblocks)
     }
 
+    let off = nblocks << 7
     let rem = n - off
     let pad_len = if rem < 112 { 128 } else { 256 }
-    var pad = Bytes.zeroed(pad_len)
-    var i: i64 = 0
-    while i < rem {
-        pad[i] = b[off + i]
-        i += 1
+    let padp = __mem.stack_alloc(256)
+    __mem.memset(padp, 0, pad_len)
+    if rem > 0 {
+        __mem.memcpy(padp, dp + off, rem)
     }
-    pad[rem] = 0x80
-    pad.write_u64_be(pad_len - 16, bits.lshr(n, 61))
-    pad.write_u64_be(pad_len - 8, n << 3)
-    sha512_compress_vec(mut st, pad, 0, mut w)
-    if pad_len == 256 {
-        sha512_compress_vec(mut st, pad, 128, mut w)
-    }
+    __mem.store_u8(padp, rem, 0x80)
+    __mem.store_i64(padp, pad_len - 16, bits.bswap64(bits.lshr(n, 61)))
+    __mem.store_i64(padp, pad_len - 8,  bits.bswap64(n << 3))
+    sha512_compress_blocks(stp, padp, pad_len >> 7)
 
     let words = if is_384 { 6 } else { 8 }
     var out = Bytes.with_capacity(words << 3)
-    i = 0
+    var i: i64 = 0
     while i < words {
-        out.push_u64_be(st[i])
+        out.push_u64_be(__mem.load_i64(stp, i << 3))
         i += 1
     }
     out
@@ -2460,10 +3248,973 @@ fn aes_gcm_compute_tag(
     tag_out.write_u64_be(tag_off + 8, acc[1] ^ mask.read_u64_be(8))
 }
 
+// ===========================================================================
+// 7b. Hardware x86-64 AES-NI + PCLMULQDQ Stitched AES-128/256-GCM
+// ===========================================================================
+
+static mut g_aes_hw: i64 = 0        // 0=unchecked, 1=sw, 2=aesni+pclmul+ssse3
+static mut g_gcm_consts: Bytes = 0  // 64B: +0 bswap16, +16 shuf_ctr, +32 poly, +48 inc1
+
+fn aes_gcm_has_hw() -> bool {
+    if ARCH_X64 == 0 { return false }
+    var st = g_aes_hw
+    if st != 0 { return st == 2 }
+    let regs = __mem.stack_alloc(16)
+    let max_leaf = __cpu.cpuid(0, 0, regs)
+    st = 1
+    if max_leaf >= 1 {
+        let _ = __cpu.cpuid(1, 0, regs)
+        let ecx = __mem.load_u32(regs, 8)
+        // ECX bit 1 = PCLMULQDQ, bit 9 = SSSE3, bit 25 = AES-NI
+        if (ecx & 0x02000202) == 0x02000202 {
+            g_gcm_consts = Bytes.zeroed(64)
+            let gc = __mem.load_i64(__mem.ptr_of(g_gcm_consts), 0)
+            // +0: bswap16 [15,14,...,1,0]
+            __mem.store_i64(gc, 0,  0x08090a0b0c0d0e0f)
+            __mem.store_i64(gc, 8,  0x0001020304050607)
+            // +16: shuf_ctr [0..11, 15,14,13,12]
+            __mem.store_i64(gc, 16, 0x0706050403020100)
+            __mem.store_i64(gc, 24, 0x0c0d0e0f0b0a0908)
+            // +32: Montgomery GHASH reduction poly q(y) = 0xc200000000000000
+            __mem.store_i64(gc, 32, 0xc200000000000000)
+            __mem.store_i64(gc, 40, 0)
+            // +48: inc1 = [0, 0, 0, 1] as 4x u32 LE
+            __mem.store_i64(gc, 48, 0)
+            __mem.store_i64(gc, 56, 0x0000000100000000)
+            st = 2
+        }
+    }
+    g_aes_hw = st
+    st == 2
+}
+
+@inline
+fn aes_kg_xor_hw(k: u8x16, z: i32x4) -> u8x16 {
+    let t = k ^ __cpu.x64_palignr(k.as_i32x4(), z, 12).as_u8x16()
+    t ^ __cpu.x64_palignr(t.as_i32x4(), z, 8).as_u8x16()
+}
+
+fn aes_key_expand_hw(key_ptr: i64, klen: i64, rk_ptr: i64) {
+    let z = i32x4.zero()
+    var k0 = __mem.load_u8x16(key_ptr, 0)
+    __mem.store_u8x16(rk_ptr, 0, k0)
+    if klen == 16 {
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x01).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 16,  k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x02).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 32,  k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x04).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 48,  k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x08).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 64,  k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x10).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 80,  k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x20).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 96,  k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x40).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 112, k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x80).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 128, k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x1b).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 144, k0)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x36).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 160, k0)
+    } else {
+        var k1 = __mem.load_u8x16(key_ptr, 16)
+        __mem.store_u8x16(rk_ptr, 16, k1)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k1, 0x01).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 32,  k0)
+        k1 = aes_kg_xor_hw(k1, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x00).as_i32x4(), 0xAA).as_u8x16(); __mem.store_u8x16(rk_ptr, 48,  k1)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k1, 0x02).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 64,  k0)
+        k1 = aes_kg_xor_hw(k1, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x00).as_i32x4(), 0xAA).as_u8x16(); __mem.store_u8x16(rk_ptr, 80,  k1)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k1, 0x04).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 96,  k0)
+        k1 = aes_kg_xor_hw(k1, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x00).as_i32x4(), 0xAA).as_u8x16(); __mem.store_u8x16(rk_ptr, 112, k1)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k1, 0x08).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 128, k0)
+        k1 = aes_kg_xor_hw(k1, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x00).as_i32x4(), 0xAA).as_u8x16(); __mem.store_u8x16(rk_ptr, 144, k1)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k1, 0x10).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 160, k0)
+        k1 = aes_kg_xor_hw(k1, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x00).as_i32x4(), 0xAA).as_u8x16(); __mem.store_u8x16(rk_ptr, 176, k1)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k1, 0x20).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 192, k0)
+        k1 = aes_kg_xor_hw(k1, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k0, 0x00).as_i32x4(), 0xAA).as_u8x16(); __mem.store_u8x16(rk_ptr, 208, k1)
+        k0 = aes_kg_xor_hw(k0, z) ^ __cpu.x64_pshufd(__cpu.aeskeygen(k1, 0x40).as_i32x4(), 0xFF).as_u8x16(); __mem.store_u8x16(rk_ptr, 224, k0)
+    }
+}
+
+@inline
+fn aes_enc_block_hw(rk_ptr: i64, nr: i64, blk: u8x16) -> u8x16 {
+    var s = blk ^ __mem.load_u8x16(rk_ptr, 0)
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 16))
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 32))
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 48))
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 64))
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 80))
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 96))
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 112))
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 128))
+    s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 144))
+    if nr == 14 {
+        s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 160))
+        s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 176))
+        s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 192))
+        s = __cpu.aesenc(s, __mem.load_u8x16(rk_ptr, 208))
+        return __cpu.aesenclast(s, __mem.load_u8x16(rk_ptr, 224))
+    }
+    __cpu.aesenclast(s, __mem.load_u8x16(rk_ptr, 160))
+}
+
+@inline
+fn ghash_reduce_hw(p_hi: u8x16, p_lo: u8x16, poly: u8x16) -> u8x16 {
+    let t1 = __cpu.pclmul(p_lo, poly, 0x00)
+    let v1 = __cpu.x64_pshufd(p_lo.as_i32x4(), 0x4E).as_u8x16() ^ t1
+    let t2 = __cpu.pclmul(v1, poly, 0x00)
+    p_hi ^ __cpu.x64_pshufd(v1.as_i32x4(), 0x4E).as_u8x16() ^ t2
+}
+
+@inline
+fn ghash_mul_hw(a: u8x16, h_s: u8x16, poly: u8x16, zero: i32x4) -> u8x16 {
+    let lo = __cpu.pclmul(a, h_s, 0x00)
+    let hi = __cpu.pclmul(a, h_s, 0x11)
+    let ax = a ^ __cpu.x64_pshufd(a.as_i32x4(), 0x4E).as_u8x16()
+    let hx = h_s ^ __cpu.x64_pshufd(h_s.as_i32x4(), 0x4E).as_u8x16()
+    let mid = __cpu.pclmul(ax, hx, 0x00) ^ lo ^ hi
+    let p_lo = lo ^ __cpu.x64_palignr(mid.as_i32x4(), zero, 8).as_u8x16()
+    let p_hi = hi ^ __cpu.x64_palignr(zero, mid.as_i32x4(), 8).as_u8x16()
+    ghash_reduce_hw(p_hi, p_lo, poly)
+}
+
+fn ghash_scale_h1_hw(h_raw: u8x16, bswap: u8x16) -> u8x16 {
+    let tmp = __mem.stack_alloc(16)
+    __mem.store_u8x16(tmp, 0, h_raw.shuffle(bswap))
+    let lo = __mem.load_i64(tmp, 0)
+    let hi = __mem.load_i64(tmp, 8)
+    let carry = bits.lshr(hi, 63)
+    var s_hi = (hi << 1) | bits.lshr(lo, 63)
+    var s_lo = lo << 1
+    if carry != 0 {
+        s_hi = s_hi ^ 0xc200000000000000
+        s_lo = s_lo ^ 1
+    }
+    __mem.store_i64(tmp, 0, s_lo)
+    __mem.store_i64(tmp, 8, s_hi)
+    __mem.load_u8x16(tmp, 0)
+}
+
+// Populates 256-byte table htbl with interleaved [H^8_s, H^8_x, H^7_s, H^7_x, ..., H^1_s, H^1_x]
+fn ghash_build_powers8_hw(h1_s: u8x16, poly: u8x16, htbl: i64) {
+    let zero = i32x4.zero()
+    let h1_x = h1_s ^ __cpu.x64_pshufd(h1_s.as_i32x4(), 0x4E).as_u8x16()
+    __mem.store_u8x16(htbl, 224, h1_s); __mem.store_u8x16(htbl, 240, h1_x)
+    var hk = h1_s
+    var k: i64 = 2
+    while k <= 8 {
+        hk = ghash_mul_hw(hk, h1_s, poly, zero)
+        let hkx = hk ^ __cpu.x64_pshufd(hk.as_i32x4(), 0x4E).as_u8x16()
+        let off = (8 - k) << 5
+        __mem.store_u8x16(htbl, off, hk)
+        __mem.store_u8x16(htbl, off + 16, hkx)
+        k += 1
+    }
+}
+
+@hot
+fn ghash_update_ptr_hw(
+    y0: u8x16, ptr: i64, len: i64,
+    h1_s: u8x16, htbl: i64, has_h8: bool, gc: i64
+) -> u8x16 {
+    if len <= 0 { return y0 }
+    let bswap = __mem.load_u8x16(gc, 0)
+    let poly  = __mem.load_u8x16(gc, 32)
+    let zero  = i32x4.zero()
+    var y = y0
+    var pos: i64 = 0
+    if has_h8 {
+        while pos + 128 <= len {
+            let p = ptr + pos
+            let x0 = __mem.load_u8x16(p, 0).shuffle(bswap) ^ y
+            let h8 = __mem.load_u8x16(htbl, 0)
+            var lo  = __cpu.pclmul(x0, h8, 0x00)
+            var hi  = __cpu.pclmul(x0, h8, 0x11)
+            var mid = __cpu.pclmul(x0 ^ __cpu.x64_pshufd(x0.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 16), 0x00)
+
+            let x1 = __mem.load_u8x16(p, 16).shuffle(bswap)
+            let h7 = __mem.load_u8x16(htbl, 32)
+            lo  = lo  ^ __cpu.pclmul(x1, h7, 0x00)
+            hi  = hi  ^ __cpu.pclmul(x1, h7, 0x11)
+            mid = mid ^ __cpu.pclmul(x1 ^ __cpu.x64_pshufd(x1.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 48), 0x00)
+
+            let x2 = __mem.load_u8x16(p, 32).shuffle(bswap)
+            let h6 = __mem.load_u8x16(htbl, 64)
+            lo  = lo  ^ __cpu.pclmul(x2, h6, 0x00)
+            hi  = hi  ^ __cpu.pclmul(x2, h6, 0x11)
+            mid = mid ^ __cpu.pclmul(x2 ^ __cpu.x64_pshufd(x2.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 80), 0x00)
+
+            let x3 = __mem.load_u8x16(p, 48).shuffle(bswap)
+            let h5 = __mem.load_u8x16(htbl, 96)
+            lo  = lo  ^ __cpu.pclmul(x3, h5, 0x00)
+            hi  = hi  ^ __cpu.pclmul(x3, h5, 0x11)
+            mid = mid ^ __cpu.pclmul(x3 ^ __cpu.x64_pshufd(x3.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 112), 0x00)
+
+            let x4 = __mem.load_u8x16(p, 64).shuffle(bswap)
+            let h4 = __mem.load_u8x16(htbl, 128)
+            lo  = lo  ^ __cpu.pclmul(x4, h4, 0x00)
+            hi  = hi  ^ __cpu.pclmul(x4, h4, 0x11)
+            mid = mid ^ __cpu.pclmul(x4 ^ __cpu.x64_pshufd(x4.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 144), 0x00)
+
+            let x5 = __mem.load_u8x16(p, 80).shuffle(bswap)
+            let h3 = __mem.load_u8x16(htbl, 160)
+            lo  = lo  ^ __cpu.pclmul(x5, h3, 0x00)
+            hi  = hi  ^ __cpu.pclmul(x5, h3, 0x11)
+            mid = mid ^ __cpu.pclmul(x5 ^ __cpu.x64_pshufd(x5.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 176), 0x00)
+
+            let x6 = __mem.load_u8x16(p, 96).shuffle(bswap)
+            let h2 = __mem.load_u8x16(htbl, 192)
+            lo  = lo  ^ __cpu.pclmul(x6, h2, 0x00)
+            hi  = hi  ^ __cpu.pclmul(x6, h2, 0x11)
+            mid = mid ^ __cpu.pclmul(x6 ^ __cpu.x64_pshufd(x6.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 208), 0x00)
+
+            let x7 = __mem.load_u8x16(p, 112).shuffle(bswap)
+            lo  = lo  ^ __cpu.pclmul(x7, h1_s, 0x00)
+            hi  = hi  ^ __cpu.pclmul(x7, h1_s, 0x11)
+            mid = mid ^ __cpu.pclmul(x7 ^ __cpu.x64_pshufd(x7.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 240), 0x00)
+
+            mid = mid ^ lo ^ hi
+            let p_lo = lo ^ __cpu.x64_palignr(mid.as_i32x4(), zero, 8).as_u8x16()
+            let p_hi = hi ^ __cpu.x64_palignr(zero, mid.as_i32x4(), 8).as_u8x16()
+            y = ghash_reduce_hw(p_hi, p_lo, poly)
+            pos += 128
+        }
+    }
+    while pos + 16 <= len {
+        y = ghash_mul_hw(y ^ __mem.load_u8x16(ptr + pos, 0).shuffle(bswap), h1_s, poly, zero)
+        pos += 16
+    }
+    if pos < len {
+        let tail = __mem.stack_alloc(16)
+        __mem.store_i64(tail, 0, 0)
+        __mem.store_i64(tail, 8, 0)
+        __mem.memcpy(tail, ptr + pos, len - pos)
+        y = ghash_mul_hw(y ^ __mem.load_u8x16(tail, 0).shuffle(bswap), h1_s, poly, zero)
+    }
+    y
+}
+
+// Tail handler (< 128 bytes remaining after 8-way loop) for hardware AES-GCM.
+fn aes_gcm_tail_hw(
+    rk_ptr: i64, nr: i64, ctr_ptr: i64,
+    src_ptr: i64, dst_ptr: i64, pos0: i64, len: i64,
+    y0: u8x16, h1_s: u8x16, gc: i64, is_dec: bool
+) -> u8x16 {
+    var y = y0
+    var pos = pos0
+    if pos >= len { return y }
+    var ctr_le = __mem.load_i32x4(ctr_ptr, 0)
+    let bswap    = __mem.load_u8x16(gc, 0)
+    let shuf_ctr = __mem.load_u8x16(gc, 16)
+    let poly     = __mem.load_u8x16(gc, 32)
+    let inc1     = __mem.load_i32x4(gc, 48)
+    let zero     = i32x4.zero()
+    while pos + 16 <= len {
+        let ks = aes_enc_block_hw(rk_ptr, nr, ctr_le.as_u8x16().shuffle(shuf_ctr))
+        ctr_le = ctr_le + inc1
+        let s = __mem.load_u8x16(src_ptr + pos, 0)
+        let o = s ^ ks
+        __mem.store_u8x16(dst_ptr + pos, 0, o)
+        let ct = if is_dec { s } else { o }
+        y = ghash_mul_hw(y ^ ct.shuffle(bswap), h1_s, poly, zero)
+        pos += 16
+    }
+    if pos < len {
+        let ks = aes_enc_block_hw(rk_ptr, nr, ctr_le.as_u8x16().shuffle(shuf_ctr))
+        let rem = len - pos
+        let tmp_ks = __mem.stack_alloc(16)
+        let tmp_ct = __mem.stack_alloc(16)
+        __mem.store_u8x16(tmp_ks, 0, ks)
+        __mem.store_i64(tmp_ct, 0, 0)
+        __mem.store_i64(tmp_ct, 8, 0)
+        var i: i64 = 0
+        while i < rem {
+            let sb = __mem.load_u8(src_ptr + pos, i)
+            let ob = sb ^ __mem.load_u8(tmp_ks, i)
+            __mem.store_u8(dst_ptr + pos, i, ob)
+            __mem.store_u8(tmp_ct, i, if is_dec { sb } else { ob })
+            i += 1
+        }
+        y = ghash_mul_hw(y ^ __mem.load_u8x16(tmp_ct, 0).shuffle(bswap), h1_s, poly, zero)
+    }
+    y
+}
+
+// Single-pass stitched 8-way AES-256-CTR + 8-way Karatsuba GHASH (seal, 128B blocks).
+@hot
+fn aes_gcm_seal_256_hw(
+    rk_ptr: i64, ctr_ptr: i64, src_ptr: i64, dst_ptr: i64, n128_end: i64,
+    y0: u8x16, htbl: i64, gc: i64
+) -> u8x16 {
+    var y = y0
+    var pos: i64 = 0
+    while pos < n128_end {
+        var ctr_le = __mem.load_i32x4(ctr_ptr, 0)
+        let shuf_ctr = __mem.load_u8x16(gc, 16)
+        let inc1 = __mem.load_i32x4(gc, 48)
+        let rk0 = __mem.load_u8x16(rk_ptr, 0)
+        var b0 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b1 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b2 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b3 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b4 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b5 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b6 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b7 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        __mem.store_i32x4(ctr_ptr, 0, ctr_le)
+
+        var rk = __mem.load_u8x16(rk_ptr, 16)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 32)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 48)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 64)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 80)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 96)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 112)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 128)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 144)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 160)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 176)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 192)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 208)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 224)
+        b0 = __cpu.aesenclast(b0, rk); b1 = __cpu.aesenclast(b1, rk); b2 = __cpu.aesenclast(b2, rk); b3 = __cpu.aesenclast(b3, rk)
+        b4 = __cpu.aesenclast(b4, rk); b5 = __cpu.aesenclast(b5, rk); b6 = __cpu.aesenclast(b6, rk); b7 = __cpu.aesenclast(b7, rk)
+
+        let sp = src_ptr + pos
+        let dp = dst_ptr + pos
+        let bswap = __mem.load_u8x16(gc, 0)
+
+        let c0 = b0 ^ __mem.load_u8x16(sp, 0)
+        __mem.store_u8x16(dp, 0, c0)
+        let x0 = c0.shuffle(bswap) ^ y
+        var hk = __mem.load_u8x16(htbl, 0)
+        var lo  = __cpu.pclmul(x0, hk, 0x00)
+        var hi  = __cpu.pclmul(hk, x0, 0x11)
+        var mid = __cpu.pclmul(x0 ^ __cpu.x64_pshufd(x0.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 16), 0x00)
+
+        let c1 = b1 ^ __mem.load_u8x16(sp, 16)
+        __mem.store_u8x16(dp, 16, c1)
+        let x1 = c1.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 32)
+        lo  = lo  ^ __cpu.pclmul(x1, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x1, 0x11)
+        mid = mid ^ __cpu.pclmul(x1 ^ __cpu.x64_pshufd(x1.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 48), 0x00)
+
+        let c2 = b2 ^ __mem.load_u8x16(sp, 32)
+        __mem.store_u8x16(dp, 32, c2)
+        let x2 = c2.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 64)
+        lo  = lo  ^ __cpu.pclmul(x2, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x2, 0x11)
+        mid = mid ^ __cpu.pclmul(x2 ^ __cpu.x64_pshufd(x2.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 80), 0x00)
+
+        let c3 = b3 ^ __mem.load_u8x16(sp, 48)
+        __mem.store_u8x16(dp, 48, c3)
+        let x3 = c3.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 96)
+        lo  = lo  ^ __cpu.pclmul(x3, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x3, 0x11)
+        mid = mid ^ __cpu.pclmul(x3 ^ __cpu.x64_pshufd(x3.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 112), 0x00)
+
+        let c4 = b4 ^ __mem.load_u8x16(sp, 64)
+        __mem.store_u8x16(dp, 64, c4)
+        let x4 = c4.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 128)
+        lo  = lo  ^ __cpu.pclmul(x4, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x4, 0x11)
+        mid = mid ^ __cpu.pclmul(x4 ^ __cpu.x64_pshufd(x4.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 144), 0x00)
+
+        let c5 = b5 ^ __mem.load_u8x16(sp, 80)
+        __mem.store_u8x16(dp, 80, c5)
+        let x5 = c5.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 160)
+        lo  = lo  ^ __cpu.pclmul(x5, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x5, 0x11)
+        mid = mid ^ __cpu.pclmul(x5 ^ __cpu.x64_pshufd(x5.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 176), 0x00)
+
+        let c6 = b6 ^ __mem.load_u8x16(sp, 96)
+        __mem.store_u8x16(dp, 96, c6)
+        let x6 = c6.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 192)
+        lo  = lo  ^ __cpu.pclmul(x6, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x6, 0x11)
+        mid = mid ^ __cpu.pclmul(x6 ^ __cpu.x64_pshufd(x6.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 208), 0x00)
+
+        let c7 = b7 ^ __mem.load_u8x16(sp, 112)
+        __mem.store_u8x16(dp, 112, c7)
+        let x7 = c7.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 224)
+        lo  = lo  ^ __cpu.pclmul(x7, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x7, 0x11)
+        mid = mid ^ __cpu.pclmul(x7 ^ __cpu.x64_pshufd(x7.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 240), 0x00)
+
+        let zero = i32x4.zero()
+        mid = mid ^ lo ^ hi
+        let p_lo = lo ^ __cpu.x64_palignr(mid.as_i32x4(), zero, 8).as_u8x16()
+        let p_hi = hi ^ __cpu.x64_palignr(zero, mid.as_i32x4(), 8).as_u8x16()
+        y = ghash_reduce_hw(p_hi, p_lo, __mem.load_u8x16(gc, 32))
+        pos += 128
+    }
+    y
+}
+
+// Single-pass stitched 8-way AES-256-CTR + 8-way Karatsuba GHASH (open, 128B blocks).
+@hot
+fn aes_gcm_open_256_hw(
+    rk_ptr: i64, ctr_ptr: i64, src_ptr: i64, dst_ptr: i64, n128_end: i64,
+    y0: u8x16, htbl: i64, gc: i64
+) -> u8x16 {
+    var y = y0
+    var pos: i64 = 0
+    while pos < n128_end {
+        var ctr_le = __mem.load_i32x4(ctr_ptr, 0)
+        let shuf_ctr = __mem.load_u8x16(gc, 16)
+        let inc1 = __mem.load_i32x4(gc, 48)
+        let rk0 = __mem.load_u8x16(rk_ptr, 0)
+        var b0 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b1 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b2 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b3 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b4 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b5 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b6 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b7 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        __mem.store_i32x4(ctr_ptr, 0, ctr_le)
+
+        var rk = __mem.load_u8x16(rk_ptr, 16)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 32)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 48)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 64)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 80)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 96)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 112)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 128)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 144)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 160)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 176)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 192)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 208)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 224)
+        b0 = __cpu.aesenclast(b0, rk); b1 = __cpu.aesenclast(b1, rk); b2 = __cpu.aesenclast(b2, rk); b3 = __cpu.aesenclast(b3, rk)
+        b4 = __cpu.aesenclast(b4, rk); b5 = __cpu.aesenclast(b5, rk); b6 = __cpu.aesenclast(b6, rk); b7 = __cpu.aesenclast(b7, rk)
+
+        let sp = src_ptr + pos
+        let dp = dst_ptr + pos
+        let bswap = __mem.load_u8x16(gc, 0)
+
+        let s0 = __mem.load_u8x16(sp, 0)
+        __mem.store_u8x16(dp, 0, s0 ^ b0)
+        let x0 = s0.shuffle(bswap) ^ y
+        var hk = __mem.load_u8x16(htbl, 0)
+        var lo  = __cpu.pclmul(x0, hk, 0x00)
+        var hi  = __cpu.pclmul(hk, x0, 0x11)
+        var mid = __cpu.pclmul(x0 ^ __cpu.x64_pshufd(x0.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 16), 0x00)
+
+        let s1 = __mem.load_u8x16(sp, 16)
+        __mem.store_u8x16(dp, 16, s1 ^ b1)
+        let x1 = s1.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 32)
+        lo  = lo  ^ __cpu.pclmul(x1, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x1, 0x11)
+        mid = mid ^ __cpu.pclmul(x1 ^ __cpu.x64_pshufd(x1.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 48), 0x00)
+
+        let s2 = __mem.load_u8x16(sp, 32)
+        __mem.store_u8x16(dp, 32, s2 ^ b2)
+        let x2 = s2.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 64)
+        lo  = lo  ^ __cpu.pclmul(x2, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x2, 0x11)
+        mid = mid ^ __cpu.pclmul(x2 ^ __cpu.x64_pshufd(x2.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 80), 0x00)
+
+        let s3 = __mem.load_u8x16(sp, 48)
+        __mem.store_u8x16(dp, 48, s3 ^ b3)
+        let x3 = s3.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 96)
+        lo  = lo  ^ __cpu.pclmul(x3, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x3, 0x11)
+        mid = mid ^ __cpu.pclmul(x3 ^ __cpu.x64_pshufd(x3.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 112), 0x00)
+
+        let s4 = __mem.load_u8x16(sp, 64)
+        __mem.store_u8x16(dp, 64, s4 ^ b4)
+        let x4 = s4.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 128)
+        lo  = lo  ^ __cpu.pclmul(x4, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x4, 0x11)
+        mid = mid ^ __cpu.pclmul(x4 ^ __cpu.x64_pshufd(x4.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 144), 0x00)
+
+        let s5 = __mem.load_u8x16(sp, 80)
+        __mem.store_u8x16(dp, 80, s5 ^ b5)
+        let x5 = s5.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 160)
+        lo  = lo  ^ __cpu.pclmul(x5, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x5, 0x11)
+        mid = mid ^ __cpu.pclmul(x5 ^ __cpu.x64_pshufd(x5.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 176), 0x00)
+
+        let s6 = __mem.load_u8x16(sp, 96)
+        __mem.store_u8x16(dp, 96, s6 ^ b6)
+        let x6 = s6.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 192)
+        lo  = lo  ^ __cpu.pclmul(x6, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x6, 0x11)
+        mid = mid ^ __cpu.pclmul(x6 ^ __cpu.x64_pshufd(x6.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 208), 0x00)
+
+        let s7 = __mem.load_u8x16(sp, 112)
+        __mem.store_u8x16(dp, 112, s7 ^ b7)
+        let x7 = s7.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 224)
+        lo  = lo  ^ __cpu.pclmul(x7, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x7, 0x11)
+        mid = mid ^ __cpu.pclmul(x7 ^ __cpu.x64_pshufd(x7.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 240), 0x00)
+
+        let zero = i32x4.zero()
+        mid = mid ^ lo ^ hi
+        let p_lo = lo ^ __cpu.x64_palignr(mid.as_i32x4(), zero, 8).as_u8x16()
+        let p_hi = hi ^ __cpu.x64_palignr(zero, mid.as_i32x4(), 8).as_u8x16()
+        y = ghash_reduce_hw(p_hi, p_lo, __mem.load_u8x16(gc, 32))
+        pos += 128
+    }
+    y
+}
+
+// Single-pass stitched 8-way AES-128-CTR + 8-way Karatsuba GHASH (seal, 128B blocks).
+@hot
+fn aes_gcm_seal_128_hw(
+    rk_ptr: i64, ctr_ptr: i64, src_ptr: i64, dst_ptr: i64, n128_end: i64,
+    y0: u8x16, htbl: i64, gc: i64
+) -> u8x16 {
+    var y = y0
+    var pos: i64 = 0
+    while pos < n128_end {
+        var ctr_le = __mem.load_i32x4(ctr_ptr, 0)
+        let shuf_ctr = __mem.load_u8x16(gc, 16)
+        let inc1 = __mem.load_i32x4(gc, 48)
+        let rk0 = __mem.load_u8x16(rk_ptr, 0)
+        var b0 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b1 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b2 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b3 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b4 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b5 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b6 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b7 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        __mem.store_i32x4(ctr_ptr, 0, ctr_le)
+
+        var rk = __mem.load_u8x16(rk_ptr, 16)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 32)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 48)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 64)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 80)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 96)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 112)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 128)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 144)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 160)
+        b0 = __cpu.aesenclast(b0, rk); b1 = __cpu.aesenclast(b1, rk); b2 = __cpu.aesenclast(b2, rk); b3 = __cpu.aesenclast(b3, rk)
+        b4 = __cpu.aesenclast(b4, rk); b5 = __cpu.aesenclast(b5, rk); b6 = __cpu.aesenclast(b6, rk); b7 = __cpu.aesenclast(b7, rk)
+
+        let sp = src_ptr + pos
+        let dp = dst_ptr + pos
+        let bswap = __mem.load_u8x16(gc, 0)
+
+        let c0 = b0 ^ __mem.load_u8x16(sp, 0)
+        __mem.store_u8x16(dp, 0, c0)
+        let x0 = c0.shuffle(bswap) ^ y
+        var hk = __mem.load_u8x16(htbl, 0)
+        var lo  = __cpu.pclmul(x0, hk, 0x00)
+        var hi  = __cpu.pclmul(hk, x0, 0x11)
+        var mid = __cpu.pclmul(x0 ^ __cpu.x64_pshufd(x0.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 16), 0x00)
+
+        let c1 = b1 ^ __mem.load_u8x16(sp, 16)
+        __mem.store_u8x16(dp, 16, c1)
+        let x1 = c1.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 32)
+        lo  = lo  ^ __cpu.pclmul(x1, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x1, 0x11)
+        mid = mid ^ __cpu.pclmul(x1 ^ __cpu.x64_pshufd(x1.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 48), 0x00)
+
+        let c2 = b2 ^ __mem.load_u8x16(sp, 32)
+        __mem.store_u8x16(dp, 32, c2)
+        let x2 = c2.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 64)
+        lo  = lo  ^ __cpu.pclmul(x2, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x2, 0x11)
+        mid = mid ^ __cpu.pclmul(x2 ^ __cpu.x64_pshufd(x2.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 80), 0x00)
+
+        let c3 = b3 ^ __mem.load_u8x16(sp, 48)
+        __mem.store_u8x16(dp, 48, c3)
+        let x3 = c3.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 96)
+        lo  = lo  ^ __cpu.pclmul(x3, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x3, 0x11)
+        mid = mid ^ __cpu.pclmul(x3 ^ __cpu.x64_pshufd(x3.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 112), 0x00)
+
+        let c4 = b4 ^ __mem.load_u8x16(sp, 64)
+        __mem.store_u8x16(dp, 64, c4)
+        let x4 = c4.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 128)
+        lo  = lo  ^ __cpu.pclmul(x4, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x4, 0x11)
+        mid = mid ^ __cpu.pclmul(x4 ^ __cpu.x64_pshufd(x4.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 144), 0x00)
+
+        let c5 = b5 ^ __mem.load_u8x16(sp, 80)
+        __mem.store_u8x16(dp, 80, c5)
+        let x5 = c5.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 160)
+        lo  = lo  ^ __cpu.pclmul(x5, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x5, 0x11)
+        mid = mid ^ __cpu.pclmul(x5 ^ __cpu.x64_pshufd(x5.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 176), 0x00)
+
+        let c6 = b6 ^ __mem.load_u8x16(sp, 96)
+        __mem.store_u8x16(dp, 96, c6)
+        let x6 = c6.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 192)
+        lo  = lo  ^ __cpu.pclmul(x6, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x6, 0x11)
+        mid = mid ^ __cpu.pclmul(x6 ^ __cpu.x64_pshufd(x6.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 208), 0x00)
+
+        let c7 = b7 ^ __mem.load_u8x16(sp, 112)
+        __mem.store_u8x16(dp, 112, c7)
+        let x7 = c7.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 224)
+        lo  = lo  ^ __cpu.pclmul(x7, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x7, 0x11)
+        mid = mid ^ __cpu.pclmul(x7 ^ __cpu.x64_pshufd(x7.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 240), 0x00)
+
+        let zero = i32x4.zero()
+        mid = mid ^ lo ^ hi
+        let p_lo = lo ^ __cpu.x64_palignr(mid.as_i32x4(), zero, 8).as_u8x16()
+        let p_hi = hi ^ __cpu.x64_palignr(zero, mid.as_i32x4(), 8).as_u8x16()
+        y = ghash_reduce_hw(p_hi, p_lo, __mem.load_u8x16(gc, 32))
+        pos += 128
+    }
+    y
+}
+
+// Single-pass stitched 8-way AES-128-CTR + 8-way Karatsuba GHASH (open, 128B blocks).
+@hot
+fn aes_gcm_open_128_hw(
+    rk_ptr: i64, ctr_ptr: i64, src_ptr: i64, dst_ptr: i64, n128_end: i64,
+    y0: u8x16, htbl: i64, gc: i64
+) -> u8x16 {
+    var y = y0
+    var pos: i64 = 0
+    while pos < n128_end {
+        var ctr_le = __mem.load_i32x4(ctr_ptr, 0)
+        let shuf_ctr = __mem.load_u8x16(gc, 16)
+        let inc1 = __mem.load_i32x4(gc, 48)
+        let rk0 = __mem.load_u8x16(rk_ptr, 0)
+        var b0 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b1 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b2 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b3 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b4 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b5 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b6 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        var b7 = ctr_le.as_u8x16().shuffle(shuf_ctr) ^ rk0; ctr_le = ctr_le + inc1
+        __mem.store_i32x4(ctr_ptr, 0, ctr_le)
+
+        var rk = __mem.load_u8x16(rk_ptr, 16)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 32)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 48)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 64)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 80)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 96)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 112)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 128)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 144)
+        b0 = __cpu.aesenc(b0, rk); b1 = __cpu.aesenc(b1, rk); b2 = __cpu.aesenc(b2, rk); b3 = __cpu.aesenc(b3, rk)
+        b4 = __cpu.aesenc(b4, rk); b5 = __cpu.aesenc(b5, rk); b6 = __cpu.aesenc(b6, rk); b7 = __cpu.aesenc(b7, rk)
+        rk = __mem.load_u8x16(rk_ptr, 160)
+        b0 = __cpu.aesenclast(b0, rk); b1 = __cpu.aesenclast(b1, rk); b2 = __cpu.aesenclast(b2, rk); b3 = __cpu.aesenclast(b3, rk)
+        b4 = __cpu.aesenclast(b4, rk); b5 = __cpu.aesenclast(b5, rk); b6 = __cpu.aesenclast(b6, rk); b7 = __cpu.aesenclast(b7, rk)
+
+        let sp = src_ptr + pos
+        let dp = dst_ptr + pos
+        let bswap = __mem.load_u8x16(gc, 0)
+
+        let s0 = __mem.load_u8x16(sp, 0)
+        __mem.store_u8x16(dp, 0, s0 ^ b0)
+        let x0 = s0.shuffle(bswap) ^ y
+        var hk = __mem.load_u8x16(htbl, 0)
+        var lo  = __cpu.pclmul(x0, hk, 0x00)
+        var hi  = __cpu.pclmul(hk, x0, 0x11)
+        var mid = __cpu.pclmul(x0 ^ __cpu.x64_pshufd(x0.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 16), 0x00)
+
+        let s1 = __mem.load_u8x16(sp, 16)
+        __mem.store_u8x16(dp, 16, s1 ^ b1)
+        let x1 = s1.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 32)
+        lo  = lo  ^ __cpu.pclmul(x1, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x1, 0x11)
+        mid = mid ^ __cpu.pclmul(x1 ^ __cpu.x64_pshufd(x1.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 48), 0x00)
+
+        let s2 = __mem.load_u8x16(sp, 32)
+        __mem.store_u8x16(dp, 32, s2 ^ b2)
+        let x2 = s2.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 64)
+        lo  = lo  ^ __cpu.pclmul(x2, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x2, 0x11)
+        mid = mid ^ __cpu.pclmul(x2 ^ __cpu.x64_pshufd(x2.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 80), 0x00)
+
+        let s3 = __mem.load_u8x16(sp, 48)
+        __mem.store_u8x16(dp, 48, s3 ^ b3)
+        let x3 = s3.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 96)
+        lo  = lo  ^ __cpu.pclmul(x3, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x3, 0x11)
+        mid = mid ^ __cpu.pclmul(x3 ^ __cpu.x64_pshufd(x3.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 112), 0x00)
+
+        let s4 = __mem.load_u8x16(sp, 64)
+        __mem.store_u8x16(dp, 64, s4 ^ b4)
+        let x4 = s4.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 128)
+        lo  = lo  ^ __cpu.pclmul(x4, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x4, 0x11)
+        mid = mid ^ __cpu.pclmul(x4 ^ __cpu.x64_pshufd(x4.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 144), 0x00)
+
+        let s5 = __mem.load_u8x16(sp, 80)
+        __mem.store_u8x16(dp, 80, s5 ^ b5)
+        let x5 = s5.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 160)
+        lo  = lo  ^ __cpu.pclmul(x5, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x5, 0x11)
+        mid = mid ^ __cpu.pclmul(x5 ^ __cpu.x64_pshufd(x5.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 176), 0x00)
+
+        let s6 = __mem.load_u8x16(sp, 96)
+        __mem.store_u8x16(dp, 96, s6 ^ b6)
+        let x6 = s6.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 192)
+        lo  = lo  ^ __cpu.pclmul(x6, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x6, 0x11)
+        mid = mid ^ __cpu.pclmul(x6 ^ __cpu.x64_pshufd(x6.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 208), 0x00)
+
+        let s7 = __mem.load_u8x16(sp, 112)
+        __mem.store_u8x16(dp, 112, s7 ^ b7)
+        let x7 = s7.shuffle(bswap)
+        hk = __mem.load_u8x16(htbl, 224)
+        lo  = lo  ^ __cpu.pclmul(x7, hk, 0x00)
+        hi  = hi  ^ __cpu.pclmul(hk, x7, 0x11)
+        mid = mid ^ __cpu.pclmul(x7 ^ __cpu.x64_pshufd(x7.as_i32x4(), 0x4E).as_u8x16(), __mem.load_u8x16(htbl, 240), 0x00)
+
+        let zero = i32x4.zero()
+        mid = mid ^ lo ^ hi
+        let p_lo = lo ^ __cpu.x64_palignr(mid.as_i32x4(), zero, 8).as_u8x16()
+        let p_hi = hi ^ __cpu.x64_palignr(zero, mid.as_i32x4(), 8).as_u8x16()
+        y = ghash_reduce_hw(p_hi, p_lo, __mem.load_u8x16(gc, 32))
+        pos += 128
+    }
+    y
+}
+
+fn aes_gcm_seal_into_hw(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes, mut out: Bytes) {
+    let klen = key.len()
+    let nr = (klen >> 2) + 6
+    let plen = pt.len()
+    let alen = aad.len()
+    let gc = __mem.load_i64(__mem.ptr_of(g_gcm_consts), 0)
+    let bswap = __mem.load_u8x16(gc, 0)
+    let shuf_ctr = __mem.load_u8x16(gc, 16)
+    let poly = __mem.load_u8x16(gc, 32)
+    let zero = i32x4.zero()
+
+    let rk_ptr = __mem.stack_alloc(240)
+    aes_key_expand_hw(__mem.load_i64(__mem.ptr_of(key), 0), klen, rk_ptr)
+
+    let h_raw = aes_enc_block_hw(rk_ptr, nr, u8x16.zero())
+    let h1_s = ghash_scale_h1_hw(h_raw, bswap)
+    let htbl = __mem.stack_alloc(256)
+    let need_h8 = plen >= 128 || alen >= 128
+    if need_h8 {
+        ghash_build_powers8_hw(h1_s, poly, htbl)
+    }
+
+    let ctr_ptr = __mem.stack_alloc(16)
+    let np = __mem.load_i64(__mem.ptr_of(nonce), 0)
+    __mem.store_i64(ctr_ptr, 0, __mem.load_i64(np, 0))
+    __mem.store_u32(ctr_ptr, 8, __mem.load_u32(np, 8))
+    __mem.store_u32(ctr_ptr, 12, 1)
+    let j0_mask = aes_enc_block_hw(rk_ptr, nr, __mem.load_u8x16(ctr_ptr, 0).shuffle(shuf_ctr))
+    __mem.store_u32(ctr_ptr, 12, 2)
+
+    cp_bytes_resize(mut out, plen + 16)
+    let dst_ptr = __mem.load_i64(__mem.ptr_of(out), 0)
+    let src_ptr = if plen > 0 { __mem.load_i64(__mem.ptr_of(pt), 0) } else { 0 }
+    let aad_ptr = if alen > 0 { __mem.load_i64(__mem.ptr_of(aad), 0) } else { 0 }
+
+    var y = ghash_update_ptr_hw(u8x16.zero(), aad_ptr, alen, h1_s, htbl, need_h8, gc)
+    let n128_end = plen & -128
+    if n128_end > 0 {
+        if nr == 14 {
+            y = aes_gcm_seal_256_hw(rk_ptr, ctr_ptr, src_ptr, dst_ptr, n128_end, y, htbl, gc)
+        } else {
+            y = aes_gcm_seal_128_hw(rk_ptr, ctr_ptr, src_ptr, dst_ptr, n128_end, y, htbl, gc)
+        }
+    }
+    if n128_end < plen {
+        y = aes_gcm_tail_hw(rk_ptr, nr, ctr_ptr, src_ptr, dst_ptr, n128_end, plen, y, h1_s, gc, false)
+    }
+
+    let len_blk = __mem.stack_alloc(16)
+    __mem.store_i64(len_blk, 0, plen << 3)
+    __mem.store_i64(len_blk, 8, alen << 3)
+    y = ghash_mul_hw(y ^ __mem.load_u8x16(len_blk, 0), h1_s, poly, zero)
+
+    let tag = y.shuffle(bswap) ^ j0_mask
+    __mem.store_u8x16(dst_ptr + plen, 0, tag)
+}
+
+fn aes_gcm_open_into_hw(key: Bytes, nonce: Bytes, aad: Bytes, ct_and_tag: Bytes, mut out: Bytes) -> bool {
+    let klen = key.len()
+    let nr = (klen >> 2) + 6
+    let clen = ct_and_tag.len() - 16
+    let alen = aad.len()
+    let gc = __mem.load_i64(__mem.ptr_of(g_gcm_consts), 0)
+    let bswap = __mem.load_u8x16(gc, 0)
+    let shuf_ctr = __mem.load_u8x16(gc, 16)
+    let poly = __mem.load_u8x16(gc, 32)
+    let zero = i32x4.zero()
+
+    let rk_ptr = __mem.stack_alloc(240)
+    aes_key_expand_hw(__mem.load_i64(__mem.ptr_of(key), 0), klen, rk_ptr)
+
+    let h_raw = aes_enc_block_hw(rk_ptr, nr, u8x16.zero())
+    let h1_s = ghash_scale_h1_hw(h_raw, bswap)
+    let htbl = __mem.stack_alloc(256)
+    let need_h8 = clen >= 128 || alen >= 128
+    if need_h8 {
+        ghash_build_powers8_hw(h1_s, poly, htbl)
+    }
+
+    let ctr_ptr = __mem.stack_alloc(16)
+    let np = __mem.load_i64(__mem.ptr_of(nonce), 0)
+    __mem.store_i64(ctr_ptr, 0, __mem.load_i64(np, 0))
+    __mem.store_u32(ctr_ptr, 8, __mem.load_u32(np, 8))
+    __mem.store_u32(ctr_ptr, 12, 1)
+    let j0_mask = aes_enc_block_hw(rk_ptr, nr, __mem.load_u8x16(ctr_ptr, 0).shuffle(shuf_ctr))
+    __mem.store_u32(ctr_ptr, 12, 2)
+
+    cp_bytes_resize(mut out, clen)
+    let dst_ptr = if clen > 0 { __mem.load_i64(__mem.ptr_of(out), 0) } else { 0 }
+    let src_ptr = __mem.load_i64(__mem.ptr_of(ct_and_tag), 0)
+    let aad_ptr = if alen > 0 { __mem.load_i64(__mem.ptr_of(aad), 0) } else { 0 }
+
+    var y = ghash_update_ptr_hw(u8x16.zero(), aad_ptr, alen, h1_s, htbl, need_h8, gc)
+    let n128_end = clen & -128
+    if n128_end > 0 {
+        if nr == 14 {
+            y = aes_gcm_open_256_hw(rk_ptr, ctr_ptr, src_ptr, dst_ptr, n128_end, y, htbl, gc)
+        } else {
+            y = aes_gcm_open_128_hw(rk_ptr, ctr_ptr, src_ptr, dst_ptr, n128_end, y, htbl, gc)
+        }
+    }
+    if n128_end < clen {
+        y = aes_gcm_tail_hw(rk_ptr, nr, ctr_ptr, src_ptr, dst_ptr, n128_end, clen, y, h1_s, gc, true)
+    }
+
+    let len_blk = __mem.stack_alloc(16)
+    __mem.store_i64(len_blk, 0, clen << 3)
+    __mem.store_i64(len_blk, 8, alen << 3)
+    y = ghash_mul_hw(y ^ __mem.load_u8x16(len_blk, 0), h1_s, poly, zero)
+
+    let tag = y.shuffle(bswap) ^ j0_mask
+    let tag_buf = __mem.stack_alloc(16)
+    __mem.store_u8x16(tag_buf, 0, tag)
+    let d0 = __mem.load_i64(tag_buf, 0) ^ __mem.load_i64(src_ptr + clen, 0)
+    let d1 = __mem.load_i64(tag_buf, 8) ^ __mem.load_i64(src_ptr + clen, 8)
+    if (d0 | d1) != 0 {
+        if clen > 0 { __mem.memset(dst_ptr, 0, clen) }
+        out.clear()
+        return false
+    }
+    true
+}
+
 /// Zero-allocation AES-128/256-GCM seal into `out` (`ciphertext || tag(16)`).
 pub fn aes_gcm_seal_into(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes, mut out: Bytes) {
     let valid_key = key.len() == 16 || key.len() == 32
     assert valid_key && nonce.len() == 12
+    if ARCH_X64 != 0 && aes_gcm_has_hw() {
+        aes_gcm_seal_into_hw(key, nonce, aad, pt, mut out)
+        return
+    }
     let rk = aes_key_expand(key)
     let nr = (key.len() >> 2) + 6
     let plen = pt.len()
@@ -2490,6 +4241,9 @@ pub fn aes_gcm_open_into(key: Bytes, nonce: Bytes, aad: Bytes, ct_and_tag: Bytes
     out.clear()
     if (key.len() != 16 && key.len() != 32) || nonce.len() != 12 { return false }
     if ct_and_tag.len() < 16 { return false }
+    if ARCH_X64 != 0 && aes_gcm_has_hw() {
+        return aes_gcm_open_into_hw(key, nonce, aad, ct_and_tag, mut out)
+    }
     let clen = ct_and_tag.len() - 16
     let rk = aes_key_expand(key)
     let nr = (key.len() >> 2) + 6

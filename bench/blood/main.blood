@@ -548,3 +548,593 @@ test "1000 deterministic virtual-time races" {
         assert wins == 2000
     }
 }
+
+namespace blood_bench.nbody
+
+pub fn energy(x: [f64], y: [f64], z: [f64], vx: [f64], vy: [f64], vz: [f64], mass: [f64]) -> f64 {
+    let e: f64 = 0.0
+    for i in 0u64..5u64 {
+        let vxi = vx[i]
+        let vyi = vy[i]
+        let vzi = vz[i]
+        e += 0.5 * mass[i] * (vxi * vxi + vyi * vyi + vzi * vzi)
+        let j: u64 = i + 1u64
+        while j < 5u64 {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            let dz = z[i] - z[j]
+            let dist = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+            e -= (mass[i] * mass[j]) / dist
+            j += 1u64
+        }
+    }
+    e
+}
+
+pub fn advance(mut x: [f64], mut y: [f64], mut z: [f64], mut vx: [f64], mut vy: [f64], mut vz: [f64], mass: [f64], dt: f64) {
+    for i in 0u64..5u64 {
+        let xi = x[i]
+        let yi = y[i]
+        let zi = z[i]
+        let vxi = vx[i]
+        let vyi = vy[i]
+        let vzi = vz[i]
+        let mi = mass[i]
+        let j: u64 = i + 1u64
+        while j < 5u64 {
+            let dx = xi - x[j]
+            let dy = yi - y[j]
+            let dz = zi - z[j]
+            let d2 = dx * dx + dy * dy + dz * dz
+            let mag = dt / (d2 * std.f64.sqrt(d2))
+            let mj = mass[j]
+            vxi -= dx * mj * mag
+            vyi -= dy * mj * mag
+            vzi -= dz * mj * mag
+            vx[j] = vx[j] + dx * mi * mag
+            vy[j] = vy[j] + dy * mi * mag
+            vz[j] = vz[j] + dz * mi * mag
+            j += 1u64
+        }
+        vx[i] = vxi
+        vy[i] = vyi
+        vz[i] = vzi
+    }
+    for i in 0u64..5u64 {
+        x[i] = x[i] + dt * vx[i]
+        y[i] = y[i] + dt * vy[i]
+        z[i] = z[i] + dt * vz[i]
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let pi: f64 = 3.141592653589793
+    let solar_mass: f64 = 4.0 * pi * pi
+    let days_per_year: f64 = 365.24
+
+    let x: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let y: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let z: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let vx: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let vy: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let vz: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let mass: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+
+    mass[0u64] = solar_mass
+    x[1u64] = 4.84143144246472090e+00
+    y[1u64] = -1.16032004402742839e+00
+    z[1u64] = -1.03622044471123109e-01
+    vx[1u64] = 1.66007664274403694e-03 * days_per_year
+    vy[1u64] = 7.69901118419740425e-03 * days_per_year
+    vz[1u64] = -6.90460016972063023e-05 * days_per_year
+    mass[1u64] = 9.54791938424326609e-04 * solar_mass
+
+    x[2u64] = 8.34336671824457987e+00
+    y[2u64] = 4.12479856412430479e+00
+    z[2u64] = -4.03523417114321381e-01
+    vx[2u64] = -2.76742510726862411e-03 * days_per_year
+    vy[2u64] = 4.99852801234917238e-03 * days_per_year
+    vz[2u64] = 2.30417297573763929e-05 * days_per_year
+    mass[2u64] = 2.85885980666130812e-04 * solar_mass
+
+    x[3u64] = 1.28943695621391310e+01
+    y[3u64] = -1.51111514016986312e+01
+    z[3u64] = -2.23307578892655734e-01
+    vx[3u64] = 2.96460137564761618e-03 * days_per_year
+    vy[3u64] = 2.37847173959480950e-03 * days_per_year
+    vz[3u64] = -2.96589568540237556e-05 * days_per_year
+    mass[3u64] = 4.36624404335156298e-05 * solar_mass
+
+    x[4u64] = 1.53796971148509165e+01
+    y[4u64] = -2.59193146099879641e+01
+    z[4u64] = 1.79258772950371181e-01
+    vx[4u64] = 2.68067772490389322e-03 * days_per_year
+    vy[4u64] = 1.62824170038242295e-03 * days_per_year
+    vz[4u64] = -9.51592254519715870e-05 * days_per_year
+    mass[4u64] = 5.15138902046611451e-05 * solar_mass
+
+    let px: f64 = 0.0
+    let py: f64 = 0.0
+    let pz: f64 = 0.0
+    for i in 0u64..5u64 {
+        px += vx[i] * mass[i]
+        py += vy[i] * mass[i]
+        pz += vz[i] * mass[i]
+    }
+    vx[0u64] = -px / solar_mass
+    vy[0u64] = -py / solar_mass
+    vz[0u64] = -pz / solar_mass
+
+    let e0 = energy(x, y, z, vx, vy, vz, mass)
+    for _ in 0i64..5_000_000i64 {
+        advance(mut x.view_of_mut(), mut y.view_of_mut(), mut z.view_of_mut(), mut vx.view_of_mut(), mut vy.view_of_mut(), mut vz.view_of_mut(), mass, 0.01)
+    }
+    let e1 = energy(x, y, z, vx, vy, vz, mass)
+    let q0: i64 = (e0 * 1_000_000_000.0 - 0.5).to_i64()
+    let q1: i64 = (e1 * 1_000_000_000.0 - 0.5).to_i64()
+    let out: i64 = q0 + q1
+    std.sys.Stdio.write_out("${out}\n")?
+    0
+}
+
+namespace blood_bench.nbody_wrap
+
+@overflow(wrap)
+pub fn energy_w(x: [f64], y: [f64], z: [f64], vx: [f64], vy: [f64], vz: [f64], mass: [f64]) -> f64 {
+    let e: f64 = 0.0
+    for i in 0u64..5u64 {
+        let vxi = vx[i]
+        let vyi = vy[i]
+        let vzi = vz[i]
+        e += 0.5 * mass[i] * (vxi * vxi + vyi * vyi + vzi * vzi)
+        let j: u64 = i + 1u64
+        while j < 5u64 {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            let dz = z[i] - z[j]
+            let dist = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+            e -= (mass[i] * mass[j]) / dist
+            j += 1u64
+        }
+    }
+    e
+}
+
+@overflow(wrap)
+pub fn advance_w(mut x: [f64], mut y: [f64], mut z: [f64], mut vx: [f64], mut vy: [f64], mut vz: [f64], mass: [f64], dt: f64) {
+    for i in 0u64..5u64 {
+        let xi = x[i]
+        let yi = y[i]
+        let zi = z[i]
+        let vxi = vx[i]
+        let vyi = vy[i]
+        let vzi = vz[i]
+        let mi = mass[i]
+        let j: u64 = i + 1u64
+        while j < 5u64 {
+            let dx = xi - x[j]
+            let dy = yi - y[j]
+            let dz = zi - z[j]
+            let d2 = dx * dx + dy * dy + dz * dz
+            let mag = dt / (d2 * std.f64.sqrt(d2))
+            let mj = mass[j]
+            vxi -= dx * mj * mag
+            vyi -= dy * mj * mag
+            vzi -= dz * mj * mag
+            vx[j] = vx[j] + dx * mi * mag
+            vy[j] = vy[j] + dy * mi * mag
+            vz[j] = vz[j] + dz * mi * mag
+            j += 1u64
+        }
+        vx[i] = vxi
+        vy[i] = vyi
+        vz[i] = vzi
+    }
+    for i in 0u64..5u64 {
+        x[i] = x[i] + dt * vx[i]
+        y[i] = y[i] + dt * vy[i]
+        z[i] = z[i] + dt * vz[i]
+    }
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let pi: f64 = 3.141592653589793
+    let solar_mass: f64 = 4.0 * pi * pi
+    let days_per_year: f64 = 365.24
+
+    let x: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let y: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let z: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let vx: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let vy: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let vz: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+    let mass: Vec<f64> = Vec.filled<f64>(5u64, 0.0)
+
+    mass[0u64] = solar_mass
+    x[1u64] = 4.84143144246472090e+00
+    y[1u64] = -1.16032004402742839e+00
+    z[1u64] = -1.03622044471123109e-01
+    vx[1u64] = 1.66007664274403694e-03 * days_per_year
+    vy[1u64] = 7.69901118419740425e-03 * days_per_year
+    vz[1u64] = -6.90460016972063023e-05 * days_per_year
+    mass[1u64] = 9.54791938424326609e-04 * solar_mass
+
+    x[2u64] = 8.34336671824457987e+00
+    y[2u64] = 4.12479856412430479e+00
+    z[2u64] = -4.03523417114321381e-01
+    vx[2u64] = -2.76742510726862411e-03 * days_per_year
+    vy[2u64] = 4.99852801234917238e-03 * days_per_year
+    vz[2u64] = 2.30417297573763929e-05 * days_per_year
+    mass[2u64] = 2.85885980666130812e-04 * solar_mass
+
+    x[3u64] = 1.28943695621391310e+01
+    y[3u64] = -1.51111514016986312e+01
+    z[3u64] = -2.23307578892655734e-01
+    vx[3u64] = 2.96460137564761618e-03 * days_per_year
+    vy[3u64] = 2.37847173959480950e-03 * days_per_year
+    vz[3u64] = -2.96589568540237556e-05 * days_per_year
+    mass[3u64] = 4.36624404335156298e-05 * solar_mass
+
+    x[4u64] = 1.53796971148509165e+01
+    y[4u64] = -2.59193146099879641e+01
+    z[4u64] = 1.79258772950371181e-01
+    vx[4u64] = 2.68067772490389322e-03 * days_per_year
+    vy[4u64] = 1.62824170038242295e-03 * days_per_year
+    vz[4u64] = -9.51592254519715870e-05 * days_per_year
+    mass[4u64] = 5.15138902046611451e-05 * solar_mass
+
+    let px: f64 = 0.0
+    let py: f64 = 0.0
+    let pz: f64 = 0.0
+    for i in 0u64..5u64 {
+        px += vx[i] * mass[i]
+        py += vy[i] * mass[i]
+        pz += vz[i] * mass[i]
+    }
+    vx[0u64] = -px / solar_mass
+    vy[0u64] = -py / solar_mass
+    vz[0u64] = -pz / solar_mass
+
+    let e0 = energy_w(x, y, z, vx, vy, vz, mass)
+    for _ in 0i64..5_000_000i64 {
+        advance_w(mut x.view_of_mut(), mut y.view_of_mut(), mut z.view_of_mut(), mut vx.view_of_mut(), mut vy.view_of_mut(), mut vz.view_of_mut(), mass, 0.01)
+    }
+    let e1 = energy_w(x, y, z, vx, vy, vz, mass)
+    let q0: i64 = (e0 * 1_000_000_000.0 - 0.5).to_i64()
+    let q1: i64 = (e1 * 1_000_000_000.0 - 0.5).to_i64()
+    let out: i64 = q0 + q1
+    std.sys.Stdio.write_out("${out}\n")?
+    0
+}
+
+namespace blood_bench.matmul
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 512u64
+    let nn: u64 = n * n
+    let a: Vec<f64> = Vec.filled<f64>(nn, 0.0)
+    let b: Vec<f64> = Vec.filled<f64>(nn, 0.0)
+    let c: Vec<f64> = Vec.filled<f64>(nn, 0.0)
+
+    for i in 0u64..n {
+        let row = i * n
+        for j in 0u64..n {
+            a[row + j] = ((i * 131u64 + j * 17u64 + 7u64) % 97u64).to_f64() * 0.01
+            b[row + j] = ((i * 53u64 + j * 89u64 + 11u64) % 89u64).to_f64() * 0.01
+        }
+    }
+
+    for i in 0u64..n {
+        let i_row = i * n
+        for k in 0u64..n {
+            let aik = a[i_row + k]
+            let k_row = k * n
+            for j in 0u64..n {
+                c[i_row + j] = c[i_row + j] + aik * b[k_row + j]
+            }
+        }
+    }
+
+    let acc: f64 = 0.0
+    for i in 0u64..n {
+        acc += c[i * n + i] + c[i * n + (n - 1u64 - i)]
+    }
+    let checksum: i64 = (acc * 1000.0 + 0.5).to_i64()
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.matmul_wrap
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 512u64
+    let nn: u64 = n * n
+    let a: Vec<f64> = Vec.filled<f64>(nn, 0.0)
+    let b: Vec<f64> = Vec.filled<f64>(nn, 0.0)
+    let c: Vec<f64> = Vec.filled<f64>(nn, 0.0)
+
+    for i in 0u64..n {
+        let row = i * n
+        for j in 0u64..n {
+            a[row + j] = ((i * 131u64 + j * 17u64 + 7u64) % 97u64).to_f64() * 0.01
+            b[row + j] = ((i * 53u64 + j * 89u64 + 11u64) % 89u64).to_f64() * 0.01
+        }
+    }
+
+    for i in 0u64..n {
+        let i_row = i * n
+        for k in 0u64..n {
+            let aik = a[i_row + k]
+            let k_row = k * n
+            for j in 0u64..n {
+                c[i_row + j] = c[i_row + j] + aik * b[k_row + j]
+            }
+        }
+    }
+
+    let acc: f64 = 0.0
+    for i in 0u64..n {
+        acc += c[i * n + i] + c[i * n + (n - 1u64 - i)]
+    }
+    let checksum: i64 = (acc * 1000.0 + 0.5).to_i64()
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.spectral_norm
+
+pub fn eval_a(i: u64, j: u64) -> f64 {
+    let ij = i + j
+    1.0 / ((ij * (ij + 1u64) / 2u64) + i + 1u64).to_f64()
+}
+
+pub fn mult_av(v: [f64], mut out: [f64], n: u64) {
+    for i in 0u64..n {
+        let s: f64 = 0.0
+        for j in 0u64..n {
+            s += eval_a(i, j) * v[j]
+        }
+        out[i] = s
+    }
+}
+
+pub fn mult_atv(v: [f64], mut out: [f64], n: u64) {
+    for i in 0u64..n {
+        let s: f64 = 0.0
+        for j in 0u64..n {
+            s += eval_a(j, i) * v[j]
+        }
+        out[i] = s
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 2500u64
+    let u: Vec<f64> = Vec.filled<f64>(n, 1.0)
+    let v: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let tmp: Vec<f64> = Vec.filled<f64>(n, 0.0)
+
+    for _ in 0i64..10i64 {
+        mult_av(u, mut tmp.view_of_mut(), n)
+        mult_atv(tmp, mut v.view_of_mut(), n)
+        mult_av(v, mut tmp.view_of_mut(), n)
+        mult_atv(tmp, mut u.view_of_mut(), n)
+    }
+    let vbv: f64 = 0.0
+    let vv: f64 = 0.0
+    for i in 0u64..n {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    let ans = std.f64.sqrt(vbv / vv)
+    let checksum: i64 = (ans * 1_000_000_000.0 + 0.5).to_i64()
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.spectral_norm_wrap
+
+@overflow(wrap)
+pub fn eval_a_w(i: u64, j: u64) -> f64 {
+    let ij = i + j
+    1.0 / ((ij * (ij + 1u64) / 2u64) + i + 1u64).to_f64()
+}
+
+@overflow(wrap)
+pub fn mult_av_w(v: [f64], mut out: [f64], n: u64) {
+    for i in 0u64..n {
+        let s: f64 = 0.0
+        for j in 0u64..n {
+            s += eval_a_w(i, j) * v[j]
+        }
+        out[i] = s
+    }
+}
+
+@overflow(wrap)
+pub fn mult_atv_w(v: [f64], mut out: [f64], n: u64) {
+    for i in 0u64..n {
+        let s: f64 = 0.0
+        for j in 0u64..n {
+            s += eval_a_w(j, i) * v[j]
+        }
+        out[i] = s
+    }
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 2500u64
+    let u: Vec<f64> = Vec.filled<f64>(n, 1.0)
+    let v: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let tmp: Vec<f64> = Vec.filled<f64>(n, 0.0)
+
+    for _ in 0i64..10i64 {
+        mult_av_w(u, mut tmp.view_of_mut(), n)
+        mult_atv_w(tmp, mut v.view_of_mut(), n)
+        mult_av_w(v, mut tmp.view_of_mut(), n)
+        mult_atv_w(tmp, mut u.view_of_mut(), n)
+    }
+    let vbv: f64 = 0.0
+    let vv: f64 = 0.0
+    for i in 0u64..n {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+    }
+    let ans = std.f64.sqrt(vbv / vv)
+    let checksum: i64 = (ans * 1_000_000_000.0 + 0.5).to_i64()
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.mergesort_2m
+
+pub fn merge_pass(src: [i64], mut dst: [i64], n: u64, width: u64) {
+    let left: u64 = 0u64
+    while left < n {
+        let mid: u64 = left + width
+        if mid > n { mid = n }
+        let right: u64 = left + width * 2u64
+        if right > n { right = n }
+        let i: u64 = left
+        let j: u64 = mid
+        let k: u64 = left
+        while i < mid && j < right {
+            let vi = src[i]
+            let vj = src[j]
+            if vi <= vj {
+                dst[k] = vi
+                i += 1u64
+            } else {
+                dst[k] = vj
+                j += 1u64
+            }
+            k += 1u64
+        }
+        while i < mid {
+            dst[k] = src[i]
+            i += 1u64
+            k += 1u64
+        }
+        while j < right {
+            dst[k] = src[j]
+            j += 1u64
+            k += 1u64
+        }
+        left += width * 2u64
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 2_000_000u64
+    let a: Vec<i64> = Vec.with_capacity<i64>(n)
+    let state: i64 = 42
+    for _ in 0u64..n {
+        state = (state * 1103515245 + 12345) & 2147483647
+        a.push(state)
+    }
+    let b: Vec<i64> = Vec.filled<i64>(n, 0)
+    let width: u64 = 1u64
+    let src_is_a: bool = true
+    while width < n {
+        if src_is_a {
+            merge_pass(a, mut b.view_of_mut(), n, width)
+        } else {
+            merge_pass(b, mut a.view_of_mut(), n, width)
+        }
+        src_is_a = !src_is_a
+        width = width * 2u64
+    }
+    let checksum: i64 = 0
+    if src_is_a {
+        for i in 0u64..n {
+            if i > 0u64 && a[i - 1u64] > a[i] { return 2 }
+            checksum = (checksum * 31 + a[i]) & 2147483647
+        }
+    } else {
+        for i in 0u64..n {
+            if i > 0u64 && b[i - 1u64] > b[i] { return 2 }
+            checksum = (checksum * 31 + b[i]) & 2147483647
+        }
+    }
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}
+
+namespace blood_bench.mergesort_2m_wrap
+
+@overflow(wrap)
+pub fn merge_pass_w(src: [i64], mut dst: [i64], n: u64, width: u64) {
+    let left: u64 = 0u64
+    while left < n {
+        let mid: u64 = left + width
+        if mid > n { mid = n }
+        let right: u64 = left + width * 2u64
+        if right > n { right = n }
+        let i: u64 = left
+        let j: u64 = mid
+        let k: u64 = left
+        while i < mid && j < right {
+            let vi = src[i]
+            let vj = src[j]
+            if vi <= vj {
+                dst[k] = vi
+                i += 1u64
+            } else {
+                dst[k] = vj
+                j += 1u64
+            }
+            k += 1u64
+        }
+        while i < mid {
+            dst[k] = src[i]
+            i += 1u64
+            k += 1u64
+        }
+        while j < right {
+            dst[k] = src[j]
+            j += 1u64
+            k += 1u64
+        }
+        left += width * 2u64
+    }
+}
+
+@overflow(wrap)
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 2_000_000u64
+    let a: Vec<i64> = Vec.with_capacity<i64>(n)
+    let state: i64 = 42
+    for _ in 0u64..n {
+        state = (state * 1103515245 + 12345) & 2147483647
+        a.push(state)
+    }
+    let b: Vec<i64> = Vec.filled<i64>(n, 0)
+    let width: u64 = 1u64
+    let src_is_a: bool = true
+    while width < n {
+        if src_is_a {
+            merge_pass_w(a, mut b.view_of_mut(), n, width)
+        } else {
+            merge_pass_w(b, mut a.view_of_mut(), n, width)
+        }
+        src_is_a = !src_is_a
+        width = width * 2u64
+    }
+    let checksum: i64 = 0
+    if src_is_a {
+        for i in 0u64..n {
+            if i > 0u64 && a[i - 1u64] > a[i] { return 2 }
+            checksum = (checksum * 31 + a[i]) & 2147483647
+        }
+    } else {
+        for i in 0u64..n {
+            if i > 0u64 && b[i - 1u64] > b[i] { return 2 }
+            checksum = (checksum * 31 + b[i]) & 2147483647
+        }
+    }
+    std.sys.Stdio.write_out("${checksum}\n")?
+    0
+}

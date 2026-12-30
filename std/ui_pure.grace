@@ -2306,6 +2306,23 @@ struct LayoutBox {
     gx: f64, gy: f64, ml: f64,
     x: f64, y: f64, w: f64, h: f64,
     basis: f64, frozen: bool,
+    // Unwrapped content width of a text leaf (0 otherwise) and the scroll
+    // offset requested before the extent clamp of a provisional pass.
+    text_w: f64, want_x: f64, want_y: f64,
+}
+
+// A display host may shape text with its real font stack. The callback is
+// fn(text: str, style: StyleBase, font_size_bits: i64, wrap_bits: i64) -> i64
+// returning (lines << 32) | (width * 64); wrap 0 measures a single line per
+// paragraph. Headless layout keeps the deterministic estimate.
+static mut g_text_measure: i64 = 0
+
+pub fn ui_set_text_measure(fp: i64) { g_text_measure = fp }
+pub fn ui_has_text_measure() -> bool { g_text_measure != 0 }
+
+fn text_metrics(text: str, b: StyleBase, fs: f64, wrap: f64) -> i64 {
+    __mem.call_fn_ptr4(g_text_measure, __mem.ptr_of(text), __mem.ptr_of(b),
+                       __cpu.f64_to_bits(fs), __cpu.f64_to_bits(wrap))
 }
 
 /// Snapshot of visible element boxes in preorder, in logical pixels.
@@ -2317,7 +2334,7 @@ pub struct PureLayout {
     styles: Vec[StyleBase], prev_styles: Vec[StyleBase],
     ids: Bytes, by_source: Vec[i64], root: PureUiNode, theme: i64,
     hover: i64, focus: i64, pressed: i64, primary: i64,
-    animations: i64,
+    animations: i64, wrap_pass: bool,
 }
 
 fn layout_clamp(lo: f64, pct: f64, hi: f64, viewport: f64) -> f64 {
@@ -2593,8 +2610,12 @@ fn measure_node(mut layout: PureLayout, node: PureUiNode, viewport: f64, parent:
     box.gx = gx; box.gy = gy; box.ml = ml
     if old >= 0 {
         let prev = layout.prev[old]
-        box.scroll_x = prev.scroll_x
-        box.scroll_y = prev.scroll_y
+        // The provisional pass clamps against an extent which may be too
+        // short before text wraps. Restore the offset the frame asked for.
+        box.scroll_x = if layout.wrap_pass { prev.want_x } else { prev.scroll_x }
+        box.scroll_y = if layout.wrap_pass { prev.want_y } else { prev.scroll_y }
+        box.want_x = box.scroll_x
+        box.want_y = box.scroll_y
         if !node.has_prop("checked") && !node.has_fn_prop("on_toggle") { box.checked = prev.checked }
         if motion_diff(prev.style, b) || prev.checked != box.checked {
             box.from_style = motion_style(prev)
@@ -2628,6 +2649,8 @@ fn measure_node(mut layout: PureLayout, node: PureUiNode, viewport: f64, parent:
     var count: i64 = 0
     var last: i64 = -1
     var row_height = 0.0
+    var has_text = false
+    var has_elem = false
     var edge = node.first_edge()
     while edge >= 0 {
         let child = node.child_view(edge)
@@ -2637,8 +2660,10 @@ fn measure_node(mut layout: PureLayout, node: PureUiNode, viewport: f64, parent:
             box.w += (chars as f64) * fs * (0.6 + b.letter_spacing)
             let line = if b.line_height > 0.0 { b.line_height } else { 1.2 }
             box.h = ui_fmax(box.h, fs * line)
+            has_text = true
             continue
         }
+        has_elem = true
         let ci = measure_node(mut layout, child, viewport, idx, key, count, lookup)
         if ci < 0 { continue }
         if last < 0 { box.first = ci }
@@ -2673,6 +2698,38 @@ fn measure_node(mut layout: PureLayout, node: PureUiNode, viewport: f64, parent:
             box.h = ui_fmax(box.h, ch)
         }
         count += 1
+    }
+    if has_text && !has_elem && fs > 0.0 {
+        // A text leaf: first its unwrapped width, then (in the wrap pass)
+        // the line count at the width its container actually granted.
+        let lh = fs * (if b.line_height > 0.0 { b.line_height } else { 1.2 })
+        let hook = g_text_measure != 0
+        let text = if hook { node.text() } else { "" }
+        var lines: i64 = 1
+        var tw = box.w
+        if hook {
+            let m = text_metrics(text, slot, fs, 0.0)
+            tw = ((m & 0xffffffff) as f64) / 64.0
+            lines = math.max(1, m >> 32)
+        }
+        box.text_w = ui_fmax(tw, 0.01)
+        var w = tw
+        if layout.wrap_pass && old >= 0 && b.truncate == 0 {
+            let prev = layout.prev[old]
+            let avail = prev.w - prev.left - prev.right
+            if prev.text_w > 0.0 && avail > 0.0 && avail < tw - 0.5 {
+                if hook {
+                    let m = text_metrics(text, slot, fs, avail)
+                    w = ui_fmin(avail, ((m & 0xffffffff) as f64) / 64.0)
+                    lines = math.max(1, m >> 32)
+                } else {
+                    lines = math.max(1, math.ceil(tw / avail) as i64)
+                    w = avail
+                }
+            }
+        }
+        box.w = w
+        box.h = (lines as f64) * lh
     }
     box.w += box.left + box.right
     box.h += row_height + box.top + box.bottom
@@ -2901,12 +2958,33 @@ impl PureLayout {
             boxes: Vec[LayoutBox].new(), prev: Vec[LayoutBox].new(), ids: Bytes.new(), by_source: Vec[i64].new(),
             styles: Vec[StyleBase].new(), prev_styles: Vec[StyleBase].new(),
             root: 0 as PureUiNode, theme: -1, animations: 0, hover: -1, focus: -1, pressed: -1, primary: -1,
+            wrap_pass: false,
         }
     }
 
     /// Reuse the previous frame's buffers and reconcile state by stable key.
     /// The caller owns root and must retain it until the next rebuild.
+    /// Text is first laid out unwrapped (its max-content width, as a CSS flex
+    /// basis). If a container then grants a text leaf less than that width,
+    /// a second pass wraps it at the granted width so ancestors grow to fit.
     pub fn rebuild(mut self, root: PureUiNode, width: f64, height: f64, theme: i64) {
+        self.wrap_pass = false
+        self.layout_pass(root, width, height, theme)
+        var wrap = false
+        var i = 0
+        while i < self.boxes.len() && !wrap {
+            let b = self.boxes[i]
+            wrap = b.text_w > 0.0 && b.style.truncate == 0 && b.w - b.left - b.right < b.text_w - 0.5
+            i += 1
+        }
+        if wrap {
+            self.wrap_pass = true
+            self.layout_pass(root, width, height, theme)
+            self.wrap_pass = false
+        }
+    }
+
+    fn layout_pass(mut self, root: PureUiNode, width: f64, height: f64, theme: i64) {
         var lookup = StrMap.with_capacity(self.boxes.len())
         var i = 0
         while i < self.boxes.len() {

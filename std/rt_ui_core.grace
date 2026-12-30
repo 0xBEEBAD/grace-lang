@@ -338,7 +338,7 @@ pub fn nui_canvas_svg(win: NuiWindow, node: PureUiNode) -> str {
     nui_canvas_to_svg(c)
 }
 
-fn nui_layout(mut w: NuiWindow, record: bool) {
+pub fn nui_layout(mut w: NuiWindow, record: bool) {
     let theme = if grace_nui_window_is_dark(w) { 1 } else { 0 }
     w.layout.rebuild(w.tree, w.width as f64, w.height as f64, theme)
     w.paint_revision += 1

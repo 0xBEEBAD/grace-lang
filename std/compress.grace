@@ -1,13 +1,16 @@
 //! Grace Pure-Grace Compression & Checksum Suite (`std.compress`).
 //!
 //! 100% pure Grace, zero external C dependencies (`zlib`/`lz4` not required):
-//! - **IEEE CRC-32** (slicing-by-4 lookup tables) & **Adler-32** & **xxHash32**
+//! - **IEEE CRC-32** (hardware 8-lane PCLMULQDQ folding + raw-pointer slicing-by-8
+//!   fallback) & **Adler-32** & **xxHash32**
 //! - **RFC 1951 DEFLATE**:
-//!   - Real LZ77 3-byte hash-chain matcher (32 KiB sliding window, lazy matching,
-//!     min match 3, max match 258) with optimal Stored / Fixed / Dynamic Huffman
-//!     block selection and Kraft-exact length-limited canonical Huffman trees.
+//!   - Fast raw-pointer LZ77 4-byte hash matcher (32 KiB sliding window, 64-bit
+//!     XOR+CTZ match length, packed tokens, branchless 64-bit bit-writer) with
+//!     optimal Stored / Fixed / Dynamic Huffman block selection and Kraft-exact
+//!     length-limited canonical Huffman trees.
 //!   - Complete RFC 1951 decoder supporting Stored (`BTYPE=00`), Fixed Huffman
-//!     (`BTYPE=01`), and Dynamic Huffman (`BTYPE=10`) with a 9-bit fast lookup table.
+//!     (`BTYPE=01`), and Dynamic Huffman (`BTYPE=10`) with a 64-bit Variant-4
+//!     bit reader, 10-bit pre-packed lookup tables, and 16-byte SIMD wild copy.
 //! - **RFC 1950 Zlib** (`zlib_compress`, `zlib_decompress`) with Adler-32 verification.
 //! - **RFC 1952 Gzip** (`gzip_compress`, `gzip_decompress`) with CRC-32 & ISIZE
 //!   verification, full optional header support (`FEXTRA`, `FNAME`, `FCOMMENT`,
@@ -18,6 +21,10 @@
 
 use std.str
 use std.bits
+use std.rt_alloc.{grace_alloc, grace_calloc, grace_free}
+use std.rt_core.{grace_bytes_reserve}
+use std.rt_arch.{ARCH_X64}
+use std.simd.{u8x16}
 
 const M32: i64 = 4294967295 // 0xFFFFFFFF
 
@@ -38,21 +45,17 @@ fn decomp_err(msg: str) -> DecompressResult {
 }
 
 // ===========================================================================
-// 1. IEEE CRC-32 (Slicing-by-4), Adler-32, and xxHash32
+// 1. IEEE CRC-32 (PCLMULQDQ 8-lane + Slicing-by-8), Adler-32, and xxHash32
 // ===========================================================================
 
 static mut g_crc32_ready: i64 = 0
-static mut g_crc32_t0: Vec    = 0
-static mut g_crc32_t1: Vec    = 0
-static mut g_crc32_t2: Vec    = 0
-static mut g_crc32_t3: Vec    = 0
+static mut g_crc32_tbl: i64   = 0 // flat 8x256 u32 slice-by-8 table (8192 bytes)
+static mut g_crc32_k: i64     = 0 // 48-byte PCLMULQDQ folding constants (k8, k4, k1)
+static mut g_crc32_hw: i64    = 0 // 0=unchecked, 1=sw, 2=pclmul
 
 fn crc32_ensure_init() {
     if g_crc32_ready != 0 { return }
-    g_crc32_t0 = Vec.zeroed(256)
-    g_crc32_t1 = Vec.zeroed(256)
-    g_crc32_t2 = Vec.zeroed(256)
-    g_crc32_t3 = Vec.zeroed(256)
+    let tbl = grace_alloc(8192)
     var i: i64 = 0
     while i < 256 {
         var c = i
@@ -65,94 +68,222 @@ fn crc32_ensure_init() {
             }
             b += 1
         }
-        g_crc32_t0[i] = c & M32
+        __mem.store_u32(tbl, i << 2, c & M32)
         i += 1
     }
-    i = 0
-    while i < 256 {
-        let c0 = g_crc32_t0[i]
-        let c1 = (c0 >> 8) ^ g_crc32_t0[c0 & 255]
-        let c2 = (c1 >> 8) ^ g_crc32_t0[c1 & 255]
-        let c3 = (c2 >> 8) ^ g_crc32_t0[c2 & 255]
-        g_crc32_t1[i] = c1 & M32
-        g_crc32_t2[i] = c2 & M32
-        g_crc32_t3[i] = c3 & M32
-        i += 1
+    var t: i64 = 1
+    while t < 8 {
+        let prev_off = (t - 1) << 10
+        let cur_off = t << 10
+        i = 0
+        while i < 256 {
+            let prev = __mem.load_u32(tbl, prev_off + (i << 2))
+            let next = (prev >> 8) ^ __mem.load_u32(tbl, (prev & 255) << 2)
+            __mem.store_u32(tbl, cur_off + (i << 2), next & M32)
+            i += 1
+        }
+        t += 1
     }
+    g_crc32_tbl = tbl
+
+    // Reflected IEEE 802.3 CRC-32 PCLMULQDQ fold constants (bitrev32(x^n mod P) << 1)
+    let kp = grace_alloc(48)
+    // k8: 1024-bit (128-byte) fold: lo = x^1056 mod P, hi = x^992 mod P
+    __mem.store_i64(kp, 0,  0x1e88ef372)
+    __mem.store_i64(kp, 8,  0x14a7fe880)
+    // k4: 512-bit (64-byte) fold: lo = x^544 mod P, hi = x^480 mod P
+    __mem.store_i64(kp, 16, 0x154442bd4)
+    __mem.store_i64(kp, 24, 0x1c6e41596)
+    // k1: 128-bit (16-byte) fold: lo = x^160 mod P, hi = x^96 mod P
+    __mem.store_i64(kp, 32, 0x1751997d0)
+    __mem.store_i64(kp, 40, 0x0ccaa009e)
+    g_crc32_k = kp
     g_crc32_ready = 1
 }
 
-/// Incrementally updates an IEEE CRC-32 checksum over `b[off..off+len]` using slicing-by-4.
-pub fn crc32_update(init_crc: i64, b: Bytes, off: i64, len: i64) -> i64 {
-    crc32_ensure_init()
-    if len <= 0 || off < 0 || off >= b.len() { return init_crc & M32 }
-    var end = off + len
-    if end > b.len() { end = b.len() }
-    var crc = (init_crc ^ M32) & M32
-    var p = off
-    while p + 4 <= end {
-        let c = (crc ^ b.read_u32_le(p)) & M32
-        crc = g_crc32_t3[c & 255] ^
-            g_crc32_t2[(c >> 8) & 255] ^
-            g_crc32_t1[(c >> 16) & 255] ^
-            g_crc32_t0[(c >> 24) & 255]
-        p += 4
+@hot
+fn crc32_slice8_raw(raw_crc0: i64, ptr: i64, len: i64, tbl: i64) -> i64 {
+    var crc = raw_crc0 & M32
+    var p = ptr
+    let end8 = ptr + (len & -8)
+    let end = ptr + len
+    while p < end8 {
+        let w = __mem.load_i64(p, 0)
+        let lo = (crc ^ w) & M32
+        let hi = bits.lshr(w, 32)
+        crc = __mem.load_u32(tbl + ((lo & 255) << 2), 7168) ^
+              __mem.load_u32(tbl + (((lo >> 8) & 255) << 2), 6144) ^
+              __mem.load_u32(tbl + (((lo >> 16) & 255) << 2), 5120) ^
+              __mem.load_u32(tbl + ((lo >> 24) << 2), 4096) ^
+              __mem.load_u32(tbl + ((hi & 255) << 2), 3072) ^
+              __mem.load_u32(tbl + (((hi >> 8) & 255) << 2), 2048) ^
+              __mem.load_u32(tbl + (((hi >> 16) & 255) << 2), 1024) ^
+              __mem.load_u32(tbl + ((hi >> 24) << 2), 0)
+        p += 8
     }
     while p < end {
-        crc = g_crc32_t0[(crc ^ b[p]) & 255] ^ (crc >> 8)
+        let b = __mem.load_u8(p, 0)
+        crc = __mem.load_u32(tbl, ((crc ^ b) & 255) << 2) ^ (crc >> 8)
         p += 1
     }
+    crc & M32
+}
+
+@hot
+fn crc32_pclmul_raw(init_inv: i64, ptr: i64, len: i64, kp: i64, tbl: i64) -> i64 {
+    let tmp = __mem.stack_alloc(16)
+    __mem.store_i64(tmp, 0, init_inv & M32)
+    __mem.store_i64(tmp, 8, 0)
+    let iv = __mem.load_u8x16(tmp, 0)
+
+    var p = ptr
+    let end = ptr + len
+    var acc = iv
+
+    if len >= 128 {
+        var x0 = __mem.load_u8x16(p, 0) ^ iv
+        var x1 = __mem.load_u8x16(p, 16)
+        var x2 = __mem.load_u8x16(p, 32)
+        var x3 = __mem.load_u8x16(p, 48)
+        var x4 = __mem.load_u8x16(p, 64)
+        var x5 = __mem.load_u8x16(p, 80)
+        var x6 = __mem.load_u8x16(p, 96)
+        var x7 = __mem.load_u8x16(p, 112)
+        p += 128
+
+        let k8 = __mem.load_u8x16(kp, 0)
+        let end128 = end - 128
+        while p <= end128 {
+            x0 = __cpu.pclmul(x0, k8, 0x00) ^ __cpu.pclmul(x0, k8, 0x11) ^ __mem.load_u8x16(p, 0)
+            x1 = __cpu.pclmul(x1, k8, 0x00) ^ __cpu.pclmul(x1, k8, 0x11) ^ __mem.load_u8x16(p, 16)
+            x2 = __cpu.pclmul(x2, k8, 0x00) ^ __cpu.pclmul(x2, k8, 0x11) ^ __mem.load_u8x16(p, 32)
+            x3 = __cpu.pclmul(x3, k8, 0x00) ^ __cpu.pclmul(x3, k8, 0x11) ^ __mem.load_u8x16(p, 48)
+            x4 = __cpu.pclmul(x4, k8, 0x00) ^ __cpu.pclmul(x4, k8, 0x11) ^ __mem.load_u8x16(p, 64)
+            x5 = __cpu.pclmul(x5, k8, 0x00) ^ __cpu.pclmul(x5, k8, 0x11) ^ __mem.load_u8x16(p, 80)
+            x6 = __cpu.pclmul(x6, k8, 0x00) ^ __cpu.pclmul(x6, k8, 0x11) ^ __mem.load_u8x16(p, 96)
+            x7 = __cpu.pclmul(x7, k8, 0x00) ^ __cpu.pclmul(x7, k8, 0x11) ^ __mem.load_u8x16(p, 112)
+            p += 128
+        }
+
+        // Fold 8 lanes -> 4 lanes (512-bit fold)
+        let k4 = __mem.load_u8x16(kp, 16)
+        x4 = __cpu.pclmul(x0, k4, 0x00) ^ __cpu.pclmul(x0, k4, 0x11) ^ x4
+        x5 = __cpu.pclmul(x1, k4, 0x00) ^ __cpu.pclmul(x1, k4, 0x11) ^ x5
+        x6 = __cpu.pclmul(x2, k4, 0x00) ^ __cpu.pclmul(x2, k4, 0x11) ^ x6
+        x7 = __cpu.pclmul(x3, k4, 0x00) ^ __cpu.pclmul(x3, k4, 0x11) ^ x7
+
+        // Fold 4 lanes -> 1 lane (128-bit fold)
+        let k1 = __mem.load_u8x16(kp, 32)
+        x5 = __cpu.pclmul(x4, k1, 0x00) ^ __cpu.pclmul(x4, k1, 0x11) ^ x5
+        x6 = __cpu.pclmul(x5, k1, 0x00) ^ __cpu.pclmul(x5, k1, 0x11) ^ x6
+        acc = __cpu.pclmul(x6, k1, 0x00) ^ __cpu.pclmul(x6, k1, 0x11) ^ x7
+    } else {
+        // 64 <= len < 128
+        var x0 = __mem.load_u8x16(p, 0) ^ iv
+        var x1 = __mem.load_u8x16(p, 16)
+        var x2 = __mem.load_u8x16(p, 32)
+        var x3 = __mem.load_u8x16(p, 48)
+        p += 64
+        let k1 = __mem.load_u8x16(kp, 32)
+        x1 = __cpu.pclmul(x0, k1, 0x00) ^ __cpu.pclmul(x0, k1, 0x11) ^ x1
+        x2 = __cpu.pclmul(x1, k1, 0x00) ^ __cpu.pclmul(x1, k1, 0x11) ^ x2
+        acc = __cpu.pclmul(x2, k1, 0x00) ^ __cpu.pclmul(x2, k1, 0x11) ^ x3
+    }
+
+    let k1 = __mem.load_u8x16(kp, 32)
+    let end16 = end - 16
+    while p <= end16 {
+        acc = __cpu.pclmul(acc, k1, 0x00) ^ __cpu.pclmul(acc, k1, 0x11) ^ __mem.load_u8x16(p, 0)
+        p += 16
+    }
+
+    __mem.store_u8x16(tmp, 0, acc)
+    var crc = crc32_slice8_raw(0, tmp, 16, tbl)
+    if p < end {
+        crc = crc32_slice8_raw(crc, p, end - p, tbl)
+    }
+    crc
+}
+
+fn crc32_raw(init_crc: i64, ptr: i64, len: i64) -> i64 {
+    crc32_ensure_init()
+    if ptr == 0 || len <= 0 { return init_crc & M32 }
+    let init_inv = (init_crc ^ M32) & M32
+    let tbl = g_crc32_tbl
+    if ARCH_X64 != 0 && len >= 64 {
+        var hw = g_crc32_hw
+        if hw == 0 {
+            let regs = __mem.stack_alloc(16)
+            let max_leaf = __cpu.cpuid(0, 0, regs)
+            hw = 1
+            if max_leaf >= 1 {
+                let _ = __cpu.cpuid(1, 0, regs)
+                let ecx = __mem.load_u32(regs, 8)
+                if ((ecx >> 1) & 1) != 0 { hw = 2 }
+            }
+            g_crc32_hw = hw
+        }
+        if hw == 2 {
+            let crc = crc32_pclmul_raw(init_inv, ptr, len, g_crc32_k, tbl)
+            return (crc ^ M32) & M32
+        }
+    }
+    let crc = crc32_slice8_raw(init_inv, ptr, len, tbl)
     (crc ^ M32) & M32
+}
+
+/// Incrementally updates an IEEE CRC-32 checksum over `b[off..off+len]`.
+pub fn crc32_update(init_crc: i64, b: Bytes, off: i64, len: i64) -> i64 {
+    let blen = b.len()
+    if len <= 0 || off < 0 || off >= blen { return init_crc & M32 }
+    var end = off + len
+    if end > blen { end = blen }
+    let ptr = __mem.load_i64(__mem.ptr_of(b), 0)
+    if ptr == 0 { return init_crc & M32 }
+    crc32_raw(init_crc, ptr + off, end - off)
 }
 
 /// Computes the IEEE 802.3 CRC-32 checksum of `b` (returns unsigned 32-bit value in `i64`).
 pub fn crc32_bytes(b: Bytes) -> i64 {
-    crc32_update(0, b, 0, b.len())
+    let blen = b.len()
+    if blen <= 0 { return 0 }
+    let ptr = __mem.load_i64(__mem.ptr_of(b), 0)
+    if ptr == 0 { return 0 }
+    crc32_raw(0, ptr, blen)
 }
 
 /// Computes the IEEE 802.3 CRC-32 checksum of UTF-8 string `s`.
 pub fn crc32_str(s: str) -> i64 {
-    crc32_ensure_init()
     let n = str.len(s)
-    var crc = M32
-    var p: i64 = 0
-    while p + 4 <= n {
-        let w = s[p] | (s[p + 1] << 8) | (s[p + 2] << 16) | (s[p + 3] << 24)
-        let c = (crc ^ w) & M32
-        crc = g_crc32_t3[c & 255] ^
-            g_crc32_t2[(c >> 8) & 255] ^
-            g_crc32_t1[(c >> 16) & 255] ^
-            g_crc32_t0[(c >> 24) & 255]
-        p += 4
-    }
-    while p < n {
-        crc = g_crc32_t0[(crc ^ s[p]) & 255] ^ (crc >> 8)
-        p += 1
-    }
-    (crc ^ M32) & M32
+    if n <= 0 { return 0 }
+    crc32_raw(0, __mem.ptr_of(s), n)
 }
 
-/// Incrementally updates an RFC 1950 Adler-32 checksum over `b[off..off+len]`.
-pub fn adler32_update(adler: i64, b: Bytes, off: i64, len: i64) -> i64 {
-    if len <= 0 || off < 0 || off >= b.len() { return adler & M32 }
-    var end = off + len
-    if end > b.len() { end = b.len() }
+@hot
+fn adler32_raw(adler: i64, ptr: i64, len: i64) -> i64 {
+    if ptr == 0 || len <= 0 { return adler & M32 }
     var s1 = adler & 65535
     var s2 = (adler >> 16) & 65535
-    var p = off
+    var p = ptr
+    let end = ptr + len
     while p < end {
         var chunk = end - p
         if chunk > 5552 { chunk = 5552 }
         let cend = p + chunk
-        while p + 4 <= cend {
-            s1 += b[p];     s2 += s1
-            s1 += b[p + 1]; s2 += s1
-            s1 += b[p + 2]; s2 += s1
-            s1 += b[p + 3]; s2 += s1
-            p += 4
+        let cend8 = p + (chunk & -8)
+        while p < cend8 {
+            s1 += __mem.load_u8(p, 0); s2 += s1
+            s1 += __mem.load_u8(p, 1); s2 += s1
+            s1 += __mem.load_u8(p, 2); s2 += s1
+            s1 += __mem.load_u8(p, 3); s2 += s1
+            s1 += __mem.load_u8(p, 4); s2 += s1
+            s1 += __mem.load_u8(p, 5); s2 += s1
+            s1 += __mem.load_u8(p, 6); s2 += s1
+            s1 += __mem.load_u8(p, 7); s2 += s1
+            p += 8
         }
         while p < cend {
-            s1 += b[p]
+            s1 += __mem.load_u8(p, 0)
             s2 += s1
             p += 1
         }
@@ -162,30 +293,31 @@ pub fn adler32_update(adler: i64, b: Bytes, off: i64, len: i64) -> i64 {
     ((s2 << 16) | s1) & M32
 }
 
+/// Incrementally updates an RFC 1950 Adler-32 checksum over `b[off..off+len]`.
+pub fn adler32_update(adler: i64, b: Bytes, off: i64, len: i64) -> i64 {
+    let blen = b.len()
+    if len <= 0 || off < 0 || off >= blen { return adler & M32 }
+    var end = off + len
+    if end > blen { end = blen }
+    let ptr = __mem.load_i64(__mem.ptr_of(b), 0)
+    if ptr == 0 { return adler & M32 }
+    adler32_raw(adler, ptr + off, end - off)
+}
+
 /// Computes the RFC 1950 Adler-32 checksum of `b`.
 pub fn adler32_bytes(b: Bytes) -> i64 {
-    adler32_update(1, b, 0, b.len())
+    let blen = b.len()
+    if blen <= 0 { return 1 }
+    let ptr = __mem.load_i64(__mem.ptr_of(b), 0)
+    if ptr == 0 { return 1 }
+    adler32_raw(1, ptr, blen)
 }
 
 /// Computes the RFC 1950 Adler-32 checksum of UTF-8 string `s`.
 pub fn adler32_str(s: str) -> i64 {
     let n = str.len(s)
-    var s1: i64 = 1
-    var s2: i64 = 0
-    var p: i64 = 0
-    while p < n {
-        var chunk = n - p
-        if chunk > 5552 { chunk = 5552 }
-        let cend = p + chunk
-        while p < cend {
-            s1 += s[p]
-            s2 += s1
-            p += 1
-        }
-        s1 = s1 % 65521
-        s2 = s2 % 65521
-    }
-    ((s2 << 16) | s1) & M32
+    if n <= 0 { return 1 }
+    adler32_raw(1, __mem.ptr_of(s), n)
 }
 
 // xxHash32 (used by official LZ4 Standard Frame format)
@@ -250,165 +382,199 @@ pub fn xxh32_bytes(b: Bytes, seed: i64) -> i64 {
 }
 
 // ===========================================================================
-// 2. RFC 1951 DEFLATE Shared Tables & Fast Canonical Huffman Engine
+// 2. RFC 1951 DEFLATE Shared Flat Tables & Fast Canonical Huffman Engine
 // ===========================================================================
 
-const HUFF_FAST_BITS: i64 = 9
-const HUFF_FAST_SIZE: i64 = 512
-const HUFF_FAST_MASK: i64 = 511
+const HUFF_FAST_BITS: i64 = 10
+const HUFF_FAST_SIZE: i64 = 1024
+const HUFF_FAST_MASK: i64 = 1023
+const CL_FAST_BITS: i64   = 7
+const CL_FAST_SIZE: i64   = 128
+const CL_FAST_MASK: i64   = 127
 
-static mut g_def_ready: i64       = 0
-static mut g_rev8: Vec            = 0
-static mut g_len_base: Vec        = 0
-static mut g_len_extra: Vec       = 0
-static mut g_dist_base: Vec       = 0
-static mut g_dist_extra: Vec      = 0
-static mut g_cl_order: Vec        = 0
-static mut g_len_to_sym: Vec      = 0
-static mut g_dist_lo: Vec         = 0
-static mut g_dist_hi: Vec         = 0
-static mut g_fix_lit_code: Vec    = 0
-static mut g_fix_lit_len: Vec     = 0
-static mut g_fix_dist_code: Vec   = 0
-static mut g_fix_dist_len: Vec    = 0
-static mut g_fix_dec_lit_fast: Vec       = 0
-static mut g_fix_dec_lit_cnt: Vec        = 0
-static mut g_fix_dec_lit_fcode: Vec      = 0
-static mut g_fix_dec_lit_fsym: Vec       = 0
-static mut g_fix_dec_lit_syms: Vec       = 0
-static mut g_fix_dec_dist_fast: Vec      = 0
-static mut g_fix_dec_dist_cnt: Vec       = 0
-static mut g_fix_dec_dist_fcode: Vec     = 0
-static mut g_fix_dec_dist_fsym: Vec      = 0
-static mut g_fix_dec_dist_syms: Vec      = 0
+static mut g_def_ready: i64        = 0
+static mut g_rev8: i64             = 0 // 256 bytes (u8)
+static mut g_len_base: i64         = 0 // 29 * u32
+static mut g_len_extra: i64        = 0 // 29 * u32
+static mut g_dist_base: i64        = 0 // 30 * u32
+static mut g_dist_extra: i64       = 0 // 30 * u32
+static mut g_cl_order: i64         = 0 // 19 * u32
+static mut g_len_info: i64         = 0 // 259 * u32: (extra_val<<16) | (lex<<10) | (257+lidx)
+static mut g_dist_lo: i64          = 0 // 256 bytes (u8)
+static mut g_dist_hi: i64          = 0 // 256 bytes (u8)
+static mut g_dist_info: i64        = 0 // 30 * u32: (dex<<16) | dist_base
+static mut g_fix_lit_len: i64      = 0 // 288 * u32
+static mut g_fix_lit_packed: i64   = 0 // 288 * u32: (rev_code<<5) | bl
+static mut g_fix_dist_packed: i64  = 0 // 32 * u32: (rev_code<<5) | 5
+static mut g_fix_dec_lit_fast: i64 = 0 // 1024 * u32
+static mut g_fix_dec_lit_meta: i64 = 0 // cnt[16]+fcode[16]+fsym[16]+syms[288] (1344 bytes)
+static mut g_fix_dec_dist_fast: i64 = 0 // 1024 * u32
+static mut g_fix_dec_dist_meta: i64 = 0 // cnt[16]+fcode[16]+fsym[16]+syms[32] (320 bytes)
 
 @inline
-fn rev_bits(code: i64, nbits: i64) -> i64 {
-    let r = (g_rev8[code & 255] << 8) | g_rev8[(code >> 8) & 255]
+fn rev_bits_raw(code: i64, nbits: i64) -> i64 {
+    let rev8 = g_rev8
+    let r = (__mem.load_u8(rev8, code & 255) << 8) | __mem.load_u8(rev8, (code >> 8) & 255)
     r >> (16 - nbits)
 }
 
-fn huff_build_canonical_enc(lens: Vec, n: i64, mut codes: Vec) {
-    var bl_count = Vec.zeroed(16)
+// kind: 0 = cl (no extra), 1 = lit/len (embed lex in bits 24..28 for 257..285), 2 = dist (embed dex in bits 24..28 for 0..29)
+fn huff_build_canonical_packed_raw(lens_ptr: i64, n: i64, kind: i64, out_packed: i64) {
+    let bl_count = __mem.stack_alloc(64)
+    let next_code = __mem.stack_alloc(64)
+    __mem.memset(bl_count, 0, 64)
+    __mem.memset(next_code, 0, 64)
+
     var i: i64 = 0
     while i < n {
-        let L = lens[i]
-        if L > 0 && L <= 15 { bl_count[L] = bl_count[L] + 1 }
+        let L = __mem.load_u32(lens_ptr, i << 2)
+        if L > 0 && L <= 15 {
+            __mem.store_u32(bl_count, L << 2, __mem.load_u32(bl_count, L << 2) + 1)
+        }
         i += 1
     }
-    var next_code = Vec.zeroed(16)
     var code: i64 = 0
     var bits_i: i64 = 1
     while bits_i <= 15 {
-        code = (code + bl_count[bits_i - 1]) << 1
-        next_code[bits_i] = code
+        code = (code + __mem.load_u32(bl_count, (bits_i - 1) << 2)) << 1
+        __mem.store_u32(next_code, bits_i << 2, code)
         bits_i += 1
     }
+    let len_extra = g_len_extra
+    let dist_extra = g_dist_extra
     i = 0
     while i < n {
-        let L = lens[i]
+        let L = __mem.load_u32(lens_ptr, i << 2)
         if L > 0 {
-            let c = next_code[L]
-            next_code[L] = c + 1
-            codes[i] = rev_bits(c, L)
+            let c = __mem.load_u32(next_code, L << 2)
+            __mem.store_u32(next_code, L << 2, c + 1)
+            var pk = (rev_bits_raw(c, L) << 5) | L
+            if kind == 1 && i >= 257 && i <= 285 {
+                pk = pk | (__mem.load_u32(len_extra, (i - 257) << 2) << 24)
+            } else if kind == 2 && i < 30 {
+                pk = pk | (__mem.load_u32(dist_extra, i << 2) << 24)
+            }
+            __mem.store_u32(out_packed, i << 2, pk)
         } else {
-            codes[i] = 0
+            __mem.store_u32(out_packed, i << 2, 0)
         }
         i += 1
     }
 }
 
-fn huff_build_dec_tables(
-    lens: Vec, off: i64, n: i64, allow_empty: bool,
-    mut fast: Vec, mut cnt: Vec, mut fcode: Vec, mut fsym: Vec, mut syms: Vec,
-    mut out_max_bits: i64, mut out_num_syms: i64
-) -> bool {
-    var i: i64 = 0
-    while i < 16 {
-        cnt[i] = 0
-        fcode[i] = 0
-        fsym[i] = 0
-        i += 1
-    }
-    i = 0
-    while i < HUFF_FAST_SIZE {
-        fast[i] = 0
-        i += 1
-    }
+// Builds flat raw canonical Huffman decode tables.
+// kind: 0 = code-length (7-bit fast), 1 = lit/len (10-bit pre-packed fast), 2 = dist (10-bit pre-packed fast)
+// meta_ptr layout (all u32): [0..64) cnt[16], [64..128) fcode[16], [128..192) fsym[16], [192..) syms[n]
+// Returns (max_b << 16) | num_syms on success, or -1 on invalid tree.
+fn huff_build_dec_raw(
+    lens_ptr: i64, off: i64, n: i64, kind: i64,
+    fast_ptr: i64, meta_ptr: i64
+) -> i64 {
+    let fast_bits = if kind == 0 { CL_FAST_BITS } else { HUFF_FAST_BITS }
+    let fast_size = 1 << fast_bits
+    __mem.memset(meta_ptr, 0, 192)
+    __mem.memset(fast_ptr, 0, fast_size << 2)
 
     var max_b: i64 = 0
     var total: i64 = 0
-    i = 0
+    var i: i64 = 0
     while i < n {
-        let L = lens[off + i]
-        if L < 0 || L > 15 { return false }
+        let L = __mem.load_i32(lens_ptr, (off + i) << 2)
+        if L < 0 || L > 15 { return -1 }
         if L > 0 {
-            cnt[L] = cnt[L] + 1
+            __mem.store_u32(meta_ptr, L << 2, __mem.load_u32(meta_ptr, L << 2) + 1)
             if L > max_b { max_b = L }
             total += 1
         }
         i += 1
     }
-    out_max_bits = max_b
-    out_num_syms = total
     if total == 0 {
-        return allow_empty
+        if kind == 2 { return 0 }
+        return -1
     }
 
     // Validate Kraft inequality
     var left: i64 = 1
     var L: i64 = 1
     while L <= 15 {
-        left = (left << 1) - cnt[L]
-        if left < 0 { return false } // oversubscribed
+        left = (left << 1) - __mem.load_u32(meta_ptr, L << 2)
+        if left < 0 { return -1 }
         L += 1
     }
-    if left > 0 && !allow_empty && total != 1 {
-        return false // incomplete non-trivial literal/code-length tree
+    if left > 0 && kind != 2 && total != 1 {
+        return -1
     }
 
-    var offs = Vec.zeroed(16)
+    let offs = __mem.stack_alloc(64)
     var code: i64 = 0
     var sidx: i64 = 0
     L = 1
     while L <= 15 {
-        fcode[L] = code
-        fsym[L] = sidx
-        offs[L] = sidx
-        code = (code + cnt[L]) << 1
-        sidx += cnt[L]
+        __mem.store_u32(meta_ptr, 64 + (L << 2), code)
+        __mem.store_u32(meta_ptr, 128 + (L << 2), sidx)
+        __mem.store_u32(offs, L << 2, sidx)
+        let cL = __mem.load_u32(meta_ptr, L << 2)
+        code = (code + cL) << 1
+        sidx += cL
         L += 1
     }
 
+    let len_base = g_len_base
+    let len_extra = g_len_extra
+    let dist_base = g_dist_base
+    let dist_extra = g_dist_extra
+
     i = 0
     while i < n {
-        let bl = lens[off + i]
+        let bl = __mem.load_u32(lens_ptr, (off + i) << 2)
         if bl > 0 {
-            let idx = offs[bl]
-            offs[bl] = idx + 1
-            syms[idx] = i
-            if bl <= HUFF_FAST_BITS {
-                let c = fcode[bl] + (idx - fsym[bl])
-                let rev = rev_bits(c, bl)
-                let entry = (i << 5) | bl
-                let step = 1 << bl
-                var slot = rev
-                while slot < HUFF_FAST_SIZE {
-                    fast[slot] = entry
-                    slot += step
+            let idx = __mem.load_u32(offs, bl << 2)
+            __mem.store_u32(offs, bl << 2, idx + 1)
+            __mem.store_u32(meta_ptr, 192 + (idx << 2), i)
+            if bl <= fast_bits {
+                var entry: i64 = 0
+                if kind == 0 {
+                    entry = (i << 4) | bl
+                } else if kind == 1 {
+                    if i < 256 {
+                        entry = (i << 8) | bl
+                    } else if i == 256 {
+                        entry = 65536 | bl
+                    } else if i <= 285 {
+                        let lidx = i - 257
+                        let base = __mem.load_u32(len_base, lidx << 2)
+                        let lex = __mem.load_u32(len_extra, lidx << 2)
+                        entry = 131072 | (lex << 20) | (base << 4) | bl
+                    }
+                } else {
+                    if i < 30 {
+                        let base = __mem.load_u32(dist_base, i << 2)
+                        let dex = __mem.load_u32(dist_extra, i << 2)
+                        entry = (dex << 20) | (base << 4) | bl
+                    }
+                }
+                if entry != 0 {
+                    let c = __mem.load_u32(meta_ptr, 64 + (bl << 2)) + (idx - __mem.load_u32(meta_ptr, 128 + (bl << 2)))
+                    let rev = rev_bits_raw(c, bl)
+                    let step = 1 << bl
+                    var slot = rev
+                    while slot < fast_size {
+                        __mem.store_u32(fast_ptr, slot << 2, entry)
+                        slot += step
+                    }
                 }
             }
         }
         i += 1
     }
-    true
+    (max_b << 16) | total
 }
 
 fn deflate_ensure_tables() {
     if g_def_ready != 0 { return }
 
-    // 8-bit reversal table
-    g_rev8 = Vec.zeroed(256)
+    // 8-bit bit reversal table
+    let rev8 = grace_alloc(256)
     var i: i64 = 0
     while i < 256 {
         var x = i
@@ -419,229 +585,200 @@ fn deflate_ensure_tables() {
             x = x >> 1
             k += 1
         }
-        g_rev8[i] = r
+        __mem.store_u8(rev8, i, r)
         i += 1
     }
+    g_rev8 = rev8
 
     // RFC 1951 §3.2.5 length base & extra bits (29 entries for symbols 257..285)
-    g_len_base = Vec.with_capacity(29)
-    g_len_base.push(3);   g_len_base.push(4);   g_len_base.push(5);   g_len_base.push(6)
-    g_len_base.push(7);   g_len_base.push(8);   g_len_base.push(9);   g_len_base.push(10)
-    g_len_base.push(11);  g_len_base.push(13);  g_len_base.push(15);  g_len_base.push(17)
-    g_len_base.push(19);  g_len_base.push(23);  g_len_base.push(27);  g_len_base.push(31)
-    g_len_base.push(35);  g_len_base.push(43);  g_len_base.push(51);  g_len_base.push(59)
-    g_len_base.push(67);  g_len_base.push(83);  g_len_base.push(99);  g_len_base.push(115)
-    g_len_base.push(131); g_len_base.push(163); g_len_base.push(195); g_len_base.push(227)
-    g_len_base.push(258)
+    let lb = grace_alloc(128)
+    let le = grace_alloc(128)
+    __mem.store_u32(lb, 0, 3);    __mem.store_u32(lb, 4, 4);    __mem.store_u32(lb, 8, 5);    __mem.store_u32(lb, 12, 6)
+    __mem.store_u32(lb, 16, 7);   __mem.store_u32(lb, 20, 8);   __mem.store_u32(lb, 24, 9);   __mem.store_u32(lb, 28, 10)
+    __mem.store_u32(lb, 32, 11);  __mem.store_u32(lb, 36, 13);  __mem.store_u32(lb, 40, 15);  __mem.store_u32(lb, 44, 17)
+    __mem.store_u32(lb, 48, 19);  __mem.store_u32(lb, 52, 23);  __mem.store_u32(lb, 56, 27);  __mem.store_u32(lb, 60, 31)
+    __mem.store_u32(lb, 64, 35);  __mem.store_u32(lb, 68, 43);  __mem.store_u32(lb, 72, 51);  __mem.store_u32(lb, 76, 59)
+    __mem.store_u32(lb, 80, 67);  __mem.store_u32(lb, 84, 83);  __mem.store_u32(lb, 88, 99);  __mem.store_u32(lb, 92, 115)
+    __mem.store_u32(lb, 96, 131); __mem.store_u32(lb, 100, 163); __mem.store_u32(lb, 104, 195); __mem.store_u32(lb, 108, 227)
+    __mem.store_u32(lb, 112, 258)
 
-    g_len_extra = Vec.with_capacity(29)
-    g_len_extra.push(0); g_len_extra.push(0); g_len_extra.push(0); g_len_extra.push(0)
-    g_len_extra.push(0); g_len_extra.push(0); g_len_extra.push(0); g_len_extra.push(0)
-    g_len_extra.push(1); g_len_extra.push(1); g_len_extra.push(1); g_len_extra.push(1)
-    g_len_extra.push(2); g_len_extra.push(2); g_len_extra.push(2); g_len_extra.push(2)
-    g_len_extra.push(3); g_len_extra.push(3); g_len_extra.push(3); g_len_extra.push(3)
-    g_len_extra.push(4); g_len_extra.push(4); g_len_extra.push(4); g_len_extra.push(4)
-    g_len_extra.push(5); g_len_extra.push(5); g_len_extra.push(5); g_len_extra.push(5)
-    g_len_extra.push(0)
+    i = 0
+    while i < 8 { __mem.store_u32(le, i << 2, 0); i += 1 }
+    while i < 28 { __mem.store_u32(le, i << 2, (i - 4) >> 2); i += 1 }
+    __mem.store_u32(le, 112, 0)
+    g_len_base = lb
+    g_len_extra = le
 
     // RFC 1951 §3.2.5 distance base & extra bits (30 entries for symbols 0..29)
-    g_dist_base = Vec.with_capacity(30)
-    g_dist_base.push(1);     g_dist_base.push(2);     g_dist_base.push(3);     g_dist_base.push(4)
-    g_dist_base.push(5);     g_dist_base.push(7);     g_dist_base.push(9);     g_dist_base.push(13)
-    g_dist_base.push(17);    g_dist_base.push(25);    g_dist_base.push(33);    g_dist_base.push(49)
-    g_dist_base.push(65);    g_dist_base.push(97);    g_dist_base.push(129);   g_dist_base.push(193)
-    g_dist_base.push(257);   g_dist_base.push(385);   g_dist_base.push(513);   g_dist_base.push(769)
-    g_dist_base.push(1025);  g_dist_base.push(1537);  g_dist_base.push(2049);  g_dist_base.push(3073)
-    g_dist_base.push(4097);  g_dist_base.push(6145);  g_dist_base.push(8193);  g_dist_base.push(12289)
-    g_dist_base.push(16385); g_dist_base.push(24577)
+    let db = grace_alloc(128)
+    let de = grace_alloc(128)
+    let di = grace_alloc(128)
+    __mem.store_u32(db, 0, 1);      __mem.store_u32(db, 4, 2);      __mem.store_u32(db, 8, 3);      __mem.store_u32(db, 12, 4)
+    __mem.store_u32(db, 16, 5);     __mem.store_u32(db, 20, 7);     __mem.store_u32(db, 24, 9);     __mem.store_u32(db, 28, 13)
+    __mem.store_u32(db, 32, 17);    __mem.store_u32(db, 36, 25);    __mem.store_u32(db, 40, 33);    __mem.store_u32(db, 44, 49)
+    __mem.store_u32(db, 48, 65);    __mem.store_u32(db, 52, 97);    __mem.store_u32(db, 56, 129);   __mem.store_u32(db, 60, 193)
+    __mem.store_u32(db, 64, 257);   __mem.store_u32(db, 68, 385);   __mem.store_u32(db, 72, 513);   __mem.store_u32(db, 76, 769)
+    __mem.store_u32(db, 80, 1025);  __mem.store_u32(db, 84, 1537);  __mem.store_u32(db, 88, 2049);  __mem.store_u32(db, 92, 3073)
+    __mem.store_u32(db, 96, 4097);  __mem.store_u32(db, 100, 6145); __mem.store_u32(db, 104, 8193); __mem.store_u32(db, 108, 12289)
+    __mem.store_u32(db, 112, 16385); __mem.store_u32(db, 116, 24577)
 
-    g_dist_extra = Vec.with_capacity(30)
-    g_dist_extra.push(0);  g_dist_extra.push(0);  g_dist_extra.push(0);  g_dist_extra.push(0)
-    g_dist_extra.push(1);  g_dist_extra.push(1);  g_dist_extra.push(2);  g_dist_extra.push(2)
-    g_dist_extra.push(3);  g_dist_extra.push(3);  g_dist_extra.push(4);  g_dist_extra.push(4)
-    g_dist_extra.push(5);  g_dist_extra.push(5);  g_dist_extra.push(6);  g_dist_extra.push(6)
-    g_dist_extra.push(7);  g_dist_extra.push(7);  g_dist_extra.push(8);  g_dist_extra.push(8)
-    g_dist_extra.push(9);  g_dist_extra.push(9);  g_dist_extra.push(10); g_dist_extra.push(10)
-    g_dist_extra.push(11); g_dist_extra.push(11); g_dist_extra.push(12); g_dist_extra.push(12)
-    g_dist_extra.push(13); g_dist_extra.push(13)
+    i = 0
+    while i < 30 {
+        let ex = if i < 4 { 0 } else { (i - 2) >> 1 }
+        __mem.store_u32(de, i << 2, ex)
+        __mem.store_u32(di, i << 2, (ex << 16) | __mem.load_u32(db, i << 2))
+        i += 1
+    }
+    g_dist_base = db
+    g_dist_extra = de
+    g_dist_info = di
 
     // RFC 1951 §3.2.7 code-length alphabet permutation order
-    g_cl_order = Vec.with_capacity(19)
-    g_cl_order.push(16); g_cl_order.push(17); g_cl_order.push(18); g_cl_order.push(0)
-    g_cl_order.push(8);  g_cl_order.push(7);  g_cl_order.push(9);  g_cl_order.push(6)
-    g_cl_order.push(10); g_cl_order.push(5);  g_cl_order.push(11); g_cl_order.push(4)
-    g_cl_order.push(12); g_cl_order.push(3);  g_cl_order.push(13); g_cl_order.push(2)
-    g_cl_order.push(14); g_cl_order.push(1);  g_cl_order.push(15)
+    let clo = grace_alloc(80)
+    __mem.store_u32(clo, 0, 16);  __mem.store_u32(clo, 4, 17);  __mem.store_u32(clo, 8, 18);  __mem.store_u32(clo, 12, 0)
+    __mem.store_u32(clo, 16, 8);  __mem.store_u32(clo, 20, 7);  __mem.store_u32(clo, 24, 9);  __mem.store_u32(clo, 28, 6)
+    __mem.store_u32(clo, 32, 10); __mem.store_u32(clo, 36, 5);  __mem.store_u32(clo, 40, 11); __mem.store_u32(clo, 44, 4)
+    __mem.store_u32(clo, 48, 12); __mem.store_u32(clo, 52, 3);  __mem.store_u32(clo, 56, 13); __mem.store_u32(clo, 60, 2)
+    __mem.store_u32(clo, 64, 14); __mem.store_u32(clo, 68, 1);  __mem.store_u32(clo, 72, 15)
+    g_cl_order = clo
 
-    // O(1) match length (3..258) -> symbol index (0..28, add 257 for litlen symbol)
-    g_len_to_sym = Vec.zeroed(259)
+    // O(1) match length (3..258) -> packed (extra_val<<16) | (lex<<10) | (257+lidx)
+    let li = grace_calloc(260, 4)
     var si: i64 = 0
     while si < 28 {
-        let lo = g_len_base[si]
-        let hi = g_len_base[si + 1]
+        let lo = __mem.load_u32(lb, si << 2)
+        let hi = __mem.load_u32(lb, (si + 1) << 2)
+        let lex = __mem.load_u32(le, si << 2)
         var L = lo
         while L < hi {
-            g_len_to_sym[L] = si
+            __mem.store_u32(li, L << 2, ((L - lo) << 16) | (lex << 10) | (257 + si))
             L += 1
         }
         si += 1
     }
-    g_len_to_sym[258] = 28
+    __mem.store_u32(li, 258 << 2, 285) // lidx=28, lex=0, extra_val=0
+    g_len_info = li
 
     // O(1) distance (1..32768) -> distance symbol (0..29)
-    g_dist_lo = Vec.zeroed(256)
-    g_dist_hi = Vec.zeroed(256)
+    let dlo = grace_calloc(256, 1)
+    let dhi = grace_calloc(256, 1)
     si = 0
     while si < 30 {
-        let lo = g_dist_base[si] - 1
-        let hi = if si + 1 < 30 { g_dist_base[si + 1] - 1 } else { 32768 }
+        let lo = __mem.load_u32(db, si << 2) - 1
+        let hi = if si + 1 < 30 { __mem.load_u32(db, (si + 1) << 2) - 1 } else { 32768 }
         if lo < 256 {
             var d = lo
             while d < hi && d < 256 {
-                g_dist_lo[d] = si
+                __mem.store_u8(dlo, d, si)
                 d += 1
             }
         } else {
             var d = lo >> 7
-            let dhi = hi >> 7
-            while d < dhi {
-                g_dist_hi[d] = si
+            let dhi_lim = hi >> 7
+            while d < dhi_lim {
+                __mem.store_u8(dhi, d, si)
                 d += 1
             }
         }
         si += 1
     }
+    g_dist_lo = dlo
+    g_dist_hi = dhi
 
-    // Fixed Huffman tables (RFC 1951 §3.2.6)
-    g_fix_lit_len = Vec.zeroed(288)
-    g_fix_lit_code = Vec.zeroed(288)
+    // Fixed Huffman encoder tables (RFC 1951 §3.2.6)
+    let fl_len = grace_alloc(288 << 2)
+    let fl_pk = grace_alloc(288 << 2)
     i = 0
-    while i <= 143 { g_fix_lit_len[i] = 8; i += 1 }
-    while i <= 255 { g_fix_lit_len[i] = 9; i += 1 }
-    while i <= 279 { g_fix_lit_len[i] = 7; i += 1 }
-    while i <= 287 { g_fix_lit_len[i] = 8; i += 1 }
-    huff_build_canonical_enc(g_fix_lit_len, 288, mut g_fix_lit_code)
+    while i <= 143 { __mem.store_u32(fl_len, i << 2, 8); i += 1 }
+    while i <= 255 { __mem.store_u32(fl_len, i << 2, 9); i += 1 }
+    while i <= 279 { __mem.store_u32(fl_len, i << 2, 7); i += 1 }
+    while i <= 287 { __mem.store_u32(fl_len, i << 2, 8); i += 1 }
+    huff_build_canonical_packed_raw(fl_len, 288, 1, fl_pk)
+    g_fix_lit_len = fl_len
+    g_fix_lit_packed = fl_pk
 
-    g_fix_dist_len = Vec.zeroed(32)
-    g_fix_dist_code = Vec.zeroed(32)
+    let fd_len = __mem.stack_alloc(128)
+    let fd_pk = grace_alloc(32 << 2)
     i = 0
-    while i < 32 { g_fix_dist_len[i] = 5; i += 1 }
-    huff_build_canonical_enc(g_fix_dist_len, 32, mut g_fix_dist_code)
+    while i < 32 { __mem.store_u32(fd_len, i << 2, 5); i += 1 }
+    huff_build_canonical_packed_raw(fd_len, 32, 2, fd_pk)
+    g_fix_dist_packed = fd_pk
 
-    // Pre-build fixed Huffman decode tables
-    g_fix_dec_lit_fast = Vec.zeroed(HUFF_FAST_SIZE)
-    g_fix_dec_lit_cnt = Vec.zeroed(16)
-    g_fix_dec_lit_fcode = Vec.zeroed(16)
-    g_fix_dec_lit_fsym = Vec.zeroed(16)
-    g_fix_dec_lit_syms = Vec.zeroed(288)
-    var mb_tmp: i64 = 0
-    var ns_tmp: i64 = 0
-    let _ = huff_build_dec_tables(
-        g_fix_lit_len, 0, 288, false,
-        mut g_fix_dec_lit_fast, mut g_fix_dec_lit_cnt,
-        mut g_fix_dec_lit_fcode, mut g_fix_dec_lit_fsym, mut g_fix_dec_lit_syms,
-        mut mb_tmp, mut ns_tmp
-    )
+    // Pre-build fixed Huffman decode tables (10-bit pre-packed fast tables)
+    let fdl_fast = grace_alloc(HUFF_FAST_SIZE << 2)
+    let fdl_meta = grace_alloc(1344)
+    let _ = huff_build_dec_raw(fl_len, 0, 288, 1, fdl_fast, fdl_meta)
+    g_fix_dec_lit_fast = fdl_fast
+    g_fix_dec_lit_meta = fdl_meta
 
-    g_fix_dec_dist_fast = Vec.zeroed(HUFF_FAST_SIZE)
-    g_fix_dec_dist_cnt = Vec.zeroed(16)
-    g_fix_dec_dist_fcode = Vec.zeroed(16)
-    g_fix_dec_dist_fsym = Vec.zeroed(16)
-    g_fix_dec_dist_syms = Vec.zeroed(32)
-    let _ = huff_build_dec_tables(
-        g_fix_dist_len, 0, 32, true,
-        mut g_fix_dec_dist_fast, mut g_fix_dec_dist_cnt,
-        mut g_fix_dec_dist_fcode, mut g_fix_dec_dist_fsym, mut g_fix_dec_dist_syms,
-        mut mb_tmp, mut ns_tmp
-    )
+    let fdd_fast = grace_alloc(HUFF_FAST_SIZE << 2)
+    let fdd_meta = grace_alloc(320)
+    let _ = huff_build_dec_raw(fd_len, 0, 32, 2, fdd_fast, fdd_meta)
+    g_fix_dec_dist_fast = fdd_fast
+    g_fix_dec_dist_meta = fdd_meta
 
     g_def_ready = 1
 }
 
-@inline
-fn dist_to_sym(dist: i64) -> i64 {
-    let d = dist - 1
-    if d < 256 { return g_dist_lo[d] }
-    g_dist_hi[d >> 7]
-}
-
 // ===========================================================================
-// 3. RFC 1951 DEFLATE Decoder (Stored, Fixed Huffman, Dynamic Huffman)
+// 3. RFC 1951 DEFLATE Decoder (64-bit Bit-Buffer + 10-bit Pre-Packed LUT + Wild Copy)
 // ===========================================================================
 
-struct InflateReader {
-    pos: i64,
-    end: i64,
-    bit_buf: i64,
-    bit_cnt: i64,
-}
-
 @inline
-fn br_refill(src: Bytes, mut r: InflateReader) {
-    while r.bit_cnt <= 56 && r.pos < r.end {
-        r.bit_buf = r.bit_buf | (src[r.pos] << r.bit_cnt)
-        r.bit_cnt += 8
-        r.pos += 1
-    }
-}
-
-@inline
-fn br_read_bits(src: Bytes, mut r: InflateReader, nbits: i64) -> i64 {
-    if nbits == 0 { return 0 }
-    if r.bit_cnt < nbits { br_refill(src, mut r) }
-    if r.bit_cnt < nbits { return -1 }
-    let val = r.bit_buf & ((1 << nbits) - 1)
-    r.bit_buf = bits.lshr(r.bit_buf, nbits)
-    r.bit_cnt -= nbits
-    val
-}
-
-@inline
-fn br_align_byte(mut r: InflateReader) {
-    let skip = r.bit_cnt & 7
-    if skip > 0 {
-        r.bit_buf = bits.lshr(r.bit_buf, skip)
-        r.bit_cnt -= skip
-    }
-    let whole = r.bit_cnt >> 3
-    r.pos -= whole
-    r.bit_buf = 0
-    r.bit_cnt = 0
-}
-
-@inline
-fn huff_decode_sym(
-    src: Bytes, mut r: InflateReader,
-    fast: Vec, cnt: Vec, fcode: Vec, fsym: Vec, syms: Vec, max_b: i64
-) -> i64 {
-    if r.bit_cnt < 15 { br_refill(src, mut r) }
-    let entry = fast[r.bit_buf & HUFF_FAST_MASK]
-    if entry != 0 {
-        let bl = entry & 31
-        if bl > r.bit_cnt { return -1 }
-        r.bit_buf = bits.lshr(r.bit_buf, bl)
-        r.bit_cnt -= bl
-        return entry >> 5
-    }
-    var code: i64 = 0
-    var L: i64 = 1
-    while L <= max_b {
-        if r.bit_cnt < 1 {
-            br_refill(src, mut r)
-            if r.bit_cnt < 1 { return -1 }
+fn inflate_copy_match_raw(out_ptr: i64, out_pos: i64, dist: i64, mlen: i64) {
+    let d = out_ptr + out_pos
+    let s = d - dist
+    if dist >= 16 {
+        __mem.store_u8x16(d, 0, __mem.load_u8x16(s, 0))
+        if mlen > 16 {
+            __mem.store_u8x16(d, 16, __mem.load_u8x16(s, 16))
+            if mlen > 32 {
+                var k: i64 = 32
+                while k < mlen {
+                    __mem.store_u8x16(d + k, 0, __mem.load_u8x16(s + k, 0))
+                    k += 16
+                }
+            }
         }
-        code = (code << 1) | (r.bit_buf & 1)
-        r.bit_buf = bits.lshr(r.bit_buf, 1)
-        r.bit_cnt -= 1
-        let diff = code - fcode[L]
-        if diff >= 0 && diff < cnt[L] {
-            return syms[fsym[L] + diff]
+    } else if dist >= 8 {
+        __mem.store_i64(d, 0, __mem.load_i64(s, 0))
+        if mlen > 8 {
+            __mem.store_i64(d, 8, __mem.load_i64(s, 8))
+            if mlen > 16 {
+                var k: i64 = 16
+                while k < mlen {
+                    __mem.store_i64(d + k, 0, __mem.load_i64(s + k, 0))
+                    __mem.store_i64(d + k, 8, __mem.load_i64(s + k, 8))
+                    k += 16
+                }
+            }
         }
-        L += 1
+    } else if dist == 1 {
+        let b = __mem.load_u8(s, 0)
+        let w = b * 72340172838076673 // 0x0101010101010101
+        var k: i64 = 0
+        while k < mlen {
+            __mem.store_i64(d + k, 0, w)
+            k += 8
+        }
+    } else if dist == 4 {
+        let u = __mem.load_u32(s, 0)
+        let w = u | (u << 32)
+        var k: i64 = 0
+        while k < mlen {
+            __mem.store_i64(d + k, 0, w)
+            k += 8
+        }
+    } else {
+        var k: i64 = 0
+        while k < mlen {
+            __mem.store_u8(d + k, 0, __mem.load_u8(s + k, 0))
+            k += 1
+        }
     }
-    -1
 }
 
+@hot
 fn deflate_inflate_core(
     src: Bytes, start_pos: i64, max_end: i64,
     mut out: Bytes, mut out_end_pos: i64, mut err: str
@@ -651,114 +788,144 @@ fn deflate_inflate_core(
         err = "invalid deflate slice bounds"
         return false
     }
-    var r = InflateReader { pos: start_pos, end: max_end, bit_buf: 0, bit_cnt: 0 }
+    let src_ptr = __mem.load_i64(__mem.ptr_of(src), 0)
+    let out_hdr = __mem.ptr_of(out)
+    var out_ptr = __mem.load_i64(out_hdr, 0)
+    var out_pos = __mem.load_i64(out_hdr, 8)
+    var out_cap = __mem.load_i64(out_hdr, 16)
 
-    // Reusable buffers for dynamic Huffman blocks (zero re-allocation across blocks)
-    var cl_lens = Vec.zeroed(19)
-    var cl_fast = Vec.zeroed(HUFF_FAST_SIZE)
-    var cl_cnt = Vec.zeroed(16)
-    var cl_fcode = Vec.zeroed(16)
-    var cl_fsym = Vec.zeroed(16)
-    var cl_syms = Vec.zeroed(19)
+    var pos: i64 = start_pos
+    var bit_buf: i64 = 0
+    var bit_cnt: i64 = 0
 
-    var all_lens = Vec.zeroed(320)
-    var dyn_lit_fast = Vec.zeroed(HUFF_FAST_SIZE)
-    var dyn_lit_cnt = Vec.zeroed(16)
-    var dyn_lit_fcode = Vec.zeroed(16)
-    var dyn_lit_fsym = Vec.zeroed(16)
-    var dyn_lit_syms = Vec.zeroed(288)
+    // Lazily allocated reusable arena for dynamic Huffman blocks (12288 bytes)
+    var dyn_arena: i64 = 0
+    defer {
+        if dyn_arena != 0 { grace_free(dyn_arena) }
+    }
 
-    var dyn_dist_fast = Vec.zeroed(HUFF_FAST_SIZE)
-    var dyn_dist_cnt = Vec.zeroed(16)
-    var dyn_dist_fcode = Vec.zeroed(16)
-    var dyn_dist_fsym = Vec.zeroed(16)
-    var dyn_dist_syms = Vec.zeroed(32)
+    let len_base = g_len_base
+    let len_extra = g_len_extra
+    let dist_base = g_dist_base
+    let dist_extra = g_dist_extra
+    let cl_order = g_cl_order
 
     var bfinal: i64 = 0
     while bfinal == 0 {
-        let hdr = br_read_bits(src, mut r, 3)
-        if hdr < 0 {
+        while bit_cnt < 3 && pos < max_end {
+            bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+            bit_cnt += 8
+            pos += 1
+        }
+        if bit_cnt < 3 {
             err = "truncated deflate block header"
             return false
         }
+        let hdr = bit_buf & 7
+        bit_buf = bits.lshr(bit_buf, 3)
+        bit_cnt -= 3
         bfinal = hdr & 1
         let btype = (hdr >> 1) & 3
 
         if btype == 0 {
             // Stored (uncompressed) block
-            br_align_byte(mut r)
-            if r.pos + 4 > r.end {
+            let skip = bit_cnt & 7
+            if skip > 0 {
+                bit_buf = bits.lshr(bit_buf, skip)
+                bit_cnt -= skip
+            }
+            pos -= bit_cnt >> 3
+            bit_buf = 0
+            bit_cnt = 0
+
+            if pos + 4 > max_end {
                 err = "truncated stored block header"
                 return false
             }
-            let len = src.read_u16_le(r.pos)
-            let nlen = src.read_u16_le(r.pos + 2)
-            r.pos += 4
-            if ((len ^ nlen) & 65535) != 65535 {
+            let slen = __mem.load_u16(src_ptr + pos, 0)
+            let nlen = __mem.load_u16(src_ptr + pos, 2)
+            pos += 4
+            if ((slen ^ nlen) & 65535) != 65535 {
                 err = "stored block LEN/NLEN mismatch"
                 return false
             }
-            if r.pos + len > r.end {
+            if pos + slen > max_end {
                 err = "truncated stored block payload"
                 return false
             }
-            if len > 0 {
-                out.push_bytes_slice(src, r.pos, len)
-                r.pos += len
+            if slen > 0 {
+                if out_pos + slen > out_cap {
+                    __mem.store_i64(out_hdr, 8, out_pos)
+                    grace_bytes_reserve(out_hdr, slen + 288)
+                    out_ptr = __mem.load_i64(out_hdr, 0)
+                    out_cap = __mem.load_i64(out_hdr, 16)
+                }
+                __mem.memcpy(out_ptr + out_pos, src_ptr + pos, slen)
+                out_pos += slen
+                pos += slen
             }
         } else if btype == 1 || btype == 2 {
             var lit_fast = g_fix_dec_lit_fast
-            var lit_cnt = g_fix_dec_lit_cnt
-            var lit_fcode = g_fix_dec_lit_fcode
-            var lit_fsym = g_fix_dec_lit_fsym
-            var lit_syms = g_fix_dec_lit_syms
+            var lit_meta = g_fix_dec_lit_meta
             var lit_max_b: i64 = 9
 
             var dist_fast = g_fix_dec_dist_fast
-            var dist_cnt = g_fix_dec_dist_cnt
-            var dist_fcode = g_fix_dec_dist_fcode
-            var dist_fsym = g_fix_dec_dist_fsym
-            var dist_syms = g_fix_dec_dist_syms
+            var dist_meta = g_fix_dec_dist_meta
             var dist_max_b: i64 = 5
             var dist_num_syms: i64 = 32
 
             if btype == 2 {
-                // Dynamic Huffman block (RFC 1951 §3.2.7)
-                let hlit_raw = br_read_bits(src, mut r, 5)
-                let hdist_raw = br_read_bits(src, mut r, 5)
-                let hclen_raw = br_read_bits(src, mut r, 4)
-                if hlit_raw < 0 || hdist_raw < 0 || hclen_raw < 0 {
+                if dyn_arena == 0 {
+                    dyn_arena = grace_alloc(12288)
+                }
+                let cl_lens = dyn_arena
+                let cl_fast = dyn_arena + 128
+                let cl_meta = dyn_arena + 640
+                let all_lens = dyn_arena + 1024
+                let dyn_lit_fast = dyn_arena + 2304
+                let dyn_lit_meta = dyn_arena + 6400
+                let dyn_dist_fast = dyn_arena + 7808
+                let dyn_dist_meta = dyn_arena + 11904
+
+                while bit_cnt < 14 && pos < max_end {
+                    bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                    bit_cnt += 8
+                    pos += 1
+                }
+                if bit_cnt < 14 {
                     err = "truncated dynamic header"
                     return false
                 }
-                let hlit = hlit_raw + 257
-                let hdist = hdist_raw + 1
-                let hclen = hclen_raw + 4
-                if hlit > 286 || hdist > 30 {
-                    // RFC 1951 allows up to 32 in HDIST header field (30/31 unused)
-                    if hlit > 286 || hdist > 32 {
-                        err = "invalid HLIT/HDIST count"
-                        return false
-                    }
+                let hlit = (bit_buf & 31) + 257
+                let hdist = ((bit_buf >> 5) & 31) + 1
+                let hclen = ((bit_buf >> 10) & 15) + 4
+                bit_buf = bits.lshr(bit_buf, 14)
+                bit_cnt -= 14
+                if hlit > 286 || hdist > 32 {
+                    err = "invalid HLIT/HDIST count"
+                    return false
                 }
 
+                __mem.memset(cl_lens, 0, 76)
                 var i: i64 = 0
-                while i < 19 { cl_lens[i] = 0; i += 1 }
-                i = 0
                 while i < hclen {
-                    let v = br_read_bits(src, mut r, 3)
-                    if v < 0 { err = "truncated code-length table"; return false }
-                    cl_lens[g_cl_order[i]] = v
+                    if bit_cnt < 3 {
+                        while bit_cnt <= 56 && pos < max_end {
+                            bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                            bit_cnt += 8
+                            pos += 1
+                        }
+                        if bit_cnt < 3 { err = "truncated code-length table"; return false }
+                    }
+                    let v = bit_buf & 7
+                    bit_buf = bits.lshr(bit_buf, 3)
+                    bit_cnt -= 3
+                    __mem.store_u32(cl_lens, __mem.load_u32(cl_order, i << 2) << 2, v)
                     i += 1
                 }
 
-                var cl_max_b: i64 = 0
-                var cl_ns: i64 = 0
-                if !huff_build_dec_tables(
-                    cl_lens, 0, 19, false,
-                    mut cl_fast, mut cl_cnt, mut cl_fcode, mut cl_fsym, mut cl_syms,
-                    mut cl_max_b, mut cl_ns
-                ) {
+                let cl_info = huff_build_dec_raw(cl_lens, 0, 19, 0, cl_fast, cl_meta)
+                if cl_info < 0 {
                     err = "invalid code-length Huffman tree"
                     return false
                 }
@@ -766,135 +933,427 @@ fn deflate_inflate_core(
                 let total_codes = hlit + hdist
                 var idx: i64 = 0
                 while idx < total_codes {
-                    let sym = huff_decode_sym(src, mut r, cl_fast, cl_cnt, cl_fcode, cl_fsym, cl_syms, cl_max_b)
-                    if sym < 0 { err = "invalid code-length symbol"; return false }
+                    if bit_cnt < 14 {
+                        while bit_cnt <= 56 && pos < max_end {
+                            bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                            bit_cnt += 8
+                            pos += 1
+                        }
+                    }
+                    let ce = __mem.load_u32(cl_fast, (bit_buf & CL_FAST_MASK) << 2)
+                    if ce == 0 { err = "invalid code-length symbol"; return false }
+                    let cbl = ce & 15
+                    if cbl > bit_cnt { err = "invalid code-length symbol"; return false }
+                    let sym = ce >> 4
+                    bit_buf = bits.lshr(bit_buf, cbl)
+                    bit_cnt -= cbl
+
                     if sym < 16 {
-                        all_lens[idx] = sym
+                        __mem.store_u32(all_lens, idx << 2, sym)
                         idx += 1
                     } else if sym == 16 {
                         if idx == 0 { err = "repeat-prev at index 0"; return false }
-                        let rep_ex = br_read_bits(src, mut r, 2)
-                        if rep_ex < 0 { err = "truncated repeat-16"; return false }
-                        let rep = rep_ex + 3
+                        if bit_cnt < 2 { err = "truncated repeat-16"; return false }
+                        let rep = (bit_buf & 3) + 3
+                        bit_buf = bits.lshr(bit_buf, 2)
+                        bit_cnt -= 2
                         if idx + rep > total_codes { err = "code-length repeat overflow"; return false }
-                        let prev_v = all_lens[idx - 1]
+                        let prev_v = __mem.load_u32(all_lens, (idx - 1) << 2)
                         var k: i64 = 0
-                        while k < rep { all_lens[idx] = prev_v; idx += 1; k += 1 }
+                        while k < rep { __mem.store_u32(all_lens, idx << 2, prev_v); idx += 1; k += 1 }
                     } else if sym == 17 {
-                        let rep_ex = br_read_bits(src, mut r, 3)
-                        if rep_ex < 0 { err = "truncated repeat-17"; return false }
-                        let rep = rep_ex + 3
+                        if bit_cnt < 3 { err = "truncated repeat-17"; return false }
+                        let rep = (bit_buf & 7) + 3
+                        bit_buf = bits.lshr(bit_buf, 3)
+                        bit_cnt -= 3
                         if idx + rep > total_codes { err = "code-length zero overflow"; return false }
                         var k: i64 = 0
-                        while k < rep { all_lens[idx] = 0; idx += 1; k += 1 }
+                        while k < rep { __mem.store_u32(all_lens, idx << 2, 0); idx += 1; k += 1 }
                     } else if sym == 18 {
-                        let rep_ex = br_read_bits(src, mut r, 7)
-                        if rep_ex < 0 { err = "truncated repeat-18"; return false }
-                        let rep = rep_ex + 11
+                        if bit_cnt < 7 { err = "truncated repeat-18"; return false }
+                        let rep = (bit_buf & 127) + 11
+                        bit_buf = bits.lshr(bit_buf, 7)
+                        bit_cnt -= 7
                         if idx + rep > total_codes { err = "code-length zero overflow"; return false }
                         var k: i64 = 0
-                        while k < rep { all_lens[idx] = 0; idx += 1; k += 1 }
+                        while k < rep { __mem.store_u32(all_lens, idx << 2, 0); idx += 1; k += 1 }
                     } else {
                         err = "unknown code-length symbol"
                         return false
                     }
                 }
 
-                if all_lens[256] == 0 {
+                if __mem.load_u32(all_lens, 256 << 2) == 0 {
                     err = "missing EOB symbol 256 in dynamic tree"
                     return false
                 }
 
-                var lit_ns: i64 = 0
-                if !huff_build_dec_tables(
-                    all_lens, 0, hlit, false,
-                    mut dyn_lit_fast, mut dyn_lit_cnt, mut dyn_lit_fcode, mut dyn_lit_fsym, mut dyn_lit_syms,
-                    mut lit_max_b, mut lit_ns
-                ) {
+                let lit_info = huff_build_dec_raw(all_lens, 0, hlit, 1, dyn_lit_fast, dyn_lit_meta)
+                if lit_info < 0 {
                     err = "invalid dynamic literal/length Huffman tree"
                     return false
                 }
-                if !huff_build_dec_tables(
-                    all_lens, hlit, hdist, true,
-                    mut dyn_dist_fast, mut dyn_dist_cnt, mut dyn_dist_fcode, mut dyn_dist_fsym, mut dyn_dist_syms,
-                    mut dist_max_b, mut dist_num_syms
-                ) {
+                let dist_info_r = huff_build_dec_raw(all_lens, hlit, hdist, 2, dyn_dist_fast, dyn_dist_meta)
+                if dist_info_r < 0 {
                     err = "invalid dynamic distance Huffman tree"
                     return false
                 }
 
                 lit_fast = dyn_lit_fast
-                lit_cnt = dyn_lit_cnt
-                lit_fcode = dyn_lit_fcode
-                lit_fsym = dyn_lit_fsym
-                lit_syms = dyn_lit_syms
+                lit_meta = dyn_lit_meta
+                lit_max_b = lit_info >> 16
 
                 dist_fast = dyn_dist_fast
-                dist_cnt = dyn_dist_cnt
-                dist_fcode = dyn_dist_fcode
-                dist_fsym = dyn_dist_fsym
-                dist_syms = dyn_dist_syms
+                dist_meta = dyn_dist_meta
+                dist_max_b = dist_info_r >> 16
+                dist_num_syms = dist_info_r & 65535
             }
 
-            // Decode Huffman symbols until EOB (256)
+            // Convert safe (pos, bit_buf, bit_cnt) -> Variant-4 (pos, bit_off) for fast 64-bit loop
+            pos -= bit_cnt >> 3
+            let rem_bits = bit_cnt & 7
+            var bit_off: i64 = 0
+            if rem_bits > 0 {
+                pos -= 1
+                bit_off = 8 - rem_bits
+            }
+            var hit_eob: i64 = 0
+
+            // Fast 64-bit unaligned refill + 10-bit pre-packed LUT + 16B SIMD wild-copy decode loop
             while true {
-                let sym = huff_decode_sym(src, mut r, lit_fast, lit_cnt, lit_fcode, lit_fsym, lit_syms, lit_max_b)
-                if sym < 0 {
-                    err = "invalid literal/length Huffman code"
-                    return false
+                pos += bit_off >> 3
+                bit_off = bit_off & 7
+                if pos + 8 > max_end { break }
+                var bbuf = bits.lshr(__mem.load_i64(src_ptr + pos, 0), bit_off)
+
+                if out_pos + 288 > out_cap {
+                    __mem.store_i64(out_hdr, 8, out_pos)
+                    let grow = if out_cap < 4096 { 4096 } else { out_cap }
+                    grace_bytes_reserve(out_hdr, if grow < 288 { 288 } else { grow })
+                    out_ptr = __mem.load_i64(out_hdr, 0)
+                    out_cap = __mem.load_i64(out_hdr, 16)
                 }
-                if sym < 256 {
-                    out.push(sym)
-                } else if sym == 256 {
-                    break
-                } else {
-                    let lidx = sym - 257
-                    if lidx < 0 || lidx >= 29 {
-                        err = "invalid length symbol"
-                        return false
+
+                // Fast literal drain: since bit_off starts in 0..7 (57..64 valid bits),
+                // decode literal 1, and if the next symbol is also a literal or match with bit_off <= 16, handle immediately!
+                var entry = __mem.load_u32(lit_fast, (bbuf & HUFF_FAST_MASK) << 2)
+                if entry != 0 && entry < 65536 {
+                    let bl = entry & 15
+                    bbuf = bits.lshr(bbuf, bl)
+                    bit_off += bl
+                    __mem.store_u8(out_ptr + out_pos, 0, entry >> 8)
+                    out_pos += 1
+                    entry = __mem.load_u32(lit_fast, (bbuf & HUFF_FAST_MASK) << 2)
+                    if entry != 0 && entry < 65536 {
+                        let bl2 = entry & 15
+                        bbuf = bits.lshr(bbuf, bl2)
+                        bit_off += bl2
+                        __mem.store_u8(out_ptr + out_pos, 0, entry >> 8)
+                        out_pos += 1
+                        entry = __mem.load_u32(lit_fast, (bbuf & HUFF_FAST_MASK) << 2)
+                        if entry != 0 && entry < 65536 {
+                            let bl3 = entry & 15
+                            bbuf = bits.lshr(bbuf, bl3)
+                            bit_off += bl3
+                            __mem.store_u8(out_ptr + out_pos, 0, entry >> 8)
+                            out_pos += 1
+                            entry = __mem.load_u32(lit_fast, (bbuf & HUFF_FAST_MASK) << 2)
+                            if entry != 0 && entry < 65536 {
+                                let bl4 = entry & 15
+                                bbuf = bits.lshr(bbuf, bl4)
+                                bit_off += bl4
+                                __mem.store_u8(out_ptr + out_pos, 0, entry >> 8)
+                                out_pos += 1
+                            }
+                        }
+                        continue
                     }
-                    let lex = g_len_extra[lidx]
-                    var mlen = g_len_base[lidx]
-                    if lex > 0 {
-                        let ev = br_read_bits(src, mut r, lex)
-                        if ev < 0 { err = "truncated length extra bits"; return false }
-                        mlen += ev
+                    // If entry is a match AND bit_off <= 16 (still >= 48 valid bits!), fall straight into match!
+                    if bit_off > 16 { continue }
+                }
+
+                    var mlen: i64 = 0
+                    if entry >= 131072 {
+                        // Fast match length (entry = 0x20000 | (lex<<20) | (base<<4) | bl)
+                        let bl = entry & 15
+                        bbuf = bits.lshr(bbuf, bl)
+                        let lex = entry >> 20
+                        mlen = ((entry >> 4) & 511) + (bbuf & ((1 << lex) - 1))
+                        bbuf = bits.lshr(bbuf, lex)
+                        bit_off += bl + lex
+                    } else if entry >= 65536 {
+                        // EOB (symbol 256)
+                        bit_off += entry & 15
+                        hit_eob = 1
+                        break
+                    } else {
+                        // Slow >10-bit canonical literal/length decode directly from bbuf (>= 48 valid bits!)
+                        var code: i64 = 0
+                        var L: i64 = 1
+                        var sym: i64 = -1
+                        while L <= lit_max_b {
+                            code = (code << 1) | (bbuf & 1)
+                            bbuf = bits.lshr(bbuf, 1)
+                            bit_off += 1
+                            let diff = code - __mem.load_i32(lit_meta, 64 + (L << 2))
+                            let cL = __mem.load_i32(lit_meta, L << 2)
+                            if diff >= 0 && diff < cL {
+                                let fs = __mem.load_i32(lit_meta, 128 + (L << 2))
+                                sym = __mem.load_u32(lit_meta, 192 + ((fs + diff) << 2))
+                                break
+                            }
+                            L += 1
+                        }
+                        if sym < 0 {
+                            err = "invalid literal/length Huffman code"
+                            return false
+                        }
+                        if sym < 256 {
+                            __mem.store_u8(out_ptr + out_pos, 0, sym)
+                            out_pos += 1
+                            continue
+                        }
+                        if sym == 256 {
+                            hit_eob = 1
+                            break
+                        }
+                        let lidx = sym - 257
+                        if lidx < 0 || lidx >= 29 {
+                            err = "invalid length symbol"
+                            return false
+                        }
+                        let lex = __mem.load_u32(len_extra, lidx << 2)
+                        mlen = __mem.load_u32(len_base, lidx << 2) + (bbuf & ((1 << lex) - 1))
+                        bbuf = bits.lshr(bbuf, lex)
+                        bit_off += lex
                     }
 
-                    if dist_num_syms == 0 {
-                        err = "match encountered with empty distance tree"
-                        return false
+                    // Decode distance
+                    let dentry = __mem.load_u32(dist_fast, (bbuf & HUFF_FAST_MASK) << 2)
+                    var dist: i64 = 0
+                    if dentry != 0 {
+                        let dbl = dentry & 15
+                        bbuf = bits.lshr(bbuf, dbl)
+                        let dex = dentry >> 20
+                        dist = ((dentry >> 4) & 32767) + (bbuf & ((1 << dex) - 1))
+                        bbuf = bits.lshr(bbuf, dex)
+                        bit_off += dbl + dex
+                    } else {
+                        if dist_num_syms == 0 {
+                            err = "match encountered with empty distance tree"
+                            return false
+                        }
+                        var dcode: i64 = 0
+                        var dL: i64 = 1
+                        var dsym: i64 = -1
+                        while dL <= dist_max_b {
+                            dcode = (dcode << 1) | (bbuf & 1)
+                            bbuf = bits.lshr(bbuf, 1)
+                            bit_off += 1
+                            let ddiff = dcode - __mem.load_i32(dist_meta, 64 + (dL << 2))
+                            let dcL = __mem.load_i32(dist_meta, dL << 2)
+                            if ddiff >= 0 && ddiff < dcL {
+                                let dfs = __mem.load_i32(dist_meta, 128 + (dL << 2))
+                                dsym = __mem.load_u32(dist_meta, 192 + ((dfs + ddiff) << 2))
+                                break
+                            }
+                            dL += 1
+                        }
+                        if dsym < 0 || dsym >= 30 {
+                            err = "invalid distance Huffman symbol"
+                            return false
+                        }
+                        let dex = __mem.load_u32(dist_extra, dsym << 2)
+                        dist = __mem.load_u32(dist_base, dsym << 2) + (bbuf & ((1 << dex) - 1))
+                        bbuf = bits.lshr(bbuf, dex)
+                        bit_off += dex
                     }
-                    let dsym = huff_decode_sym(src, mut r, dist_fast, dist_cnt, dist_fcode, dist_fsym, dist_syms, dist_max_b)
-                    if dsym < 0 || dsym >= 30 {
-                        err = "invalid distance Huffman symbol"
-                        return false
-                    }
-                    let dex = g_dist_extra[dsym]
-                    var dist = g_dist_base[dsym]
-                    if dex > 0 {
-                        let dv = br_read_bits(src, mut r, dex)
-                        if dv < 0 { err = "truncated distance extra bits"; return false }
-                        dist += dv
-                    }
-                    let cur_len = out.len()
-                    if dist <= 0 || dist > cur_len {
+
+                    if dist <= 0 || dist > out_pos {
                         err = "match distance exceeds output window"
                         return false
                     }
-                    let src_off = cur_len - dist
-                    if dist == 1 {
-                        let b = out[src_off]
-                        var k: i64 = 0
-                        while k < mlen { out.push(b); k += 1 }
-                    } else {
-                        var k: i64 = 0
-                        while k < mlen {
-                            out.push(out[src_off + k])
-                            k += 1
-                        }
+                    inflate_copy_match_raw(out_ptr, out_pos, dist, mlen)
+                    out_pos += mlen
+            }
+
+            // Convert Variant-4 (pos, bit_off) back to safe (pos, bit_buf, bit_cnt)
+            pos += bit_off >> 3
+            bit_off = bit_off & 7
+            if bit_off > 0 && pos < max_end {
+                bit_buf = __mem.load_u8(src_ptr + pos, 0) >> bit_off
+                bit_cnt = 8 - bit_off
+                pos += 1
+            } else {
+                bit_buf = 0
+                bit_cnt = 0
+            }
+
+            // Safe byte-by-byte tail loop (final <= 7 bytes of stream)
+            while hit_eob == 0 {
+                if bit_cnt < 15 {
+                    while bit_cnt <= 56 && pos < max_end {
+                        bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                        bit_cnt += 8
+                        pos += 1
                     }
                 }
+                if out_pos + 280 > out_cap {
+                    __mem.store_i64(out_hdr, 8, out_pos)
+                    grace_bytes_reserve(out_hdr, 4096)
+                    out_ptr = __mem.load_i64(out_hdr, 0)
+                    out_cap = __mem.load_i64(out_hdr, 16)
+                }
+
+                let entry = __mem.load_u32(lit_fast, (bit_buf & HUFF_FAST_MASK) << 2)
+                var mlen: i64 = 0
+                if entry != 0 {
+                    let bl = entry & 15
+                    if bl > bit_cnt { err = "invalid literal/length Huffman code"; return false }
+                    bit_buf = bits.lshr(bit_buf, bl)
+                    bit_cnt -= bl
+                    if entry < 65536 {
+                        __mem.store_u8(out_ptr + out_pos, 0, entry >> 8)
+                        out_pos += 1
+                        continue
+                    }
+                    if entry < 131072 {
+                        hit_eob = 1
+                        break
+                    }
+                    let lex = entry >> 20
+                    if lex > 0 {
+                        while bit_cnt < lex && pos < max_end {
+                            bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                            bit_cnt += 8
+                            pos += 1
+                        }
+                        if bit_cnt < lex { err = "truncated length extra bits"; return false }
+                    }
+                    mlen = ((entry >> 4) & 511) + (bit_buf & ((1 << lex) - 1))
+                    bit_buf = bits.lshr(bit_buf, lex)
+                    bit_cnt -= lex
+                } else {
+                    var code: i64 = 0
+                    var L: i64 = 1
+                    var sym: i64 = -1
+                    while L <= lit_max_b {
+                        if bit_cnt < 1 {
+                            if pos >= max_end { err = "invalid literal/length Huffman code"; return false }
+                            bit_buf = __mem.load_u8(src_ptr + pos, 0)
+                            bit_cnt = 8
+                            pos += 1
+                        }
+                        code = (code << 1) | (bit_buf & 1)
+                        bit_buf = bits.lshr(bit_buf, 1)
+                        bit_cnt -= 1
+                        let diff = code - __mem.load_i32(lit_meta, 64 + (L << 2))
+                        let cL = __mem.load_i32(lit_meta, L << 2)
+                        if diff >= 0 && diff < cL {
+                            let fs = __mem.load_i32(lit_meta, 128 + (L << 2))
+                            sym = __mem.load_u32(lit_meta, 192 + ((fs + diff) << 2))
+                            break
+                        }
+                        L += 1
+                    }
+                    if sym < 0 { err = "invalid literal/length Huffman code"; return false }
+                    if sym < 256 {
+                        __mem.store_u8(out_ptr + out_pos, 0, sym)
+                        out_pos += 1
+                        continue
+                    }
+                    if sym == 256 { hit_eob = 1; break }
+                    let lidx = sym - 257
+                    if lidx < 0 || lidx >= 29 { err = "invalid length symbol"; return false }
+                    let lex = __mem.load_u32(len_extra, lidx << 2)
+                    if lex > 0 {
+                        while bit_cnt < lex && pos < max_end {
+                            bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                            bit_cnt += 8
+                            pos += 1
+                        }
+                        if bit_cnt < lex { err = "truncated length extra bits"; return false }
+                    }
+                    mlen = __mem.load_u32(len_base, lidx << 2) + (bit_buf & ((1 << lex) - 1))
+                    bit_buf = bits.lshr(bit_buf, lex)
+                    bit_cnt -= lex
+                }
+
+                // Distance decode in safe tail
+                if bit_cnt < 15 {
+                    while bit_cnt <= 56 && pos < max_end {
+                        bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                        bit_cnt += 8
+                        pos += 1
+                    }
+                }
+                if dist_num_syms == 0 {
+                    err = "match encountered with empty distance tree"
+                    return false
+                }
+                let dentry = __mem.load_u32(dist_fast, (bit_buf & HUFF_FAST_MASK) << 2)
+                var dist: i64 = 0
+                if dentry != 0 {
+                    let dbl = dentry & 15
+                    if dbl > bit_cnt { err = "invalid distance Huffman symbol"; return false }
+                    bit_buf = bits.lshr(bit_buf, dbl)
+                    bit_cnt -= dbl
+                    let dex = dentry >> 20
+                    if dex > 0 {
+                        while bit_cnt < dex && pos < max_end {
+                            bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                            bit_cnt += 8
+                            pos += 1
+                        }
+                        if bit_cnt < dex { err = "truncated distance extra bits"; return false }
+                    }
+                    dist = ((dentry >> 4) & 32767) + (bit_buf & ((1 << dex) - 1))
+                    bit_buf = bits.lshr(bit_buf, dex)
+                    bit_cnt -= dex
+                } else {
+                    var dcode: i64 = 0
+                    var dL: i64 = 1
+                    var dsym: i64 = -1
+                    while dL <= dist_max_b {
+                        if bit_cnt < 1 {
+                            if pos >= max_end { err = "invalid distance Huffman symbol"; return false }
+                            bit_buf = __mem.load_u8(src_ptr + pos, 0)
+                            bit_cnt = 8
+                            pos += 1
+                        }
+                        dcode = (dcode << 1) | (bit_buf & 1)
+                        bit_buf = bits.lshr(bit_buf, 1)
+                        bit_cnt -= 1
+                        let ddiff = dcode - __mem.load_i32(dist_meta, 64 + (dL << 2))
+                        let dcL = __mem.load_i32(dist_meta, dL << 2)
+                        if ddiff >= 0 && ddiff < dcL {
+                            let dfs = __mem.load_i32(dist_meta, 128 + (dL << 2))
+                            dsym = __mem.load_u32(dist_meta, 192 + ((dfs + ddiff) << 2))
+                            break
+                        }
+                        dL += 1
+                    }
+                    if dsym < 0 || dsym >= 30 { err = "invalid distance Huffman symbol"; return false }
+                    let dex = __mem.load_u32(dist_extra, dsym << 2)
+                    if dex > 0 {
+                        while bit_cnt < dex && pos < max_end {
+                            bit_buf = bit_buf | (__mem.load_u8(src_ptr + pos, 0) << bit_cnt)
+                            bit_cnt += 8
+                            pos += 1
+                        }
+                        if bit_cnt < dex { err = "truncated distance extra bits"; return false }
+                    }
+                    dist = __mem.load_u32(dist_base, dsym << 2) + (bit_buf & ((1 << dex) - 1))
+                    bit_buf = bits.lshr(bit_buf, dex)
+                    bit_cnt -= dex
+                }
+
+                if dist <= 0 || dist > out_pos {
+                    err = "match distance exceeds output window"
+                    return false
+                }
+                inflate_copy_match_raw(out_ptr, out_pos, dist, mlen)
+                out_pos += mlen
             }
         } else {
             err = "reserved deflate block type 3"
@@ -902,94 +1361,69 @@ fn deflate_inflate_core(
         }
     }
 
-    br_align_byte(mut r)
-    out_end_pos = r.pos
+    // Align to byte boundary and sync out length
+    let tail_skip = bit_cnt & 7
+    if tail_skip > 0 {
+        bit_cnt -= tail_skip
+    }
+    pos -= bit_cnt >> 3
+    __mem.store_i64(out_hdr, 8, out_pos)
+    out_end_pos = pos
     true
 }
 
 // ===========================================================================
-// 4. RFC 1951 DEFLATE Encoder (LZ77 Hash-Chain + Lazy Match + Dynamic/Fixed/Stored)
+// 4. RFC 1951 DEFLATE Encoder (Raw 2-Way 4B Hash + 64-bit CTZ + Dynamic/Fixed/Stored)
 // ===========================================================================
 
-struct BitWriter {
-    bit_buf: i64,
-    bit_cnt: i64,
-}
-
-@inline
-fn bw_put_bits(mut out: Bytes, mut bw: BitWriter, val: i64, nbits: i64) {
-    bw.bit_buf = bw.bit_buf | ((val & ((1 << nbits) - 1)) << bw.bit_cnt)
-    bw.bit_cnt += nbits
-    while bw.bit_cnt >= 8 {
-        out.push(bw.bit_buf & 255)
-        bw.bit_buf = bits.lshr(bw.bit_buf, 8)
-        bw.bit_cnt -= 8
-    }
-}
-
-@inline
-fn bw_flush_byte(mut out: Bytes, mut bw: BitWriter) {
-    if bw.bit_cnt > 0 {
-        out.push(bw.bit_buf & 255)
-        bw.bit_buf = 0
-        bw.bit_cnt = 0
-    }
-}
-
 // Kraft-exact length-limited canonical Huffman code length builder (max_bits <= 15)
-fn build_huff_lengths(freqs: Vec, n: i64, max_bits: i64, mut out_lens: Vec) {
-    var i: i64 = 0
-    while i < n { out_lens[i] = 0; i += 1 }
+// work_ptr: >= 12288 bytes scratch (zero heap allocations)
+fn build_huff_lengths_raw(freqs_ptr: i64, n: i64, max_bits: i64, out_lens: i64, work_ptr: i64) {
+    __mem.memset(out_lens, 0, n << 2)
 
-    // Collect active symbols (freq > 0)
-    var active_sym = Vec.with_capacity(n)
-    var active_freq = Vec.with_capacity(n)
-    i = 0
+    let active_sym = work_ptr             // 288 * u32 (1152)
+    let active_freq = work_ptr + 1152     // 288 * u32 (1152)
+    let n_wt = work_ptr + 2304            // 576 * u32 (2304)
+    let n_left = work_ptr + 4608          // 576 * i32 (2304)
+    let n_right = work_ptr + 6912         // 576 * i32 (2304)
+    let n_depth = work_ptr + 9216         // 576 * u32 (2304)
+    let heap = work_ptr + 11520           // 292 * u32 (1168) -> total 12688 <= 13312
+
+    var m: i64 = 0
+    var i: i64 = 0
     while i < n {
-        if freqs[i] > 0 {
-            active_sym.push(i)
-            active_freq.push(freqs[i])
+        let f = __mem.load_u32(freqs_ptr, i << 2)
+        if f > 0 {
+            __mem.store_u32(active_sym, m << 2, i)
+            __mem.store_u32(active_freq, m << 2, f)
+            m += 1
         }
         i += 1
     }
-
-    let m = active_sym.len()
     if m == 0 { return }
     if m == 1 {
-        out_lens[active_sym[0]] = 1
+        __mem.store_u32(out_lens, __mem.load_u32(active_sym, 0) << 2, 1)
         return
     }
 
-    // Build standard binary Huffman tree using an array min-heap (m <= 286)
-    let total_nodes = 2 * m - 1
-    var n_wt = Vec.zeroed(total_nodes)
-    var n_left = Vec.zeroed(total_nodes)
-    var n_right = Vec.zeroed(total_nodes)
-    var n_depth = Vec.zeroed(total_nodes)
-
-    // Min-heap of node indices (1-based heap indexing in heap[1..hsize])
-    var heap = Vec.zeroed(m + 2)
     var hsize: i64 = 0
-
     i = 0
     while i < m {
-        n_wt[i] = active_freq[i]
-        n_left[i] = -1
-        n_right[i] = -1
-        // Heap push
+        __mem.store_u32(n_wt, i << 2, __mem.load_u32(active_freq, i << 2))
+        __mem.store_i32(n_left, i << 2, -1)
+        __mem.store_i32(n_right, i << 2, -1)
         hsize += 1
         var cur = hsize
-        heap[cur] = i
+        __mem.store_u32(heap, cur << 2, i)
         while cur > 1 {
             let par = cur >> 1
-            if n_wt[heap[cur]] < n_wt[heap[par]] {
-                let tmp = heap[cur]
-                heap[cur] = heap[par]
-                heap[par] = tmp
+            let hc = __mem.load_u32(heap, cur << 2)
+            let hp = __mem.load_u32(heap, par << 2)
+            if __mem.load_u32(n_wt, hc << 2) < __mem.load_u32(n_wt, hp << 2) {
+                __mem.store_u32(heap, cur << 2, hp)
+                __mem.store_u32(heap, par << 2, hc)
                 cur = par
-            } else {
-                break
-            }
+            } else { break }
         }
         i += 1
     }
@@ -997,93 +1431,108 @@ fn build_huff_lengths(freqs: Vec, n: i64, max_bits: i64, mut out_lens: Vec) {
     var next_node = m
     while hsize > 1 {
         // Pop min 1
-        let a = heap[1]
-        heap[1] = heap[hsize]
+        let a = __mem.load_u32(heap, 4)
+        __mem.store_u32(heap, 4, __mem.load_u32(heap, hsize << 2))
         hsize -= 1
         var cur: i64 = 1
         while true {
             let l = cur << 1
             if l > hsize { break }
             var sm = l
-            if l + 1 <= hsize && n_wt[heap[l + 1]] < n_wt[heap[l]] { sm = l + 1 }
-            if n_wt[heap[sm]] < n_wt[heap[cur]] {
-                let tmp = heap[cur]; heap[cur] = heap[sm]; heap[sm] = tmp
+            if l + 1 <= hsize &&
+                __mem.load_u32(n_wt, __mem.load_u32(heap, (l + 1) << 2) << 2) <
+                __mem.load_u32(n_wt, __mem.load_u32(heap, l << 2) << 2)
+            {
+                sm = l + 1
+            }
+            let hc = __mem.load_u32(heap, cur << 2)
+            let hs = __mem.load_u32(heap, sm << 2)
+            if __mem.load_u32(n_wt, hs << 2) < __mem.load_u32(n_wt, hc << 2) {
+                __mem.store_u32(heap, cur << 2, hs)
+                __mem.store_u32(heap, sm << 2, hc)
                 cur = sm
             } else { break }
         }
 
         // Pop min 2
-        let b = heap[1]
-        heap[1] = heap[hsize]
+        let b = __mem.load_u32(heap, 4)
+        __mem.store_u32(heap, 4, __mem.load_u32(heap, hsize << 2))
         hsize -= 1
         cur = 1
         while true {
             let l = cur << 1
             if l > hsize { break }
             var sm = l
-            if l + 1 <= hsize && n_wt[heap[l + 1]] < n_wt[heap[l]] { sm = l + 1 }
-            if n_wt[heap[sm]] < n_wt[heap[cur]] {
-                let tmp = heap[cur]; heap[cur] = heap[sm]; heap[sm] = tmp
+            if l + 1 <= hsize &&
+                __mem.load_u32(n_wt, __mem.load_u32(heap, (l + 1) << 2) << 2) <
+                __mem.load_u32(n_wt, __mem.load_u32(heap, l << 2) << 2)
+            {
+                sm = l + 1
+            }
+            let hc = __mem.load_u32(heap, cur << 2)
+            let hs = __mem.load_u32(heap, sm << 2)
+            if __mem.load_u32(n_wt, hs << 2) < __mem.load_u32(n_wt, hc << 2) {
+                __mem.store_u32(heap, cur << 2, hs)
+                __mem.store_u32(heap, sm << 2, hc)
                 cur = sm
             } else { break }
         }
 
-        // Merge into parent node
         let par_id = next_node
         next_node += 1
-        n_wt[par_id] = n_wt[a] + n_wt[b]
-        n_left[par_id] = a
-        n_right[par_id] = b
+        __mem.store_u32(n_wt, par_id << 2, __mem.load_u32(n_wt, a << 2) + __mem.load_u32(n_wt, b << 2))
+        __mem.store_i32(n_left, par_id << 2, a)
+        __mem.store_i32(n_right, par_id << 2, b)
 
-        // Push parent
         hsize += 1
         cur = hsize
-        heap[cur] = par_id
+        __mem.store_u32(heap, cur << 2, par_id)
         while cur > 1 {
             let p = cur >> 1
-            if n_wt[heap[cur]] < n_wt[heap[p]] {
-                let tmp = heap[cur]; heap[cur] = heap[p]; heap[p] = tmp
+            let hc = __mem.load_u32(heap, cur << 2)
+            let hp = __mem.load_u32(heap, p << 2)
+            if __mem.load_u32(n_wt, hc << 2) < __mem.load_u32(n_wt, hp << 2) {
+                __mem.store_u32(heap, cur << 2, hp)
+                __mem.store_u32(heap, p << 2, hc)
                 cur = p
             } else { break }
         }
     }
 
-    // Compute exact tree depths iteratively from root down to leaves
     let root = next_node - 1
-    n_depth[root] = 0
+    __mem.store_u32(n_depth, root << 2, 0)
     var nid = root
     while nid >= m {
-        let d = n_depth[nid] + 1
-        n_depth[n_left[nid]] = d
-        n_depth[n_right[nid]] = d
+        let d = __mem.load_u32(n_depth, nid << 2) + 1
+        __mem.store_u32(n_depth, __mem.load_i32(n_left, nid << 2) << 2, d)
+        __mem.store_u32(n_depth, __mem.load_i32(n_right, nid << 2) << 2, d)
         nid -= 1
     }
 
-    // Count bit lengths clamped to max_bits
-    var bl_count = Vec.zeroed(max_bits + 1)
+    let bl_count = __mem.stack_alloc(64)
+    __mem.memset(bl_count, 0, 64)
     i = 0
     while i < m {
-        var d = n_depth[i]
+        var d = __mem.load_u32(n_depth, i << 2)
         if d > max_bits { d = max_bits }
         if d < 1 { d = 1 }
-        bl_count[d] = bl_count[d] + 1
+        __mem.store_u32(bl_count, d << 2, __mem.load_u32(bl_count, d << 2) + 1)
         i += 1
     }
 
-    // Enforce exact Kraft equality: sum(bl_count[L] * 2^(max_bits - L)) == 2^max_bits
     let target = 1 << max_bits
     var kraft: i64 = 0
     var L: i64 = 1
     while L <= max_bits {
-        kraft += bl_count[L] << (max_bits - L)
+        kraft += __mem.load_u32(bl_count, L << 2) << (max_bits - L)
         L += 1
     }
     while kraft > target {
         var b = max_bits - 1
-        while b >= 1 && bl_count[b] == 0 { b -= 1 }
+        while b >= 1 && __mem.load_u32(bl_count, b << 2) == 0 { b -= 1 }
         if b < 1 { break }
-        bl_count[b] = bl_count[b] - 1
-        bl_count[b + 1] = bl_count[b + 1] + 1
+        __mem.store_u32(bl_count, b << 2, __mem.load_u32(bl_count, b << 2) - 1)
+        __mem.store_u32(bl_count, (b + 1) << 2, __mem.load_u32(bl_count, (b + 1) << 2) + 1)
         kraft -= 1 << (max_bits - b - 1)
     }
     while kraft < target {
@@ -1091,9 +1540,9 @@ fn build_huff_lengths(freqs: Vec, n: i64, max_bits: i64, mut out_lens: Vec) {
         var b: i64 = 2
         while b <= max_bits {
             let gain = 1 << (max_bits - b)
-            if bl_count[b] > 0 && gain <= deficit {
-                bl_count[b] = bl_count[b] - 1
-                bl_count[b - 1] = bl_count[b - 1] + 1
+            if __mem.load_u32(bl_count, b << 2) > 0 && gain <= deficit {
+                __mem.store_u32(bl_count, b << 2, __mem.load_u32(bl_count, b << 2) - 1)
+                __mem.store_u32(bl_count, (b - 1) << 2, __mem.load_u32(bl_count, (b - 1) << 2) + 1)
                 kraft += gain
                 break
             }
@@ -1102,29 +1551,28 @@ fn build_huff_lengths(freqs: Vec, n: i64, max_bits: i64, mut out_lens: Vec) {
         if b > max_bits { break }
     }
 
-    // Sort active symbols by frequency descending (insertion sort, m <= 286)
+    // Insertion sort active symbols by frequency descending (m <= 286)
     i = 1
     while i < m {
-        let kf = active_freq[i]
-        let ks = active_sym[i]
+        let kf = __mem.load_u32(active_freq, i << 2)
+        let ks = __mem.load_u32(active_sym, i << 2)
         var j = i - 1
-        while j >= 0 && active_freq[j] < kf {
-            active_freq[j + 1] = active_freq[j]
-            active_sym[j + 1] = active_sym[j]
+        while j >= 0 && __mem.load_u32(active_freq, j << 2) < kf {
+            __mem.store_u32(active_freq, (j + 1) << 2, __mem.load_u32(active_freq, j << 2))
+            __mem.store_u32(active_sym, (j + 1) << 2, __mem.load_u32(active_sym, j << 2))
             j -= 1
         }
-        active_freq[j + 1] = kf
-        active_sym[j + 1] = ks
+        __mem.store_u32(active_freq, (j + 1) << 2, kf)
+        __mem.store_u32(active_sym, (j + 1) << 2, ks)
         i += 1
     }
 
-    // Assign shortest codes to highest-frequency symbols
     var pos: i64 = 0
     L = 1
     while L <= max_bits {
-        var c = bl_count[L]
+        var c = __mem.load_u32(bl_count, L << 2)
         while c > 0 && pos < m {
-            out_lens[active_sym[pos]] = L
+            __mem.store_u32(out_lens, __mem.load_u32(active_sym, pos << 2) << 2, L)
             pos += 1
             c -= 1
         }
@@ -1132,194 +1580,194 @@ fn build_huff_lengths(freqs: Vec, n: i64, max_bits: i64, mut out_lens: Vec) {
     }
 }
 
-fn emit_stored_chunks(
-    src: Bytes, start: i64, end: i64, is_final: bool,
-    mut out: Bytes, mut bw: BitWriter
-) {
-    var p = start
-    if p == end {
-        let bf = if is_final { 1 } else { 0 }
-        bw_put_bits(mut out, mut bw, bf, 3) // BFINAL + BTYPE=00
-        bw_flush_byte(mut out, mut bw)
-        out.push_u16_le(0)
-        out.push_u16_le(65535)
-        return
+@hot
+fn emit_tokens_raw(
+    tok_ptr: i64, ntok: i64,
+    lit_packed: i64, dist_packed: i64,
+    out_ptr: i64, out_pos0: i64, bw_state: i64
+) -> i64 {
+    var out_pos = out_pos0
+    var bit_buf = __mem.load_i64(bw_state, 0)
+    var bit_cnt = __mem.load_i64(bw_state, 8)
+    // Normalize bit_cnt into 0..7 so every token fits in 64 bits (7 + 48 = 55 < 64)
+    let nb0 = bit_cnt >> 3
+    if nb0 > 0 {
+        __mem.store_i64(out_ptr + out_pos, 0, bit_buf)
+        out_pos += nb0
+        bit_buf = bits.lshr(bit_buf, nb0 << 3)
+        bit_cnt = bit_cnt & 7
     }
-    while p < end {
-        var chunk = end - p
-        if chunk > 65535 { chunk = 65535 }
-        let last_chunk = is_final && (p + chunk >= end)
-        let bf = if last_chunk { 1 } else { 0 }
-        bw_put_bits(mut out, mut bw, bf, 3) // BFINAL + BTYPE=00
-        bw_flush_byte(mut out, mut bw)
-        out.push_u16_le(chunk)
-        out.push_u16_le((chunk ^ 65535) & 65535)
-        out.push_bytes_slice(src, p, chunk)
-        p += chunk
-    }
-}
 
-fn emit_tokens_with_codes(
-    tok_ll: Vec, tok_dist: Vec, ntok: i64,
-    lit_code: Vec, lit_len: Vec, dist_code: Vec, dist_len: Vec,
-    mut out: Bytes, mut bw: BitWriter
-) {
     var i: i64 = 0
     while i < ntok {
-        let d = tok_dist[i]
-        if d == 0 {
-            let lit = tok_ll[i]
-            bw_put_bits(mut out, mut bw, lit_code[lit], lit_len[lit])
+        let tok = __mem.load_u32(tok_ptr, i << 2)
+        if tok < 256 {
+            let cl = __mem.load_u32(lit_packed, tok << 2)
+            bit_buf = bit_buf | ((cl >> 5) << bit_cnt)
+            bit_cnt += cl & 31
         } else {
-            let mlen = tok_ll[i]
-            let lidx = g_len_to_sym[mlen]
-            let lsym = 257 + lidx
-            bw_put_bits(mut out, mut bw, lit_code[lsym], lit_len[lsym])
-            let lex = g_len_extra[lidx]
-            if lex > 0 {
-                bw_put_bits(mut out, mut bw, mlen - g_len_base[lidx], lex)
-            }
-            let dsym = dist_to_sym(d)
-            bw_put_bits(mut out, mut bw, dist_code[dsym], dist_len[dsym])
-            let dex = g_dist_extra[dsym]
-            if dex > 0 {
-                bw_put_bits(mut out, mut bw, d - g_dist_base[dsym], dex)
-            }
+            let lcl = __mem.load_u32(lit_packed, (256 + (tok >> 23)) << 2)
+            bit_buf = bit_buf | (((lcl >> 5) & 32767) << bit_cnt)
+            bit_cnt += lcl & 31
+            bit_buf = bit_buf | (((tok >> 18) & 31) << bit_cnt)
+            bit_cnt += lcl >> 24
+            let dcl = __mem.load_u32(dist_packed, ((tok >> 13) & 31) << 2)
+            bit_buf = bit_buf | (((dcl >> 5) & 32767) << bit_cnt)
+            bit_cnt += dcl & 31
+            bit_buf = bit_buf | ((tok & 8191) << bit_cnt)
+            bit_cnt += dcl >> 24
         }
+        // Single branchless 64-bit flush leaving bit_cnt in 0..7!
+        __mem.store_i64(out_ptr + out_pos, 0, bit_buf)
+        let nb = bit_cnt >> 3
+        out_pos += nb
+        bit_buf = bits.lshr(bit_buf, nb << 3)
+        bit_cnt = bit_cnt & 7
         i += 1
     }
     // Emit EOB (symbol 256)
-    bw_put_bits(mut out, mut bw, lit_code[256], lit_len[256])
+    let eob = __mem.load_u32(lit_packed, 256 << 2)
+    bit_buf = bit_buf | ((eob >> 5) << bit_cnt)
+    bit_cnt += eob & 31
+    __mem.store_i64(out_ptr + out_pos, 0, bit_buf)
+    let nbe = bit_cnt >> 3
+    out_pos += nbe
+    bit_buf = bits.lshr(bit_buf, nbe << 3)
+    bit_cnt = bit_cnt & 7
+
+    __mem.store_i64(bw_state, 0, bit_buf)
+    __mem.store_i64(bw_state, 8, bit_cnt)
+    out_pos
 }
 
-fn flush_deflate_block(
-    src: Bytes, blk_start: i64, blk_end: i64, is_final: bool,
-    tok_ll: Vec, tok_dist: Vec,
-    mut out: Bytes, mut bw: BitWriter
+fn flush_deflate_block_raw(
+    src_ptr: i64, blk_start: i64, blk_end: i64, is_final: bool,
+    tok_ptr: i64, ntok: i64, extra_bits: i64,
+    out_hdr: i64, bw_state: i64, scratch: i64
 ) {
-    let ntok = tok_ll.len()
     let raw_len = blk_end - blk_start
     let bf = if is_final { 1 } else { 0 }
 
-    // Count symbol frequencies & exact extra bit cost
-    var lit_freq = Vec.zeroed(286)
-    var dist_freq = Vec.zeroed(30)
-    var extra_bits: i64 = 0
-    var i: i64 = 0
-    while i < ntok {
-        let d = tok_dist[i]
-        if d == 0 {
-            let lit = tok_ll[i]
-            lit_freq[lit] = lit_freq[lit] + 1
-        } else {
-            let mlen = tok_ll[i]
-            let lidx = g_len_to_sym[mlen]
-            let lsym = 257 + lidx
-            lit_freq[lsym] = lit_freq[lsym] + 1
-            extra_bits += g_len_extra[lidx]
-            let dsym = dist_to_sym(d)
-            dist_freq[dsym] = dist_freq[dsym] + 1
-            extra_bits += g_dist_extra[dsym]
-        }
-        i += 1
-    }
-    lit_freq[256] = 1 // EOB
+    // Scratch layout (22 KiB total; lit_freq & dist_freq already populated on the fly!):
+    let lit_freq       = scratch         // 288 * u32 (1152)
+    let dist_freq      = scratch + 1152  // 32 * u32  (128)
+    let dyn_lit_len    = scratch + 1280  // 288 * u32 (1152)
+    let dyn_dist_len   = scratch + 2432  // 32 * u32  (128)
+    let dyn_lit_pk     = scratch + 2560  // 288 * u32 (1152)
+    let dyn_dist_pk    = scratch + 3712  // 32 * u32  (128)
+    let cl_freq        = scratch + 3840  // 32 * u32  (128)
+    let cl_len         = scratch + 3968  // 32 * u32  (128)
+    let cl_pk          = scratch + 4096  // 32 * u32  (128)
+    let comb           = scratch + 4224  // 320 * u32 (1280)
+    let rle_sym        = scratch + 5504  // 320 * u32 (1280)
+    let rle_ex         = scratch + 6784  // 320 * u32 (1280)
+    let huff_work      = scratch + 8064  // 13312 bytes -> ends 21376
+
+    __mem.store_u32(lit_freq, 256 << 2, 1) // EOB
 
     // 1. Stored block bit cost
+    let cur_bc = __mem.load_i64(bw_state, 8)
     let nchunks = if raw_len == 0 { 1 } else { (raw_len + 65534) / 65535 }
-    let pad_bits = (8 - ((bw.bit_cnt + 3) & 7)) & 7
-    let stored_bits = pad_bits + nchunks * (3 + 32) + raw_len * 8
+    let pad_bits = (8 - ((cur_bc + 3) & 7)) & 7
+    let stored_bits = pad_bits + nchunks * 35 + raw_len * 8
 
     // 2. Fixed Huffman block bit cost
+    let fix_ll = g_fix_lit_len
     var fixed_bits: i64 = 3 + extra_bits
-    i = 0
+    var i: i64 = 0
     while i < 286 {
-        let f = lit_freq[i]
-        if f > 0 { fixed_bits += f * g_fix_lit_len[i] }
+        let f = __mem.load_u32(lit_freq, i << 2)
+        if f > 0 { fixed_bits += f * __mem.load_u32(fix_ll, i << 2) }
         i += 1
     }
     i = 0
     while i < 30 {
-        let f = dist_freq[i]
-        if f > 0 { fixed_bits += f * 5 }
+        fixed_bits += __mem.load_u32(dist_freq, i << 2) * 5
         i += 1
     }
 
     // 3. Dynamic Huffman trees & exact bit cost
-    var dyn_lit_len = Vec.zeroed(286)
-    var dyn_dist_len = Vec.zeroed(30)
-    build_huff_lengths(lit_freq, 286, 15, mut dyn_lit_len)
-    build_huff_lengths(dist_freq, 30, 15, mut dyn_dist_len)
+    build_huff_lengths_raw(lit_freq, 286, 15, dyn_lit_len, huff_work)
+    build_huff_lengths_raw(dist_freq, 30, 15, dyn_dist_len, huff_work)
 
     var hlit: i64 = 286
-    while hlit > 257 && dyn_lit_len[hlit - 1] == 0 { hlit -= 1 }
+    while hlit > 257 && __mem.load_u32(dyn_lit_len, (hlit - 1) << 2) == 0 { hlit -= 1 }
     var hdist: i64 = 30
-    while hdist > 1 && dyn_dist_len[hdist - 1] == 0 { hdist -= 1 }
+    while hdist > 1 && __mem.load_u32(dyn_dist_len, (hdist - 1) << 2) == 0 { hdist -= 1 }
 
-    // Combine lengths and RLE encode using symbols 0..18
     let comb_len = hlit + hdist
-    var comb = Vec.zeroed(comb_len)
-    i = 0
-    while i < hlit { comb[i] = dyn_lit_len[i]; i += 1 }
-    i = 0
-    while i < hdist { comb[hlit + i] = dyn_dist_len[i]; i += 1 }
+    __mem.memcpy(comb, dyn_lit_len, hlit << 2)
+    __mem.memcpy(comb + (hlit << 2), dyn_dist_len, hdist << 2)
 
-    var rle_sym = Vec.with_capacity(comb_len)
-    var rle_ex = Vec.with_capacity(comb_len)
-    var cl_freq = Vec.zeroed(19)
+    __mem.memset(cl_freq, 0, 76)
+    var nrle: i64 = 0
     i = 0
     while i < comb_len {
-        let v = comb[i]
+        let v = __mem.load_u32(comb, i << 2)
         var run: i64 = 1
-        while i + run < comb_len && comb[i + run] == v { run += 1 }
+        while i + run < comb_len && __mem.load_u32(comb, (i + run) << 2) == v { run += 1 }
         if v == 0 {
             var rem = run
             while rem >= 11 {
                 let take_n = if rem > 138 { 138 } else { rem }
-                rle_sym.push(18); rle_ex.push(take_n - 11)
-                cl_freq[18] = cl_freq[18] + 1
+                __mem.store_u32(rle_sym, nrle << 2, 18)
+                __mem.store_u32(rle_ex, nrle << 2, take_n - 11)
+                nrle += 1
+                __mem.store_u32(cl_freq, 18 << 2, __mem.load_u32(cl_freq, 18 << 2) + 1)
                 rem -= take_n
             }
             if rem >= 3 {
-                rle_sym.push(17); rle_ex.push(rem - 3)
-                cl_freq[17] = cl_freq[17] + 1
+                __mem.store_u32(rle_sym, nrle << 2, 17)
+                __mem.store_u32(rle_ex, nrle << 2, rem - 3)
+                nrle += 1
+                __mem.store_u32(cl_freq, 17 << 2, __mem.load_u32(cl_freq, 17 << 2) + 1)
                 rem = 0
             }
             while rem > 0 {
-                rle_sym.push(0); rle_ex.push(0)
-                cl_freq[0] = cl_freq[0] + 1
+                __mem.store_u32(rle_sym, nrle << 2, 0)
+                __mem.store_u32(rle_ex, nrle << 2, 0)
+                nrle += 1
+                __mem.store_u32(cl_freq, 0, __mem.load_u32(cl_freq, 0) + 1)
                 rem -= 1
             }
         } else {
-            rle_sym.push(v); rle_ex.push(0)
-            cl_freq[v] = cl_freq[v] + 1
+            __mem.store_u32(rle_sym, nrle << 2, v)
+            __mem.store_u32(rle_ex, nrle << 2, 0)
+            nrle += 1
+            __mem.store_u32(cl_freq, v << 2, __mem.load_u32(cl_freq, v << 2) + 1)
             var rem = run - 1
             while rem >= 3 {
                 let take_n = if rem > 6 { 6 } else { rem }
-                rle_sym.push(16); rle_ex.push(take_n - 3)
-                cl_freq[16] = cl_freq[16] + 1
+                __mem.store_u32(rle_sym, nrle << 2, 16)
+                __mem.store_u32(rle_ex, nrle << 2, take_n - 3)
+                nrle += 1
+                __mem.store_u32(cl_freq, 16 << 2, __mem.load_u32(cl_freq, 16 << 2) + 1)
                 rem -= take_n
             }
             while rem > 0 {
-                rle_sym.push(v); rle_ex.push(0)
-                cl_freq[v] = cl_freq[v] + 1
+                __mem.store_u32(rle_sym, nrle << 2, v)
+                __mem.store_u32(rle_ex, nrle << 2, 0)
+                nrle += 1
+                __mem.store_u32(cl_freq, v << 2, __mem.load_u32(cl_freq, v << 2) + 1)
                 rem -= 1
             }
         }
         i += run
     }
 
-    var cl_len = Vec.zeroed(19)
-    build_huff_lengths(cl_freq, 19, 7, mut cl_len)
+    build_huff_lengths_raw(cl_freq, 19, 7, cl_len, huff_work)
+    let cl_order = g_cl_order
     var hclen: i64 = 19
-    while hclen > 4 && cl_len[g_cl_order[hclen - 1]] == 0 { hclen -= 1 }
+    while hclen > 4 && __mem.load_u32(cl_len, __mem.load_u32(cl_order, (hclen - 1) << 2) << 2) == 0 {
+        hclen -= 1
+    }
 
-    var dyn_bits: i64 = 3 + 5 + 5 + 4 + hclen * 3 + extra_bits
+    var dyn_bits: i64 = 17 + hclen * 3 + extra_bits
     i = 0
     while i < 19 {
-        let f = cl_freq[i]
+        let f = __mem.load_u32(cl_freq, i << 2)
         if f > 0 {
-            dyn_bits += f * cl_len[i]
+            dyn_bits += f * __mem.load_u32(cl_len, i << 2)
             if i == 16 { dyn_bits += f * 2 }
             else if i == 17 { dyn_bits += f * 3 }
             else if i == 18 { dyn_bits += f * 7 }
@@ -1328,220 +1776,330 @@ fn flush_deflate_block(
     }
     i = 0
     while i < 286 {
-        let f = lit_freq[i]
-        if f > 0 { dyn_bits += f * dyn_lit_len[i] }
+        let f = __mem.load_u32(lit_freq, i << 2)
+        if f > 0 { dyn_bits += f * __mem.load_u32(dyn_lit_len, i << 2) }
         i += 1
     }
     i = 0
     while i < 30 {
-        let f = dist_freq[i]
-        if f > 0 { dyn_bits += f * dyn_dist_len[i] }
+        let f = __mem.load_u32(dist_freq, i << 2)
+        if f > 0 { dyn_bits += f * __mem.load_u32(dyn_dist_len, i << 2) }
         i += 1
     }
 
-    // Choose optimal block type: Stored vs Fixed vs Dynamic
+    // Reserve exact required output bytes once for this entire block (+64 slack)
+    var best_bits = dyn_bits
+    if fixed_bits < best_bits { best_bits = fixed_bits }
+    if stored_bits < best_bits { best_bits = stored_bits }
+    grace_bytes_reserve(out_hdr, (best_bits >> 3) + 64)
+    let out_ptr = __mem.load_i64(out_hdr, 0)
+    var out_pos = __mem.load_i64(out_hdr, 8)
+    var bit_buf = __mem.load_i64(bw_state, 0)
+    var bit_cnt = __mem.load_i64(bw_state, 8)
+
     if stored_bits <= fixed_bits && stored_bits <= dyn_bits {
-        emit_stored_chunks(src, blk_start, blk_end, is_final, mut out, mut bw)
+        // Emit Stored block(s)
+        var p = blk_start
+        if p == blk_end {
+            bit_buf = bit_buf | (bf << bit_cnt)
+            bit_cnt += 3
+            while bit_cnt >= 8 {
+                __mem.store_u8(out_ptr + out_pos, 0, bit_buf & 255)
+                out_pos += 1
+                bit_buf = bits.lshr(bit_buf, 8)
+                bit_cnt -= 8
+            }
+            if bit_cnt > 0 {
+                __mem.store_u8(out_ptr + out_pos, 0, bit_buf & 255)
+                out_pos += 1
+                bit_buf = 0
+                bit_cnt = 0
+            }
+            __mem.store_u16(out_ptr + out_pos, 0, 0)
+            __mem.store_u16(out_ptr + out_pos, 2, 65535)
+            out_pos += 4
+        } else {
+            while p < blk_end {
+                var chunk = blk_end - p
+                if chunk > 65535 { chunk = 65535 }
+                let last_c = is_final && (p + chunk >= blk_end)
+                let cbf = if last_c { 1 } else { 0 }
+                bit_buf = bit_buf | (cbf << bit_cnt)
+                bit_cnt += 3
+                while bit_cnt >= 8 {
+                    __mem.store_u8(out_ptr + out_pos, 0, bit_buf & 255)
+                    out_pos += 1
+                    bit_buf = bits.lshr(bit_buf, 8)
+                    bit_cnt -= 8
+                }
+                if bit_cnt > 0 {
+                    __mem.store_u8(out_ptr + out_pos, 0, bit_buf & 255)
+                    out_pos += 1
+                    bit_buf = 0
+                    bit_cnt = 0
+                }
+                __mem.store_u16(out_ptr + out_pos, 0, chunk)
+                __mem.store_u16(out_ptr + out_pos, 2, (chunk ^ 65535) & 65535)
+                out_pos += 4
+                __mem.memcpy(out_ptr + out_pos, src_ptr + p, chunk)
+                out_pos += chunk
+                p += chunk
+            }
+        }
+        __mem.store_i64(bw_state, 0, bit_buf)
+        __mem.store_i64(bw_state, 8, bit_cnt)
+        __mem.store_i64(out_hdr, 8, out_pos)
         return
     }
+
     if fixed_bits <= dyn_bits {
-        bw_put_bits(mut out, mut bw, bf | 2, 3) // BTYPE = 01 (Fixed)
-        emit_tokens_with_codes(
-            tok_ll, tok_dist, ntok,
-            g_fix_lit_code, g_fix_lit_len, g_fix_dist_code, g_fix_dist_len,
-            mut out, mut bw
-        )
+        bit_buf = bit_buf | ((bf | 2) << bit_cnt)
+        bit_cnt += 3
+        __mem.store_i64(bw_state, 0, bit_buf)
+        __mem.store_i64(bw_state, 8, bit_cnt)
+        out_pos = emit_tokens_raw(tok_ptr, ntok, g_fix_lit_packed, g_fix_dist_packed, out_ptr, out_pos, bw_state)
+        __mem.store_i64(out_hdr, 8, out_pos)
         return
     }
 
     // Emit Dynamic Huffman block (BTYPE = 10)
-    var cl_code = Vec.zeroed(19)
-    huff_build_canonical_enc(cl_len, 19, mut cl_code)
-    var dyn_lit_code = Vec.zeroed(286)
-    huff_build_canonical_enc(dyn_lit_len, 286, mut dyn_lit_code)
-    var dyn_dist_code = Vec.zeroed(30)
-    huff_build_canonical_enc(dyn_dist_len, 30, mut dyn_dist_code)
+    huff_build_canonical_packed_raw(cl_len, 19, 0, cl_pk)
+    huff_build_canonical_packed_raw(dyn_lit_len, 286, 1, dyn_lit_pk)
+    huff_build_canonical_packed_raw(dyn_dist_len, 30, 2, dyn_dist_pk)
 
-    bw_put_bits(mut out, mut bw, bf | 4, 3) // BTYPE = 10 (Dynamic)
-    bw_put_bits(mut out, mut bw, hlit - 257, 5)
-    bw_put_bits(mut out, mut bw, hdist - 1, 5)
-    bw_put_bits(mut out, mut bw, hclen - 4, 4)
+    let hdr17 = (bf | 4) | ((hlit - 257) << 3) | ((hdist - 1) << 8) | ((hclen - 4) << 13)
+    bit_buf = bit_buf | (hdr17 << bit_cnt)
+    bit_cnt += 17
+    if bit_cnt >= 32 {
+        __mem.store_u32(out_ptr + out_pos, 0, bit_buf)
+        out_pos += 4
+        bit_buf = bits.lshr(bit_buf, 32)
+        bit_cnt -= 32
+    }
     i = 0
     while i < hclen {
-        bw_put_bits(mut out, mut bw, cl_len[g_cl_order[i]], 3)
+        let v = __mem.load_u32(cl_len, __mem.load_u32(cl_order, i << 2) << 2)
+        bit_buf = bit_buf | (v << bit_cnt)
+        bit_cnt += 3
+        if bit_cnt >= 32 {
+            __mem.store_u32(out_ptr + out_pos, 0, bit_buf)
+            out_pos += 4
+            bit_buf = bits.lshr(bit_buf, 32)
+            bit_cnt -= 32
+        }
         i += 1
     }
-    let nrle = rle_sym.len()
     i = 0
     while i < nrle {
-        let s = rle_sym[i]
-        bw_put_bits(mut out, mut bw, cl_code[s], cl_len[s])
-        if s == 16 { bw_put_bits(mut out, mut bw, rle_ex[i], 2) }
-        else if s == 17 { bw_put_bits(mut out, mut bw, rle_ex[i], 3) }
-        else if s == 18 { bw_put_bits(mut out, mut bw, rle_ex[i], 7) }
+        let s = __mem.load_u32(rle_sym, i << 2)
+        let cl = __mem.load_u32(cl_pk, s << 2)
+        bit_buf = bit_buf | ((cl >> 5) << bit_cnt)
+        bit_cnt += cl & 31
+        if s == 16 {
+            bit_buf = bit_buf | (__mem.load_u32(rle_ex, i << 2) << bit_cnt)
+            bit_cnt += 2
+        } else if s == 17 {
+            bit_buf = bit_buf | (__mem.load_u32(rle_ex, i << 2) << bit_cnt)
+            bit_cnt += 3
+        } else if s == 18 {
+            bit_buf = bit_buf | (__mem.load_u32(rle_ex, i << 2) << bit_cnt)
+            bit_cnt += 7
+        }
+        if bit_cnt >= 32 {
+            __mem.store_u32(out_ptr + out_pos, 0, bit_buf)
+            out_pos += 4
+            bit_buf = bits.lshr(bit_buf, 32)
+            bit_cnt -= 32
+        }
         i += 1
     }
-    emit_tokens_with_codes(
-        tok_ll, tok_dist, ntok,
-        dyn_lit_code, dyn_lit_len, dyn_dist_code, dyn_dist_len,
-        mut out, mut bw
-    )
+
+    __mem.store_i64(bw_state, 0, bit_buf)
+    __mem.store_i64(bw_state, 8, bit_cnt)
+    out_pos = emit_tokens_raw(tok_ptr, ntok, dyn_lit_pk, dyn_dist_pk, out_ptr, out_pos, bw_state)
+    __mem.store_i64(out_hdr, 8, out_pos)
 }
 
 @inline
-fn lz77_hash3(b0: i64, b1: i64, b2: i64) -> i64 {
-    let v = b0 | (b1 << 8) | (b2 << 16)
-    bits.lshr(bits.mul_wrap(v, 506832829) & M32, 17) & 32767
-}
-
-fn lz77_find_match(
-    src: Bytes, pos: i64, end: i64, head_pos: i64, prev: Vec,
-    min_best: i64, max_chain: i64, mut out_dist: i64
-) -> i64 {
-    var max_len = end - pos
-    if max_len > 258 { max_len = 258 }
-    if max_len < 3 || max_len <= min_best { return 0 }
-
-    var best_len = min_best
-    var best_dist: i64 = 0
-    let nice_len = if max_len < 128 { max_len } else { 128 }
-    let s0 = src[pos]
-    let s1 = src[pos + 1]
-    var sb = src[pos + best_len]
-
-    var cand = head_pos
-    var chain: i64 = 0
-    while cand >= 0 && chain < max_chain {
-        let dist = pos - cand
-        if dist <= 0 || dist > 32768 { break }
-        if src[cand + best_len] == sb && src[cand] == s0 && src[cand + 1] == s1 {
-            var k: i64 = 2
-            while k + 8 <= max_len && src.read_u64_le(cand + k) == src.read_u64_le(pos + k) {
-                k += 8
-            }
-            while k < max_len && src[cand + k] == src[pos + k] {
-                k += 1
-            }
-            if k > best_len {
-                best_len = k
-                best_dist = dist
-                if best_len >= nice_len { break }
-                sb = src[pos + best_len]
-            }
+fn lz77_match_len_raw(src_ptr: i64, cpos: i64, pos: i64, max_len: i64) -> i64 {
+    var k: i64 = 4
+    while k + 8 <= max_len {
+        let diff = __mem.load_i64(src_ptr + cpos + k, 0) ^ __mem.load_i64(src_ptr + pos + k, 0)
+        if diff != 0 {
+            return k + (bits.ctz(diff) >> 3)
         }
-        let nxt = prev[cand & 32767] - 1
-        if nxt >= cand { break }
-        cand = nxt
-        chain += 1
+        k += 8
     }
-    if best_dist > 0 {
-        out_dist = best_dist
-        return best_len
+    while k < max_len && __mem.load_u8(src_ptr + cpos + k, 0) == __mem.load_u8(src_ptr + pos + k, 0) {
+        k += 1
     }
-    0
+    k
 }
 
 /// Compresses `src` into a raw RFC 1951 DEFLATE stream into `out`.
+@hot
 fn deflate_compress_into(src: Bytes, mut out: Bytes) {
     deflate_ensure_tables()
     let n = src.len()
-    var bw = BitWriter { bit_buf: 0, bit_cnt: 0 }
+    let out_hdr = __mem.ptr_of(out)
 
     if n == 0 {
         // Canonical empty final Fixed Huffman block (EOB only -> 0x03, 0x00)
-        bw_put_bits(mut out, mut bw, 3, 3)
-        bw_put_bits(mut out, mut bw, g_fix_lit_code[256], g_fix_lit_len[256])
-        bw_flush_byte(mut out, mut bw)
+        out.push(3)
+        out.push(0)
         return
     }
 
-    // 32 KiB 3-byte hash chain (stores pos + 1 so 0 means empty!)
-    var head = Vec.zeroed(32768)
-    var prev = Vec.zeroed(32768)
-    var tok_ll = Vec.with_capacity(32768)
-    var tok_dist = Vec.with_capacity(32768)
+    let src_ptr = __mem.load_i64(__mem.ptr_of(src), 0)
+    let bw_state = __mem.stack_alloc(16)
+    __mem.store_i64(bw_state, 0, 0)
+    __mem.store_i64(bw_state, 8, 0)
 
+    let blk_limit: i64 = 65536
+    let tok_cap = if n < blk_limit { n + 32 } else { blk_limit + 32 }
+    let tok_bytes = tok_cap << 2
+    let ht_shift = if n >= 4096 { 17 } else { 22 }
+    let ht_bytes = if n >= 4096 { 131072 } else if n >= 4 { 4096 } else { 0 }
+    let work_arena = grace_alloc(tok_bytes + 22528 + ht_bytes)
+    defer { grace_free(work_arena) }
+    let tok_ptr = work_arena
+    let flush_scratch = work_arena + tok_bytes
+    let ht_ptr = flush_scratch + 22528
+    if ht_bytes > 0 { __mem.memset(ht_ptr, 0, ht_bytes) }
+
+    let lit_freq = flush_scratch
+    let dist_freq = flush_scratch + 1152
+    let len_info = g_len_info
+    let dist_lo = g_dist_lo
+    let dist_hi = g_dist_hi
+    let dist_info = g_dist_info
+    __mem.memset(lit_freq, 0, 1280)
+
+    var ntok: i64 = 0
+    var extra_bits: i64 = 0
     var blk_start: i64 = 0
     var pos: i64 = 0
+    var miss: i64 = 0
+    let match_end = n - 4
+
     while pos < n {
         var mlen: i64 = 0
         var mdist: i64 = 0
-        if pos + 2 < n {
-            let h = lz77_hash3(src[pos], src[pos + 1], src[pos + 2])
-            let cur_head = head[h] - 1
-            prev[pos & 32767] = head[h]
-            head[h] = pos + 1
-            if cur_head >= 0 {
-                mlen = lz77_find_match(src, pos, n, cur_head, prev, 2, 64, mut mdist)
+
+        if pos <= match_end {
+            let v = __mem.load_u32(src_ptr + pos, 0)
+            let h = bits.lshr(bits.mul_wrap(v, 2654435761) & M32, ht_shift)
+            let prev_p1 = __mem.load_u32(ht_ptr, h << 2)
+            __mem.store_u32(ht_ptr, h << 2, pos + 1)
+
+            if prev_p1 > 0 {
+                let cand = prev_p1 - 1
+                let dist = pos - cand
+                if dist > 0 && dist <= 32768 && __mem.load_u32(src_ptr + cand, 0) == v {
+                    var max_len = n - pos
+                    if max_len > 258 { max_len = 258 }
+                    mlen = lz77_match_len_raw(src_ptr, cand, pos, max_len)
+                    mdist = dist
+                }
             }
         }
 
-        // Lazy matching: check if pos + 1 yields a strictly longer match
-        if mlen >= 3 && mlen < 32 && pos + 3 < n {
-            let h2 = lz77_hash3(src[pos + 1], src[pos + 2], src[pos + 3])
-            let cur_head2 = head[h2] - 1
-            var mdist2: i64 = 0
-            let mlen2 = if cur_head2 >= 0 {
-                lz77_find_match(src, pos + 1, n, cur_head2, prev, mlen, 32, mut mdist2)
-            } else { 0 }
-
-            if mlen2 > mlen {
-                // Emit literal at pos and take the better match at pos + 1
-                tok_ll.push(src[pos])
-                tok_dist.push(0)
-                pos += 1
-                prev[pos & 32767] = head[h2]
-                head[h2] = pos + 1
-                mlen = mlen2
-                mdist = mdist2
-            }
-        }
-
-        if mlen >= 3 {
-            tok_ll.push(mlen)
-            tok_dist.push(mdist)
-            // Insert interior positions into hash chain for future matches
-            var step: i64 = 1
-            let ins_limit = if mlen <= 64 { mlen } else { 16 }
-            while step < ins_limit && pos + step + 2 < n {
-                let ip = pos + step
-                let hi = lz77_hash3(src[ip], src[ip + 1], src[ip + 2])
-                prev[ip & 32767] = head[hi]
-                head[hi] = ip + 1
-                step += 1
+        if mlen >= 4 {
+            let linfo = __mem.load_u32(len_info, mlen << 2)
+            let lsym = linfo & 1023
+            let lex = (linfo >> 10) & 63
+            let lex_val = linfo >> 16
+            let d = mdist - 1
+            let dsym = if d < 256 { __mem.load_u8(dist_lo, d) } else { __mem.load_u8(dist_hi, d >> 7) }
+            let dinfo = __mem.load_u32(dist_info, dsym << 2)
+            let dex = dinfo >> 16
+            let dex_val = mdist - (dinfo & 65535)
+            __mem.store_u32(tok_ptr, ntok << 2, ((lsym - 256) << 23) | (lex_val << 18) | (dsym << 13) | dex_val)
+            ntok += 1
+            __mem.store_u32(lit_freq, lsym << 2, __mem.load_u32(lit_freq, lsym << 2) + 1)
+            __mem.store_u32(dist_freq, dsym << 2, __mem.load_u32(dist_freq, dsym << 2) + 1)
+            extra_bits += lex + dex
+            miss = 0
+            // Update 1 anchor near match end for chained matches
+            let ip = pos + mlen - 2
+            if ip > pos && ip <= match_end {
+                let vi = __mem.load_u32(src_ptr + ip, 0)
+                let hi = bits.lshr(bits.mul_wrap(vi, 2654435761) & M32, ht_shift)
+                __mem.store_u32(ht_ptr, hi << 2, ip + 1)
             }
             pos += mlen
         } else {
-            tok_ll.push(src[pos])
-            tok_dist.push(0)
+            let b = __mem.load_u8(src_ptr + pos, 0)
+            __mem.store_u32(tok_ptr, ntok << 2, b)
+            ntok += 1
+            __mem.store_u32(lit_freq, b << 2, __mem.load_u32(lit_freq, b << 2) + 1)
             pos += 1
+            miss += 1
+            if miss >= 64 {
+                var extra = miss >> 5
+                if extra > 8 { extra = 8 }
+                let rem_n = n - pos
+                if extra > rem_n { extra = rem_n }
+                let rem_t = blk_limit - ntok
+                if extra > rem_t { extra = rem_t }
+                var k: i64 = 0
+                while k < extra {
+                    let bk = __mem.load_u8(src_ptr + pos, 0)
+                    __mem.store_u32(tok_ptr, ntok << 2, bk)
+                    ntok += 1
+                    __mem.store_u32(lit_freq, bk << 2, __mem.load_u32(lit_freq, bk << 2) + 1)
+                    pos += 1
+                    k += 1
+                }
+            }
         }
 
-        if tok_ll.len() >= 32768 {
+        if ntok >= blk_limit {
             let is_last = pos >= n
-            flush_deflate_block(src, blk_start, pos, is_last, tok_ll, tok_dist, mut out, mut bw)
-            tok_ll.clear()
-            tok_dist.clear()
+            flush_deflate_block_raw(src_ptr, blk_start, pos, is_last, tok_ptr, ntok, extra_bits, out_hdr, bw_state, flush_scratch)
+            ntok = 0
+            extra_bits = 0
             blk_start = pos
+            if pos < n { __mem.memset(lit_freq, 0, 1280) }
         }
     }
 
-    if tok_ll.len() > 0 {
-        flush_deflate_block(src, blk_start, n, true, tok_ll, tok_dist, mut out, mut bw)
+    if ntok > 0 {
+        flush_deflate_block_raw(src_ptr, blk_start, n, true, tok_ptr, ntok, extra_bits, out_hdr, bw_state, flush_scratch)
     }
-    bw_flush_byte(mut out, mut bw)
+
+    // Flush remaining bits in bit_buf
+    var bit_buf = __mem.load_i64(bw_state, 0)
+    var bit_cnt = __mem.load_i64(bw_state, 8)
+    if bit_cnt > 0 {
+        grace_bytes_reserve(out_hdr, 16)
+        let out_ptr = __mem.load_i64(out_hdr, 0)
+        var out_pos = __mem.load_i64(out_hdr, 8)
+        while bit_cnt >= 8 {
+            __mem.store_u8(out_ptr + out_pos, 0, bit_buf & 255)
+            out_pos += 1
+            bit_buf = bits.lshr(bit_buf, 8)
+            bit_cnt -= 8
+        }
+        if bit_cnt > 0 {
+            __mem.store_u8(out_ptr + out_pos, 0, bit_buf & 255)
+            out_pos += 1
+        }
+        __mem.store_i64(out_hdr, 8, out_pos)
+    }
 }
 
 /// Compresses `src` into a raw RFC 1951 DEFLATE byte stream.
 pub fn deflate_compress(src: Bytes) -> Bytes {
-    var out = Bytes.with_capacity(src.len() / 2 + 32)
+    let cap = if src.len() > 4096 { src.len() / 4 + 256 } else { src.len() + 64 }
+    var out = Bytes.with_capacity(cap)
     deflate_compress_into(src, mut out)
     out
 }
 
 /// Decompresses a raw RFC 1951 DEFLATE stream, returning detailed `DecompressResult`.
 pub fn deflate_decompress_checked(src: Bytes) -> DecompressResult {
-    var out = Bytes.with_capacity(src.len() * 2 + 64)
+    var out = Bytes.with_capacity(src.len() * 2 + 288)
     var end_pos: i64 = 0
     var err: str = ""
     let ok = deflate_inflate_core(src, 0, src.len(), mut out, mut end_pos, mut err)
@@ -1562,7 +2120,8 @@ pub fn deflate_decompress(src: Bytes) -> Bytes {
 
 /// Compresses `src` into an RFC 1950 Zlib stream (with Adler-32 checksum).
 pub fn zlib_compress(src: Bytes) -> Bytes {
-    var out = Bytes.with_capacity(src.len() / 2 + 38)
+    let cap = if src.len() > 4096 { src.len() / 4 + 264 } else { src.len() + 72 }
+    var out = Bytes.with_capacity(cap)
     // CMF=0x78 (Deflate, 32 KiB window), FLG=0x9C (default level, FCHECK valid: 0x789C % 31 == 0)
     out.push(120)
     out.push(156)
@@ -1589,7 +2148,7 @@ pub fn zlib_decompress_checked(src: Bytes) -> DecompressResult {
     if (flg & 32) != 0 {
         return decomp_err("zlib preset dictionary (FDICT) not supported")
     }
-    var out = Bytes.with_capacity(n * 2 + 64)
+    var out = Bytes.with_capacity(n * 2 + 288)
     var end_pos: i64 = 0
     var err: str = ""
     let ok = deflate_inflate_core(src, 2, n - 4, mut out, mut end_pos, mut err)
@@ -1618,7 +2177,8 @@ pub fn zlib_decompress(src: Bytes) -> Bytes {
 
 /// Compresses `src` into an RFC 1952 Gzip stream (with CRC-32 & ISIZE verification).
 pub fn gzip_compress(src: Bytes) -> Bytes {
-    var out = Bytes.with_capacity(src.len() / 2 + 48)
+    let cap = if src.len() > 4096 { src.len() / 4 + 288 } else { src.len() + 80 }
+    var out = Bytes.with_capacity(cap)
     // RFC 1952 10-byte header: ID1=0x1F, ID2=0x8B, CM=8, FLG=0, MTIME=0, XFL=0, OS=255
     out.push(31)
     out.push(139)
@@ -1638,7 +2198,13 @@ pub fn gzip_compress(src: Bytes) -> Bytes {
 pub fn gzip_decompress_checked(src: Bytes) -> DecompressResult {
     let n = src.len()
     if n < 18 { return decomp_err("gzip stream too short") }
-    var out = Bytes.with_capacity(n * 2 + 64)
+    // Use trailer ISIZE as safe pre-allocation hint (capped to prevent OOM on corrupt inputs)
+    var init_cap = n * 4 + 288
+    let isize_hint = src.read_u32_le(n - 4)
+    if isize_hint > init_cap && isize_hint <= 16777216 && isize_hint <= n * 64 + 65536 {
+        init_cap = isize_hint + 288
+    }
+    var out = Bytes.with_capacity(init_cap)
     var pos: i64 = 0
 
     while pos < n {

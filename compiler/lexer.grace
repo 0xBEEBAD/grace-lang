@@ -377,7 +377,7 @@ pub fn lex_source(source: str) {
                         is_float = true
                         pos += 1
                         if nxt == 43 || nxt == 45 { pos += 1 }
-                        while pos < len && is_digit(src[pos]) { pos += 1 }
+                        while pos < len && (is_digit(src[pos]) || src[pos] == 95) { pos += 1 }
                     }
                 }
             }
@@ -391,7 +391,8 @@ pub fn lex_source(source: str) {
             }
             let raw = src.slice_str(start, num_end - start)
             if is_float || str.eq(suffix, "f32") || str.eq(suffix, "f64") {
-                tok_push(TK_FLOAT, start, pos, cur_nl, str.parse_f64_bits(raw), raw, suffix)
+                let clean = if str.contains(raw, "_") { str.replace_all(raw, "_", "") } else { raw }
+                tok_push(TK_FLOAT, start, pos, cur_nl, str.parse_f64_bits(clean), raw, suffix)
             } else {
                 tok_push(TK_INT, start, pos, cur_nl, val, raw, suffix)
             }

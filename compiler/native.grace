@@ -54,16 +54,17 @@ pub fn native_compile(
         io.eprintln("error: Windows desktop UI is not supported")
         return false
     }
+    // The key covers the compiler image and every parsed source, so a hit is
+    // the output of an earlier successful check and needs no second check.
+    var cache = ""
+    if !emit_mir && !supercompile && !str.eq(path, "<repl>") && diag_error_count() == 0 {
+        cache = native_cache_path(path, level, checked, tests, target, triple)
+        if native_cache_restore_ex(cache, out, target != NATIVE_WEB) { return true }
+    }
     let errs = check_module(root)
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
     if errs > 0 { return false }
-
-    var cache = ""
-    if !emit_mir && !supercompile && !str.eq(path, "<repl>") && target != NATIVE_WEB {
-        cache = native_cache_path(path, level, checked, tests, target, triple)
-        if native_cache_restore(cache, out) { return true }
-    }
     diag_clear()
     var m = mir_lower_module(root, checked, tests)
     if diag_error_count() > 0 {

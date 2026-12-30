@@ -441,6 +441,27 @@ fn emit_vex_rm(mut a: X64Asm, map: i64, pp: i64, l: i64, w: i64, reg: i64, vvvv:
     emit_modrm_mem(mut a, reg, base, disp)
 }
 
+fn emit_vex_rm_sib(
+    mut a: X64Asm,
+    map: i64,
+    pp: i64,
+    l: i64,
+    w: i64,
+    reg: i64,
+    vvvv: i64,
+    base: i64,
+    idx: i64,
+    scale: i64,
+    disp: i64,
+    op: i64,
+) {
+    let xb = if idx >= 0 { (idx >> 3) & 1 } else { 0 }
+    let bb = if base >= 0 { (base >> 3) & 1 } else { 0 }
+    vex3(mut a, map, pp, l, w, (reg >> 3) & 1, xb, bb, vvvv)
+    a.code.push(op & 0xFF)
+    emit_modrm_sib(mut a, reg, base, idx, scale, disp)
+}
+
 // ---------------------------------------------------------------------------
 // GPR 64 / 32 / 16 / 8 Moves, Loads & Stores
 // ---------------------------------------------------------------------------
@@ -1465,6 +1486,166 @@ pub fn vaddss(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
 }
 
 // ---------------------------------------------------------------------------
+// AVX 3-Address Scalar Floating-Point (f64 / f32) & Direct SIB Load/Store
+// ---------------------------------------------------------------------------
+
+pub fn vmovapd_xx(mut a: X64Asm, dst: i64, src: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 0, dst, 0, src, 0x28)
+}
+
+pub fn vxorpd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0x57)
+}
+
+pub fn vandpd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0x54)
+}
+
+pub fn vmovsd_xm(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 1, 3, 0, 0, dst, 0, base, disp, 0x10)
+}
+
+pub fn vmovsd_mx(mut a: X64Asm, base: i64, disp: i64, src: i64) {
+    emit_vex_rm(mut a, 1, 3, 0, 0, src, 0, base, disp, 0x11)
+}
+
+pub fn vmovsd_xm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 3, 0, 0, dst, 0, base, idx, scale, disp, 0x10)
+}
+
+pub fn vmovsd_mx_sib(mut a: X64Asm, base: i64, idx: i64, scale: i64, disp: i64, src: i64) {
+    emit_vex_rm_sib(mut a, 1, 3, 0, 0, src, 0, base, idx, scale, disp, 0x11)
+}
+
+pub fn vmovss_xm(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 1, 2, 0, 0, dst, 0, base, disp, 0x10)
+}
+
+pub fn vmovss_mx(mut a: X64Asm, base: i64, disp: i64, src: i64) {
+    emit_vex_rm(mut a, 1, 2, 0, 0, src, 0, base, disp, 0x11)
+}
+
+pub fn vmovss_xm_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) {
+    emit_vex_rm_sib(mut a, 1, 2, 0, 0, dst, 0, base, idx, scale, disp, 0x10)
+}
+
+pub fn vmovss_mx_sib(mut a: X64Asm, base: i64, idx: i64, scale: i64, disp: i64, src: i64) {
+    emit_vex_rm_sib(mut a, 1, 2, 0, 0, src, 0, base, idx, scale, disp, 0x11)
+}
+
+pub fn vaddsd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 3, 0, 0, dst, s1, s2, 0x58) }
+pub fn vsubsd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 3, 0, 0, dst, s1, s2, 0x5C) }
+pub fn vmulsd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 3, 0, 0, dst, s1, s2, 0x59) }
+pub fn vdivsd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 3, 0, 0, dst, s1, s2, 0x5E) }
+pub fn vminsd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 3, 0, 0, dst, s1, s2, 0x5D) }
+pub fn vmaxsd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 3, 0, 0, dst, s1, s2, 0x5F) }
+pub fn vsqrtsd(mut a: X64Asm, dst: i64, s1: i64, s2: i64) { emit_vex_rr(mut a, 1, 3, 0, 0, dst, s1, s2, 0x51) }
+
+pub fn vsubss(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x5C) }
+pub fn vmulss(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x59) }
+pub fn vdivss(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x5E) }
+pub fn vminss(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x5D) }
+pub fn vmaxss(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x5F) }
+pub fn vsqrtss(mut a: X64Asm, dst: i64, s1: i64, s2: i64) { emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, s2, 0x51) }
+
+pub fn vfmadd231pd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 2, 1, 1, 1, dst, s1, base, disp, 0xB8)
+}
+
+pub fn vfnmadd231pd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 2, 1, 1, 1, dst, s1, base, disp, 0xBC)
+}
+
+pub fn vmovupd_ym(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 1, 1, 1, 0, dst, 0, base, disp, 0x10)
+}
+
+pub fn vmovupd_my(mut a: X64Asm, base: i64, disp: i64, src: i64) {
+    emit_vex_rm(mut a, 1, 1, 1, 0, src, 0, base, disp, 0x11)
+}
+
+pub fn vmovupd_xm(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 1, 1, 0, 0, dst, 0, base, disp, 0x10)
+}
+
+pub fn vmovupd_mx(mut a: X64Asm, base: i64, disp: i64, src: i64) {
+    emit_vex_rm(mut a, 1, 1, 0, 0, src, 0, base, disp, 0x11)
+}
+
+pub fn vbroadcastsd(mut a: X64Asm, dst: i64, src: i64) {
+    emit_vex_rr(mut a, 2, 1, 1, 0, dst, 0, src, 0x19)
+}
+
+pub fn vmovddup_128(mut a: X64Asm, dst: i64, src: i64) {
+    emit_vex_rr(mut a, 1, 3, 0, 0, dst, 0, src, 0x12)
+}
+
+pub fn vfnmadd231sd(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_vex_rr(mut a, 2, 1, 0, 1, dst, s1, s2, 0xBD)
+}
+
+pub fn vfnmadd231pd(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_vex_rr(mut a, 2, 1, 1, 1, dst, s1, s2, 0xBC)
+}
+
+pub fn vfnmadd231pd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_vex_rr(mut a, 2, 1, 0, 1, dst, s1, s2, 0xBC)
+}
+
+pub fn vcvtsi2sd_xr(mut a: X64Asm, dst_xmm: i64, s1_xmm: i64, src_gpr: i64) {
+    emit_vex_rr(mut a, 1, 3, 0, 1, dst_xmm, s1_xmm, src_gpr, 0x2A)
+}
+
+pub fn vcvtsi2ss_xr(mut a: X64Asm, dst_xmm: i64, s1_xmm: i64, src_gpr: i64) {
+    emit_vex_rr(mut a, 1, 2, 0, 1, dst_xmm, s1_xmm, src_gpr, 0x2A)
+}
+
+pub fn vcvttsd2si_rx(mut a: X64Asm, dst_gpr: i64, src_xmm: i64) {
+    emit_vex_rr(mut a, 1, 3, 0, 1, dst_gpr, 0, src_xmm, 0x2C)
+}
+
+pub fn vcvttss2si_rx(mut a: X64Asm, dst_gpr: i64, src_xmm: i64) {
+    emit_vex_rr(mut a, 1, 2, 0, 1, dst_gpr, 0, src_xmm, 0x2C)
+}
+
+pub fn vcvtsd2ss(mut a: X64Asm, dst: i64, s1: i64, src: i64) {
+    emit_vex_rr(mut a, 1, 3, 0, 0, dst, s1, src, 0x5A)
+}
+
+pub fn vcvtss2sd(mut a: X64Asm, dst: i64, s1: i64, src: i64) {
+    emit_vex_rr(mut a, 1, 2, 0, 0, dst, s1, src, 0x5A)
+}
+
+pub fn vucomisd(mut a: X64Asm, lhs: i64, rhs: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 0, lhs, 0, rhs, 0x2E)
+}
+
+pub fn vucomiss(mut a: X64Asm, lhs: i64, rhs: i64) {
+    emit_vex_rr(mut a, 1, 0, 0, 0, lhs, 0, rhs, 0x2E)
+}
+
+pub fn vroundsd(mut a: X64Asm, dst: i64, s1: i64, src: i64, imm_mode: i64) {
+    emit_vex_rr(mut a, 3, 1, 0, 0, dst, s1, src, 0x0B)
+    a.code.push(imm_mode & 0xFF)
+}
+
+pub fn vmovq_xr(mut a: X64Asm, dst_xmm: i64, src_gpr: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 1, dst_xmm, 0, src_gpr, 0x6E)
+}
+
+pub fn vmovq_rx(mut a: X64Asm, dst_gpr: i64, src_xmm: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 1, src_xmm, 0, dst_gpr, 0x7E)
+}
+
+pub fn vmovd_xr(mut a: X64Asm, dst_xmm: i64, src_gpr: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 0, dst_xmm, 0, src_gpr, 0x6E)
+}
+
+pub fn vmovd_rx(mut a: X64Asm, dst_gpr: i64, src_xmm: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 0, src_xmm, 0, dst_gpr, 0x7E)
+}
+
+// ---------------------------------------------------------------------------
 // AVX / FMA3 Packed Double-Precision Float (256-bit default + 128-bit `_128`)
 // ---------------------------------------------------------------------------
 
@@ -1485,6 +1666,13 @@ pub fn vminpd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(m
 pub fn vmaxpd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0x5F) }
 pub fn vsqrtpd_128(mut a: X64Asm, dst: i64, src: i64)            { emit_vex_rr(mut a, 1, 1, 0, 0, dst, 0, src, 0x51) }
 pub fn vfmadd231pd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64){ emit_vex_rr(mut a, 2, 1, 0, 1, dst, s1, s2, 0xB8) }
+
+pub fn vunpcklpd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0x14) }
+pub fn vunpckhpd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)  { emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0x15) }
+pub fn vinsertf128(mut a: X64Asm, dst_ymm: i64, s1_ymm: i64, s2_xmm: i64, lane: i64) {
+    emit_vex_rr(mut a, 3, 1, 1, 0, dst_ymm, s1_ymm, s2_xmm, 0x18)
+    a.code.push(lane & 1)
+}
 
 // ---------------------------------------------------------------------------
 // AVX2 Packed Integer, Shuffle, Broadcast, Conversion & Lane Extraction

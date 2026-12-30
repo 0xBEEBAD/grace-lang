@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=800, initial-scale=1" />
+<title>Grace vs Rust</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 800px; height: 1120px; overflow: hidden;
+    background: #f6f3ec; color: #111111;
+    font-family: "Inter", "Adwaita Sans", "Helvetica Neue", "Liberation Sans", "Noto Sans", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .poster { width: 800px; height: 1120px; padding: 38px 52px 30px; display: flex; flex-direction: column; }
+  .title-line { display: flex; align-items: baseline; line-height: 0.96; }
+  .t-grace { font-size: 68px; font-weight: 800; letter-spacing: -0.045em; color: #111111; }
+  .t-vs { font-size: 34px; font-weight: 500; letter-spacing: -0.02em; color: #afa99f; margin: 0 13px; }
+  .t-other { font-size: 68px; font-weight: 800; letter-spacing: -0.045em; color: #d94e1f; }
+  .sub-row { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; margin-bottom: 18px; }
+  .subtitle { font-size: 14.5px; font-weight: 500; color: #777269; letter-spacing: -0.01em; }
+  .legend { display: flex; align-items: center; gap: 16px; font-size: 14.5px; font-weight: 700; letter-spacing: -0.01em; }
+  .leg-item { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .leg-item.other { color: #d94e1f; }
+  .swatch { width: 11px; height: 11px; display: inline-block; }
+  .swatch.grace { background: #111111; }
+  .swatch.other { background: #d94e1f; }
+  .rows { display: flex; flex-direction: column; gap: 7px; flex: 1; }
+  .row-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+  .row-name-wrap { display: flex; align-items: baseline; gap: 9px; }
+  .row-name { font-size: 15.5px; font-weight: 700; letter-spacing: -0.025em; color: #111111; }
+  .row-desc { font-size: 11.0px; font-weight: 500; color: #8f897f; font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace; letter-spacing: -0.02em; }
+  .mult { font-size: 18.5px; font-weight: 700; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; display: inline-block; transform: scaleX(0.84); transform-origin: right baseline; }
+  .mult.win-grace { color: #111111; }
+  .mult.tie { color: #9c968d; }
+  .mult.win-other { color: #d94e1f; }
+  .bars { display: flex; flex-direction: column; gap: 3px; }
+  .bar-line { display: flex; align-items: center; height: 15px; width: 100%; }
+  .bar { height: 15px; display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; flex-shrink: 0; }
+  .bar.grace { background: #111111; }
+  .bar.other { background: #d94e1f; }
+  .bar-val { font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace; font-size: 11.0px; font-weight: 600; color: #f6f3ec; white-space: nowrap; letter-spacing: -0.01em; }
+  .bar-val-out { font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace; font-size: 11.0px; font-weight: 600; color: #111111; margin-left: 8px; white-space: nowrap; letter-spacing: -0.01em; }
+  .bar-val-out.other-txt { color: #d94e1f; }
+  .footer { margin-top: auto; padding-top: 10px; display: flex; justify-content: space-between; align-items: baseline; font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace; font-size: 11.5px; }
+  .foot-left { color: #7c766d; letter-spacing: -0.01em; }
+  .foot-right { color: #111111; font-weight: 700; letter-spacing: -0.01em; }
+</style>
+</head>
+<body>
+<div class="poster">
+  <div class="title-line">
+    <span class="t-grace">Grace</span>
+    <span class="t-vs">vs</span>
+    <span class="t-other">Rust</span>
+  </div>
+  <div class="sub-row">
+    <div class="subtitle">Standard Library · Ryzen 7 9700X · lower is better</div>
+    <div class="legend">
+      <span class="leg-item"><span class="swatch grace"></span>Grace 0.3.2</span>
+      <span class="leg-item other"><span class="swatch other"></span>Rust 1.100 -O3 v3</span>
+    </div>
+  </div>
+  <div class="rows">
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">toml</span>
+          <span class="row-desc">10k tables · 1.7 MB (-92% RAM)</span>
+        </div>
+        <span class="mult win-grace">13.2×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 7.6%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">2.95 ms · 3.1 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">38.9 ms · 40.5 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">hex</span>
+          <span class="row-desc">32 MiB enc+dec · avx2 (-26% RAM)</span>
+        </div>
+        <span class="mult win-grace">10.4×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 9.6%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">10.4 ms · 95.9 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">108 ms · 130.2 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">json</span>
+          <span class="row-desc">100k objs · 7.8 MB tape (-84% RAM)</span>
+        </div>
+        <span class="mult win-grace">9.6×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 10.4%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">5.16 ms · 17.3 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">49.5 ms · 111.7 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">gzip</span>
+          <span class="row-desc">4 MiB comp+decomp · rfc 1952</span>
+        </div>
+        <span class="mult win-grace">6.2×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 16.1%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">6.54 ms · 9.0 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">40.7 ms · 10.9 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">hashmap</span>
+          <span class="row-desc">2.5M ops · swisstable (-49% RAM)</span>
+        </div>
+        <span class="mult win-grace">5.1×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 19.6%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">11.8 ms · 18.5 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">60.3 ms · 36.2 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">aes-gcm</span>
+          <span class="row-desc">32 MiB seal+open · aes-ni + pclmul</span>
+        </div>
+        <span class="mult win-grace">4.5×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 22.2%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">13.1 ms · 64.0 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">59.1 ms · 98.1 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">base64</span>
+          <span class="row-desc">32 MiB enc+dec · avx2 (-31% RAM)</span>
+        </div>
+        <span class="mult win-grace">4.5×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 22.3%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">8.24 ms · 74.7 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">36.9 ms · 108.8 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">churn</span>
+          <span class="row-desc">4 GB vec · raii drop (-23% RAM)</span>
+        </div>
+        <span class="mult win-grace">3.5×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 28.3%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">80.1 ms · 7.6 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">283 ms · 9.9 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">sort</span>
+          <span class="row-desc">2M i64 · radix + pdqsort</span>
+        </div>
+        <span class="mult win-grace">2.7×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 37.5%;"><span class="bar-val">8.78 ms · 15.4 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">23.4 ms · 17.4 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">crc32</span>
+          <span class="row-desc">100 MB ieee · pclmulqdq 8-lane</span>
+        </div>
+        <span class="mult win-grace">2.3×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 43.5%;"><span class="bar-val">9.06 ms · 95.4 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">20.9 ms · 97.6 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">crc32c</span>
+          <span class="row-desc">100 MB castagnoli · sse4.2</span>
+        </div>
+        <span class="mult win-grace">2.0×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 49.6%;"><span class="bar-val">11.4 ms · 95.3 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">23.0 ms · 97.5 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">sha256</span>
+          <span class="row-desc">64 MiB · sha-ni hardware</span>
+        </div>
+        <span class="mult win-grace">1.44×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 69.4%;"><span class="bar-val">27.6 ms · 64.0 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">39.8 ms · 66.0 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">heap</span>
+          <span class="row-desc">2M ops · binary heap (-22% RAM)</span>
+        </div>
+        <span class="mult win-grace">1.40×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 71.6%;"><span class="bar-val">40.7 ms · 7.6 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">56.9 ms · 9.7 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">sha512</span>
+          <span class="row-desc">64 MiB · unrolled 80-round</span>
+        </div>
+        <span class="mult win-grace">1.06×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 94.1%;"><span class="bar-val">63.2 ms · 64.0 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">67.2 ms · 66.1 MiB</span></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="footer">
+    <span class="foot-left">grace 0.3.2 stdlib vs rust crates (serde/toml/flate2/aes-gcm/sha2/hex)</span>
+    <span class="foot-right">14/14 speed & RSS wins</span>
+  </div>
+</div>
+</body>
+</html>

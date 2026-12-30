@@ -1237,3 +1237,31 @@ test "native tabs multi-stack, deep-link pop reconstruction, modal/sheet overlay
     assert str.contains(alpha_html, "<title>Post alpha</title>")
     assert str.contains(alpha_html, "POST=alpha|DEPTH=2")
 }
+
+test "text wraps at the width its container grants and pushes siblings down" {
+    let app = App.new("WrapTest")
+    let win = app.window("WrapTest", 800, 600)
+    win.render(|| {
+        ui {
+            VStack#root(style: Style.new().fill().p(10)) {
+                VStack#col(gap: 0, style: Style.new().w(160)) {
+                    Text#para(style: Style.new().font_size(20).line_height(1.5)) { "a paragraph long enough to need several lines" }
+                    Box#after(style: Style.new().h(10))
+                }
+                HStack#row(gap: 0, style: Style.new().w(300)) {
+                    Text#fixed(style: Style.new().font_size(14).shrink(0)) { "LABEL" }
+                    Text#grow(style: Style.new().flex(1).font_size(20).line_height(1.0)) { "this one shares a row and must wrap too" }
+                }
+            }
+        }
+    })
+    win.mount_headless()
+    // One line is 30 px. The paragraph is clamped to its column and wraps.
+    assert win.box_w("para") == 160.0
+    assert win.box_h("para") >= 90.0
+    assert win.box_y("after") == win.box_y("para") + win.box_h("para")
+    assert win.box_h("grow") >= 40.0
+    assert win.box_h("row") == win.box_h("grow")
+    // A label which fits keeps its natural single-line width.
+    assert win.box_w("fixed") == 42.0
+}

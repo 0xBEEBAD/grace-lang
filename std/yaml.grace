@@ -159,19 +159,18 @@ fn pack_frame(node: i64, indent: i64, kind: i64) -> i64 {
 // ---------------------------------------------------------------------------
 @hot
 @inline
-fn scan_eol(s: str, start: i64, end: i64) -> i64 {
-    hint.assume(start >= 0)
+fn scan_eol(sp: i64, start: i64, end: i64) -> i64 {
     let v_lf = u8x32.splat(10)
     let v_cr = u8x32.splat(13)
     var p = start
     while p + 32 <= end {
-        let ch = u8x32.load_str(s, p)
+        let ch = __mem.load_u8x32(sp, p)
         let hit = ch.eq(v_lf) | ch.eq(v_cr)
         if hit.any() { return p + hit.first_set() }
         p += 32
     }
     while p < end {
-        let b = s[p]
+        let b = __mem.load_u8(sp, p)
         if b == 10 || b == 13 { return p }
         p += 1
     }
@@ -180,20 +179,19 @@ fn scan_eol(s: str, start: i64, end: i64) -> i64 {
 
 @hot
 @inline
-fn scan_dq(s: str, start: i64, end: i64) -> i64 {
-    hint.assume(start >= 0)
+fn scan_dq(sp: i64, start: i64, end: i64) -> i64 {
     let v_q = u8x32.splat(34)
     let v_bs = u8x32.splat(92)
     let v_c = u8x32.splat(32)
     var p = start
     while p + 32 <= end {
-        let ch = u8x32.load_str(s, p)
+        let ch = __mem.load_u8x32(sp, p)
         let hit = ch.eq(v_q) | ch.eq(v_bs) | ch.lt(v_c)
         if hit.any() { return p + hit.first_set() }
         p += 32
     }
     while p < end {
-        let b = s[p]
+        let b = __mem.load_u8(sp, p)
         if b == 34 || b == 92 || b < 32 { return p }
         p += 1
     }
@@ -202,19 +200,18 @@ fn scan_dq(s: str, start: i64, end: i64) -> i64 {
 
 @hot
 @inline
-fn scan_sq(s: str, start: i64, end: i64) -> i64 {
-    hint.assume(start >= 0)
+fn scan_sq(sp: i64, start: i64, end: i64) -> i64 {
     let v_q = u8x32.splat(39)
     let v_c = u8x32.splat(32)
     var p = start
     while p + 32 <= end {
-        let ch = u8x32.load_str(s, p)
+        let ch = __mem.load_u8x32(sp, p)
         let hit = ch.eq(v_q) | ch.lt(v_c)
         if hit.any() { return p + hit.first_set() }
         p += 32
     }
     while p < end {
-        let b = s[p]
+        let b = __mem.load_u8(sp, p)
         if b == 39 || b < 32 { return p }
         p += 1
     }
@@ -224,21 +221,20 @@ fn scan_sq(s: str, start: i64, end: i64) -> i64 {
 // Single-pass 32-byte SIMD scan for ':', '\n', '\r', '#'
 @hot
 @inline
-fn scan_yaml_line(s: str, start: i64, end: i64) -> i64 {
-    hint.assume(start >= 0)
+fn scan_yaml_line(sp: i64, start: i64, end: i64) -> i64 {
     let v_col = u8x32.splat(58)
     let v_lf = u8x32.splat(10)
     let v_cr = u8x32.splat(13)
     let v_h = u8x32.splat(35)
     var p = start
     while p + 32 <= end {
-        let ch = u8x32.load_str(s, p)
+        let ch = __mem.load_u8x32(sp, p)
         let hit = ch.eq(v_col) | ch.eq(v_lf) | ch.eq(v_cr) | ch.eq(v_h)
         if hit.any() { return p + hit.first_set() }
         p += 32
     }
     while p < end {
-        let b = s[p]
+        let b = __mem.load_u8(sp, p)
         if b == 58 || b == 10 || b == 13 || b == 35 { return p }
         p += 1
     }
@@ -246,26 +242,24 @@ fn scan_yaml_line(s: str, start: i64, end: i64) -> i64 {
 }
 
 @inline
-fn skip_hws(s: str, start: i64, end: i64) -> i64 {
-    hint.assume(start >= 0)
+fn skip_hws(sp: i64, start: i64, end: i64) -> i64 {
     var p = start
     while p < end {
-        let b = s[p]
+        let b = __mem.load_u8(sp, p)
         if b == 32 || b == 9 { p += 1 } else { break }
     }
     p
 }
 
 @inline
-fn skip_flow_ws(s: str, start: i64, end: i64) -> i64 {
-    hint.assume(start >= 0)
+fn skip_flow_ws(sp: i64, start: i64, end: i64) -> i64 {
     var p = start
     while p < end {
-        let b = s[p]
+        let b = __mem.load_u8(sp, p)
         if b == 32 || b == 9 || b == 10 || b == 13 {
             p += 1
         } else if b == 35 {
-            p = scan_eol(s, p + 1, end)
+            p = scan_eol(sp, p + 1, end)
         } else {
             break
         }
@@ -274,110 +268,54 @@ fn skip_flow_ws(s: str, start: i64, end: i64) -> i64 {
 }
 
 // ---------------------------------------------------------------------------
-// Slice Equality, 4-Byte-Packed SplitMix Hash & Lazy Last-Wins Hash Index
+// Slice Equality, 8-Byte-Packed SplitMix Hash & Lazy Last-Wins Hash Index
 // ---------------------------------------------------------------------------
 @inline
-fn eq_src_src(s: str, a: i64, b: i64, len: i64) -> bool {
+fn eq_ptr_ptr(ap: i64, a: i64, bp: i64, b: i64, len: i64) -> bool {
     if len == 0 { return true }
-    hint.assume(a >= 0 && b >= 0)
-    if s[a] != s[b] { return false }
-    if len > 1 && s[a + len - 1] != s[b + len - 1] { return false }
-    var i: i64 = 1
-    while i + 1 < len {
-        if s[a + i] != s[b + i] { return false }
+    var i: i64 = 0
+    while i + 8 <= len {
+        if __mem.load_i64(ap, a + i) != __mem.load_i64(bp, b + i) { return false }
+        i += 8
+    }
+    if i + 4 <= len {
+        if __mem.load_u32(ap, a + i) != __mem.load_u32(bp, b + i) { return false }
+        i += 4
+    }
+    while i < len {
+        if __mem.load_u8(ap, a + i) != __mem.load_u8(bp, b + i) { return false }
         i += 1
     }
     true
 }
 
 @inline
-fn eq_src_str_off(s: str, soff: i64, k: str, koff: i64, len: i64) -> bool {
-    if len == 0 { return true }
-    hint.assume(soff >= 0 && koff >= 0)
-    if s[soff] != k[koff] { return false }
-    if len > 1 && s[soff + len - 1] != k[koff + len - 1] { return false }
-    var i: i64 = 1
-    while i + 1 < len {
-        if s[soff + i] != k[koff + i] { return false }
-        i += 1
-    }
-    true
-}
-
-@cold
-fn eq_arena_src(arena: Bytes, aoff: i64, s: str, soff: i64, len: i64) -> bool {
-    if len == 0 { return true }
-    hint.assume(aoff >= 0 && soff >= 0)
-    var i: i64 = 0
-    while i < len {
-        if arena[aoff + i] != s[soff + i] { return false }
-        i += 1
-    }
-    true
-}
-
-@cold
-fn eq_arena_arena(arena: Bytes, a: i64, b: i64, len: i64) -> bool {
-    if len == 0 { return true }
-    hint.assume(a >= 0 && b >= 0)
-    var i: i64 = 0
-    while i < len {
-        if arena[a + i] != arena[b + i] { return false }
-        i += 1
-    }
-    true
-}
-
-@cold
-fn eq_arena_str_off(arena: Bytes, aoff: i64, k: str, koff: i64, len: i64) -> bool {
-    if len == 0 { return true }
-    hint.assume(aoff >= 0 && koff >= 0)
-    var i: i64 = 0
-    while i < len {
-        if arena[aoff + i] != k[koff + i] { return false }
-        i += 1
-    }
-    true
+fn eq_src_src(sp: i64, a: i64, b: i64, len: i64) -> bool {
+    eq_ptr_ptr(sp, a, sp, b, len)
 }
 
 @inline
-fn hash_bytes_src(parent: i64, s: str, off: i64, len: i64) -> i64 {
-    hint.assume(off >= 0 && len >= 0)
-    var h = bits.mul_wrap(parent, -7046029254386353131) ^ (len << 56)
-    var i: i64 = 0
-    while i + 4 <= len {
-        let p = off + i
-        hint.assume(p >= 0)
-        let w = s[p] | (s[p + 1] << 8) | (s[p + 2] << 16) | (s[p + 3] << 24)
-        h = bits.mul_wrap(h ^ w, -7046029254386353131)
-        i += 4
-    }
-    if i < len {
-        let p = off + i
-        hint.assume(p >= 0)
-        var tail: i64 = s[p]
-        if i + 1 < len { tail = tail | (s[p + 1] << 8) }
-        if i + 2 < len { tail = tail | (s[p + 2] << 16) }
-        h = bits.mul_wrap(h ^ tail, -7046029254386353131)
-    }
-    h = bits.mul_wrap(h ^ bits.lshr(h, 30), -4658895280553007687)
-    h ^ bits.lshr(h, 27)
+fn eq_src_str_off(sp: i64, soff: i64, k: str, koff: i64, len: i64) -> bool {
+    eq_ptr_ptr(sp, soff, __mem.ptr_of(k), koff, len)
 }
 
-@cold
-fn hash_bytes_arena(parent: i64, arena: Bytes, off: i64, len: i64) -> i64 {
-    hint.assume(off >= 0)
+@inline
+fn hash_bytes_ptr(parent: i64, sp: i64, off: i64, len: i64) -> i64 {
     var h = bits.mul_wrap(parent, -7046029254386353131) ^ (len << 56)
     var i: i64 = 0
-    while i + 4 <= len {
-        let w = arena[off + i] | (arena[off + i + 1] << 8) | (arena[off + i + 2] << 16) | (arena[off + i + 3] << 24)
-        h = bits.mul_wrap(h ^ w, -7046029254386353131)
+    while i + 8 <= len {
+        h = bits.mul_wrap(h ^ __mem.load_i64(sp, off + i), -7046029254386353131)
+        i += 8
+    }
+    if i + 4 <= len {
+        h = bits.mul_wrap(h ^ __mem.load_u32(sp, off + i), -7046029254386353131)
         i += 4
     }
     if i < len {
-        var tail: i64 = arena[off + i]
-        if i + 1 < len { tail = tail | (arena[off + i + 1] << 8) }
-        if i + 2 < len { tail = tail | (arena[off + i + 2] << 16) }
+        let p = off + i
+        var tail: i64 = __mem.load_u8(sp, p)
+        if i + 1 < len { tail = tail | (__mem.load_u8(sp, p + 1) << 8) }
+        if i + 2 < len { tail = tail | (__mem.load_u8(sp, p + 2) << 16) }
         h = bits.mul_wrap(h ^ tail, -7046029254386353131)
     }
     h = bits.mul_wrap(h ^ bits.lshr(h, 30), -4658895280553007687)
@@ -389,34 +327,56 @@ fn hash_bytes_arena(parent: i64, arena: Bytes, off: i64, len: i64) -> i64 {
 // ---------------------------------------------------------------------------
 @inline
 fn alloc_node(mut nodes: Vec[CfgNode], val: i64) -> i64 {
-    let id = nodes.len()
+    let hdr = __mem.ptr_of(nodes)
+    let id = __mem.load_i64(hdr, 8)
+    let cap = __mem.load_i64(hdr, 16)
+    if hint.likely(id < cap) {
+        let data = __mem.load_i64(hdr, 0)
+        let off = id << 4
+        __mem.store_i64(data, off, 0)
+        __mem.store_i64(data, off + 8, val)
+        __mem.store_i64(hdr, 8, id + 1)
+        return id
+    }
     nodes.push(CfgNode { meta: 0, val: val })
     id
 }
 
 @inline
 fn alloc_node_kv(mut nodes: Vec[CfgNode], meta: i64, val: i64) -> i64 {
-    let id = nodes.len()
+    let hdr = __mem.ptr_of(nodes)
+    let id = __mem.load_i64(hdr, 8)
+    let cap = __mem.load_i64(hdr, 16)
+    if hint.likely(id < cap) {
+        let data = __mem.load_i64(hdr, 0)
+        let off = id << 4
+        __mem.store_i64(data, off, meta)
+        __mem.store_i64(data, off + 8, val)
+        __mem.store_i64(hdr, 8, id + 1)
+        return id
+    }
     nodes.push(CfgNode { meta: meta, val: val })
     id
 }
 
 @cold
 fn node_set_key_long(doc: YamlDoc, nid: i64, off: i64, len: i64, in_arena: i64) {
-    var nodes = doc.nodes
     var nums = doc.nums
     let idx = nums.len()
     nums.push(cfg_pack_seg(off, len, in_arena))
-    let m = nodes[nid].meta
-    nodes[nid].meta = (m & META_KEEP_NXT) | (CFG_KEY_LONG << 28) | (idx & MASK28)
+    let ndata = __mem.load_i64(__mem.ptr_of(doc.nodes), 0)
+    let noff = nid << 4
+    let m = __mem.load_i64(ndata, noff)
+    __mem.store_i64(ndata, noff, (m & META_KEEP_NXT) | (CFG_KEY_LONG << 28) | (idx & MASK28))
 }
 
 @inline
 fn node_set_key(doc: YamlDoc, nid: i64, off: i64, len: i64, in_arena: i64) {
     if hint.likely(in_arena == 0 && len < CFG_KEY_IN_ARENA && off <= MASK28) {
-        var nodes = doc.nodes
-        let m = nodes[nid].meta
-        nodes[nid].meta = (m & META_KEEP_NXT) | ((len & 0xFF) << 28) | (off & MASK28)
+        let ndata = __mem.load_i64(__mem.ptr_of(doc.nodes), 0)
+        let noff = nid << 4
+        let m = __mem.load_i64(ndata, noff)
+        __mem.store_i64(ndata, noff, (m & META_KEEP_NXT) | ((len & 0xFF) << 28) | (off & MASK28))
     } else {
         node_set_key_long(doc, nid, off, len, in_arena)
     }
@@ -424,14 +384,18 @@ fn node_set_key(doc: YamlDoc, nid: i64, off: i64, len: i64, in_arena: i64) {
 
 @inline
 fn container_append(mut nodes: Vec[CfgNode], parent: i64, child: i64) {
-    let pv = nodes[parent].val
+    let ndata = __mem.load_i64(__mem.ptr_of(nodes), 0)
+    let poff = (parent << 4) + 8
+    let pv = __mem.load_i64(ndata, poff)
     let last = cfg_last(pv)
     let c28 = child & MASK28
     if last == 0 {
-        nodes[parent].val = (pv & VAL_KEEP_TOP) | (c28 << 28) | c28
+        __mem.store_i64(ndata, poff, (pv & VAL_KEEP_TOP) | (c28 << 28) | c28)
     } else {
-        nodes[last].meta = (nodes[last].meta & META_KEEP_KEY) | (c28 << 36)
-        nodes[parent].val = (pv & VAL_KEEP_TOP_F) | (c28 << 28)
+        let loff = last << 4
+        let lm = __mem.load_i64(ndata, loff)
+        __mem.store_i64(ndata, loff, (lm & META_KEEP_KEY) | (c28 << 36))
+        __mem.store_i64(ndata, poff, (pv & VAL_KEEP_TOP_F) | (c28 << 28))
     }
 }
 
@@ -439,48 +403,50 @@ fn container_append(mut nodes: Vec[CfgNode], parent: i64, child: i64) {
 // Out-of-Line Hash Index (lazy on lookup, last-wins semantics)
 // ---------------------------------------------------------------------------
 fn node_key_eq_seg(doc: YamlDoc, meta: i64, koff: i64, klen: i64, k_arena: i64) -> bool {
+    let sp = __mem.ptr_of(doc.src)
     let raw_kl = cfg_key_len_raw(meta)
     if hint.likely(raw_kl < CFG_KEY_IN_ARENA) {
         if raw_kl != klen { return false }
         if hint.likely(k_arena == 0) {
-            return eq_src_src(doc.src, cfg_key_off(meta), koff, klen)
+            return eq_ptr_ptr(sp, cfg_key_off(meta), sp, koff, klen)
         }
-        return eq_arena_src(doc.arena, koff, doc.src, cfg_key_off(meta), klen)
+        return eq_ptr_ptr(__mem.load_i64(__mem.ptr_of(doc.arena), 0), koff, sp, cfg_key_off(meta), klen)
     }
     let e = doc.nums[cfg_key_off(meta)]
     let elen = cfg_seg_len(e)
     if elen != klen { return false }
     let eoff = cfg_seg_off(e)
     let e_ar = cfg_seg_arena(e)
-    if e_ar == 0 && k_arena == 0 { return eq_src_src(doc.src, eoff, koff, klen) }
-    if e_ar != 0 && k_arena != 0 { return eq_arena_arena(doc.arena, eoff, koff, klen) }
-    if e_ar != 0 { return eq_arena_src(doc.arena, eoff, doc.src, koff, klen) }
-    eq_arena_src(doc.arena, koff, doc.src, eoff, klen)
+    let ap = __mem.load_i64(__mem.ptr_of(doc.arena), 0)
+    let p0 = if e_ar == 0 { sp } else { ap }
+    let p1 = if k_arena == 0 { sp } else { ap }
+    eq_ptr_ptr(p0, eoff, p1, koff, klen)
 }
 
 fn hash_node_key(doc: YamlDoc, parent: i64, meta: i64) -> i64 {
+    let sp = __mem.ptr_of(doc.src)
     let raw_kl = cfg_key_len_raw(meta)
     if hint.likely(raw_kl < CFG_KEY_IN_ARENA) {
-        return hash_bytes_src(parent, doc.src, cfg_key_off(meta), raw_kl)
+        return hash_bytes_ptr(parent, sp, cfg_key_off(meta), raw_kl)
     }
     let e = doc.nums[cfg_key_off(meta)]
     let eoff = cfg_seg_off(e)
     let elen = cfg_seg_len(e)
-    if cfg_seg_arena(e) == 0 { return hash_bytes_src(parent, doc.src, eoff, elen) }
-    hash_bytes_arena(parent, doc.arena, eoff, elen)
+    if cfg_seg_arena(e) == 0 { return hash_bytes_ptr(parent, sp, eoff, elen) }
+    hash_bytes_ptr(parent, __mem.load_i64(__mem.ptr_of(doc.arena), 0), eoff, elen)
 }
 
 @cold
 fn ht_grow(doc: YamlDoc, min_cap: i64) {
-    let s = doc.src
-    if doc.src_len > 0 && s[0] < 0 { return }
+    let sp = __mem.ptr_of(doc.src)
     var ht = doc.ht
-    let olen = ht.len()
+    let ht_hdr = __mem.ptr_of(ht)
+    let olen = __mem.load_i64(ht_hdr, 8)
     var ocap: i64 = 0
     var used: i64 = 0
     if olen > 1 {
         ocap = olen - 1
-        used = ht[ocap]
+        used = __mem.load_i64(__mem.load_i64(ht_hdr, 0), ocap << 3)
     }
     var ncap: i64 = 64
     if ocap > 0 { ncap = ocap * 2 }
@@ -489,77 +455,82 @@ fn ht_grow(doc: YamlDoc, min_cap: i64) {
 
     if ocap == 0 {
         ht.reserve(ncap + 1)
-        var i: i64 = 0
-        while i <= ncap { ht.push(0); i += 1 }
+        let hdata = __mem.load_i64(ht_hdr, 0)
+        __mem.memset(hdata, 0, (ncap + 1) << 3)
+        __mem.store_i64(ht_hdr, 8, ncap + 1)
         return
     }
 
     var old_copy = Vec.with_capacity(used)
+    let odata = __mem.load_i64(ht_hdr, 0)
     var i: i64 = 0
     while i < ocap {
-        let ent = ht[i]
+        let ent = __mem.load_i64(odata, i << 3)
         if ent != 0 { old_copy.push(ent) }
         i += 1
     }
     ht.clear()
     ht.reserve(ncap + 1)
-    i = 0
-    while i <= ncap { ht.push(0); i += 1 }
+    let hdata = __mem.load_i64(ht_hdr, 0)
+    __mem.memset(hdata, 0, (ncap + 1) << 3)
+    __mem.store_i64(ht_hdr, 8, ncap + 1)
 
-    let nodes = doc.nodes
+    let ndata = __mem.load_i64(__mem.ptr_of(doc.nodes), 0)
+    let oc_data = __mem.load_i64(__mem.ptr_of(old_copy), 0)
     let nent = old_copy.len()
     i = 0
     while i < nent {
-        let ent = old_copy[i]
+        let ent = __mem.load_i64(oc_data, i << 3)
         let pid = bits.lshr(ent, 32)
         let nid = ent & 0xFFFFFFFF
-        let m = nodes[nid].meta
+        let m = __mem.load_i64(ndata, nid << 4)
         let rkl = cfg_key_len_raw(m)
         let h = if hint.likely(rkl < CFG_KEY_IN_ARENA) {
-            hash_bytes_src(pid, s, cfg_key_off(m), rkl)
+            hash_bytes_ptr(pid, sp, cfg_key_off(m), rkl)
         } else {
             hash_node_key(doc, pid, m)
         }
         var pos = h & nmask
-        while ht[pos] != 0 { pos = (pos + 1) & nmask }
-        ht[pos] = ent
+        while __mem.load_i64(hdata, pos << 3) != 0 { pos = (pos + 1) & nmask }
+        __mem.store_i64(hdata, pos << 3, ent)
         i += 1
     }
-    ht[ncap] = used
+    __mem.store_i64(hdata, ncap << 3, used)
 }
 
 fn ht_put_seg(doc: YamlDoc, parent: i64, nid: i64, koff: i64, klen: i64, k_arena: i64) {
-    let s = doc.src
-    if doc.src_len > 0 && s[0] < 0 { return }
-    var ht = doc.ht
-    let hlen = ht.len()
+    let sp = __mem.ptr_of(doc.src)
+    let ht_hdr = __mem.ptr_of(doc.ht)
+    let hlen = __mem.load_i64(ht_hdr, 8)
     var cap: i64 = 0
     var used: i64 = 0
     if hlen > 1 {
         cap = hlen - 1
-        used = ht[cap]
+        used = __mem.load_i64(__mem.load_i64(ht_hdr, 0), cap << 3)
     }
     if hint.unlikely((used + 1) * 4 >= cap * 3) {
         ht_grow(doc, used * 2 + 64)
-        cap = ht.len() - 1
-        used = ht[cap]
+        cap = __mem.load_i64(ht_hdr, 8) - 1
+        used = __mem.load_i64(__mem.load_i64(ht_hdr, 0), cap << 3)
     }
+    let hdata = __mem.load_i64(ht_hdr, 0)
+    let ndata = __mem.load_i64(__mem.ptr_of(doc.nodes), 0)
     let mask = cap - 1
-    let h = if hint.likely(k_arena == 0) { hash_bytes_src(parent, s, koff, klen) } else { hash_bytes_arena(parent, doc.arena, koff, klen) }
-    var pos = h & mask
+    let kp = if hint.likely(k_arena == 0) { sp } else { __mem.load_i64(__mem.ptr_of(doc.arena), 0) }
+    var pos = hash_bytes_ptr(parent, kp, koff, klen) & mask
     let p_hi = parent << 32
-    let nodes = doc.nodes
     while true {
-        let ent = ht[pos]
+        let ent = __mem.load_i64(hdata, pos << 3)
         if ent == 0 {
-            ht[pos] = p_hi | nid
-            ht[cap] = used + 1
+            __mem.store_i64(hdata, pos << 3, p_hi | nid)
+            __mem.store_i64(hdata, cap << 3, used + 1)
             return
         }
         if bits.lshr(ent, 32) == parent {
             let enid = ent & 0xFFFFFFFF
-            if node_key_eq_seg(doc, nodes[enid].meta, koff, klen, k_arena) {
-                ht[pos] = p_hi | nid
+            let em = __mem.load_i64(ndata, enid << 4)
+            if node_key_eq_seg(doc, em, koff, klen, k_arena) {
+                __mem.store_i64(hdata, pos << 3, p_hi | nid)
                 return
             }
         }
@@ -569,92 +540,92 @@ fn ht_put_seg(doc: YamlDoc, parent: i64, nid: i64, koff: i64, klen: i64, k_arena
 
 @cold
 fn table_promote_ht(doc: YamlDoc, parent: i64, est_count: i64) {
-    let s = doc.src
-    if doc.src_len > 0 && s[0] < 0 { return }
-    var nodes = doc.nodes
-    let pv = nodes[parent].val
+    let sp = __mem.ptr_of(doc.src)
+    let ndata = __mem.load_i64(__mem.ptr_of(doc.nodes), 0)
+    let poff = (parent << 4) + 8
+    let pv = __mem.load_i64(ndata, poff)
     if (pv & INDEXED_BIT) != 0 { return }
-    nodes[parent].val = pv | INDEXED_BIT
+    __mem.store_i64(ndata, poff, pv | INDEXED_BIT)
 
     // Pre-size hash table ONCE for all `est_count` entries (eliminates 9x rehashes!)
-    var ht = doc.ht
-    let hlen = ht.len()
+    let ht_hdr = __mem.ptr_of(doc.ht)
+    let hlen = __mem.load_i64(ht_hdr, 8)
     let cap0 = if hlen > 1 { hlen - 1 } else { 0 }
-    var used = if hlen > 1 { ht[cap0] } else { 0 }
+    var used = if hlen > 1 { __mem.load_i64(__mem.load_i64(ht_hdr, 0), cap0 << 3) } else { 0 }
     let need_cap = ((used + est_count + 1) * 4) / 3 + 16
     if need_cap > cap0 {
         ht_grow(doc, need_cap)
     }
-    let cap = ht.len() - 1
-    let mask = cap - 1
+    var hdata = __mem.load_i64(ht_hdr, 0)
+    var cap = __mem.load_i64(ht_hdr, 8) - 1
+    var mask = cap - 1
     let p_hi = parent << 32
     let nums = doc.nums
     var cur = cfg_first(pv)
     while cur != 0 {
-        let m = nodes[cur].meta
+        let m = __mem.load_i64(ndata, cur << 4)
         let raw_kl = cfg_key_len_raw(m)
         if hint.likely(raw_kl < CFG_KEY_IN_ARENA) {
             let koff = cfg_key_off(m)
-            var pos = hash_bytes_src(parent, s, koff, raw_kl) & mask
+            var pos = hash_bytes_ptr(parent, sp, koff, raw_kl) & mask
             while true {
-                let ent = ht[pos]
+                let ent = __mem.load_i64(hdata, pos << 3)
                 if ent == 0 {
-                    ht[pos] = p_hi | cur
+                    __mem.store_i64(hdata, pos << 3, p_hi | cur)
                     used += 1
                     break
                 }
                 if bits.lshr(ent, 32) == parent {
                     let enid = ent & 0xFFFFFFFF
-                    let em = nodes[enid].meta
-                    if cfg_key_len_raw(em) == raw_kl && eq_src_src(s, cfg_key_off(em), koff, raw_kl) {
-                        ht[pos] = p_hi | cur
+                    let em = __mem.load_i64(ndata, enid << 4)
+                    if cfg_key_len_raw(em) == raw_kl && eq_src_src(sp, cfg_key_off(em), koff, raw_kl) {
+                        __mem.store_i64(hdata, pos << 3, p_hi | cur)
                         break
                     }
                 }
                 pos = (pos + 1) & mask
             }
         } else {
-            ht[cap] = used
+            __mem.store_i64(hdata, cap << 3, used)
             let e = nums[cfg_key_off(m)]
             ht_put_seg(doc, parent, cur, cfg_seg_off(e), cfg_seg_len(e), cfg_seg_arena(e))
-            used = ht[ht.len() - 1]
+            hdata = __mem.load_i64(ht_hdr, 0)
+            cap = __mem.load_i64(ht_hdr, 8) - 1
+            mask = cap - 1
+            used = __mem.load_i64(hdata, cap << 3)
         }
         cur = cfg_next(m)
     }
-    ht[ht.len() - 1] = used
+    __mem.store_i64(hdata, cap << 3, used)
 }
 
-fn table_lookup_lazy(doc: YamlDoc, tbl_id: i64, k: str, k_off: i64, klen: i64) -> i64 {
-    let nodes = doc.nodes
-    let s = doc.src
-    if klen > 0 && k[k_off] < 0 { return 0 }
-    if doc.src_len > 0 && s[0] < 0 { return 0 }
-    let pv = nodes[tbl_id].val
+fn table_lookup_lazy(doc: YamlDoc, tbl_id: i64, kp: i64, k_off: i64, klen: i64) -> i64 {
+    let ndata = __mem.load_i64(__mem.ptr_of(doc.nodes), 0)
+    let sp = __mem.ptr_of(doc.src)
+    let pv = __mem.load_i64(ndata, (tbl_id << 4) + 8)
     if (pv & INDEXED_BIT) != 0 {
-        let ht = doc.ht
-        let mask = ht.len() - 2
-        var pos = hash_bytes_src(tbl_id, k, k_off, klen) & mask
+        let ht_hdr = __mem.ptr_of(doc.ht)
+        let hdata = __mem.load_i64(ht_hdr, 0)
+        let mask = __mem.load_i64(ht_hdr, 8) - 2
+        var pos = hash_bytes_ptr(tbl_id, kp, k_off, klen) & mask
         while true {
-            let ent = ht[pos]
+            let ent = __mem.load_i64(hdata, pos << 3)
             if ent == 0 { return 0 }
             if bits.lshr(ent, 32) == tbl_id {
                 let nid = ent & 0xFFFFFFFF
-                let m = nodes[nid].meta
+                let m = __mem.load_i64(ndata, nid << 4)
                 let raw_kl = cfg_key_len_raw(m)
                 if hint.likely(raw_kl < CFG_KEY_IN_ARENA) {
                     if raw_kl == klen {
                         let eo = cfg_key_off(m)
-                        if klen == 0 || eq_src_str_off(s, eo, k, k_off, klen) { return nid }
+                        if klen == 0 || eq_ptr_ptr(sp, eo, kp, k_off, klen) { return nid }
                     }
                 } else {
                     let e = doc.nums[cfg_key_off(m)]
                     if cfg_seg_len(e) == klen {
                         let eoff = cfg_seg_off(e)
-                        if cfg_seg_arena(e) == 0 {
-                            if eq_src_str_off(s, eoff, k, k_off, klen) { return nid }
-                        } else if eq_arena_str_off(doc.arena, eoff, k, k_off, klen) {
-                            return nid
-                        }
+                        let ep = if cfg_seg_arena(e) == 0 { sp } else { __mem.load_i64(__mem.ptr_of(doc.arena), 0) }
+                        if eq_ptr_ptr(ep, eoff, kp, k_off, klen) { return nid }
                     }
                 }
             }
@@ -664,25 +635,22 @@ fn table_lookup_lazy(doc: YamlDoc, tbl_id: i64, k: str, k_off: i64, klen: i64) -
     var cur = cfg_first(pv)
     var steps: i64 = 0
     var match_id: i64 = 0
-    let k0 = if klen > 0 { k[k_off] } else { 0 }
+    let k0 = if klen > 0 { __mem.load_u8(kp, k_off) } else { 0 }
     while cur != 0 {
         steps += 1
-        let m = nodes[cur].meta
+        let m = __mem.load_i64(ndata, cur << 4)
         let raw_kl = cfg_key_len_raw(m)
         if hint.likely(raw_kl < CFG_KEY_IN_ARENA) {
             if raw_kl == klen {
                 let eo = cfg_key_off(m)
-                if klen == 0 || (s[eo] == k0 && eq_src_str_off(s, eo, k, k_off, klen)) { match_id = cur }
+                if klen == 0 || (__mem.load_u8(sp, eo) == k0 && eq_ptr_ptr(sp, eo, kp, k_off, klen)) { match_id = cur }
             }
         } else {
             let e = doc.nums[cfg_key_off(m)]
             if cfg_seg_len(e) == klen {
                 let eoff = cfg_seg_off(e)
-                if cfg_seg_arena(e) == 0 {
-                    if eq_src_str_off(s, eoff, k, k_off, klen) { match_id = cur }
-                } else if eq_arena_str_off(doc.arena, eoff, k, k_off, klen) {
-                    match_id = cur
-                }
+                let ep = if cfg_seg_arena(e) == 0 { sp } else { __mem.load_i64(__mem.ptr_of(doc.arena), 0) }
+                if eq_ptr_ptr(ep, eoff, kp, k_off, klen) { match_id = cur }
             }
         }
         cur = cfg_next(m)
@@ -694,10 +662,10 @@ fn table_lookup_lazy(doc: YamlDoc, tbl_id: i64, k: str, k_off: i64, klen: i64) -
 }
 
 fn table_has_key_seg(doc: YamlDoc, parent: i64, koff: i64, klen: i64, k_ar: i64) -> bool {
-    let nodes = doc.nodes
-    var cur = cfg_first(nodes[parent].val)
+    let ndata = __mem.load_i64(__mem.ptr_of(doc.nodes), 0)
+    var cur = cfg_first(__mem.load_i64(ndata, (parent << 4) + 8))
     while cur != 0 {
-        let m = nodes[cur].meta
+        let m = __mem.load_i64(ndata, cur << 4)
         if node_key_eq_seg(doc, m, koff, klen, k_ar) { return true }
         cur = cfg_next(m)
     }
@@ -726,14 +694,13 @@ fn push_utf8(mut out: Bytes, cp: i64) {
     }
 }
 
-fn unescape_into_bytes(s: str, off: i64, len: i64, style: i64, mut out: Bytes) {
-    hint.assume(off >= 0)
+fn unescape_into_bytes(sp: i64, off: i64, len: i64, style: i64, mut out: Bytes) {
     out.reserve(len)
     if style == CFG_STYLE_SQ_YAML {
         var i: i64 = 0
         while i < len {
-            let c = s[off + i]
-            if c == 39 && i + 1 < len && s[off + i + 1] == 39 {
+            let c = __mem.load_u8(sp, off + i)
+            if c == 39 && i + 1 < len && __mem.load_u8(sp, off + i + 1) == 39 {
                 out.push(39)
                 i += 2
             } else {
@@ -745,10 +712,10 @@ fn unescape_into_bytes(s: str, off: i64, len: i64, style: i64, mut out: Bytes) {
     }
     var i: i64 = 0
     while i < len {
-        let ch = s[off + i]
+        let ch = __mem.load_u8(sp, off + i)
         if ch == 92 && i + 1 < len {
             i += 1
-            let e = s[off + i]
+            let e = __mem.load_u8(sp, off + i)
             if e == 48 { out.push(0) }
             else if e == 97 { out.push(7) }
             else if e == 98 { out.push(8) }
@@ -763,15 +730,15 @@ fn unescape_into_bytes(s: str, off: i64, len: i64, style: i64, mut out: Bytes) {
             else if e == 47 { out.push(47) }
             else if e == 92 { out.push(92) }
             else if e == 120 && i + 2 < len {
-                let h0 = hex_nibble(s[off + i + 1])
-                let h1 = hex_nibble(s[off + i + 2])
+                let h0 = hex_nibble(__mem.load_u8(sp, off + i + 1))
+                let h1 = hex_nibble(__mem.load_u8(sp, off + i + 2))
                 if h0 >= 0 && h1 >= 0 { push_utf8(mut out, (h0 << 4) | h1); i += 2 }
                 else { out.push(120) }
             } else if e == 117 && i + 4 < len {
-                let h0 = hex_nibble(s[off + i + 1])
-                let h1 = hex_nibble(s[off + i + 2])
-                let h2 = hex_nibble(s[off + i + 3])
-                let h3 = hex_nibble(s[off + i + 4])
+                let h0 = hex_nibble(__mem.load_u8(sp, off + i + 1))
+                let h1 = hex_nibble(__mem.load_u8(sp, off + i + 2))
+                let h2 = hex_nibble(__mem.load_u8(sp, off + i + 3))
+                let h3 = hex_nibble(__mem.load_u8(sp, off + i + 4))
                 if h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0 {
                     push_utf8(mut out, (h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
                     i += 4
@@ -783,7 +750,7 @@ fn unescape_into_bytes(s: str, off: i64, len: i64, style: i64, mut out: Bytes) {
                 var ok = true
                 var k: i64 = 1
                 while k <= 8 {
-                    let h = hex_nibble(s[off + i + k])
+                    let h = hex_nibble(__mem.load_u8(sp, off + i + k))
                     if h < 0 { ok = false; break }
                     cp = (cp << 4) | h
                     k += 1
@@ -812,12 +779,11 @@ fn pow10_exact(e: i64) -> f64 {
     r
 }
 
-fn parse_f64_slice_yaml(s: str, start: i64, len: i64, mut out_bits: i64) -> bool {
+fn parse_f64_slice_yaml(sp: i64, start: i64, len: i64, mut out_bits: i64) -> bool {
     if len <= 0 { return false }
-    hint.assume(start >= 0)
     var i: i64 = 0
     var neg = false
-    let c0 = s[start]
+    let c0 = __mem.load_u8(sp, start)
     if c0 == 45 { neg = true; i = 1 }
     else if c0 == 43 { i = 1 }
     if i >= len { return false }
@@ -830,7 +796,7 @@ fn parse_f64_slice_yaml(s: str, start: i64, len: i64, mut out_bits: i64) -> bool
     var overflow_mant = false
 
     while i < len {
-        let c = s[start + i]
+        let c = __mem.load_u8(sp, start + i)
         if c >= 48 && c <= 57 {
             if digits < 18 { mant = mant * 10 + (c - 48) }
             else { overflow_mant = true }
@@ -841,11 +807,11 @@ fn parse_f64_slice_yaml(s: str, start: i64, len: i64, mut out_bits: i64) -> bool
         }
     }
 
-    if i < len && s[start + i] == 46 {
+    if i < len && __mem.load_u8(sp, start + i) == 46 {
         has_dot = true
         i += 1
         while i < len {
-            let c = s[start + i]
+            let c = __mem.load_u8(sp, start + i)
             if c >= 48 && c <= 57 {
                 if digits < 18 {
                     mant = mant * 10 + (c - 48)
@@ -863,27 +829,33 @@ fn parse_f64_slice_yaml(s: str, start: i64, len: i64, mut out_bits: i64) -> bool
     if digits == 0 { return false }
 
     var exp_val: i64 = 0
-    if i < len && (s[start + i] == 101 || s[start + i] == 69) {
-        has_exp = true
-        i += 1
-        var eneg = false
-        if i < len && (s[start + i] == 45 || s[start + i] == 43) {
-            eneg = (s[start + i] == 45)
+    if i < len {
+        let ec = __mem.load_u8(sp, start + i)
+        if ec == 101 || ec == 69 {
+            has_exp = true
             i += 1
-        }
-        var edig: i64 = 0
-        while i < len {
-            let c = s[start + i]
-            if c >= 48 && c <= 57 {
-                if exp_val < 10000 { exp_val = exp_val * 10 + (c - 48) }
-                edig += 1
-                i += 1
-            } else {
-                break
+            var eneg = false
+            if i < len {
+                let sc = __mem.load_u8(sp, start + i)
+                if sc == 45 || sc == 43 {
+                    eneg = (sc == 45)
+                    i += 1
+                }
             }
+            var edig: i64 = 0
+            while i < len {
+                let c = __mem.load_u8(sp, start + i)
+                if c >= 48 && c <= 57 {
+                    if exp_val < 10000 { exp_val = exp_val * 10 + (c - 48) }
+                    edig += 1
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            if edig == 0 { return false }
+            if eneg { exp_val = 0 - exp_val }
         }
-        if edig == 0 { return false }
-        if eneg { exp_val = 0 - exp_val }
     }
     if i != len { return false }
     if !has_dot && !has_exp { return false }
@@ -897,7 +869,9 @@ fn parse_f64_slice_yaml(s: str, start: i64, len: i64, mut out_bits: i64) -> bool
         out_bits = math.f64_to_bits(d)
         return true
     }
-    out_bits = str.parse_f64_bits(str.slice(s, start, start + len))
+    var tmp = Bytes.with_capacity(len)
+    bytes_push_ptr_slice(mut tmp, sp, start, len)
+    out_bits = str.parse_f64_bits(tmp.to_str())
     true
 }
 
@@ -905,12 +879,12 @@ fn parse_f64_slice_yaml(s: str, start: i64, len: i64, mut out_bits: i64) -> bool
 // Anchors, Deep-Cloning & Merge Key Helpers (`&a`, `*a`, `<<:`)
 // ---------------------------------------------------------------------------
 @cold
-fn reg_anchor(s: str, mut a_off: Vec, mut a_len: Vec, mut a_node: Vec, off: i64, len: i64, node: i64) {
+fn reg_anchor(sp: i64, mut a_off: Vec, mut a_len: Vec, mut a_node: Vec, off: i64, len: i64, node: i64) {
     if len <= 0 { return }
     let n = a_off.len()
     var i: i64 = 0
     while i < n {
-        if a_len[i] == len && eq_src_src(s, a_off[i], off, len) {
+        if a_len[i] == len && eq_src_src(sp, a_off[i], off, len) {
             a_node[i] = node
             return
         }
@@ -922,10 +896,10 @@ fn reg_anchor(s: str, mut a_off: Vec, mut a_len: Vec, mut a_node: Vec, off: i64,
 }
 
 @cold
-fn find_anchor(s: str, a_off: Vec, a_len: Vec, a_node: Vec, off: i64, len: i64) -> i64 {
+fn find_anchor(sp: i64, a_off: Vec, a_len: Vec, a_node: Vec, off: i64, len: i64) -> i64 {
     var i = a_off.len() - 1
     while i >= 0 {
-        if a_len[i] == len && eq_src_src(s, a_off[i], off, len) {
+        if a_len[i] == len && eq_src_src(sp, a_off[i], off, len) {
             return a_node[i]
         }
         i -= 1
@@ -991,10 +965,9 @@ fn merge_into_table(doc: YamlDoc, dst_tbl: i64, src_tbl: i64) {
 // ---------------------------------------------------------------------------
 @hot
 @inline
-fn type_plain_scalar(s: str, start: i64, len: i64, mut nums: Vec) -> i64 {
+fn type_plain_scalar(sp: i64, start: i64, len: i64, mut nums: Vec) -> i64 {
     if len <= 0 { return CFG_NULL << 60 }
-    hint.assume(start >= 0)
-    let c0 = s[start]
+    let c0 = __mem.load_u8(sp, start)
 
     // Fast path for plain strings starting with non-numeric/non-keyword bytes
     if c0 >= 97 && c0 <= 122 {
@@ -1006,32 +979,32 @@ fn type_plain_scalar(s: str, start: i64, len: i64, mut nums: Vec) -> i64 {
     // Null: ~, null, Null, NULL
     if len == 1 && c0 == 126 { return CFG_NULL << 60 }
     if len == 4 && (c0 == 110 || c0 == 78) {
-        if eq_src_str_off(s, start, "null", 0, 4) || eq_src_str_off(s, start, "Null", 0, 4) || eq_src_str_off(s, start, "NULL", 0, 4) {
+        if eq_src_str_off(sp, start, "null", 0, 4) || eq_src_str_off(sp, start, "Null", 0, 4) || eq_src_str_off(sp, start, "NULL", 0, 4) {
             return CFG_NULL << 60
         }
     }
 
     // Booleans: true/True/TRUE, false/False/FALSE
     if len == 4 && (c0 == 116 || c0 == 84) {
-        if eq_src_str_off(s, start, "true", 0, 4) || eq_src_str_off(s, start, "True", 0, 4) || eq_src_str_off(s, start, "TRUE", 0, 4) {
+        if eq_src_str_off(sp, start, "true", 0, 4) || eq_src_str_off(sp, start, "True", 0, 4) || eq_src_str_off(sp, start, "TRUE", 0, 4) {
             return (CFG_BOOL << 60) | 1
         }
     }
     if len == 5 && (c0 == 102 || c0 == 70) {
-        if eq_src_str_off(s, start, "false", 0, 5) || eq_src_str_off(s, start, "False", 0, 5) || eq_src_str_off(s, start, "FALSE", 0, 5) {
+        if eq_src_str_off(sp, start, "false", 0, 5) || eq_src_str_off(sp, start, "False", 0, 5) || eq_src_str_off(sp, start, "FALSE", 0, 5) {
             return CFG_BOOL << 60
         }
     }
 
     // Special floats: .inf, +.inf, -.inf, .nan (case-insensitive)
-    if (c0 == 46 || ((c0 == 43 || c0 == 45) && len >= 2 && s[start + 1] == 46)) && (len == 4 || len == 5) {
+    if (c0 == 46 || ((c0 == 43 || c0 == 45) && len >= 2 && __mem.load_u8(sp, start + 1) == 46)) && (len == 4 || len == 5) {
         let neg = c0 == 45
         let base = if c0 == 46 { start + 1 } else { start + 2 }
         let rem = (start + len) - base
         if rem == 3 {
-            let b0 = s[base] | 32
-            let b1 = s[base + 1] | 32
-            let b2 = s[base + 2] | 32
+            let b0 = __mem.load_u8(sp, base) | 32
+            let b1 = __mem.load_u8(sp, base + 1) | 32
+            let b2 = __mem.load_u8(sp, base + 2) | 32
             if b0 == 105 && b1 == 110 && b2 == 102 {
                 return cfg_pack_float_bits(mut nums, if neg { F64_NEG_INF } else { F64_POS_INF })
             }
@@ -1043,18 +1016,21 @@ fn type_plain_scalar(s: str, start: i64, len: i64, mut nums: Vec) -> i64 {
 
     // Numbers: hex (0x), octal (0o), decimal int, float
     if (c0 >= 48 && c0 <= 57) || c0 == 45 || c0 == 43 || c0 == 46 {
-        if len >= 3 && c0 == 48 && (s[start + 1] == 120 || s[start + 1] == 111) {
-            let base = if s[start + 1] == 120 { 16 } else { 8 }
-            var uv: i64 = 0
-            var ok = true
-            var i: i64 = 2
-            while i < len {
-                let d = hex_nibble(s[start + i])
-                if d < 0 || d >= base { ok = false; break }
-                uv = bits.add_wrap(bits.mul_wrap(uv, base), d)
-                i += 1
+        if len >= 3 && c0 == 48 {
+            let c1 = __mem.load_u8(sp, start + 1)
+            if c1 == 120 || c1 == 111 {
+                let base = if c1 == 120 { 16 } else { 8 }
+                var uv: i64 = 0
+                var ok = true
+                var i: i64 = 2
+                while i < len {
+                    let d = hex_nibble(__mem.load_u8(sp, start + i))
+                    if d < 0 || d >= base { ok = false; break }
+                    uv = bits.add_wrap(bits.mul_wrap(uv, base), d)
+                    i += 1
+                }
+                if ok { return cfg_pack_int(mut nums, uv) }
             }
-            if ok { return cfg_pack_int(mut nums, uv) }
         }
         var i: i64 = 0
         var neg = false
@@ -1065,7 +1041,7 @@ fn type_plain_scalar(s: str, start: i64, len: i64, mut nums: Vec) -> i64 {
             var uv: i64 = 0
             var k = i
             while k < len {
-                let ck = s[start + k]
+                let ck = __mem.load_u8(sp, start + k)
                 if ck >= 48 && ck <= 57 {
                     uv = bits.add_wrap(bits.mul_wrap(uv, 10), ck - 48)
                 } else {
@@ -1079,7 +1055,7 @@ fn type_plain_scalar(s: str, start: i64, len: i64, mut nums: Vec) -> i64 {
                 return cfg_pack_int(mut nums, iv)
             }
             var fbits: i64 = 0
-            if parse_f64_slice_yaml(s, start, len, mut fbits) {
+            if parse_f64_slice_yaml(sp, start, len, mut fbits) {
                 return cfg_pack_float_bits(mut nums, fbits)
             }
         }
@@ -1089,15 +1065,14 @@ fn type_plain_scalar(s: str, start: i64, len: i64, mut nums: Vec) -> i64 {
 
 @hot
 @inline
-fn parse_dq_str(s: str, start: i64, end: i64, mut out_val: i64) -> i64 {
-    hint.assume(start >= 0)
+fn parse_dq_str(sp: i64, start: i64, end: i64, mut out_val: i64) -> i64 {
     var p = start + 1
     let st = p
     var has_esc = false
     while p < end {
-        p = scan_dq(s, p, end)
+        p = scan_dq(sp, p, end)
         if p >= end { return -1 }
-        let c = s[p]
+        let c = __mem.load_u8(sp, p)
         if hint.likely(c == 34) {
             let kind = if has_esc { CFG_STR_ESC } else { CFG_STR }
             out_val = cfg_pack_str(kind, st, p - st, 0, CFG_STYLE_DQ)
@@ -1115,17 +1090,16 @@ fn parse_dq_str(s: str, start: i64, end: i64, mut out_val: i64) -> i64 {
 }
 
 @inline
-fn parse_sq_str(s: str, start: i64, end: i64, mut out_val: i64) -> i64 {
-    hint.assume(start >= 0)
+fn parse_sq_str(sp: i64, start: i64, end: i64, mut out_val: i64) -> i64 {
     var p = start + 1
     let st = p
     var has_esc = false
     while p < end {
-        p = scan_sq(s, p, end)
+        p = scan_sq(sp, p, end)
         if p >= end { return -1 }
-        let c = s[p]
+        let c = __mem.load_u8(sp, p)
         if c == 39 {
-            if p + 1 < end && s[p + 1] == 39 {
+            if p + 1 < end && __mem.load_u8(sp, p + 1) == 39 {
                 has_esc = true
                 p += 2
                 continue
@@ -1140,45 +1114,50 @@ fn parse_sq_str(s: str, start: i64, end: i64, mut out_val: i64) -> i64 {
 }
 
 @inline
-fn strip_inline_comment(s: str, st: i64, le: i64) -> i64 {
-    hint.assume(st >= 0)
+fn strip_inline_comment(sp: i64, st: i64, le: i64) -> i64 {
     var p = st
     while p < le {
-        if s[p] == 35 && (p == st || s[p - 1] == 32 || s[p - 1] == 9) {
+        if __mem.load_u8(sp, p) == 35 && (p == st || __mem.load_u8(sp, p - 1) == 32 || __mem.load_u8(sp, p - 1) == 9) {
             break
         }
         p += 1
     }
     var ve = p
-    while ve > st && (s[ve - 1] == 32 || s[ve - 1] == 9) { ve -= 1 }
+    while ve > st {
+        let ch = __mem.load_u8(sp, ve - 1)
+        if ch == 32 || ch == 9 { ve -= 1 } else { break }
+    }
     ve
 }
 
 @inline
-fn find_map_colon(s: str, start: i64, le: i64) -> i64 {
-    hint.assume(start >= 0)
+fn find_map_colon(sp: i64, start: i64, le: i64) -> i64 {
     var p = start
-    if p < le && (s[p] == 34 || s[p] == 39) {
-        let q = s[p]
-        p += 1
-        while p < le {
-            if q == 34 && s[p] == 92 { p += 2; continue }
-            if q == 39 && s[p] == 39 && p + 1 < le && s[p + 1] == 39 { p += 2; continue }
-            if s[p] == q { p += 1; break }
+    if p < le {
+        let q = __mem.load_u8(sp, p)
+        if q == 34 || q == 39 {
             p += 1
+            while p < le {
+                let cp = __mem.load_u8(sp, p)
+                if q == 34 && cp == 92 { p += 2; continue }
+                if q == 39 && cp == 39 && p + 1 < le && __mem.load_u8(sp, p + 1) == 39 { p += 2; continue }
+                if cp == q { p += 1; break }
+                p += 1
+            }
+            p = skip_hws(sp, p, le)
+            if p < le && __mem.load_u8(sp, p) == 58 && (p + 1 >= le || __mem.load_u8(sp, p + 1) == 32 || __mem.load_u8(sp, p + 1) == 9) { return p }
+            return -1
         }
-        p = skip_hws(s, p, le)
-        if p < le && s[p] == 58 && (p + 1 >= le || s[p + 1] == 32 || s[p + 1] == 9) { return p }
-        return -1
     }
     var depth: i64 = 0
     while p < le {
-        let c = s[p]
+        let c = __mem.load_u8(sp, p)
         if c == 34 || c == 39 {
             p += 1
             while p < le {
-                if c == 34 && s[p] == 92 { p += 2; continue }
-                if s[p] == c { p += 1; break }
+                let cp = __mem.load_u8(sp, p)
+                if c == 34 && cp == 92 { p += 2; continue }
+                if cp == c { p += 1; break }
                 p += 1
             }
             continue
@@ -1186,8 +1165,8 @@ fn find_map_colon(s: str, start: i64, le: i64) -> i64 {
         if c == 91 || c == 123 { depth += 1; p += 1; continue }
         if c == 93 || c == 125 { if depth > 0 { depth -= 1 }; p += 1; continue }
         if depth == 0 {
-            if c == 35 && (p == start || s[p - 1] == 32 || s[p - 1] == 9) { return -1 }
-            if c == 58 && (p + 1 >= le || s[p + 1] == 32 || s[p + 1] == 9) { return p }
+            if c == 35 && (p == start || __mem.load_u8(sp, p - 1) == 32 || __mem.load_u8(sp, p - 1) == 9) { return -1 }
+            if c == 58 && (p + 1 >= le || __mem.load_u8(sp, p + 1) == 32 || __mem.load_u8(sp, p + 1) == 9) { return p }
         }
         p += 1
     }
@@ -1197,72 +1176,84 @@ fn find_map_colon(s: str, start: i64, le: i64) -> i64 {
 // ---------------------------------------------------------------------------
 // Flow Collection Parser (`[...]` and `{...}`), compact `doc: YamlDoc`
 // ---------------------------------------------------------------------------
-fn parse_flow_scalar(s: str, start: i64, end: i64, stop_colon: bool, mut nums: Vec, mut out_val: i64) -> i64 {
-    hint.assume(start >= 0)
+fn parse_flow_scalar(sp: i64, start: i64, end: i64, stop_colon: bool, mut nums: Vec, mut out_val: i64) -> i64 {
     var p = start
     if p >= end { return -1 }
-    if s[p] == 34 { return parse_dq_str(s, p, end, mut out_val) }
-    if s[p] == 39 { return parse_sq_str(s, p, end, mut out_val) }
+    let c0 = __mem.load_u8(sp, p)
+    if c0 == 34 { return parse_dq_str(sp, p, end, mut out_val) }
+    if c0 == 39 { return parse_sq_str(sp, p, end, mut out_val) }
     let st = p
     while p < end {
-        let c = s[p]
+        let c = __mem.load_u8(sp, p)
         if c == 44 || c == 93 || c == 125 || c == 10 || c == 13 { break }
-        if stop_colon && c == 58 && (p + 1 >= end || s[p + 1] == 32 || s[p + 1] == 9 || s[p + 1] == 44 || s[p + 1] == 125 || s[p + 1] == 93 || s[p + 1] == 10 || s[p + 1] == 13) {
-            break
+        if stop_colon && c == 58 {
+            if p + 1 >= end { break }
+            let nx = __mem.load_u8(sp, p + 1)
+            if nx == 32 || nx == 9 || nx == 44 || nx == 125 || nx == 93 || nx == 10 || nx == 13 { break }
         }
-        if c == 35 && p > st && (s[p - 1] == 32 || s[p - 1] == 9) { break }
+        if c == 35 && p > st && (__mem.load_u8(sp, p - 1) == 32 || __mem.load_u8(sp, p - 1) == 9) { break }
         p += 1
     }
     var ve = p
-    while ve > st && (s[ve - 1] == 32 || s[ve - 1] == 9) { ve -= 1 }
-    out_val = type_plain_scalar(s, st, ve - st, mut nums)
+    while ve > st {
+        let ch = __mem.load_u8(sp, ve - 1)
+        if ch == 32 || ch == 9 { ve -= 1 } else { break }
+    }
+    out_val = type_plain_scalar(sp, st, ve - st, mut nums)
     p
 }
 
 @hot
 fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_node: Vec, mut out_nid: i64, depth: i64) -> i64 {
-    let s = doc.src
+    let sp = __mem.ptr_of(doc.src)
     let end = doc.src_len
     if depth > 128 { return -1 }
-    hint.assume(start >= 0)
-    if end > 0 && s[0] < 0 { return -1 }
     var nodes = doc.nodes
     var nums = doc.nums
-    var p = skip_flow_ws(s, start, end)
+    var p = skip_flow_ws(sp, start, end)
     if p >= end { return -1 }
     var anch_off: i64 = -1
     var anch_len: i64 = 0
-    if hint.unlikely(s[p] == 38) {
+    if hint.unlikely(__mem.load_u8(sp, p) == 38) {
         p += 1
         anch_off = p
-        while p < end && s[p] != 32 && s[p] != 9 && s[p] != 10 && s[p] != 13 && s[p] != 44 && s[p] != 93 && s[p] != 125 { p += 1 }
+        while p < end {
+            let ac = __mem.load_u8(sp, p)
+            if ac != 32 && ac != 9 && ac != 10 && ac != 13 && ac != 44 && ac != 93 && ac != 125 { p += 1 } else { break }
+        }
         anch_len = p - anch_off
-        p = skip_flow_ws(s, p, end)
+        p = skip_flow_ws(sp, p, end)
         if p >= end { return -1 }
     }
-    let ch = s[p]
+    let ch = __mem.load_u8(sp, p)
     if hint.unlikely(ch == 42) {
         p += 1
         let al = p
-        while p < end && s[p] != 32 && s[p] != 9 && s[p] != 10 && s[p] != 13 && s[p] != 44 && s[p] != 93 && s[p] != 125 { p += 1 }
-        let ref_id = find_anchor(s, a_off, a_len, a_node, al, p - al)
+        while p < end {
+            let ac = __mem.load_u8(sp, p)
+            if ac != 32 && ac != 9 && ac != 10 && ac != 13 && ac != 44 && ac != 93 && ac != 125 { p += 1 } else { break }
+        }
+        let ref_id = find_anchor(sp, a_off, a_len, a_node, al, p - al)
         let cl = clone_node(mut nodes, ref_id, 0)
-        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, cl) }
+        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, cl) }
         out_nid = cl
         return p
     }
     if ch == 91 {
         p += 1
         let arr = alloc_node(mut nodes, cfg_pack_cont(CFG_ARRAY, 0, 0, 0))
-        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, arr) }
+        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, arr) }
         while true {
-            while p < end && (s[p] == 32 || s[p] == 9) { p += 1 }
+            while p < end {
+                let wc = __mem.load_u8(sp, p)
+                if wc == 32 || wc == 9 { p += 1 } else { break }
+            }
             if p >= end { return -1 }
-            var ec = s[p]
+            var ec = __mem.load_u8(sp, p)
             if ec == 10 || ec == 13 || ec == 35 {
-                p = skip_flow_ws(s, p, end)
+                p = skip_flow_ws(sp, p, end)
                 if p >= end { return -1 }
-                ec = s[p]
+                ec = __mem.load_u8(sp, p)
             }
             if ec == 93 { p += 1; break }
             // Fast inline elements inside `[...]` (int / plain word / "..." -> zero recursion!)
@@ -1272,42 +1263,54 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
                 var q = p + 1
                 var digs: i64 = 1
                 while q < end && digs < 18 {
-                    let d = s[q] - 48
+                    let d = __mem.load_u8(sp, q) - 48
                     if d >= 0 && d <= 9 { uv = uv * 10 + d; q += 1; digs += 1 } else { break }
                 }
-                if hint.likely(q < end && (s[q] == 44 || s[q] == 93 || s[q] == 32 || s[q] == 9)) {
-                    elem = alloc_node(mut nodes, (CFG_INT << 60) | (uv & MASK59))
-                    p = q
+                if hint.likely(q < end) {
+                    let qc = __mem.load_u8(sp, q)
+                    if hint.likely(qc == 44 || qc == 93 || qc == 32 || qc == 9) {
+                        elem = alloc_node(mut nodes, (CFG_INT << 60) | (uv & MASK59))
+                        p = q
+                    } else {
+                        p = parse_flow(doc, p, mut a_off, mut a_len, mut a_node, mut elem, depth + 1)
+                        if p < 0 { return -1 }
+                    }
                 } else {
                     p = parse_flow(doc, p, mut a_off, mut a_len, mut a_node, mut elem, depth + 1)
                     if p < 0 { return -1 }
                 }
             } else if ec == 34 {
                 var sv: i64 = 0
-                p = parse_dq_str(s, p, end, mut sv)
+                p = parse_dq_str(sp, p, end, mut sv)
                 if p < 0 { return -1 }
                 elem = alloc_node(mut nodes, sv)
             } else if ec != 91 && ec != 123 && ec != 38 && ec != 42 && ec != 39 {
                 let st = p
                 while p < end {
-                    let c = s[p]
+                    let c = __mem.load_u8(sp, p)
                     if c == 44 || c == 93 || c == 125 || c == 10 || c == 13 { break }
-                    if c == 35 && p > st && (s[p - 1] == 32 || s[p - 1] == 9) { break }
+                    if c == 35 && p > st && (__mem.load_u8(sp, p - 1) == 32 || __mem.load_u8(sp, p - 1) == 9) { break }
                     p += 1
                 }
                 var ve = p
-                while ve > st && (s[ve - 1] == 32 || s[ve - 1] == 9) { ve -= 1 }
-                elem = alloc_node(mut nodes, type_plain_scalar(s, st, ve - st, mut nums))
+                while ve > st {
+                    let vc = __mem.load_u8(sp, ve - 1)
+                    if vc == 32 || vc == 9 { ve -= 1 } else { break }
+                }
+                elem = alloc_node(mut nodes, type_plain_scalar(sp, st, ve - st, mut nums))
             } else {
                 p = parse_flow(doc, p, mut a_off, mut a_len, mut a_node, mut elem, depth + 1)
                 if p < 0 { return -1 }
             }
             container_append(mut nodes, arr, elem)
-            if hint.likely(p < end && s[p] == 44) { p += 1; continue }
-            if hint.likely(p < end && s[p] == 93) { p += 1; break }
-            p = skip_flow_ws(s, p, end)
+            if p < end {
+                let nc0 = __mem.load_u8(sp, p)
+                if hint.likely(nc0 == 44) { p += 1; continue }
+                if hint.likely(nc0 == 93) { p += 1; break }
+            }
+            p = skip_flow_ws(sp, p, end)
             if p >= end { return -1 }
-            let nc = s[p]
+            let nc = __mem.load_u8(sp, p)
             if nc == 44 { p += 1; continue }
             if nc == 93 { p += 1; break }
             return -1
@@ -1318,17 +1321,22 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
     if ch == 123 {
         p += 1
         let tbl = alloc_node(mut nodes, cfg_pack_cont(CFG_TABLE, 0, 0, 0))
-        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, tbl) }
+        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, tbl) }
         while true {
-            while p < end && (s[p] == 32 || s[p] == 9) { p += 1 }
-            if p >= end { return -1 }
-            if s[p] == 10 || s[p] == 13 || s[p] == 35 {
-                p = skip_flow_ws(s, p, end)
-                if p >= end { return -1 }
+            while p < end {
+                let wc = __mem.load_u8(sp, p)
+                if wc == 32 || wc == 9 { p += 1 } else { break }
             }
-            if s[p] == 125 { p += 1; break }
+            if p >= end { return -1 }
+            var fc = __mem.load_u8(sp, p)
+            if fc == 10 || fc == 13 || fc == 35 {
+                p = skip_flow_ws(sp, p, end)
+                if p >= end { return -1 }
+                fc = __mem.load_u8(sp, p)
+            }
+            if fc == 125 { p += 1; break }
             var kv: i64 = 0
-            p = parse_flow_scalar(s, p, end, true, mut nums, mut kv)
+            p = parse_flow_scalar(sp, p, end, true, mut nums, mut kv)
             if p < 0 { return -1 }
             var koff: i64 = 0
             var klen: i64 = 0
@@ -1340,7 +1348,7 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
             } else if kk == CFG_STR_ESC {
                 var arena = doc.arena
                 let aoff = arena.len()
-                unescape_into_bytes(s, cfg_str_off(kv), cfg_str_len(kv), cfg_str_style(kv), mut arena)
+                unescape_into_bytes(sp, cfg_str_off(kv), cfg_str_len(kv), cfg_str_style(kv), mut arena)
                 koff = aoff
                 klen = arena.len() - aoff
                 k_ar = 1
@@ -1351,23 +1359,34 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
                 var arena = doc.arena
                 let aoff = arena.len()
                 let ksl = str.len(ks)
-                var ki: i64 = 0
-                while ki < ksl { arena.push(ks[ki]); ki += 1 }
+                if ksl > 0 { bytes_push_ptr_slice(mut arena, __mem.ptr_of(ks), 0, ksl) }
                 koff = aoff
                 klen = ksl
                 k_ar = 1
             }
-            while p < end && (s[p] == 32 || s[p] == 9) { p += 1 }
-            if p < end && (s[p] == 10 || s[p] == 13 || s[p] == 35) { p = skip_flow_ws(s, p, end) }
-            if p >= end || s[p] != 58 { return -1 }
+            while p < end {
+                let wc = __mem.load_u8(sp, p)
+                if wc == 32 || wc == 9 { p += 1 } else { break }
+            }
+            if p < end {
+                let cc = __mem.load_u8(sp, p)
+                if cc == 10 || cc == 13 || cc == 35 { p = skip_flow_ws(sp, p, end) }
+            }
+            if p >= end || __mem.load_u8(sp, p) != 58 { return -1 }
             p += 1
-            while p < end && (s[p] == 32 || s[p] == 9) { p += 1 }
-            if p < end && (s[p] == 10 || s[p] == 13 || s[p] == 35) { p = skip_flow_ws(s, p, end) }
+            while p < end {
+                let wc = __mem.load_u8(sp, p)
+                if wc == 32 || wc == 9 { p += 1 } else { break }
+            }
+            if p < end {
+                let cc = __mem.load_u8(sp, p)
+                if cc == 10 || cc == 13 || cc == 35 { p = skip_flow_ws(sp, p, end) }
+            }
             if p >= end { return -1 }
 
             let direct_meta = if hint.likely(k_ar == 0 && klen < CFG_KEY_IN_ARENA && koff <= MASK28) { ((klen & 0xFF) << 28) | (koff & MASK28) } else { -1 }
             var val_nid: i64 = 0
-            let vc = s[p]
+            let vc = __mem.load_u8(sp, p)
             if vc == 44 || vc == 125 {
                 if direct_meta >= 0 { val_nid = alloc_node_kv(mut nodes, direct_meta, CFG_NULL << 60) }
                 else { val_nid = alloc_node(mut nodes, CFG_NULL << 60); node_set_key_long(doc, val_nid, koff, klen, k_ar) }
@@ -1376,14 +1395,21 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
                 var q = p + 1
                 var digs: i64 = 1
                 while q < end && digs < 18 {
-                    let d = s[q] - 48
+                    let d = __mem.load_u8(sp, q) - 48
                     if d >= 0 && d <= 9 { uv = uv * 10 + d; q += 1; digs += 1 } else { break }
                 }
-                if hint.likely(q < end && (s[q] == 44 || s[q] == 125 || s[q] == 32 || s[q] == 9)) {
-                    let vv = (CFG_INT << 60) | (uv & MASK59)
-                    if direct_meta >= 0 { val_nid = alloc_node_kv(mut nodes, direct_meta, vv) }
-                    else { val_nid = alloc_node(mut nodes, vv); node_set_key_long(doc, val_nid, koff, klen, k_ar) }
-                    p = q
+                if hint.likely(q < end) {
+                    let qc = __mem.load_u8(sp, q)
+                    if hint.likely(qc == 44 || qc == 125 || qc == 32 || qc == 9) {
+                        let vv = (CFG_INT << 60) | (uv & MASK59)
+                        if direct_meta >= 0 { val_nid = alloc_node_kv(mut nodes, direct_meta, vv) }
+                        else { val_nid = alloc_node(mut nodes, vv); node_set_key_long(doc, val_nid, koff, klen, k_ar) }
+                        p = q
+                    } else {
+                        p = parse_flow(doc, p, mut a_off, mut a_len, mut a_node, mut val_nid, depth + 1)
+                        if p < 0 { return -1 }
+                        node_set_key(doc, val_nid, koff, klen, k_ar)
+                    }
                 } else {
                     p = parse_flow(doc, p, mut a_off, mut a_len, mut a_node, mut val_nid, depth + 1)
                     if p < 0 { return -1 }
@@ -1392,14 +1418,17 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
             } else if vc != 91 && vc != 123 && vc != 38 && vc != 42 && vc != 34 && vc != 39 {
                 let st = p
                 while p < end {
-                    let c = s[p]
+                    let c = __mem.load_u8(sp, p)
                     if c == 44 || c == 93 || c == 125 || c == 10 || c == 13 { break }
-                    if c == 35 && p > st && (s[p - 1] == 32 || s[p - 1] == 9) { break }
+                    if c == 35 && p > st && (__mem.load_u8(sp, p - 1) == 32 || __mem.load_u8(sp, p - 1) == 9) { break }
                     p += 1
                 }
                 var ve = p
-                while ve > st && (s[ve - 1] == 32 || s[ve - 1] == 9) { ve -= 1 }
-                let vv = type_plain_scalar(s, st, ve - st, mut nums)
+                while ve > st {
+                    let tc = __mem.load_u8(sp, ve - 1)
+                    if tc == 32 || tc == 9 { ve -= 1 } else { break }
+                }
+                let vv = type_plain_scalar(sp, st, ve - st, mut nums)
                 if direct_meta >= 0 { val_nid = alloc_node_kv(mut nodes, direct_meta, vv) }
                 else { val_nid = alloc_node(mut nodes, vv); node_set_key_long(doc, val_nid, koff, klen, k_ar) }
             } else {
@@ -1408,11 +1437,14 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
                 node_set_key(doc, val_nid, koff, klen, k_ar)
             }
             container_append(mut nodes, tbl, val_nid)
-            if hint.likely(p < end && s[p] == 44) { p += 1; continue }
-            if hint.likely(p < end && s[p] == 125) { p += 1; break }
-            p = skip_flow_ws(s, p, end)
+            if p < end {
+                let nc0 = __mem.load_u8(sp, p)
+                if hint.likely(nc0 == 44) { p += 1; continue }
+                if hint.likely(nc0 == 125) { p += 1; break }
+            }
+            p = skip_flow_ws(sp, p, end)
             if p >= end { return -1 }
-            let nc = s[p]
+            let nc = __mem.load_u8(sp, p)
             if nc == 44 { p += 1; continue }
             if nc == 125 { p += 1; break }
             return -1
@@ -1421,10 +1453,10 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
         return p
     }
     var sv: i64 = 0
-    p = parse_flow_scalar(s, p, end, false, mut nums, mut sv)
+    p = parse_flow_scalar(sp, p, end, false, mut nums, mut sv)
     if p < 0 { return -1 }
     let nd = alloc_node(mut nodes, sv)
-    if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, nd) }
+    if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, nd) }
     out_nid = nd
     p
 }
@@ -1432,24 +1464,24 @@ fn parse_flow(doc: YamlDoc, start: i64, mut a_off: Vec, mut a_len: Vec, mut a_no
 // ---------------------------------------------------------------------------
 // Literal (`|`) and Folded (`>`) Block Scalar Parser
 // ---------------------------------------------------------------------------
-fn parse_block_scalar(s: str, start: i64, end: i64, parent_indent: i64, mut arena: Bytes, mut out_val: i64) -> i64 {
-    hint.assume(start >= 0)
+fn parse_block_scalar(sp: i64, start: i64, end: i64, parent_indent: i64, mut arena: Bytes, mut out_val: i64) -> i64 {
     var p = start
-    let folded = s[p] == 62
+    let folded = __mem.load_u8(sp, p) == 62
     p += 1
     var chomp: i64 = 0 // 0=clip, -1=strip, +1=keep
     var explicit_indent: i64 = 0
-    while p < end && s[p] != 10 && s[p] != 13 && s[p] != 35 {
-        let c = s[p]
+    while p < end {
+        let c = __mem.load_u8(sp, p)
+        if c == 10 || c == 13 || c == 35 { break }
         if c == 45 { chomp = -1; p += 1 }
         else if c == 43 { chomp = 1; p += 1 }
         else if c >= 49 && c <= 57 { explicit_indent = c - 48; p += 1 }
         else if c == 32 || c == 9 { p += 1 }
         else { return -1 }
     }
-    p = scan_eol(s, p, end)
-    if p < end && s[p] == 13 { p += 1 }
-    if p < end && s[p] == 10 { p += 1 }
+    p = scan_eol(sp, p, end)
+    if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+    if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
 
     var block_indent: i64 = -1
     if explicit_indent > 0 {
@@ -1463,17 +1495,17 @@ fn parse_block_scalar(s: str, start: i64, end: i64, parent_indent: i64, mut aren
 
     while p < end {
         let ls = p
-        var sp: i64 = 0
-        while p < end && s[p] == 32 { sp += 1; p += 1 }
-        if p >= end || s[p] == 10 || s[p] == 13 {
-            if p < end && s[p] == 13 { p += 1 }
-            if p < end && s[p] == 10 { p += 1 }
-            if block_indent >= 0 && sp > block_indent {
+        var nsp: i64 = 0
+        while p < end && __mem.load_u8(sp, p) == 32 { nsp += 1; p += 1 }
+        if p >= end || __mem.load_u8(sp, p) == 10 || __mem.load_u8(sp, p) == 13 {
+            if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+            if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
+            if block_indent >= 0 && nsp > block_indent {
                 var k: i64 = 0
                 while k < trailing_nls { buf.push(10); k += 1 }
                 trailing_nls = 0
                 var si: i64 = 0
-                while si < (sp - block_indent) { buf.push(32); si += 1 }
+                while si < (nsp - block_indent) { buf.push(32); si += 1 }
                 buf.push(10)
                 have_content = true
             } else {
@@ -1482,14 +1514,14 @@ fn parse_block_scalar(s: str, start: i64, end: i64, parent_indent: i64, mut aren
             continue
         }
         if block_indent < 0 {
-            if sp <= parent_indent { p = ls; break }
-            block_indent = sp
+            if nsp <= parent_indent { p = ls; break }
+            block_indent = nsp
         }
-        if sp < block_indent { p = ls; break }
-        let le = scan_eol(s, p, end)
+        if nsp < block_indent { p = ls; break }
+        let le = scan_eol(sp, p, end)
         let content_start = ls + block_indent
         let clen = le - content_start
-        let more_indented = sp > block_indent
+        let more_indented = nsp > block_indent
 
         if have_content {
             if folded {
@@ -1511,13 +1543,13 @@ fn parse_block_scalar(s: str, start: i64, end: i64, parent_indent: i64, mut aren
         }
         trailing_nls = 0
         if clen > 0 {
-            bytes_push_str_slice(mut buf, s, content_start, clen)
+            bytes_push_ptr_slice(mut buf, sp, content_start, clen)
         }
         have_content = true
         prev_more_indented = more_indented
         p = le
-        if p < end && s[p] == 13 { p += 1 }
-        if p < end && s[p] == 10 { p += 1 }
+        if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+        if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
     }
 
     if have_content {
@@ -1544,27 +1576,29 @@ fn parse_block_scalar(s: str, start: i64, end: i64, parent_indent: i64, mut aren
 // ---------------------------------------------------------------------------
 fn container_len(nodes: Vec[CfgNode], nid: i64) -> i64 {
     if nid <= 0 || nid >= nodes.len() { return 0 }
-    let v = nodes[nid].val
+    let ndata = __mem.load_i64(__mem.ptr_of(nodes), 0)
+    let v = __mem.load_i64(ndata, (nid << 4) + 8)
     let k = cfg_kind(v)
     if k != CFG_TABLE && k != CFG_ARRAY { return 0 }
     var cnt: i64 = 0
     var cur = cfg_first(v)
     while cur != 0 {
         cnt += 1
-        cur = cfg_next(nodes[cur].meta)
+        cur = cfg_next(__mem.load_i64(ndata, cur << 4))
     }
     cnt
 }
 
 fn array_at(nodes: Vec[CfgNode], arr_id: i64, idx: i64) -> i64 {
     if idx < 0 || arr_id <= 0 || arr_id >= nodes.len() { return 0 }
-    let v = nodes[arr_id].val
+    let ndata = __mem.load_i64(__mem.ptr_of(nodes), 0)
+    let v = __mem.load_i64(ndata, (arr_id << 4) + 8)
     if cfg_kind(v) != CFG_ARRAY { return 0 }
     var cur = cfg_first(v)
     var i: i64 = 0
     while cur != 0 {
         if i == idx { return cur }
-        cur = cfg_next(nodes[cur].meta)
+        cur = cfg_next(__mem.load_i64(ndata, cur << 4))
         i += 1
     }
     0
@@ -1572,24 +1606,26 @@ fn array_at(nodes: Vec[CfgNode], arr_id: i64, idx: i64) -> i64 {
 
 fn resolve_path(doc: YamlDoc, path: str) -> i64 {
     let plen = str.len(path)
-    if doc.valid == 0 || doc.nodes.len() <= 1 || plen == 0 || path[0] < 0 { return 0 }
+    if doc.valid == 0 || doc.nodes.len() <= 1 || plen == 0 { return 0 }
+    let pp = __mem.ptr_of(path)
     var cur: i64 = 1
     var pos: i64 = 0
     let nodes = doc.nodes
+    let ndata = __mem.load_i64(__mem.ptr_of(nodes), 0)
     while pos < plen {
         var dot = pos
-        while dot < plen && path[dot] != 46 { dot += 1 }
+        while dot < plen && __mem.load_u8(pp, dot) != 46 { dot += 1 }
         let slen = dot - pos
-        let k = cfg_kind(nodes[cur].val)
+        let k = cfg_kind(__mem.load_i64(ndata, (cur << 4) + 8))
         if k == CFG_TABLE {
-            cur = table_lookup_lazy(doc, cur, path, pos, slen)
+            cur = table_lookup_lazy(doc, cur, pp, pos, slen)
             if cur == 0 { return 0 }
         } else if k == CFG_ARRAY {
             if slen == 0 { return 0 }
             var idx: i64 = 0
             var i: i64 = 0
             while i < slen {
-                let c = path[pos + i]
+                let c = __mem.load_u8(pp, pos + i)
                 if c < 48 || c > 57 { return 0 }
                 idx = idx * 10 + (c - 48)
                 i += 1
@@ -1620,7 +1656,7 @@ fn node_to_str(doc: YamlDoc, nid: i64) -> str {
         let off = cfg_str_off(v)
         let len = cfg_str_len(v)
         var out = Bytes.with_capacity(len)
-        unescape_into_bytes(doc.src, off, len, cfg_str_style(v), mut out)
+        unescape_into_bytes(__mem.ptr_of(doc.src), off, len, cfg_str_style(v), mut out)
         return out.to_str()
     }
     if k == CFG_INT { return str.from_i64(cfg_int_val(v, doc.nums)) }
@@ -1662,29 +1698,14 @@ fn bytes_push_i64(mut out: Bytes, v0: i64) {
 }
 
 @inline
-fn bytes_push_str_slice(mut out: Bytes, s: str, off: i64, len: i64) {
+fn bytes_push_ptr_slice(mut out: Bytes, sp: i64, off: i64, len: i64) {
     if len <= 0 { return }
-    hint.assume(off >= 0)
-    if hint.likely(len < 32) {
-        var i: i64 = 0
-        while i < len {
-            out.push(s[off + i])
-            i += 1
-        }
-        return
-    }
     out.reserve(len)
-    let base = out.len()
-    out.set_len(base + len)
-    var i: i64 = 0
-    while i + 32 <= len {
-        u8x32.load_str(s, off + i).store(mut out, base + i)
-        i += 32
-    }
-    while i < len {
-        out[base + i] = s[off + i]
-        i += 1
-    }
+    let hdr = __mem.ptr_of(out)
+    let base = __mem.load_i64(hdr, 8)
+    let dst = __mem.load_i64(hdr, 0)
+    __mem.memcpy(dst + base, sp + off, len)
+    __mem.store_i64(hdr, 8, base + len)
 }
 
 @inline
@@ -1718,20 +1739,20 @@ fn bytes_push_f64(mut out: Bytes, d: f64) {
         }
     }
     let fs = str.from_f64(d, -1)
-    bytes_push_str_slice(mut out, fs, 0, str.len(fs))
+    let flen = str.len(fs)
+    if flen > 0 { bytes_push_ptr_slice(mut out, __mem.ptr_of(fs), 0, flen) }
 }
 
 @inline
-fn emit_json_str_src(mut out: Bytes, s: str, off: i64, len: i64) {
-    hint.assume(off >= 0)
+fn emit_json_str_src(mut out: Bytes, sp: i64, off: i64, len: i64) {
     out.push(34)
     let end = off + len
     var p = off
     while p < end {
-        let hit = scan_dq(s, p, end)
-        if hit > p { bytes_push_str_slice(mut out, s, p, hit - p) }
+        let hit = scan_dq(sp, p, end)
+        if hit > p { bytes_push_ptr_slice(mut out, sp, p, hit - p) }
         if hit >= end { break }
-        let c = s[hit]
+        let c = __mem.load_u8(sp, hit)
         if c == 34 { out.push(92); out.push(34) }
         else if c == 92 { out.push(92); out.push(92) }
         else if c == 8 { out.push(92); out.push(98) }
@@ -1752,29 +1773,8 @@ fn emit_json_str_src(mut out: Bytes, s: str, off: i64, len: i64) {
 }
 
 fn emit_json_str_bytes(mut out: Bytes, b: Bytes, off: i64, len: i64) {
-    out.push(34)
-    var i: i64 = 0
-    while i < len {
-        let c = b[off + i]
-        if c == 34 { out.push(92); out.push(34) }
-        else if c == 92 { out.push(92); out.push(92) }
-        else if c == 8 { out.push(92); out.push(98) }
-        else if c == 12 { out.push(92); out.push(102) }
-        else if c == 10 { out.push(92); out.push(110) }
-        else if c == 13 { out.push(92); out.push(114) }
-        else if c == 9 { out.push(92); out.push(116) }
-        else if c < 32 {
-            out.push_str("\\u00")
-            let hi = (c >> 4) & 0xF
-            let lo = c & 0xF
-            out.push(if hi < 10 { 48 + hi } else { 87 + hi })
-            out.push(if lo < 10 { 48 + lo } else { 87 + lo })
-        } else {
-            out.push(c)
-        }
-        i += 1
-    }
-    out.push(34)
+    if len <= 0 { out.push(34); out.push(34); return }
+    emit_json_str_src(mut out, __mem.load_i64(__mem.ptr_of(b), 0), off, len)
 }
 
 fn node_to_json_rec(doc: YamlDoc, nid: i64, mut out: Bytes, depth: i64) {
@@ -1783,9 +1783,9 @@ fn node_to_json_rec(doc: YamlDoc, nid: i64, mut out: Bytes, depth: i64) {
         out.push_str("null")
         return
     }
-    let s = doc.src
-    if doc.src_len > 0 && s[0] < 0 { return }
-    let v = nodes[nid].val
+    let sp = __mem.ptr_of(doc.src)
+    let ndata = __mem.load_i64(__mem.ptr_of(nodes), 0)
+    let v = __mem.load_i64(ndata, (nid << 4) + 8)
     let k = cfg_kind(v)
     if k == CFG_NULL {
         out.push_str("null")
@@ -1808,11 +1808,11 @@ fn node_to_json_rec(doc: YamlDoc, nid: i64, mut out: Bytes, depth: i64) {
         if cfg_str_in_arena(v) != 0 {
             emit_json_str_bytes(mut out, doc.arena, cfg_str_off(v), cfg_str_len(v))
         } else {
-            emit_json_str_src(mut out, s, cfg_str_off(v), cfg_str_len(v))
+            emit_json_str_src(mut out, sp, cfg_str_off(v), cfg_str_len(v))
         }
     } else if k == CFG_STR_ESC {
         var u = Bytes.with_capacity(cfg_str_len(v))
-        unescape_into_bytes(s, cfg_str_off(v), cfg_str_len(v), cfg_str_style(v), mut u)
+        unescape_into_bytes(sp, cfg_str_off(v), cfg_str_len(v), cfg_str_style(v), mut u)
         emit_json_str_bytes(mut out, u, 0, u.len())
     } else if k == CFG_ARRAY {
         out.push(91)
@@ -1822,7 +1822,7 @@ fn node_to_json_rec(doc: YamlDoc, nid: i64, mut out: Bytes, depth: i64) {
             if !first { out.push(44) }
             first = false
             node_to_json_rec(doc, cur, mut out, depth + 1)
-            cur = cfg_next(nodes[cur].meta)
+            cur = cfg_next(__mem.load_i64(ndata, cur << 4))
         }
         out.push(93)
     } else if k == CFG_TABLE {
@@ -1832,16 +1832,16 @@ fn node_to_json_rec(doc: YamlDoc, nid: i64, mut out: Bytes, depth: i64) {
         while cur != 0 {
             if !first { out.push(44) }
             first = false
-            let m = nodes[cur].meta
+            let m = __mem.load_i64(ndata, cur << 4)
             let raw_kl = cfg_key_len_raw(m)
             if hint.likely(raw_kl < CFG_KEY_IN_ARENA) {
-                emit_json_str_src(mut out, s, cfg_key_off(m), raw_kl)
+                emit_json_str_src(mut out, sp, cfg_key_off(m), raw_kl)
             } else {
                 let e = doc.nums[cfg_key_off(m)]
                 if cfg_seg_arena(e) != 0 {
                     emit_json_str_bytes(mut out, doc.arena, cfg_seg_off(e), cfg_seg_len(e))
                 } else {
-                    emit_json_str_src(mut out, s, cfg_seg_off(e), cfg_seg_len(e))
+                    emit_json_str_src(mut out, sp, cfg_seg_off(e), cfg_seg_len(e))
                 }
             }
             out.push(58)
@@ -1894,8 +1894,8 @@ impl YamlDoc {
             doc.valid = 1
             return doc
         }
-        if s[0] < 0 { return doc }
-        if end >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF { p = 3 }
+        let sp = __mem.ptr_of(s)
+        if end >= 3 && __mem.load_u8(sp, 0) == 0xEF && __mem.load_u8(sp, 1) == 0xBB && __mem.load_u8(sp, 2) == 0xBF { p = 3 }
 
         var a_off = Vec.new()
         var a_len = Vec.new()
@@ -1907,127 +1907,137 @@ impl YamlDoc {
         var have_root = false
         var failed = false
 
-        var sp: i64 = 0
+        var sp_depth: i64 = 0
         var top_node: i64 = 0
         var top_indent: i64 = -1
         var top_kind: i64 = 0
 
         while p < end {
-            hint.assume(p >= 0)
             let ls = p
             var indent: i64 = 0
-            while p < end && s[p] == 32 { indent += 1; p += 1 }
-            if hint.unlikely(p < end && s[p] == 9) {
-                let tp = skip_hws(s, p, end)
-                if tp < end && s[tp] != 10 && s[tp] != 13 && s[tp] != 35 { failed = true; break }
+            while p < end && __mem.load_u8(sp, p) == 32 { indent += 1; p += 1 }
+            if hint.unlikely(p < end && __mem.load_u8(sp, p) == 9) {
+                let tp = skip_hws(sp, p, end)
+                if tp < end {
+                    let tc = __mem.load_u8(sp, tp)
+                    if tc != 10 && tc != 13 && tc != 35 { failed = true; break }
+                }
                 p = tp
             }
             if p >= end { break }
-            let c0 = s[p]
+            let c0 = __mem.load_u8(sp, p)
             if c0 == 10 { p += 1; continue }
-            if c0 == 13 { p += 1; if p < end && s[p] == 10 { p += 1 }; continue }
+            if c0 == 13 { p += 1; if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }; continue }
             if c0 == 35 {
-                p = scan_eol(s, p + 1, end)
-                if p < end && s[p] == 13 { p += 1 }
-                if p < end && s[p] == 10 { p += 1 }
+                p = scan_eol(sp, p + 1, end)
+                if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
                 continue
             }
 
             // Document directives & markers at column 0
             if indent == 0 {
                 if c0 == 37 && !have_root {
-                    p = scan_eol(s, p + 1, end)
-                    if p < end && s[p] == 13 { p += 1 }
-                    if p < end && s[p] == 10 { p += 1 }
+                    p = scan_eol(sp, p + 1, end)
+                    if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                    if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
                     continue
                 }
-                if c0 == 45 && p + 3 <= end && s[p + 1] == 45 && s[p + 2] == 45 &&
-                   (p + 3 == end || s[p + 3] == 32 || s[p + 3] == 9 || s[p + 3] == 10 || s[p + 3] == 13)
+                if c0 == 45 && p + 3 <= end && __mem.load_u8(sp, p + 1) == 45 && __mem.load_u8(sp, p + 2) == 45 &&
+                   (p + 3 == end || __mem.load_u8(sp, p + 3) == 32 || __mem.load_u8(sp, p + 3) == 9 || __mem.load_u8(sp, p + 3) == 10 || __mem.load_u8(sp, p + 3) == 13)
                 {
                     if have_root { break }
-                    p = skip_hws(s, p + 3, end)
-                    if p < end && s[p] != 10 && s[p] != 13 && s[p] != 35 {
-                        let nc = s[p]
-                        if nc == 123 || nc == 91 {
-                            var fn_id: i64 = 0
-                            p = parse_flow(doc, p, mut a_off, mut a_len, mut a_node, mut fn_id, 0)
-                            if p < 0 { failed = true; break }
-                            nodes[root].val = nodes[fn_id].val
-                            have_root = true
-                        } else {
-                            let le0 = scan_eol(s, p, end)
-                            let ve0 = strip_inline_comment(s, p, le0)
-                            var rv: i64 = 0
-                            if nc == 34 {
-                                if parse_dq_str(s, p, le0, mut rv) < 0 { failed = true; break }
-                            } else if nc == 39 {
-                                if parse_sq_str(s, p, le0, mut rv) < 0 { failed = true; break }
+                    p = skip_hws(sp, p + 3, end)
+                    if p < end {
+                        let nc = __mem.load_u8(sp, p)
+                        if nc != 10 && nc != 13 && nc != 35 {
+                            if nc == 123 || nc == 91 {
+                                var fn_id: i64 = 0
+                                p = parse_flow(doc, p, mut a_off, mut a_len, mut a_node, mut fn_id, 0)
+                                if p < 0 { failed = true; break }
+                                nodes[root].val = nodes[fn_id].val
+                                have_root = true
                             } else {
-                                rv = type_plain_scalar(s, p, ve0 - p, mut nums)
+                                let le0 = scan_eol(sp, p, end)
+                                let ve0 = strip_inline_comment(sp, p, le0)
+                                var rv: i64 = 0
+                                if nc == 34 {
+                                    if parse_dq_str(sp, p, le0, mut rv) < 0 { failed = true; break }
+                                } else if nc == 39 {
+                                    if parse_sq_str(sp, p, le0, mut rv) < 0 { failed = true; break }
+                                } else {
+                                    rv = type_plain_scalar(sp, p, ve0 - p, mut nums)
+                                }
+                                nodes[root].val = rv
+                                have_root = true
+                                p = le0
                             }
-                            nodes[root].val = rv
-                            have_root = true
-                            p = le0
+                            if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                            if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
+                            continue
                         }
-                        if p < end && s[p] == 13 { p += 1 }
-                        if p < end && s[p] == 10 { p += 1 }
-                        continue
                     }
-                    p = scan_eol(s, p, end)
-                    if p < end && s[p] == 13 { p += 1 }
-                    if p < end && s[p] == 10 { p += 1 }
+                    p = scan_eol(sp, p, end)
+                    if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                    if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
                     continue
                 }
-                if c0 == 46 && p + 3 <= end && s[p + 1] == 46 && s[p + 2] == 46 &&
-                   (p + 3 == end || s[p + 3] == 32 || s[p + 3] == 9 || s[p + 3] == 10 || s[p + 3] == 13)
+                if c0 == 46 && p + 3 <= end && __mem.load_u8(sp, p + 1) == 46 && __mem.load_u8(sp, p + 2) == 46 &&
+                   (p + 3 == end || __mem.load_u8(sp, p + 3) == 32 || __mem.load_u8(sp, p + 3) == 9 || __mem.load_u8(sp, p + 3) == 10 || __mem.load_u8(sp, p + 3) == 13)
                 {
                     break
                 }
             }
 
             // Fast 1-level unwind when stepping back to a sibling table key (`  node_N:\n`)
-            if hint.unlikely(have_root && sp >= 2 && top_kind == CFG_TABLE && indent < top_indent && pending_node == 0) {
-                let prev_fr = stk[sp - 2]
+            if hint.unlikely(have_root && sp_depth >= 2 && top_kind == CFG_TABLE && indent < top_indent && pending_node == 0) {
+                let prev_fr = stk[sp_depth - 2]
                 let prev_ind = bits.lshr(prev_fr, 32) & 0xFFFFFF
                 let prev_kind = bits.lshr(prev_fr, 60)
                 if indent == prev_ind {
                     if prev_kind == CFG_TABLE && c0 != 45 {
                         let _ = stk.pop()
-                        sp -= 1
+                        sp_depth -= 1
                         top_node = prev_fr & 0xFFFFFFFF
                         top_indent = prev_ind
                         top_kind = CFG_TABLE
-                    } else if prev_kind == CFG_ARRAY && c0 == 45 && p + 1 < end && s[p + 1] == 32 {
+                    } else if prev_kind == CFG_ARRAY && c0 == 45 && p + 1 < end && __mem.load_u8(sp, p + 1) == 32 {
                         // ULTRA-FAST COMPACT SEQUENCE-MAP ITEM (`  - key: value\n`)!
                         var kp = p + 2
-                        while kp < end && s[kp] == 32 { kp += 1 }
+                        while kp < end && __mem.load_u8(sp, kp) == 32 { kp += 1 }
                         if kp < end {
-                            let kc = s[kp]
+                            let kc = __mem.load_u8(sp, kp)
                             if kc != 45 && kc != 34 && kc != 39 && kc != 123 && kc != 91 && kc != 124 && kc != 62 && kc != 60 && kc != 38 && kc != 42 && kc != 10 && kc != 13 && kc != 35 {
-                                let colon = scan_yaml_line(s, kp, end)
-                                if hint.likely(colon < end && s[colon] == 58 && (colon + 1 >= end || s[colon + 1] == 32 || s[colon + 1] == 9)) {
+                                let colon = scan_yaml_line(sp, kp, end)
+                                if hint.likely(colon < end && __mem.load_u8(sp, colon) == 58 && (colon + 1 >= end || __mem.load_u8(sp, colon + 1) == 32 || __mem.load_u8(sp, colon + 1) == 9)) {
                                     var ke = colon
-                                    while ke > kp && (s[ke - 1] == 32 || s[ke - 1] == 9) { ke -= 1 }
+                                    while ke > kp {
+                                        let ch = __mem.load_u8(sp, ke - 1)
+                                        if ch == 32 || ch == 9 { ke -= 1 } else { break }
+                                    }
                                     let k_off = kp
                                     let k_len = ke - kp
                                     var vp = colon + 1
-                                    while vp < end && (s[vp] == 32 || s[vp] == 9) { vp += 1 }
+                                    while vp < end {
+                                        let ch = __mem.load_u8(sp, vp)
+                                        if ch == 32 || ch == 9 { vp += 1 } else { break }
+                                    }
                                     if hint.likely(vp < end) {
-                                        let vc = s[vp]
+                                        let vc = __mem.load_u8(sp, vp)
                                         if hint.likely(vc != 10 && vc != 13 && vc != 35 && vc != 38 && vc != 42 && vc != 124 && vc != 62 && vc != 91 && vc != 123 && vc != 39 && vc != 34) {
                                             let arr_node = prev_fr & 0xFFFFFFFF
                                             let item_ind = kp - ls
                                             let item_tbl = alloc_node(mut nodes, cfg_pack_cont(CFG_TABLE, 0, 0, 0))
                                             container_append(mut nodes, arr_node, item_tbl)
                                             // Replace top frame in-place (0 pop + 0 push!)
-                                            stk[sp - 1] = pack_frame(item_tbl, item_ind, CFG_TABLE)
+                                            stk[sp_depth - 1] = pack_frame(item_tbl, item_ind, CFG_TABLE)
                                             top_node = item_tbl
                                             top_indent = item_ind
                                             top_kind = CFG_TABLE
 
-                                            let le2 = scan_eol(s, vp, end)
-                                            let ve2 = strip_inline_comment(s, vp, le2)
-                                            let sv = type_plain_scalar(s, vp, ve2 - vp, mut nums)
+                                            let le2 = scan_eol(sp, vp, end)
+                                            let ve2 = strip_inline_comment(sp, vp, le2)
+                                            let sv = type_plain_scalar(sp, vp, ve2 - vp, mut nums)
                                             let child = if hint.likely(k_len < CFG_KEY_IN_ARENA && k_off <= MASK28) {
                                                 alloc_node_kv(mut nodes, ((k_len & 0xFF) << 28) | (k_off & MASK28), sv)
                                             } else {
@@ -2037,8 +2047,8 @@ impl YamlDoc {
                                             }
                                             container_append(mut nodes, item_tbl, child)
                                             p = le2
-                                            if p < end && s[p] == 13 { p += 1 }
-                                            if p < end && s[p] == 10 { p += 1 }
+                                            if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                                            if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
                                             continue
                                         }
                                     }
@@ -2050,116 +2060,128 @@ impl YamlDoc {
             }
 
             // ULTRA-FAST FUSED SINGLE-PASS BLOCK MAPPING LINE (`  key: value\n` & `  key:\n`)
-            if hint.likely(have_root && sp > 0 && top_kind == CFG_TABLE &&
+            if hint.likely(have_root && sp_depth > 0 && top_kind == CFG_TABLE &&
                            indent == top_indent && pending_node == 0 &&
                            c0 != 45 && c0 != 34 && c0 != 39 && c0 != 123 && c0 != 91 &&
                            c0 != 124 && c0 != 62 && c0 != 60)
             {
-                let colon = scan_yaml_line(s, p, end)
-                if hint.likely(colon < end && s[colon] == 58 &&
-                               (colon + 1 >= end || s[colon + 1] == 32 || s[colon + 1] == 9 ||
-                                s[colon + 1] == 10 || s[colon + 1] == 13))
-                {
-                    var ke = colon
-                    while ke > p && (s[ke - 1] == 32 || s[ke - 1] == 9) { ke -= 1 }
-                    let k_off = p
-                    let k_len = ke - p
-                    let direct_meta = if hint.likely(k_len < CFG_KEY_IN_ARENA && k_off <= MASK28) { ((k_len & 0xFF) << 28) | (k_off & MASK28) } else { -1 }
-                    var vp = colon + 1
-                    while vp < end && (s[vp] == 32 || s[vp] == 9) { vp += 1 }
-                    if hint.likely(vp < end) {
-                        let vc = s[vp]
-                        if vc == 10 {
-                            // Fast nested table/sequence header (`  node_N:\n`)!
-                            let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, CFG_NULL << 60) }
-                                        else { let ch = alloc_node(mut nodes, CFG_NULL << 60); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
-                            container_append(mut nodes, top_node, child)
-                            pending_node = child
-                            pending_indent = indent
-                            p = vp + 1
-                            continue
+                let colon = scan_yaml_line(sp, p, end)
+                if hint.likely(colon < end && __mem.load_u8(sp, colon) == 58) {
+                    let after_col = if colon + 1 < end { __mem.load_u8(sp, colon + 1) } else { 10 }
+                    if hint.likely(after_col == 32 || after_col == 9 || after_col == 10 || after_col == 13) {
+                        var ke = colon
+                        while ke > p {
+                            let ch = __mem.load_u8(sp, ke - 1)
+                            if ch == 32 || ch == 9 { ke -= 1 } else { break }
                         }
-                        if hint.likely(vc != 13 && vc != 35 && vc != 38 && vc != 42 && vc != 124 && vc != 62) {
-                            if vc == 34 {
-                                var sv: i64 = 0
-                                let after = parse_dq_str(s, vp, end, mut sv)
-                                if hint.likely(after >= 0) {
-                                    let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, sv) }
-                                                else { let ch = alloc_node(mut nodes, sv); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
-                                    container_append(mut nodes, top_node, child)
-                                    p = after
-                                    if hint.likely(p < end && s[p] == 10) { p += 1; continue }
-                                    while p < end && (s[p] == 32 || s[p] == 9) { p += 1 }
-                                    if p < end && s[p] == 35 { p = scan_eol(s, p + 1, end) }
-                                    if p < end && s[p] == 13 { p += 1 }
-                                    if p < end && s[p] == 10 { p += 1 }
-                                    continue
-                                }
-                            } else if vc == 91 || vc == 123 {
-                                var fn_id: i64 = 0
-                                let after = parse_flow(doc, vp, mut a_off, mut a_len, mut a_node, mut fn_id, 0)
-                                if hint.likely(after >= 0) {
-                                    node_set_key(doc, fn_id, k_off, k_len, 0)
-                                    container_append(mut nodes, top_node, fn_id)
-                                    p = after
-                                    if hint.likely(p < end && s[p] == 10) { p += 1; continue }
-                                    while p < end && (s[p] == 32 || s[p] == 9) { p += 1 }
-                                    if p < end && s[p] == 35 { p = scan_eol(s, p + 1, end) }
-                                    if p < end && s[p] == 13 { p += 1 }
-                                    if p < end && s[p] == 10 { p += 1 }
-                                    continue
-                                }
-                            } else if vc != 39 {
-                                if vc >= 49 && vc <= 57 {
-                                    var uv: i64 = vc - 48
-                                    var q = vp + 1
-                                    var digs: i64 = 1
-                                    while q < end && digs < 18 {
-                                        let d = s[q] - 48
-                                        if d >= 0 && d <= 9 {
-                                            uv = uv * 10 + d
-                                            q += 1
-                                            digs += 1
-                                        } else {
-                                            break
-                                        }
-                                    }
-                                    if hint.likely(q < end && s[q] == 10) {
-                                        let vv = (CFG_INT << 60) | (uv & MASK59)
-                                        let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, vv) }
-                                                    else { let ch = alloc_node(mut nodes, vv); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
+                        let k_off = p
+                        let k_len = ke - p
+                        let direct_meta = if hint.likely(k_len < CFG_KEY_IN_ARENA && k_off <= MASK28) { ((k_len & 0xFF) << 28) | (k_off & MASK28) } else { -1 }
+                        var vp = colon + 1
+                        while vp < end {
+                            let ch = __mem.load_u8(sp, vp)
+                            if ch == 32 || ch == 9 { vp += 1 } else { break }
+                        }
+                        if hint.likely(vp < end) {
+                            let vc = __mem.load_u8(sp, vp)
+                            if vc == 10 {
+                                // Fast nested table/sequence header (`  node_N:\n`)!
+                                let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, CFG_NULL << 60) }
+                                            else { let ch = alloc_node(mut nodes, CFG_NULL << 60); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
+                                container_append(mut nodes, top_node, child)
+                                pending_node = child
+                                pending_indent = indent
+                                p = vp + 1
+                                continue
+                            }
+                            if hint.likely(vc != 13 && vc != 35 && vc != 38 && vc != 42 && vc != 124 && vc != 62) {
+                                if vc == 34 {
+                                    var sv: i64 = 0
+                                    let after = parse_dq_str(sp, vp, end, mut sv)
+                                    if hint.likely(after >= 0) {
+                                        let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, sv) }
+                                                    else { let ch = alloc_node(mut nodes, sv); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
                                         container_append(mut nodes, top_node, child)
-                                        p = q + 1
-                                        continue
-                                    } else if q < end && s[q] == 46 && q + 1 < end && s[q + 1] >= 48 && s[q + 1] <= 57 {
-                                        var fdigs: i64 = 0
-                                        var mant = uv
-                                        var fq = q + 1
-                                        while fq < end && digs + fdigs < 18 {
-                                            let d = s[fq] - 48
-                                            if d >= 0 && d <= 9 { mant = mant * 10 + d; fq += 1; fdigs += 1 } else { break }
+                                        p = after
+                                        if hint.likely(p < end && __mem.load_u8(sp, p) == 10) { p += 1; continue }
+                                        while p < end {
+                                            let wc = __mem.load_u8(sp, p)
+                                            if wc == 32 || wc == 9 { p += 1 } else { break }
                                         }
-                                        if hint.likely(fdigs > 0 && fdigs <= 18 && fq < end && s[fq] == 10) {
-                                            let fv = (mant as f64) / pow10_exact(fdigs)
-                                            let vv = cfg_pack_float_bits(mut nums, math.f64_to_bits(fv))
+                                        if p < end && __mem.load_u8(sp, p) == 35 { p = scan_eol(sp, p + 1, end) }
+                                        if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                                        if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
+                                        continue
+                                    }
+                                } else if vc == 91 || vc == 123 {
+                                    var fn_id: i64 = 0
+                                    let after = parse_flow(doc, vp, mut a_off, mut a_len, mut a_node, mut fn_id, 0)
+                                    if hint.likely(after >= 0) {
+                                        node_set_key(doc, fn_id, k_off, k_len, 0)
+                                        container_append(mut nodes, top_node, fn_id)
+                                        p = after
+                                        if hint.likely(p < end && __mem.load_u8(sp, p) == 10) { p += 1; continue }
+                                        while p < end {
+                                            let wc = __mem.load_u8(sp, p)
+                                            if wc == 32 || wc == 9 { p += 1 } else { break }
+                                        }
+                                        if p < end && __mem.load_u8(sp, p) == 35 { p = scan_eol(sp, p + 1, end) }
+                                        if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                                        if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
+                                        continue
+                                    }
+                                } else if vc != 39 {
+                                    if vc >= 49 && vc <= 57 {
+                                        var uv: i64 = vc - 48
+                                        var q = vp + 1
+                                        var digs: i64 = 1
+                                        while q < end && digs < 18 {
+                                            let d = __mem.load_u8(sp, q) - 48
+                                            if d >= 0 && d <= 9 {
+                                                uv = uv * 10 + d
+                                                q += 1
+                                                digs += 1
+                                            } else {
+                                                break
+                                            }
+                                        }
+                                        if hint.likely(q < end && __mem.load_u8(sp, q) == 10) {
+                                            let vv = (CFG_INT << 60) | (uv & MASK59)
                                             let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, vv) }
                                                         else { let ch = alloc_node(mut nodes, vv); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
                                             container_append(mut nodes, top_node, child)
-                                            p = fq + 1
+                                            p = q + 1
                                             continue
+                                        } else if q < end && __mem.load_u8(sp, q) == 46 && q + 1 < end && __mem.load_u8(sp, q + 1) >= 48 && __mem.load_u8(sp, q + 1) <= 57 {
+                                            var fdigs: i64 = 0
+                                            var mant = uv
+                                            var fq = q + 1
+                                            while fq < end && digs + fdigs < 18 {
+                                                let d = __mem.load_u8(sp, fq) - 48
+                                                if d >= 0 && d <= 9 { mant = mant * 10 + d; fq += 1; fdigs += 1 } else { break }
+                                            }
+                                            if hint.likely(fdigs > 0 && fdigs <= 18 && fq < end && __mem.load_u8(sp, fq) == 10) {
+                                                let fv = (mant as f64) / pow10_exact(fdigs)
+                                                let vv = cfg_pack_float_bits(mut nums, math.f64_to_bits(fv))
+                                                let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, vv) }
+                                                            else { let ch = alloc_node(mut nodes, vv); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
+                                                container_append(mut nodes, top_node, child)
+                                                p = fq + 1
+                                                continue
+                                            }
                                         }
                                     }
+                                    let le2 = scan_eol(sp, vp, end)
+                                    let ve2 = strip_inline_comment(sp, vp, le2)
+                                    let sv = type_plain_scalar(sp, vp, ve2 - vp, mut nums)
+                                    let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, sv) }
+                                                else { let ch = alloc_node(mut nodes, sv); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
+                                    container_append(mut nodes, top_node, child)
+                                    p = le2
+                                    if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                                    if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
+                                    continue
                                 }
-                                let le2 = scan_eol(s, vp, end)
-                                let ve2 = strip_inline_comment(s, vp, le2)
-                                let sv = type_plain_scalar(s, vp, ve2 - vp, mut nums)
-                                let child = if direct_meta >= 0 { alloc_node_kv(mut nodes, direct_meta, sv) }
-                                            else { let ch = alloc_node(mut nodes, sv); node_set_key_long(doc, ch, k_off, k_len, 0); ch }
-                                container_append(mut nodes, top_node, child)
-                                p = le2
-                                if p < end && s[p] == 13 { p += 1 }
-                                if p < end && s[p] == 10 { p += 1 }
-                                continue
                             }
                         }
                     }
@@ -2168,22 +2190,23 @@ impl YamlDoc {
 
             // General block line parser
             var cur_col = indent
-            let le = scan_eol(s, p, end)
+            let le = scan_eol(sp, p, end)
             var next_line = le
             if next_line < end {
-                if s[next_line] == 13 { next_line += 1; if next_line < end && s[next_line] == 10 { next_line += 1 } }
-                else if s[next_line] == 10 { next_line += 1 }
+                let lc = __mem.load_u8(sp, next_line)
+                if lc == 13 { next_line += 1; if next_line < end && __mem.load_u8(sp, next_line) == 10 { next_line += 1 } }
+                else if lc == 10 { next_line += 1 }
             }
 
             while true {
-                let pc = s[p]
-                let is_seq_dash = (pc == 45 && (p + 1 >= le || s[p + 1] == 32 || s[p + 1] == 9))
+                let pc = __mem.load_u8(sp, p)
+                let is_seq_dash = (pc == 45 && (p + 1 >= le || __mem.load_u8(sp, p + 1) == 32 || __mem.load_u8(sp, p + 1) == 9))
 
-                while sp > 0 && cur_col < top_indent {
+                while sp_depth > 0 && cur_col < top_indent {
                     let _ = stk.pop()
-                    sp -= 1
-                    if sp > 0 {
-                        let fr = stk[sp - 1]
+                    sp_depth -= 1
+                    if sp_depth > 0 {
+                        let fr = stk[sp_depth - 1]
                         top_node = fr & 0xFFFFFFFF
                         top_indent = bits.lshr(fr, 32) & 0xFFFFFF
                         top_kind = bits.lshr(fr, 60)
@@ -2191,11 +2214,11 @@ impl YamlDoc {
                         top_node = 0; top_indent = -1; top_kind = 0
                     }
                 }
-                if sp > 0 && cur_col == top_indent && top_kind == CFG_ARRAY && !is_seq_dash {
+                if sp_depth > 0 && cur_col == top_indent && top_kind == CFG_ARRAY && !is_seq_dash {
                     let _ = stk.pop()
-                    sp -= 1
-                    if sp > 0 {
-                        let fr = stk[sp - 1]
+                    sp_depth -= 1
+                    if sp_depth > 0 {
+                        let fr = stk[sp_depth - 1]
                         top_node = fr & 0xFFFFFFFF
                         top_indent = bits.lshr(fr, 32) & 0xFFFFFF
                         top_kind = bits.lshr(fr, 60)
@@ -2220,10 +2243,10 @@ impl YamlDoc {
                     if p < 0 { failed = true; break }
                     nodes[root].val = nodes[fn_id].val
                     have_root = true
-                    p = skip_hws(s, p, end)
-                    if p < end && s[p] == 35 { p = scan_eol(s, p + 1, end) }
-                    if p < end && s[p] == 13 { p += 1 }
-                    if p < end && s[p] == 10 { p += 1 }
+                    p = skip_hws(sp, p, end)
+                    if p < end && __mem.load_u8(sp, p) == 35 { p = scan_eol(sp, p + 1, end) }
+                    if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                    if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
                     break
                 }
 
@@ -2234,12 +2257,12 @@ impl YamlDoc {
                         nodes[arr_node].val = cfg_pack_cont(CFG_ARRAY, 0, 0, 0)
                         pending_node = 0
                         pending_indent = -1
-                        if sp >= 256 { failed = true; break }
+                        if sp_depth >= 256 { failed = true; break }
                         stk.push(pack_frame(arr_node, cur_col, CFG_ARRAY))
-                        sp += 1
+                        sp_depth += 1
                         top_node = arr_node; top_indent = cur_col; top_kind = CFG_ARRAY
                         have_root = true
-                    } else if sp > 0 && top_kind == CFG_ARRAY && top_indent == cur_col {
+                    } else if sp_depth > 0 && top_kind == CFG_ARRAY && top_indent == cur_col {
                         arr_node = top_node
                     } else {
                         failed = true
@@ -2247,65 +2270,68 @@ impl YamlDoc {
                     }
 
                     p += 1
-                    p = skip_hws(s, p, le)
+                    p = skip_hws(sp, p, le)
                     var item_col = p - ls
 
                     var anch_off: i64 = -1
                     var anch_len: i64 = 0
-                    if p < le && s[p] == 38 {
+                    if p < le && __mem.load_u8(sp, p) == 38 {
                         p += 1
                         anch_off = p
-                        while p < le && s[p] != 32 && s[p] != 9 { p += 1 }
+                        while p < le && __mem.load_u8(sp, p) != 32 && __mem.load_u8(sp, p) != 9 { p += 1 }
                         anch_len = p - anch_off
-                        p = skip_hws(s, p, le)
+                        p = skip_hws(sp, p, le)
                         item_col = p - ls
                     }
 
-                    if p >= le || s[p] == 35 {
+                    if p >= le || __mem.load_u8(sp, p) == 35 {
                         let item = alloc_node(mut nodes, CFG_NULL << 60)
-                        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, item) }
+                        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, item) }
                         container_append(mut nodes, arr_node, item)
                         pending_node = item
                         pending_indent = cur_col
                         p = next_line
                         break
                     }
-                    let ic = s[p]
+                    let ic = __mem.load_u8(sp, p)
                     if ic == 123 || ic == 91 {
                         var fn_id: i64 = 0
                         p = parse_flow(doc, p, mut a_off, mut a_len, mut a_node, mut fn_id, 0)
                         if p < 0 { failed = true; break }
-                        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, fn_id) }
+                        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, fn_id) }
                         container_append(mut nodes, arr_node, fn_id)
-                        p = skip_hws(s, p, end)
-                        if p < end && s[p] == 35 { p = scan_eol(s, p + 1, end) }
-                        if p < end && s[p] == 13 { p += 1 }
-                        if p < end && s[p] == 10 { p += 1 }
+                        p = skip_hws(sp, p, end)
+                        if p < end && __mem.load_u8(sp, p) == 35 { p = scan_eol(sp, p + 1, end) }
+                        if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                        if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
                         break
                     }
                     if ic == 124 || ic == 62 {
                         var bv: i64 = 0
-                        p = parse_block_scalar(s, p, end, cur_col, mut arena, mut bv)
+                        p = parse_block_scalar(sp, p, end, cur_col, mut arena, mut bv)
                         if p < 0 { failed = true; break }
                         let item = alloc_node(mut nodes, bv)
-                        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, item) }
+                        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, item) }
                         container_append(mut nodes, arr_node, item)
                         break
                     }
                     if ic == 42 {
                         p += 1
                         let al = p
-                        while p < le && s[p] != 32 && s[p] != 9 && s[p] != 35 { p += 1 }
-                        let ref_id = find_anchor(s, a_off, a_len, a_node, al, p - al)
+                        while p < le {
+                            let ac = __mem.load_u8(sp, p)
+                            if ac != 32 && ac != 9 && ac != 35 { p += 1 } else { break }
+                        }
+                        let ref_id = find_anchor(sp, a_off, a_len, a_node, al, p - al)
                         let cl = clone_node(mut nodes, ref_id, 0)
-                        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, cl) }
+                        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, cl) }
                         container_append(mut nodes, arr_node, cl)
                         p = next_line
                         break
                     }
-                    if (ic == 45 && (p + 1 >= le || s[p + 1] == 32 || s[p + 1] == 9)) || find_map_colon(s, p, le) >= 0 {
+                    if (ic == 45 && (p + 1 >= le || __mem.load_u8(sp, p + 1) == 32 || __mem.load_u8(sp, p + 1) == 9)) || find_map_colon(sp, p, le) >= 0 {
                         let item = alloc_node(mut nodes, CFG_NULL << 60)
-                        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, item) }
+                        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, item) }
                         container_append(mut nodes, arr_node, item)
                         pending_node = item
                         pending_indent = cur_col
@@ -2314,22 +2340,22 @@ impl YamlDoc {
                     }
                     var sv: i64 = 0
                     if ic == 34 {
-                        if parse_dq_str(s, p, le, mut sv) < 0 { failed = true; break }
+                        if parse_dq_str(sp, p, le, mut sv) < 0 { failed = true; break }
                     } else if ic == 39 {
-                        if parse_sq_str(s, p, le, mut sv) < 0 { failed = true; break }
+                        if parse_sq_str(sp, p, le, mut sv) < 0 { failed = true; break }
                     } else {
-                        let ve = strip_inline_comment(s, p, le)
-                        sv = type_plain_scalar(s, p, ve - p, mut nums)
+                        let ve = strip_inline_comment(sp, p, le)
+                        sv = type_plain_scalar(sp, p, ve - p, mut nums)
                     }
                     let item = alloc_node(mut nodes, sv)
-                    if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, item) }
+                    if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, item) }
                     container_append(mut nodes, arr_node, item)
                     p = next_line
                     break
                 }
 
                 // Block mapping entry: `key: value`
-                let colon = find_map_colon(s, p, le)
+                let colon = find_map_colon(sp, p, le)
                 if colon >= 0 {
                     var tbl_node: i64 = 0
                     if use_pending {
@@ -2337,12 +2363,12 @@ impl YamlDoc {
                         nodes[tbl_node].val = cfg_pack_cont(CFG_TABLE, 0, 0, 0)
                         pending_node = 0
                         pending_indent = -1
-                        if sp >= 256 { failed = true; break }
+                        if sp_depth >= 256 { failed = true; break }
                         stk.push(pack_frame(tbl_node, cur_col, CFG_TABLE))
-                        sp += 1
+                        sp_depth += 1
                         top_node = tbl_node; top_indent = cur_col; top_kind = CFG_TABLE
                         have_root = true
-                    } else if sp > 0 && top_kind == CFG_TABLE && top_indent == cur_col {
+                    } else if sp_depth > 0 && top_kind == CFG_TABLE && top_indent == cur_col {
                         tbl_node = top_node
                     } else {
                         failed = true
@@ -2354,7 +2380,7 @@ impl YamlDoc {
                     var k_ar: i64 = 0
                     if pc == 34 || pc == 39 {
                         var kv: i64 = 0
-                        let kp_end = if pc == 34 { parse_dq_str(s, p, colon, mut kv) } else { parse_sq_str(s, p, colon, mut kv) }
+                        let kp_end = if pc == 34 { parse_dq_str(sp, p, colon, mut kv) } else { parse_sq_str(sp, p, colon, mut kv) }
                         if kp_end < 0 { failed = true; break }
                         if cfg_kind(kv) == CFG_STR {
                             k_off = cfg_str_off(kv)
@@ -2363,42 +2389,45 @@ impl YamlDoc {
                             let roff = cfg_str_off(kv)
                             let rlen = cfg_str_len(kv)
                             let aoff = arena.len()
-                            unescape_into_bytes(s, roff, rlen, cfg_str_style(kv), mut arena)
+                            unescape_into_bytes(sp, roff, rlen, cfg_str_style(kv), mut arena)
                             k_off = aoff
                             k_len = arena.len() - aoff
                             k_ar = 1
                         }
                     } else {
                         var ke = colon
-                        while ke > p && (s[ke - 1] == 32 || s[ke - 1] == 9) { ke -= 1 }
+                        while ke > p {
+                            let ch = __mem.load_u8(sp, ke - 1)
+                            if ch == 32 || ch == 9 { ke -= 1 } else { break }
+                        }
                         k_off = p
                         k_len = ke - p
                     }
 
-                    let is_merge_key = (k_ar == 0 && k_len == 2 && s[k_off] == 60 && s[k_off + 1] == 60)
-                    var vp = skip_hws(s, colon + 1, le)
+                    let is_merge_key = (k_ar == 0 && k_len == 2 && __mem.load_u8(sp, k_off) == 60 && __mem.load_u8(sp, k_off + 1) == 60)
+                    var vp = skip_hws(sp, colon + 1, le)
 
                     var anch_off: i64 = -1
                     var anch_len: i64 = 0
-                    if vp < le && s[vp] == 38 {
+                    if vp < le && __mem.load_u8(sp, vp) == 38 {
                         vp += 1
                         anch_off = vp
-                        while vp < le && s[vp] != 32 && s[vp] != 9 { vp += 1 }
+                        while vp < le && __mem.load_u8(sp, vp) != 32 && __mem.load_u8(sp, vp) != 9 { vp += 1 }
                         anch_len = vp - anch_off
-                        vp = skip_hws(s, vp, le)
+                        vp = skip_hws(sp, vp, le)
                     }
 
-                    if vp >= le || s[vp] == 35 {
+                    if vp >= le || __mem.load_u8(sp, vp) == 35 {
                         let child = alloc_node(mut nodes, CFG_NULL << 60)
                         node_set_key(doc, child, k_off, k_len, k_ar)
                         container_append(mut nodes, tbl_node, child)
-                        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, child) }
+                        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, child) }
                         pending_node = child
                         pending_indent = cur_col
                         p = next_line
                         break
                     }
-                    let vc = s[vp]
+                    let vc = __mem.load_u8(sp, vp)
                     if vc == 123 || vc == 91 {
                         var fn_id: i64 = 0
                         p = parse_flow(doc, vp, mut a_off, mut a_len, mut a_node, mut fn_id, 0)
@@ -2410,22 +2439,22 @@ impl YamlDoc {
                                 c = cfg_next(nodes[c].meta)
                             }
                         } else {
-                            if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, fn_id) }
+                            if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, fn_id) }
                             node_set_key(doc, fn_id, k_off, k_len, k_ar)
                             container_append(mut nodes, tbl_node, fn_id)
                         }
-                        p = skip_hws(s, p, end)
-                        if p < end && s[p] == 35 { p = scan_eol(s, p + 1, end) }
-                        if p < end && s[p] == 13 { p += 1 }
-                        if p < end && s[p] == 10 { p += 1 }
+                        p = skip_hws(sp, p, end)
+                        if p < end && __mem.load_u8(sp, p) == 35 { p = scan_eol(sp, p + 1, end) }
+                        if p < end && __mem.load_u8(sp, p) == 13 { p += 1 }
+                        if p < end && __mem.load_u8(sp, p) == 10 { p += 1 }
                         break
                     }
                     if vc == 124 || vc == 62 {
                         var bv: i64 = 0
-                        p = parse_block_scalar(s, vp, end, cur_col, mut arena, mut bv)
+                        p = parse_block_scalar(sp, vp, end, cur_col, mut arena, mut bv)
                         if p < 0 { failed = true; break }
                         let child = alloc_node(mut nodes, bv)
-                        if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, child) }
+                        if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, child) }
                         node_set_key(doc, child, k_off, k_len, k_ar)
                         container_append(mut nodes, tbl_node, child)
                         break
@@ -2433,13 +2462,16 @@ impl YamlDoc {
                     if vc == 42 {
                         vp += 1
                         let al = vp
-                        while vp < le && s[vp] != 32 && s[vp] != 9 && s[vp] != 35 { vp += 1 }
-                        let ref_id = find_anchor(s, a_off, a_len, a_node, al, vp - al)
+                        while vp < le {
+                            let ac = __mem.load_u8(sp, vp)
+                            if ac != 32 && ac != 9 && ac != 35 { vp += 1 } else { break }
+                        }
+                        let ref_id = find_anchor(sp, a_off, a_len, a_node, al, vp - al)
                         if is_merge_key {
                             merge_into_table(doc, tbl_node, ref_id)
                         } else {
                             let cl = clone_node(mut nodes, ref_id, 0)
-                            if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, cl) }
+                            if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, cl) }
                             node_set_key(doc, cl, k_off, k_len, k_ar)
                             container_append(mut nodes, tbl_node, cl)
                         }
@@ -2448,15 +2480,15 @@ impl YamlDoc {
                     }
                     var sv: i64 = 0
                     if vc == 34 {
-                        if parse_dq_str(s, vp, le, mut sv) < 0 { failed = true; break }
+                        if parse_dq_str(sp, vp, le, mut sv) < 0 { failed = true; break }
                     } else if vc == 39 {
-                        if parse_sq_str(s, vp, le, mut sv) < 0 { failed = true; break }
+                        if parse_sq_str(sp, vp, le, mut sv) < 0 { failed = true; break }
                     } else {
-                        let ve = strip_inline_comment(s, vp, le)
-                        sv = type_plain_scalar(s, vp, ve - vp, mut nums)
+                        let ve = strip_inline_comment(sp, vp, le)
+                        sv = type_plain_scalar(sp, vp, ve - vp, mut nums)
                     }
                     let child = alloc_node(mut nodes, sv)
-                    if anch_off >= 0 { reg_anchor(s, mut a_off, mut a_len, mut a_node, anch_off, anch_len, child) }
+                    if anch_off >= 0 { reg_anchor(sp, mut a_off, mut a_len, mut a_node, anch_off, anch_len, child) }
                     node_set_key(doc, child, k_off, k_len, k_ar)
                     container_append(mut nodes, tbl_node, child)
                     p = next_line
@@ -2467,18 +2499,18 @@ impl YamlDoc {
                 if !have_root {
                     var sv: i64 = 0
                     if pc == 34 {
-                        if parse_dq_str(s, p, le, mut sv) < 0 { failed = true; break }
+                        if parse_dq_str(sp, p, le, mut sv) < 0 { failed = true; break }
                     } else if pc == 39 {
-                        if parse_sq_str(s, p, le, mut sv) < 0 { failed = true; break }
+                        if parse_sq_str(sp, p, le, mut sv) < 0 { failed = true; break }
                     } else if pc == 124 || pc == 62 {
-                        p = parse_block_scalar(s, p, end, -1, mut arena, mut sv)
+                        p = parse_block_scalar(sp, p, end, -1, mut arena, mut sv)
                         if p < 0 { failed = true; break }
                         nodes[root].val = sv
                         have_root = true
                         break
                     } else {
-                        let ve = strip_inline_comment(s, p, le)
-                        sv = type_plain_scalar(s, p, ve - p, mut nums)
+                        let ve = strip_inline_comment(sp, p, le)
+                        sv = type_plain_scalar(sp, p, ve - p, mut nums)
                     }
                     nodes[root].val = sv
                     have_root = true
@@ -2526,7 +2558,7 @@ impl YamlDoc {
     /// Returns `true` if the root mapping contains `key`.
     pub fn has_key(self, key: str) -> bool {
         if self.valid == 0 || self.nodes.len() <= 1 || cfg_kind(self.nodes[1].val) != CFG_TABLE { return false }
-        table_lookup_lazy(self, 1, key, 0, str.len(key)) != 0
+        table_lookup_lazy(self, 1, __mem.ptr_of(key), 0, str.len(key)) != 0
     }
 
     /// Returns unescaped string (or formatted scalar) for top-level `key`, or `""`.
@@ -2534,7 +2566,7 @@ impl YamlDoc {
         if self.valid == 0 || self.nodes.len() <= 1 || cfg_kind(self.nodes[1].val) != CFG_TABLE {
             return str.slice("", 0, 0)
         }
-        let nid = table_lookup_lazy(self, 1, key, 0, str.len(key))
+        let nid = table_lookup_lazy(self, 1, __mem.ptr_of(key), 0, str.len(key))
         if nid == 0 { return str.slice("", 0, 0) }
         node_to_str(self, nid)
     }
@@ -2542,7 +2574,7 @@ impl YamlDoc {
     /// Returns integer value for top-level `key` (or `0`).
     pub fn get_i64(self, key: str) -> i64 {
         if self.valid == 0 || self.nodes.len() <= 1 || cfg_kind(self.nodes[1].val) != CFG_TABLE { return 0 }
-        let nid = table_lookup_lazy(self, 1, key, 0, str.len(key))
+        let nid = table_lookup_lazy(self, 1, __mem.ptr_of(key), 0, str.len(key))
         if nid == 0 { return 0 }
         let v = self.nodes[nid].val
         let k = cfg_kind(v)
@@ -2555,7 +2587,7 @@ impl YamlDoc {
     /// Returns floating-point value for top-level `key` (or `0.0`).
     pub fn get_f64(self, key: str) -> f64 {
         if self.valid == 0 || self.nodes.len() <= 1 || cfg_kind(self.nodes[1].val) != CFG_TABLE { return 0.0 }
-        let nid = table_lookup_lazy(self, 1, key, 0, str.len(key))
+        let nid = table_lookup_lazy(self, 1, __mem.ptr_of(key), 0, str.len(key))
         if nid == 0 { return 0.0 }
         let v = self.nodes[nid].val
         let k = cfg_kind(v)
@@ -2567,7 +2599,7 @@ impl YamlDoc {
     /// Returns boolean value for top-level `key`.
     pub fn get_bool(self, key: str) -> bool {
         if self.valid == 0 || self.nodes.len() <= 1 || cfg_kind(self.nodes[1].val) != CFG_TABLE { return false }
-        let nid = table_lookup_lazy(self, 1, key, 0, str.len(key))
+        let nid = table_lookup_lazy(self, 1, __mem.ptr_of(key), 0, str.len(key))
         if nid == 0 { return false }
         let v = self.nodes[nid].val
         cfg_kind(v) == CFG_BOOL && (v & 1) != 0
@@ -2696,25 +2728,25 @@ fn yb_push_indent(mut out: Bytes, n: i64) {
 }
 
 @inline
-fn yb_needs_quote(s: str, len: i64) -> bool {
+fn yb_needs_quote(sp: i64, len: i64) -> bool {
     if len == 0 { return true }
-    if s[0] < 0 { return true }
-    let c0 = s[0]
-    if c0 == 32 || c0 == 9 || s[len - 1] == 32 || s[len - 1] == 9 { return true }
+    let c0 = __mem.load_u8(sp, 0)
+    let cl = __mem.load_u8(sp, len - 1)
+    if c0 == 32 || c0 == 9 || cl == 32 || cl == 9 { return true }
     if c0 == 45 || c0 == 63 || c0 == 58 || c0 == 44 || c0 == 91 || c0 == 93 || c0 == 123 || c0 == 125 ||
        c0 == 35 || c0 == 38 || c0 == 42 || c0 == 33 || c0 == 124 || c0 == 62 || c0 == 39 || c0 == 34 ||
        c0 == 37 || c0 == 64 || c0 == 96 || c0 == 126
     {
         return true
     }
-    if len == 4 && (eq_src_str_off(s, 0, "true", 0, 4) || eq_src_str_off(s, 0, "True", 0, 4) ||
-                    eq_src_str_off(s, 0, "TRUE", 0, 4) || eq_src_str_off(s, 0, "null", 0, 4) ||
-                    eq_src_str_off(s, 0, "Null", 0, 4) || eq_src_str_off(s, 0, "NULL", 0, 4))
+    if len == 4 && (eq_src_str_off(sp, 0, "true", 0, 4) || eq_src_str_off(sp, 0, "True", 0, 4) ||
+                    eq_src_str_off(sp, 0, "TRUE", 0, 4) || eq_src_str_off(sp, 0, "null", 0, 4) ||
+                    eq_src_str_off(sp, 0, "Null", 0, 4) || eq_src_str_off(sp, 0, "NULL", 0, 4))
     {
         return true
     }
-    if len == 5 && (eq_src_str_off(s, 0, "false", 0, 5) || eq_src_str_off(s, 0, "False", 0, 5) ||
-                    eq_src_str_off(s, 0, "FALSE", 0, 5))
+    if len == 5 && (eq_src_str_off(sp, 0, "false", 0, 5) || eq_src_str_off(sp, 0, "False", 0, 5) ||
+                    eq_src_str_off(sp, 0, "FALSE", 0, 5))
     {
         return true
     }
@@ -2722,7 +2754,7 @@ fn yb_needs_quote(s: str, len: i64) -> bool {
         var all_num = true
         var i: i64 = 0
         while i < len {
-            let c = s[i]
+            let c = __mem.load_u8(sp, i)
             if !((c >= 48 && c <= 57) || c == 46 || c == 45 || c == 43 || c == 101 || c == 69) {
                 all_num = false
                 break
@@ -2733,7 +2765,7 @@ fn yb_needs_quote(s: str, len: i64) -> bool {
     }
     var i: i64 = 0
     while i < len {
-        let c = s[i]
+        let c = __mem.load_u8(sp, i)
         if c < 32 || c == 127 || c == 58 || c == 35 { return true }
         i += 1
     }
@@ -2743,10 +2775,12 @@ fn yb_needs_quote(s: str, len: i64) -> bool {
 @inline
 fn yb_write_scalar(mut out: Bytes, v: str) {
     let len = str.len(v)
-    if hint.unlikely(yb_needs_quote(v, len)) {
-        emit_json_str_src(mut out, v, 0, len)
+    if len == 0 { out.push(34); out.push(34); return }
+    let vp = __mem.ptr_of(v)
+    if hint.unlikely(yb_needs_quote(vp, len)) {
+        emit_json_str_src(mut out, vp, 0, len)
     } else {
-        bytes_push_str_slice(mut out, v, 0, len)
+        bytes_push_ptr_slice(mut out, vp, 0, len)
     }
 }
 
@@ -2886,7 +2920,8 @@ impl YamlBuilder {
         var b = self.buf
         yb_push_indent(mut b, self.indent)
         b.push(35); b.push(32)
-        bytes_push_str_slice(mut b, text, 0, str.len(text))
+        let tlen = str.len(text)
+        if tlen > 0 { bytes_push_ptr_slice(mut b, __mem.ptr_of(text), 0, tlen) }
         b.push(10)
     }
 

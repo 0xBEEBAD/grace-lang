@@ -156,39 +156,59 @@ pub fn spec_md(tab: i64) -> str {
     include_str("STDLIB.md")
 }
 
+fn has_relative_href(html: str) -> bool {
+    var pos: i64 = str.find_from(html, "href=\"", 0)
+    while pos >= 0 {
+        let v = pos + 6
+        let c = str.byte_at(html, v)
+        // Skip absolute URLs (`http...`), anchor links (`#...`), and root paths (`/...`)
+        if c != 47 && c != 35 && !(c == 104 && str.starts_with(str.slice(html, v, v + 4), "http")) {
+            return true
+        }
+        pos = str.find_from(html, "href=\"", v)
+    }
+    false
+}
+
 fn rewrite_editorial_links(html: str) -> str {
+    if !has_relative_href(html) { return html }
     var out = html
-    out = str.replace_all(out, "href=\"./std/INDEX.md", "href=\"/std")
-    out = str.replace_all(out, "href=\"../STDLIB.md", "href=\"/spec/stdlib")
-    out = str.replace_all(out, "href=\"../GRACE.md", "href=\"/spec/grammar")
-    out = str.replace_all(out, "href=\"../bench/", "href=\"https://github.com/egoist/grace/blob/master/bench/")
-    out = str.replace_all(out, "href=\"bench/", "href=\"https://github.com/egoist/grace/blob/master/bench/")
-    out = str.replace_all(out, "href=\"compiler/", "href=\"https://github.com/egoist/grace/blob/master/compiler/")
-    out = str.replace_all(out, "href=\"std/sqlite.grace", "href=\"/std/sqlite")
-    out = str.replace_all(out, "href=\"std/postgres.grace", "href=\"/std/postgres")
-    out = str.replace_all(out, "href=\"../std/index.html\"", "href=\"/std\"")
-    out = str.replace_all(out, "href=\"../std/\"", "href=\"/std\"")
-    out = str.replace_all(out, "href=\"../std/", "href=\"/std/")
-    out = str.replace_all(out, "href=\"std/\"", "href=\"/std\"")
-    out = str.replace_all(out, "href=\"std/", "href=\"/std/")
-    out = str.replace_all(out, "href=\"../tests/", "href=\"https://github.com/egoist/grace/blob/master/tests/")
-    out = str.replace_all(out, "href=\"../examples/", "href=\"https://github.com/egoist/grace/blob/master/examples/")
-    out = str.replace_all(out, "href=\"examples/", "href=\"https://github.com/egoist/grace/blob/master/examples/")
-    out = str.replace_all(out, "href=\"../kampfer.html", "href=\"/vs-kampfer")
-    out = str.replace_all(out, "href=\"../ichor.html", "href=\"/vs-ichor")
-    out = str.replace_all(out, "href=\"../stdlib.html", "href=\"/std")
-    out = str.replace_all(out, "href=\"../spec.html", "href=\"/spec")
-    out = str.replace_all(out, "href=\"../grammar.html", "href=\"/spec/grammar")
-    out = str.replace_all(out, "href=\"../index.html", "href=\"/")
-    out = str.replace_all(out, "href=\"./index.html", "href=\"/docs")
-    var i = 0
-    while i < DOC_COUNT {
-        let sl = doc_slug(i)
-        let href = "href=\"" + doc_path(i)
-        out = str.replace_all(out, "href=\"./" + sl + ".html", href)
-        out = str.replace_all(out, "href=\"./" + sl + ".md", href)
-        out = str.replace_all(out, "href=\"docs/" + sl + ".md", href)
-        i += 1
+    if str.contains(out, "href=\"./std/INDEX.md") { out = str.replace_all(out, "href=\"./std/INDEX.md", "href=\"/std") }
+    if str.contains(out, "href=\"../STDLIB.md") { out = str.replace_all(out, "href=\"../STDLIB.md", "href=\"/spec/stdlib") }
+    if str.contains(out, "href=\"../GRACE.md") { out = str.replace_all(out, "href=\"../GRACE.md", "href=\"/spec/grammar") }
+    if str.contains(out, "href=\"../bench/") { out = str.replace_all(out, "href=\"../bench/", "href=\"https://github.com/egoist/grace/blob/master/bench/") }
+    if str.contains(out, "href=\"bench/") { out = str.replace_all(out, "href=\"bench/", "href=\"https://github.com/egoist/grace/blob/master/bench/") }
+    if str.contains(out, "href=\"compiler/") { out = str.replace_all(out, "href=\"compiler/", "href=\"https://github.com/egoist/grace/blob/master/compiler/") }
+    if str.contains(out, "href=\"std/sqlite.grace") { out = str.replace_all(out, "href=\"std/sqlite.grace", "href=\"/std/sqlite") }
+    if str.contains(out, "href=\"std/postgres.grace") { out = str.replace_all(out, "href=\"std/postgres.grace", "href=\"/std/postgres") }
+    if str.contains(out, "href=\"../std/index.html\"") { out = str.replace_all(out, "href=\"../std/index.html\"", "href=\"/std\"") }
+    if str.contains(out, "href=\"../std/\"") { out = str.replace_all(out, "href=\"../std/\"", "href=\"/std\"") }
+    if str.contains(out, "href=\"../std/") { out = str.replace_all(out, "href=\"../std/", "href=\"/std/") }
+    if str.contains(out, "href=\"std/\"") { out = str.replace_all(out, "href=\"std/\"", "href=\"/std\"") }
+    if str.contains(out, "href=\"std/") { out = str.replace_all(out, "href=\"std/", "href=\"/std/") }
+    if str.contains(out, "href=\"../tests/") { out = str.replace_all(out, "href=\"../tests/", "href=\"https://github.com/egoist/grace/blob/master/tests/") }
+    if str.contains(out, "href=\"../examples/") { out = str.replace_all(out, "href=\"../examples/", "href=\"https://github.com/egoist/grace/blob/master/examples/") }
+    if str.contains(out, "href=\"examples/") { out = str.replace_all(out, "href=\"examples/", "href=\"https://github.com/egoist/grace/blob/master/examples/") }
+    if str.contains(out, "href=\"../kampfer.html") { out = str.replace_all(out, "href=\"../kampfer.html", "href=\"/vs-kampfer") }
+    if str.contains(out, "href=\"../ichor.html") { out = str.replace_all(out, "href=\"../ichor.html", "href=\"/vs-ichor") }
+    if str.contains(out, "href=\"../stdlib.html") { out = str.replace_all(out, "href=\"../stdlib.html", "href=\"/std") }
+    if str.contains(out, "href=\"../spec.html") { out = str.replace_all(out, "href=\"../spec.html", "href=\"/spec") }
+    if str.contains(out, "href=\"../grammar.html") { out = str.replace_all(out, "href=\"../grammar.html", "href=\"/spec/grammar") }
+    if str.contains(out, "href=\"../index.html") { out = str.replace_all(out, "href=\"../index.html", "href=\"/") }
+    if str.contains(out, "href=\"./index.html") { out = str.replace_all(out, "href=\"./index.html", "href=\"/docs") }
+    if str.contains(out, "href=\"./") || str.contains(out, "href=\"docs/") {
+        var i = 0
+        while i < DOC_COUNT {
+            let sl = doc_slug(i)
+            let href = "href=\"" + doc_path(i)
+            let p1 = "href=\"./" + sl + ".html"
+            if str.contains(out, p1) { out = str.replace_all(out, p1, href) }
+            let p2 = "href=\"./" + sl + ".md"
+            if str.contains(out, p2) { out = str.replace_all(out, p2, href) }
+            let p3 = "href=\"docs/" + sl + ".md"
+            if str.contains(out, p3) { out = str.replace_all(out, p3, href) }
+            i += 1
+        }
     }
     out
 }

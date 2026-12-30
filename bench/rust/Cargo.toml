@@ -1,0 +1,22 @@
+[package]
+name = "grace_rust_bench"
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[dependencies]
+ahash = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"
+bumpalo = "3"
+crc32c = "0.6"
+crc32fast = "1"
+flate2 = "1"
+hex = "0.4"
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"

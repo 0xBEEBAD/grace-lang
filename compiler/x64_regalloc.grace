@@ -377,9 +377,9 @@ fn gpr_reg_allowed(reg: i64, must_callee: bool) -> bool {
 }
 
 // Returns `true` if `reg` is permitted for XMM/YMM interval `lv`.
-fn xmm_reg_allowed(reg: i64, must_spill: bool) -> bool {
+fn xmm_reg_allowed(reg: i64, must_spill: bool, xmm_limit: i64) -> bool {
     if must_spill { return false }
-    reg >= 0 && reg < SCRATCH_XMM2
+    reg >= 0 && reg < xmm_limit
 }
 
 // Spill priority score: higher means MORE costly to spill (keep in register).
@@ -397,6 +397,7 @@ fn run_linear_scan_class(
     is_flt_cls: i64,
     reserve_r15: bool,
     avoid_xmm0: bool,
+    xmm_limit: i64,
     order: Vec[i64],
     iv_start: Vec[i64],
     iv_end: Vec[i64],
@@ -473,7 +474,7 @@ fn run_linear_scan_class(
                 let ok_rp = if is_flt_cls == 0 {
                     gpr_reg_allowed(rpreg, must_callee_gpr)
                 } else {
-                    xmm_reg_allowed(rpreg, false)
+                    xmm_reg_allowed(rpreg, false, xmm_limit)
                 }
                 if ok_rp {
                     lv_reg[cur] = rpreg
@@ -500,7 +501,7 @@ fn run_linear_scan_class(
                 gpr_reg_allowed(pref, must_callee_gpr) &&
                 !(iv_cross_div[cur] != 0 && (pref == RAX || pref == RDX))
             } else {
-                xmm_reg_allowed(pref, false) &&
+                xmm_reg_allowed(pref, false, xmm_limit) &&
                 !(avoid_xmm0 && pref == XMM0 && iv_hint[cur] != XMM0)
             }
             if ok && reg_owner[pref] < 0 {
@@ -548,7 +549,7 @@ fn run_linear_scan_class(
                 }
             } else {
                 var xi: i64 = if avoid_xmm0 { 1 } else { 0 }
-                while xi < SCRATCH_XMM2 {
+                while xi < xmm_limit {
                     if reg_owner[xi] < 0 {
                         chosen = xi
                         break
@@ -584,7 +585,7 @@ fn run_linear_scan_class(
             let in_pool = iv_pin_until[act] < cur_st && (if is_flt_cls == 0 {
                 gpr_reg_allowed(act_reg, must_callee_gpr)
             } else {
-                xmm_reg_allowed(act_reg, false)
+                xmm_reg_allowed(act_reg, false, xmm_limit)
             })
             if in_pool {
                 let s = spill_score(iv_weight[act], iv_start[act], iv_end[act])
@@ -712,6 +713,7 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
     var needs_frame_scratch = false
     var has_any_call = false
     var has_sha256 = false
+    var needs_xmm2_scratch = false
     var uses_ymm = false
     var pos: i64 = 0
 
@@ -741,6 +743,14 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
             let dst = m.in_dst[iid]
 
             if ty == MT_V256 { uses_ymm = true }
+            if op == MOP_SHA256RNDS2 || op == MOP_VSHL || op == MOP_VSHR ||
+               op == MOP_VCMP || op == MOP_VBLEND || op == MOP_VMADDUBSW ||
+               op == MOP_VMADDWD || op == MOP_VPACK ||
+               (op == MOP_VMUL && (m.in_sub[iid] == VSUB_U8X16 || m.in_sub[iid] == VSUB_U8X32)) ||
+               ((op == MOP_VMIN || op == MOP_VMAX) && (m.in_sub[iid] == VSUB_I64X2 || m.in_sub[iid] == VSUB_I64X4))
+            {
+                needs_xmm2_scratch = true
+            }
             if op >= MOP_VSPLAT && op <= MOP_VSHL {
                 let sub = m.in_sub[iid]
                 if sub == VSUB_U8X32 || sub == VSUB_I32X8 || sub == VSUB_I64X4 ||
@@ -1169,9 +1179,29 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                             if slv >= 0 && lv_is_flt[slv] == lv_is_flt[dlv] {
                                 iv_partner[dlv] = slv
                             }
+                        } else if (op == MOP_VFMA || op == MOP_FFMA) && m.in_c[iid] >= 0 {
+                            // FMA accumulator coalescing: prefer `dst == c` for zero-copy `vfmadd231*`
+                            let clv = res.vreg_to_lv[m.in_c[iid]]
+                            if clv >= 0 && lv_is_flt[clv] == lv_is_flt[dlv] && iv_partner[dlv] < 0 {
+                                iv_partner[dlv] = clv
+                            }
+                        } else if op == MOP_SELECT && lv_is_flt[dlv] == 0 {
+                            // CMOV coalescing: prefer `dst == vf` (or `vt`) to eliminate a `mov`
+                            let fv = m.in_c[iid]
+                            let tv = m.in_b[iid]
+                            if fv >= 0 && x64_const_inst(m, fv) < 0 {
+                                let flv = res.vreg_to_lv[fv]
+                                if flv >= 0 && lv_is_flt[flv] == 0 && iv_partner[dlv] < 0 {
+                                    iv_partner[dlv] = flv
+                                }
+                            } else if tv >= 0 && x64_const_inst(m, tv) < 0 {
+                                let tlv = res.vreg_to_lv[tv]
+                                if tlv >= 0 && lv_is_flt[tlv] == 0 && iv_partner[dlv] < 0 {
+                                    iv_partner[dlv] = tlv
+                                }
+                            }
                         } else if (op == MOP_ADD || op == MOP_SUB || op == MOP_MUL ||
                                    op == MOP_AND || op == MOP_OR || op == MOP_XOR ||
-                                   op == MOP_FADD || op == MOP_FSUB || op == MOP_FMUL || op == MOP_FDIV ||
                                    op == MOP_SHA256RNDS2 || op == MOP_SHA256MSG1 || op == MOP_SHA256MSG2 ||
                                    op == MOP_AESENC || op == MOP_AESENCLAST || op == MOP_PCLMUL ||
                                    (op == MOP_VSHUF && (m.in_sub[iid] == VSUB_I32X4 || (m.in_sub[iid] == VSUB_I64X4 && m.in_imm[iid] == 0)))) &&
@@ -1460,12 +1490,13 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
         lv += 1
     }
 
+    let xmm_limit = if needs_xmm2_scratch { SCRATCH_XMM2 } else { SCRATCH_XMM0 }
     run_linear_scan_class(
-        0, darwin, false, gpr_order, iv_start, iv_end, iv_weight,
+        0, darwin, false, xmm_limit, gpr_order, iv_start, iv_end, iv_weight,
         iv_cross_call, iv_cross_sys, iv_cross_div, iv_hint, iv_partner, iv_reuse_phi, mut lv_reg,
     )
     run_linear_scan_class(
-        1, false, has_sha256, xmm_order, iv_start, iv_end, iv_weight,
+        1, false, has_sha256, xmm_limit, xmm_order, iv_start, iv_end, iv_weight,
         iv_cross_call, iv_cross_sys, iv_cross_div, iv_hint, iv_partner, iv_reuse_phi, mut lv_reg,
     )
 
@@ -1758,8 +1789,8 @@ fn emit_one_copy(mut a: X64Asm, dk: i64, dv: i64, sk: i64, sv: i64, r11_busy: bo
                 mov_mr(mut a, dbase, dv, SCRATCH_GPR)
             } else {
                 // Bitwise-exact 64-bit copy via XMM14 without touching R11!
-                movsd_xm(mut a, SCRATCH_XMM0, sbase, sv)
-                movsd_mx(mut a, dbase, dv, SCRATCH_XMM0)
+                vmovsd_xm(mut a, SCRATCH_XMM0, sbase, sv)
+                vmovsd_mx(mut a, dbase, dv, SCRATCH_XMM0)
             }
         } else if sk == PC_IMM64 {
             mov_ri64(mut a, SCRATCH_GPR, sv)
@@ -1774,11 +1805,11 @@ fn emit_one_copy(mut a: X64Asm, dk: i64, dv: i64, sk: i64, sv: i64, r11_busy: bo
     // --- XMM 64-bit scalar destination ---
     if dk == PC_XMM64 {
         if sk == PC_XMM64 || sk == PC_XMM128 || sk == PC_YMM256 {
-            movsd_xx(mut a, dv, sv)
+            vmovapd_xx(mut a, dv, sv)
         } else if sk == PC_MEM_RBP_XMM64 || sk == PC_MEM_RBP_GPR {
-            movsd_xm(mut a, dv, RBP, sv)
+            vmovsd_xm(mut a, dv, RBP, sv)
         } else if sk == PC_MEM_RSP_XMM64 || sk == PC_MEM_RSP_GPR {
-            movsd_xm(mut a, dv, RSP, sv)
+            vmovsd_xm(mut a, dv, RSP, sv)
         }
         return
     }
@@ -1787,11 +1818,11 @@ fn emit_one_copy(mut a: X64Asm, dk: i64, dv: i64, sk: i64, sv: i64, r11_busy: bo
     if dk == PC_MEM_RBP_XMM64 || dk == PC_MEM_RSP_XMM64 {
         let dbase = if dk == PC_MEM_RBP_XMM64 { RBP } else { RSP }
         if pc_is_xmm_reg(sk) {
-            movsd_mx(mut a, dbase, dv, sv)
+            vmovsd_mx(mut a, dbase, dv, sv)
         } else if pc_is_rbp_mem(sk) || pc_is_rsp_mem(sk) {
             let sbase = if pc_is_rbp_mem(sk) { RBP } else { RSP }
-            movsd_xm(mut a, SCRATCH_XMM0, sbase, sv)
-            movsd_mx(mut a, dbase, dv, SCRATCH_XMM0)
+            vmovsd_xm(mut a, SCRATCH_XMM0, sbase, sv)
+            vmovsd_mx(mut a, dbase, dv, SCRATCH_XMM0)
         }
         return
     }

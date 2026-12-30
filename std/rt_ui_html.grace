@@ -77,26 +77,41 @@ fn widget_attrs(mut attrs: StringBuilder, node: PureUiNode) {
     attrs.push_byte(34)
 }
 
+fn push_range(mut out: StringBuilder, s: str, start0: i64, end0: i64) {
+    let n = str.len(s)
+    let start = if start0 < 0 { 0 } else { start0 }
+    let end = if end0 > n { n } else { end0 }
+    if end <= start { return }
+    let p = __mem.ptr_of(s)
+    var i = start
+    while i < end {
+        out.push_byte(__mem.load_u8(p, i))
+        i += 1
+    }
+}
+
 // Scope document selectors to the declarative shadow tree. Match complete
 // identifiers so classes such as .body-copy and variables remain intact.
 fn shadow_css(mut out: StringBuilder, css: str) {
     let n = str.len(css)
+    let p = __mem.ptr_of(css)
     var i = 0
     while i < n {
-        let prev = if i == 0 { 0 } else { css[i - 1] }
+        let prev = if i == 0 { 0 } else { __mem.load_u8(p, i - 1) }
         if i + 4 <= n && (prev <= 32 || prev == 125 || prev == 44 || prev == 123 || prev == 59) {
-            let next = if i + 4 < n { css[i + 4] } else { 0 }
+            let next = if i + 4 < n { __mem.load_u8(p, i + 4) } else { 0 }
             if next == 123 || next == 44 || next <= 32 || next == 46 || next == 58 || next == 62 {
-                let word = str.slice(css, i, i + 4)
-                if str.eq(word, "html") || str.eq(word, "body") {
+                let c0 = __mem.load_u8(p, i)
+                if (c0 == 104 && __mem.load_u8(p, i + 1) == 116 && __mem.load_u8(p, i + 2) == 109 && __mem.load_u8(p, i + 3) == 108) ||
+                   (c0 == 98 && __mem.load_u8(p, i + 1) == 111 && __mem.load_u8(p, i + 2) == 100 && __mem.load_u8(p, i + 3) == 121) {
                     out.push_str(".grace-wv-body")
                     i += 4
                     continue
                 }
             }
         }
-        if css[i] == 58 && i + 5 <= n && str.eq(str.slice(css, i, i + 5), ":root") {
-            let next = if i + 5 < n { css[i + 5] } else { 0 }
+        if __mem.load_u8(p, i) == 58 && i + 5 <= n && __mem.load_u8(p, i + 1) == 114 && __mem.load_u8(p, i + 2) == 111 && __mem.load_u8(p, i + 3) == 111 && __mem.load_u8(p, i + 4) == 116 {
+            let next = if i + 5 < n { __mem.load_u8(p, i + 5) } else { 0 }
             if !(next == 45 || next == 95 || (next >= 48 && next <= 57) ||
                  (next >= 65 && next <= 90) || (next >= 97 && next <= 122)) {
                 out.push_str(":host")
@@ -104,7 +119,7 @@ fn shadow_css(mut out: StringBuilder, css: str) {
                 continue
             }
         }
-        out.push_byte(css[i])
+        out.push_byte(__mem.load_u8(p, i))
         i += 1
     }
 }
@@ -132,10 +147,10 @@ fn shadow_content(mut out: StringBuilder, html: str) {
         let is_style = style >= 0 && (script < 0 || style < script)
         let tag = if is_style { style } else { script }
         if tag < 0 {
-            body.push_slice(html, pos, str.len(html))
+            push_range(mut body, html, pos, str.len(html))
             break
         }
-        body.push_slice(html, pos, tag)
+        push_range(mut body, html, pos, tag)
         let gt = str.find_from(lower, ">", tag)
         if gt < 0 { break }
         let end = find_tag(lower, if is_style { "</style" } else { "</script" }, gt + 1)
@@ -157,7 +172,7 @@ fn shadow_content(mut out: StringBuilder, html: str) {
     let rules = css.finish()
     out.push_str(rules)
     out.push_str("</style><div class=\"grace-wv-body\">")
-    out.push_slice(stripped, start, if close < 0 { str.len(stripped) } else { close })
+    push_range(mut out, stripped, start, if close < 0 { str.len(stripped) } else { close })
     out.push_str("</div></template>")
 }
 
@@ -252,28 +267,30 @@ pub fn render_base_css(mut out: StringBuilder, win: NuiWindow) {
 // style. Give each interactive declaration priority over those base values.
 pub fn render_css(mut out: StringBuilder, css: str) {
     let n = str.len(css)
+    let p = __mem.ptr_of(css)
     var state = false
     var start = 0
     var i = 0
     while i < n {
-        let c = css[i]
+        let c = __mem.load_u8(p, i)
         if c == 123 && i >= 6 {
             state = false
-            if css[i - 6] == 58 {
-                let pseudo = str.slice(css, i - 6, i)
-                state = str.eq(pseudo, ":hover") || str.eq(pseudo, ":focus")
-            } else if i >= 7 && css[i - 7] == 58 {
-                state = str.eq(str.slice(css, i - 7, i), ":active")
+            if __mem.load_u8(p, i - 6) == 58 {
+                let c1 = __mem.load_u8(p, i - 5)
+                state = (c1 == 104 && __mem.load_u8(p, i - 4) == 111 && __mem.load_u8(p, i - 3) == 118 && __mem.load_u8(p, i - 2) == 101 && __mem.load_u8(p, i - 1) == 114) ||
+                        (c1 == 102 && __mem.load_u8(p, i - 4) == 111 && __mem.load_u8(p, i - 3) == 99 && __mem.load_u8(p, i - 2) == 117 && __mem.load_u8(p, i - 1) == 115)
+            } else if i >= 7 && __mem.load_u8(p, i - 7) == 58 {
+                state = __mem.load_u8(p, i - 6) == 97 && __mem.load_u8(p, i - 5) == 99 && __mem.load_u8(p, i - 4) == 116 && __mem.load_u8(p, i - 3) == 105 && __mem.load_u8(p, i - 2) == 118 && __mem.load_u8(p, i - 1) == 101
             }
         } else if c == 125 { state = false }
         else if state && c == 59 {
-            out.push_slice(css, start, i)
+            push_range(mut out, css, start, i)
             out.push_str("!important")
             start = i
         }
         i += 1
     }
-    out.push_slice(css, start, n)
+    push_range(mut out, css, start, n)
 }
 
 // render_ssr_parts borrows a widget's markup only until it has copied that

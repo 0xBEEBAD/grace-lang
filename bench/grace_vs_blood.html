@@ -5,195 +5,46 @@
 <meta name="viewport" content="width=800, initial-scale=1" />
 <title>Grace vs Blood</title>
 <style>
-  * {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
-    width: 800px;
-    height: 1000px;
-    overflow: hidden;
-    background: #f6f3ec;
-    color: #111111;
+    width: 800px; height: 1080px; overflow: hidden;
+    background: #f6f3ec; color: #111111;
     font-family: "Inter", "Adwaita Sans", "Helvetica Neue", "Liberation Sans", "Noto Sans", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-  .poster {
-    width: 800px;
-    height: 1000px;
-    padding: 44px 56px 38px;
-    display: flex;
-    flex-direction: column;
-  }
-
-  /* Header */
-  .title-line {
-    display: flex;
-    align-items: baseline;
-    line-height: 0.96;
-  }
-  .t-grace {
-    font-size: 72px;
-    font-weight: 800;
-    letter-spacing: -0.045em;
-    color: #111111;
-  }
-  .t-vs {
-    font-size: 36px;
-    font-weight: 500;
-    letter-spacing: -0.02em;
-    color: #afa99f;
-    margin: 0 13px;
-  }
-  .t-blood {
-    font-size: 72px;
-    font-weight: 800;
-    letter-spacing: -0.045em;
-    color: #e02828;
-  }
-
-  .sub-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-top: 11px;
-    margin-bottom: 24px;
-  }
-  .subtitle {
-    font-size: 15px;
-    font-weight: 500;
-    color: #777269;
-    letter-spacing: -0.01em;
-  }
-  .legend {
-    display: flex;
-    align-items: center;
-    gap: 18px;
-    font-size: 15px;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-  }
-  .leg-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    white-space: nowrap;
-  }
-  .leg-item.blood {
-    color: #e02828;
-  }
-  .swatch {
-    width: 11px;
-    height: 11px;
-    display: inline-block;
-  }
+  .poster { width: 800px; height: 1080px; padding: 38px 52px 30px; display: flex; flex-direction: column; }
+  .title-line { display: flex; align-items: baseline; line-height: 0.96; }
+  .t-grace { font-size: 68px; font-weight: 800; letter-spacing: -0.045em; color: #111111; }
+  .t-vs { font-size: 34px; font-weight: 500; letter-spacing: -0.02em; color: #afa99f; margin: 0 13px; }
+  .t-other { font-size: 68px; font-weight: 800; letter-spacing: -0.045em; color: #e02828; }
+  .sub-row { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; margin-bottom: 18px; }
+  .subtitle { font-size: 14.5px; font-weight: 500; color: #777269; letter-spacing: -0.01em; }
+  .legend { display: flex; align-items: center; gap: 16px; font-size: 14.5px; font-weight: 700; letter-spacing: -0.01em; }
+  .leg-item { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .leg-item.other { color: #e02828; }
+  .swatch { width: 11px; height: 11px; display: inline-block; }
   .swatch.grace { background: #111111; }
-  .swatch.blood { background: #e02828; }
-
-  /* Rows */
-  .rows {
-    display: flex;
-    flex-direction: column;
-    gap: 17px;
-    flex: 1;
-  }
-  .row-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: 6px;
-  }
-  .row-name-wrap {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-  }
-  .row-name {
-    font-size: 20.5px;
-    font-weight: 700;
-    letter-spacing: -0.025em;
-    color: #111111;
-  }
-  .row-desc {
-    font-size: 12.5px;
-    font-weight: 500;
-    color: #8f897f;
-    font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace;
-    letter-spacing: -0.02em;
-  }
-  .mult {
-    font-size: 25px;
-    font-weight: 700;
-    line-height: 1;
-    letter-spacing: -0.03em;
-    font-variant-numeric: tabular-nums;
-    display: inline-block;
-    transform: scaleX(0.84);
-    transform-origin: right baseline;
-  }
+  .swatch.other { background: #e02828; }
+  .rows { display: flex; flex-direction: column; gap: 9px; flex: 1; }
+  .row-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+  .row-name-wrap { display: flex; align-items: baseline; gap: 9px; }
+  .row-name { font-size: 15.5px; font-weight: 700; letter-spacing: -0.025em; color: #111111; }
+  .row-desc { font-size: 11.0px; font-weight: 500; color: #8f897f; font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace; letter-spacing: -0.02em; }
+  .mult { font-size: 18.5px; font-weight: 700; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; display: inline-block; transform: scaleX(0.84); transform-origin: right baseline; }
   .mult.win-grace { color: #111111; }
-  .mult.tie       { color: #9c968d; }
-  .mult.win-blood { color: #e02828; }
-
-  .bars {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .bar-line {
-    display: flex;
-    align-items: center;
-    height: 21px;
-    width: 100%;
-  }
-  .bar {
-    height: 21px;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    padding-right: 9px;
-    flex-shrink: 0;
-  }
+  .mult.tie { color: #9c968d; }
+  .mult.win-other { color: #e02828; }
+  .bars { display: flex; flex-direction: column; gap: 3px; }
+  .bar-line { display: flex; align-items: center; height: 15px; width: 100%; }
+  .bar { height: 15px; display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; flex-shrink: 0; }
   .bar.grace { background: #111111; }
-  .bar.blood { background: #e02828; }
-  .bar-val {
-    font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: #f6f3ec;
-    white-space: nowrap;
-    letter-spacing: -0.01em;
-  }
-  .bar-val-out {
-    font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: #111111;
-    margin-left: 9px;
-    white-space: nowrap;
-    letter-spacing: -0.01em;
-  }
-
-  /* Footer */
-  .footer {
-    margin-top: auto;
-    padding-top: 10px;
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace;
-    font-size: 12px;
-  }
-  .foot-left {
-    color: #7c766d;
-    letter-spacing: -0.01em;
-  }
-  .foot-right {
-    color: #111111;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-  }
+  .bar.other { background: #e02828; }
+  .bar-val { font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace; font-size: 11.0px; font-weight: 600; color: #f6f3ec; white-space: nowrap; letter-spacing: -0.01em; }
+  .bar-val-out { font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace; font-size: 11.0px; font-weight: 600; color: #111111; margin-left: 8px; white-space: nowrap; letter-spacing: -0.01em; }
+  .bar-val-out.other-txt { color: #e02828; }
+  .footer { margin-top: auto; padding-top: 10px; display: flex; justify-content: space-between; align-items: baseline; font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", "Liberation Mono", monospace; font-size: 11.5px; }
+  .foot-left { color: #7c766d; letter-spacing: -0.01em; }
+  .foot-right { color: #111111; font-weight: 700; letter-spacing: -0.01em; }
 </style>
 </head>
 <body>
@@ -201,176 +52,176 @@
   <div class="title-line">
     <span class="t-grace">Grace</span>
     <span class="t-vs">vs</span>
-    <span class="t-blood">Blood</span>
+    <span class="t-other">Blood</span>
   </div>
-
   <div class="sub-row">
-    <div class="subtitle">Self-hosted · Ryzen 7 9700X · lower is better</div>
+    <div class="subtitle">Core Runtime · Ryzen 7 9700X · lower is better</div>
     <div class="legend">
-      <span class="leg-item"><span class="swatch grace"></span>Grace 0.3.1</span>
-      <span class="leg-item blood"><span class="swatch blood"></span>Blood 0.0.26</span>
+      <span class="leg-item"><span class="swatch grace"></span>Grace 0.3.2</span>
+      <span class="leg-item other"><span class="swatch other"></span>Blood 0.0.26</span>
     </div>
   </div>
-
   <div class="rows">
-    <!-- 1. race: 0.26 ms / 1.42 MiB vs 383.52 ms / 374.10 MiB (1464x, -99.6% RAM) -->
     <div class="row">
       <div class="row-head">
         <div class="row-name-wrap">
           <span class="row-name">race</span>
           <span class="row-desc">1k det · fiber pool vs vm (-99.6% RAM)</span>
         </div>
-        <span class="mult win-grace">1464×</span>
+        <span class="mult win-grace">1493×</span>
       </div>
       <div class="bars">
-        <div class="bar-line">
-          <div class="bar grace" style="width: 5px; padding-right: 0;"></div>
-          <span class="bar-val-out">0.26 ms · 1.4 MiB</span>
-        </div>
-        <div class="bar-line">
-          <div class="bar blood" style="width: 100%;"><span class="bar-val">384 ms · 374.1 MiB</span></div>
-        </div>
+        <div class="bar-line"><div class="bar grace" style="width: 0.8%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">0.26 ms · 1.4 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">387 ms · 374.0 MiB</span></div></div>
       </div>
     </div>
-
-    <!-- 2. trees: 99.75 ms / 12.08 MiB vs 449.56 ms / 17.80 MiB (4.51x, -32% RAM) -->
     <div class="row">
       <div class="row-head">
         <div class="row-name-wrap">
           <span class="row-name">trees</span>
           <span class="row-desc">10.6M nodes · arena vs heap (-32% RAM)</span>
         </div>
-        <span class="mult win-grace">4.5×</span>
+        <span class="mult win-grace">4.6×</span>
       </div>
       <div class="bars">
-        <div class="bar-line">
-          <div class="bar grace" style="width: 22.2%; padding-right: 0;"></div>
-          <span class="bar-val-out">99.8 ms · 12.1 MiB</span>
-        </div>
-        <div class="bar-line">
-          <div class="bar blood" style="width: 100%;"><span class="bar-val">450 ms · 17.8 MiB</span></div>
-        </div>
+        <div class="bar-line"><div class="bar grace" style="width: 21.7%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">98.8 ms · 12.1 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">455 ms · 17.8 MiB</span></div></div>
       </div>
     </div>
-
-    <!-- 3. vecsum: 26.54 ms / 11.70 MiB vs 93.63 ms / 9.56 MiB (3.53x) -->
-    <div class="row">
-      <div class="row-head">
-        <div class="row-name-wrap">
-          <span class="row-name">vecsum</span>
-          <span class="row-desc">500M reads · 4× avx2 autovec</span>
-        </div>
-        <span class="mult win-grace">3.5×</span>
-      </div>
-      <div class="bars">
-        <div class="bar-line">
-          <div class="bar grace" style="width: 28.3%;"><span class="bar-val">26.5 ms · 11.7 MiB</span></div>
-        </div>
-        <div class="bar-line">
-          <div class="bar blood" style="width: 100%;"><span class="bar-val">93.6 ms · 9.6 MiB</span></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 4. churn: 92.60 ms / 7.61 MiB vs 318.52 ms / 9.56 MiB (3.44x, -20% RAM) -->
     <div class="row">
       <div class="row-head">
         <div class="row-name-wrap">
           <span class="row-name">churn</span>
-          <span class="row-desc">4 GB alloc · avx2 mod-iv + raii (-20% RAM)</span>
+          <span class="row-desc">4 GB vec · avx2 + raii (-20% RAM)</span>
         </div>
-        <span class="mult win-grace">3.4×</span>
+        <span class="mult win-grace">4.0×</span>
       </div>
       <div class="bars">
-        <div class="bar-line">
-          <div class="bar grace" style="width: 29.1%;"><span class="bar-val">92.6 ms · 7.6 MiB</span></div>
-        </div>
-        <div class="bar-line">
-          <div class="bar blood" style="width: 100%;"><span class="bar-val">319 ms · 9.6 MiB</span></div>
-        </div>
+        <div class="bar-line"><div class="bar grace" style="width: 25.2%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">80.2 ms · 7.6 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">319 ms · 9.6 MiB</span></div></div>
       </div>
     </div>
-
-    <!-- 5. tail_lcg: 2.90 ms / 1.42 MiB vs 4.75 ms / 1.80 MiB (1.64x, -21% RAM) -->
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">vecsum</span>
+          <span class="row-desc">500M i64 reads · avx2</span>
+        </div>
+        <span class="mult win-grace">3.5×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 28.8%; min-width: 5px; padding-right: 0;"></div><span class="bar-val-out">26.8 ms · 11.7 MiB</span></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">93.0 ms · 9.5 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">mergesort</span>
+          <span class="row-desc">2M i64 · cmov branchless merge</span>
+        </div>
+        <span class="mult win-grace">1.77×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 56.6%;"><span class="bar-val">71.3 ms · 30.5 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">126 ms · 32.4 MiB</span></div></div>
+      </div>
+    </div>
     <div class="row">
       <div class="row-head">
         <div class="row-name-wrap">
           <span class="row-name">tail_lcg</span>
-          <span class="row-desc">50M steps · 16× affine collapse (-21% RAM)</span>
+          <span class="row-desc">50M tail calls · self-hosted</span>
         </div>
-        <span class="mult win-grace">1.6×</span>
+        <span class="mult win-grace">1.62×</span>
       </div>
       <div class="bars">
-        <div class="bar-line">
-          <div class="bar grace" style="width: 61.1%;"><span class="bar-val">2.9 ms · 1.4 MiB</span></div>
-        </div>
-        <div class="bar-line">
-          <div class="bar blood" style="width: 100%;"><span class="bar-val">4.8 ms · 1.8 MiB</span></div>
-        </div>
+        <div class="bar-line"><div class="bar grace" style="width: 61.6%;"><span class="bar-val">2.91 ms · 1.4 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">4.73 ms · 1.8 MiB</span></div></div>
       </div>
     </div>
-
-    <!-- 6. collatz: 75.52 ms / 1.42 MiB vs 118.61 ms / 1.76 MiB (1.57x, -19% RAM) -->
     <div class="row">
       <div class="row-head">
         <div class="row-name-wrap">
           <span class="row-name">collatz</span>
-          <span class="row-desc">1..=1M · cmov branchless (-19% RAM)</span>
+          <span class="row-desc">1..=1M · baseline RSS (-20% RAM)</span>
         </div>
-        <span class="mult win-grace">1.6×</span>
+        <span class="mult win-grace">1.58×</span>
       </div>
       <div class="bars">
-        <div class="bar-line">
-          <div class="bar grace" style="width: 63.7%;"><span class="bar-val">75.5 ms · 1.4 MiB</span></div>
-        </div>
-        <div class="bar-line">
-          <div class="bar blood" style="width: 100%;"><span class="bar-val">119 ms · 1.8 MiB</span></div>
-        </div>
+        <div class="bar-line"><div class="bar grace" style="width: 63.1%;"><span class="bar-val">75.4 ms · 1.4 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">119 ms · 1.8 MiB</span></div></div>
       </div>
     </div>
-
-    <!-- 7. sieve: 112.00 ms / 47.59 MiB vs 128.29 ms / 49.55 MiB (1.15x, -4% RAM) -->
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">spectral</span>
+          <span class="row-desc">5500×5500 · auto-vec f64x4</span>
+        </div>
+        <span class="mult win-grace">1.52×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 65.9%;"><span class="bar-val">122 ms · 1.4 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">186 ms · 2.0 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">nbody</span>
+          <span class="row-desc">10M steps · fma + slp f64x2</span>
+        </div>
+        <span class="mult win-grace">1.27×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 78.8%;"><span class="bar-val">131 ms · 1.4 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">167 ms · 1.9 MiB</span></div></div>
+      </div>
+    </div>
     <div class="row">
       <div class="row-head">
         <div class="row-name-wrap">
           <span class="row-name">sieve</span>
-          <span class="row-desc">50M bytes · dbm elided (-4% RAM)</span>
+          <span class="row-desc">50M bytes · prime sieve</span>
         </div>
         <span class="mult win-grace">1.15×</span>
       </div>
       <div class="bars">
-        <div class="bar-line">
-          <div class="bar grace" style="width: 87.3%;"><span class="bar-val">112 ms · 47.6 MiB</span></div>
-        </div>
-        <div class="bar-line">
-          <div class="bar blood" style="width: 100%;"><span class="bar-val">128 ms · 49.6 MiB</span></div>
-        </div>
+        <div class="bar-line"><div class="bar grace" style="width: 86.9%;"><span class="bar-val">109 ms · 47.6 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">126 ms · 49.7 MiB</span></div></div>
       </div>
     </div>
-
-    <!-- 8. qsort: 109.27 ms / 15.23 MiB vs 113.97 ms / 17.18 MiB (1.04x, -11% RAM) -->
     <div class="row">
       <div class="row-head">
         <div class="row-name-wrap">
           <span class="row-name">qsort</span>
-          <span class="row-desc">2M i64 · 16 MB (-11% RAM)</span>
+          <span class="row-desc">2M i64 · in-place quicksort</span>
         </div>
-        <span class="mult win-grace">1.04×</span>
+        <span class="mult win-grace">1.05×</span>
       </div>
       <div class="bars">
-        <div class="bar-line">
-          <div class="bar grace" style="width: 95.9%;"><span class="bar-val">109 ms · 15.2 MiB</span></div>
+        <div class="bar-line"><div class="bar grace" style="width: 95.1%;"><span class="bar-val">109 ms · 15.2 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 100.0%;"><span class="bar-val">114 ms · 17.2 MiB</span></div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-head">
+        <div class="row-name-wrap">
+          <span class="row-name">matmul</span>
+          <span class="row-desc">512³ f64 · avx2 fma axpy</span>
         </div>
-        <div class="bar-line">
-          <div class="bar blood" style="width: 100%;"><span class="bar-val">114 ms · 17.2 MiB</span></div>
-        </div>
+        <span class="mult win-other">0.98×</span>
+      </div>
+      <div class="bars">
+        <div class="bar-line"><div class="bar grace" style="width: 100.0%;"><span class="bar-val">11.7 ms · 6.0 MiB</span></div></div>
+        <div class="bar-line"><div class="bar other" style="width: 97.7%;"><span class="bar-val">11.4 ms · 7.9 MiB</span></div></div>
       </div>
     </div>
   </div>
-
   <div class="footer">
-    <span class="foot-left">Native --release · ABBA median · 8/8 speed wins · beats old LLVM Grace 8/8</span>
-    <span class="foot-right">grace-lang</span>
+    <span class="foot-left">grace 0.3.2 self-hosted vs blood 0.0.26 llvm · abba medians</span>
+    <span class="foot-right">11/12 wins</span>
   </div>
 </div>
 </body>

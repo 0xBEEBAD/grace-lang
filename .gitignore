@@ -4,3 +4,5 @@
 *.wasm
 site/dist/
 site/preview-*.png
+bench/rust/target/
+bench/db/rust/target/

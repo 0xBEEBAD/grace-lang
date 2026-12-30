@@ -12,6 +12,11 @@ use std.simd.{u8x16, u8x32, i32x4, i32x8}
 const B64_STD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 const B64_URL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 const B32_STD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+const HEX_LOW: str = "0123456789abcdef"
+
+static mut g_hex_lut_ready: i64 = 0
+static mut g_hex_simd_tbl: i64 = 0
+static mut g_hex_dec_lut: i64 = 0
 
 static mut g_b64_lut_ready: i64 = 0
 static mut g_b64_enc12_std: i64 = 0
@@ -229,6 +234,71 @@ const B64_DEC: str = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~n~n~odefghijklm
 const URL_DEC: str = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~n~~defghijklm~~~~~~~0123456789:;<=>?@ABCDEFGHI~~~~o~JKLMNOPQRSTUVWXYZ[\\]^_`abc~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 const B32_DEC: str = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~JKLMNO~~~~~~~~~0123456789:;<=>?@ABCDEFGHI~~~~~~0123456789:;<=>?@ABCDEFGHI~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 
+fn ensure_hex_luts() {
+    if g_hex_lut_ready != 0 { return }
+    // 192-byte portable 256-bit SIMD Hex encode & decode tables (6 x 32-byte vectors):
+    //   +0:   enc_shuf_dup  ([0,0..7,7] in lane 0, [8,8..15,15] in lane 1)
+    //   +32:  enc_hex_lut   ("0123456789abcdef" x2)
+    //   +64:  dec_lo_lut    (0x10 for '0'/'7..9', 0x19 for '1..6', 0 for others)
+    //   +96:  dec_hi_lut    (hi=3 -> 0x10, hi=4/6 -> 0x09; ok = lo&hi -> 0=bad, 0x10=dig, 9=alpha)
+    //   +128: dec_pack_lo   ([0,2,4,6,8,10,12,14, 0x80 x8] x2)
+    //   +160: dec_pack_hi   ([0x80 x8, 0,2,4,6,8,10,12,14] x2)
+    let tbl = grace_alloc(192)
+    __mem.memset(tbl, 0, 192)
+    var k: i64 = 0
+    while k < 8 {
+        __mem.store_u8(tbl, k * 2, k)
+        __mem.store_u8(tbl, k * 2 + 1, k)
+        __mem.store_u8(tbl, 16 + k * 2, k + 8)
+        __mem.store_u8(tbl, 16 + k * 2 + 1, k + 8)
+        k += 1
+    }
+    let p_hex = __mem.ptr_of(HEX_LOW)
+    __mem.memcpy(tbl + 32, p_hex, 16)
+    __mem.memcpy(tbl + 48, p_hex, 16)
+
+    var lane: i64 = 0
+    while lane < 2 {
+        let lo_b = 64 + lane * 16
+        __mem.store_u8(tbl, lo_b + 0, 0x10)
+        var d: i64 = 1
+        while d <= 6 { __mem.store_u8(tbl, lo_b + d, 0x19); d += 1 }
+        while d <= 9 { __mem.store_u8(tbl, lo_b + d, 0x10); d += 1 }
+
+        let hi_b = 96 + lane * 16
+        __mem.store_u8(tbl, hi_b + 3, 0x10)
+        __mem.store_u8(tbl, hi_b + 4, 0x09)
+        __mem.store_u8(tbl, hi_b + 6, 0x09)
+
+        let pl_b = 128 + lane * 16
+        let ph_b = 160 + lane * 16
+        k = 0
+        while k < 8 {
+            __mem.store_u8(tbl, pl_b + k, k * 2)
+            __mem.store_u8(tbl, pl_b + 8 + k, 0x80)
+            __mem.store_u8(tbl, ph_b + k, 0x80)
+            __mem.store_u8(tbl, ph_b + 8 + k, k * 2)
+            k += 1
+        }
+        lane += 1
+    }
+
+    let dlut = grace_alloc(256)
+    __mem.memset(dlut, 255, 256)
+    var c: i64 = 0
+    while c < 10 { __mem.store_u8(dlut, 48 + c, c); c += 1 }
+    c = 0
+    while c < 6 {
+        __mem.store_u8(dlut, 65 + c, 10 + c)
+        __mem.store_u8(dlut, 97 + c, 10 + c)
+        c += 1
+    }
+
+    g_hex_simd_tbl = tbl
+    g_hex_dec_lut = dlut
+    g_hex_lut_ready = 1
+}
+
 // Pack both nibbles into separate byte lanes. Adding six carries into bit 4
 // exactly for digits 10..15, which need the extra 'a' - '0' - 10 adjustment.
 @inline
@@ -237,89 +307,196 @@ fn hex_pair(b: i64) -> i64 {
     nibbles + 0x3030 + (((nibbles + 0x0606) & 0x1010) >> 4) * 39
 }
 
-@inline
-fn hex_digit(c: i64) -> i64 {
-    if c >= 48 && c <= 57 { return c - 48 }
-    let lower = c | 32
-    if lower >= 97 && lower <= 102 { return lower - 87 }
-    -1
+@hot
+fn hex_encode_raw(src_ptr: i64, n: i64) -> str {
+    if n <= 0 { return "" }
+    let out_len = n << 1
+    let dst_ptr = grace_alloc(out_len + 1)
+    var i: i64 = 0
+    var o: i64 = 0
+    if n >= 16 {
+        ensure_hex_luts()
+        let tbl = g_hex_simd_tbl
+        let shuf_dup  = __mem.load_u8x32(tbl, 0)
+        let hex_lut   = __mem.load_u8x32(tbl, 32)
+        let mask_even = i32x8.splat(0x000F000F).as_u8x32()
+        let mask_odd  = i32x8.splat(0x0F000F00).as_u8x32()
+        while i + 32 <= n {
+            let in0 = __mem.load_u8x16(src_ptr + i, 0)
+            let in1 = __mem.load_u8x16(src_ptr + i, 16)
+            let d0 = in0.concat(in0).shuffle(shuf_dup)
+            let d1 = in1.concat(in1).shuffle(shuf_dup)
+            let nib0 = (d0.as_i32x8().shr(4).as_u8x32() & mask_even) | (d0 & mask_odd)
+            let nib1 = (d1.as_i32x8().shr(4).as_u8x32() & mask_even) | (d1 & mask_odd)
+            __mem.store_u8x32(dst_ptr + o, hex_lut.shuffle(nib0))
+            __mem.store_u8x32(dst_ptr + o + 32, hex_lut.shuffle(nib1))
+            i += 32
+            o += 64
+        }
+        if i + 16 <= n {
+            let in0 = __mem.load_u8x16(src_ptr + i, 0)
+            let d0 = in0.concat(in0).shuffle(shuf_dup)
+            let nib0 = (d0.as_i32x8().shr(4).as_u8x32() & mask_even) | (d0 & mask_odd)
+            __mem.store_u8x32(dst_ptr + o, hex_lut.shuffle(nib0))
+            i += 16
+            o += 32
+        }
+    }
+    while i + 4 <= n {
+        let p0 = hex_pair(__mem.load_u8(src_ptr, i))
+        let p1 = hex_pair(__mem.load_u8(src_ptr, i + 1))
+        let p2 = hex_pair(__mem.load_u8(src_ptr, i + 2))
+        let p3 = hex_pair(__mem.load_u8(src_ptr, i + 3))
+        __mem.store_i64(dst_ptr, o, p0 | (p1 << 16) | (p2 << 32) | (p3 << 48))
+        i += 4
+        o += 8
+    }
+    while i < n {
+        __mem.store_u16(dst_ptr, o, hex_pair(__mem.load_u8(src_ptr, i)))
+        i += 1
+        o += 2
+    }
+    __mem.store_u8(dst_ptr, out_len, 0)
+    __mem.str_from_ptr(dst_ptr)
 }
 
 /// Encodes raw `Bytes` as a lowercase hexadecimal string.
 pub fn hex_encode_bytes(b: Bytes) -> str {
     let n = b.len()
     if n <= 0 { return "" }
-    var out = Bytes.zeroed(n << 1)
-    var i: i64 = 0
-    var o: i64 = 0
-    while i + 4 <= n {
-        let p0 = hex_pair(b[i])
-        let p1 = hex_pair(b[i + 1])
-        let p2 = hex_pair(b[i + 2])
-        let p3 = hex_pair(b[i + 3])
-        let w = p0 | (p1 << 16) | (p2 << 32) | (p3 << 48)
-        out.write_u64_le(o, w)
-        i += 4
-        o += 8
-    }
-    while i < n {
-        out.write_u16_le(o, hex_pair(b[i]))
-        i += 1
-        o += 2
-    }
-    out.to_str()
+    hex_encode_raw(__mem.load_i64(__mem.ptr_of(b), 0), n)
 }
 
 /// Encodes UTF-8 bytes of `s` directly as a lowercase hexadecimal string.
 pub fn hex_encode_str(s: str) -> str {
     let n = str.len(s)
     if n <= 0 { return "" }
-    var out = Bytes.zeroed(n << 1)
-    var i: i64 = 0
-    var o: i64 = 0
-    while i + 4 <= n {
-        let p0 = hex_pair(s[i])
-        let p1 = hex_pair(s[i + 1])
-        let p2 = hex_pair(s[i + 2])
-        let p3 = hex_pair(s[i + 3])
-        let w = p0 | (p1 << 16) | (p2 << 32) | (p3 << 48)
-        out.write_u64_le(o, w)
-        i += 4
-        o += 8
-    }
-    while i < n {
-        out.write_u16_le(o, hex_pair(s[i]))
-        i += 1
-        o += 2
-    }
-    out.to_str()
+    hex_encode_raw(__mem.ptr_of(s), n)
 }
 
 /// Checks for an even number of hexadecimal digits, accepting either case.
+@hot
 pub fn hex_decode_valid(s: str) -> bool {
-    if (str.len(s) & 1) != 0 { return false }
-    for c in s {
-        if hex_digit(c) < 0 { return false }
+    let n = str.len(s)
+    if (n & 1) != 0 { return false }
+    if n == 0 { return true }
+    ensure_hex_luts()
+    let src_ptr = __mem.ptr_of(s)
+    var i: i64 = 0
+    if n >= 32 {
+        let tbl = g_hex_simd_tbl
+        let lo_lut = __mem.load_u8x32(tbl, 64)
+        let hi_lut = __mem.load_u8x32(tbl, 96)
+        let v0f = u8x32.splat(15)
+        let v0 = u8x32.zero()
+        while i + 32 <= n {
+            let inp = __mem.load_u8x32(src_ptr + i, 0)
+            let lo = inp & v0f
+            let hi = inp.as_i32x8().shr(4).as_u8x32() & v0f
+            let ok = lo_lut.shuffle(lo) & hi_lut.shuffle(hi)
+            if ok.eq(v0).any() { return false }
+            i += 32
+        }
+    }
+    let dec_lut = g_hex_dec_lut
+    while i < n {
+        if (__mem.load_u8(dec_lut, __mem.load_u8(src_ptr, i)) & 0x80) != 0 { return false }
+        i += 1
     }
     true
 }
 
 /// Decodes hexadecimal digits into owned bytes.
+@hot
 pub fn hex_decode(s: str) -> Bytes {
     let n = str.len(s)
     if n == 0 || (n & 1) != 0 { return Bytes.new() }
-    var out = Bytes.zeroed(n >> 1)
-    var i = 0
-    while i + 2 <= n {
-        let hi = hex_digit(s[i])
-        let lo = hex_digit(s[i + 1])
-        if (hi | lo) < 0 {
-            out.clear()
+    ensure_hex_luts()
+    let src_ptr = __mem.ptr_of(s)
+    let out_len = n >> 1
+    var out = Bytes.with_capacity(out_len)
+    let out_hdr = __mem.ptr_of(out)
+    let dst_ptr = __mem.load_i64(out_hdr, 0)
+    var i: i64 = 0
+    var o: i64 = 0
+
+    if n >= 64 {
+        let tbl = g_hex_simd_tbl
+        let lo_lut  = __mem.load_u8x32(tbl, 64)
+        let hi_lut  = __mem.load_u8x32(tbl, 96)
+        let pack_lo = __mem.load_u8x32(tbl, 128)
+        let pack_hi = __mem.load_u8x32(tbl, 160)
+        let v0f     = u8x32.splat(15)
+        let v0      = u8x32.zero()
+
+        while i + 64 <= n {
+            let a0 = __mem.load_u8x16(src_ptr + i, 0)
+            let b0 = __mem.load_u8x16(src_ptr + i, 32)
+            let v0_in = a0.concat(b0)
+            let lo0 = v0_in & v0f
+            let hi0 = v0_in.as_i32x8().shr(4).as_u8x32() & v0f
+            let ok0 = lo_lut.shuffle(lo0) & hi_lut.shuffle(hi0)
+            let nib0 = (lo0 + (ok0 & v0f)).as_i32x8()
+            let pk0 = (nib0.shl(4) | nib0.shr(8)).as_u8x32().shuffle(pack_lo)
+
+            let a1 = __mem.load_u8x16(src_ptr + i, 16)
+            let b1 = __mem.load_u8x16(src_ptr + i, 48)
+            let v1_in = a1.concat(b1)
+            let lo1 = v1_in & v0f
+            let hi1 = v1_in.as_i32x8().shr(4).as_u8x32() & v0f
+            let ok1 = lo_lut.shuffle(lo1) & hi_lut.shuffle(hi1)
+            if ok0.min(ok1).eq(v0).any() {
+                return out
+            }
+            let nib1 = (lo1 + (ok1 & v0f)).as_i32x8()
+            let pk1 = (nib1.shl(4) | nib1.shr(8)).as_u8x32().shuffle(pack_hi)
+
+            __mem.store_u8x32(dst_ptr + o, pk0 | pk1)
+            i += 64
+            o += 32
+        }
+    }
+
+    if i + 32 <= n {
+        let tbl = g_hex_simd_tbl
+        let lo_lut  = __mem.load_u8x16(tbl, 64)
+        let hi_lut  = __mem.load_u8x16(tbl, 96)
+        let pack_lo = __mem.load_u8x16(tbl, 128)
+        let pack_hi = __mem.load_u8x16(tbl, 160)
+        let v0f     = u8x16.splat(15)
+        let v0      = u8x16.zero()
+        let a0 = __mem.load_u8x16(src_ptr + i, 0)
+        let a1 = __mem.load_u8x16(src_ptr + i, 16)
+        let lo0 = a0 & v0f
+        let hi0 = a0.as_i32x4().shr(4).as_u8x16() & v0f
+        let ok0 = lo_lut.shuffle(lo0) & hi_lut.shuffle(hi0)
+        let lo1 = a1 & v0f
+        let hi1 = a1.as_i32x4().shr(4).as_u8x16() & v0f
+        let ok1 = lo_lut.shuffle(lo1) & hi_lut.shuffle(hi1)
+        if ok0.min(ok1).eq(v0).any() {
             return out
         }
-        out[i >> 1] = (hi << 4) | lo
-        i += 2
+        let nib0 = (lo0 + (ok0 & v0f)).as_i32x4()
+        let nib1 = (lo1 + (ok1 & v0f)).as_i32x4()
+        let pk0 = (nib0.shl(4) | nib0.shr(8)).as_u8x16().shuffle(pack_lo)
+        let pk1 = (nib1.shl(4) | nib1.shr(8)).as_u8x16().shuffle(pack_hi)
+        __mem.store_u8x16(dst_ptr + o, pk0 | pk1)
+        i += 32
+        o += 16
     }
+
+    let dec_lut = g_hex_dec_lut
+    while i + 2 <= n {
+        let hi = __mem.load_u8(dec_lut, __mem.load_u8(src_ptr, i))
+        let lo = __mem.load_u8(dec_lut, __mem.load_u8(src_ptr, i + 1))
+        if ((hi | lo) & 0x80) != 0 {
+            return out
+        }
+        __mem.store_u8(dst_ptr, o, (hi << 4) | lo)
+        i += 2
+        o += 1
+    }
+    __mem.store_i64(out_hdr, 8, o)
     out
 }
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Head-to-head Runtime Speed & True Peak Memory (RSS) Benchmark Suite:
-Grace (self-hosted native) vs Blood vs C (clang -O3 -march=x86-64-v3).
+Grace (self-hosted native) vs Rust (rustc -O3 x86-64-v3) vs Blood vs C (clang -O3 -march=x86-64-v3).
 
 Uses a minimal C `vfork() + execvp() + wait4()` harness (`bench/measure.c`) so
 `ru_maxrss` reports exact per-process Peak RSS down to ~1.2 MiB with ZERO
-parent-process RSS floor, and runs interleaved rounds across all candidates.
+parent-process RSS floor, and runs ABBA-interleaved rounds across all candidates.
 """
 
 import json
@@ -17,14 +17,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 GRACE = str(ROOT / "build/grace")
 BLOOD = os.environ.get("BLOOD_BIN") or shutil.which("blood") or "blood"
+RUST_DIR = ROOT / "bench/rust"
 OUT_DIR = Path("/tmp/grace_vs_blood_bench")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 MEASURE_BIN = OUT_DIR / "measure"
 CAPTURE_FILE = OUT_DIR / "child_stdout.txt"
 
 
-def run_build(cmd, cwd=None):
-    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def run_build(cmd, cwd=None, env=None):
+    p = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if p.returncode != 0:
         raise RuntimeError(f"Build failed ({p.returncode}): {' '.join(cmd)}\n{p.stdout}\n{p.stderr}")
     return p.stdout.strip()
@@ -51,7 +52,7 @@ def run_measured(cmd, cwd=None):
 
 
 def bench_interleaved(candidates, warmups=1, runs=5, check_same_stdout=True):
-    """candidates: list of (key, cmd, cwd). Runs warmups then interleaved timed rounds."""
+    """candidates: list of (key, cmd, cwd). Runs warmups then ABBA-interleaved timed rounds."""
     expected = {}
     times = {k: [] for k, _, _ in candidates}
     rss = {k: [] for k, _, _ in candidates}
@@ -86,7 +87,6 @@ def bench_interleaved(candidates, warmups=1, runs=5, check_same_stdout=True):
 
 
 def main():
-    # Build minimal vfork() measurement helper
     run_build(["clang", "-O2", str(ROOT / "bench/measure.c"), "-o", str(MEASURE_BIN)])
 
     results = {
@@ -97,11 +97,13 @@ def main():
     }
 
     g_ver = run_build([GRACE, "--version"])
+    r_ver = run_build(["rustc", "--version"])
     b_ver = run_build([BLOOD, "--version"])
     c_ver = run_build(["clang", "--version"]).splitlines()[0]
     cpu = open("/proc/cpuinfo").read().split("model name")[1].split(":")[1].splitlines()[0].strip()
     results["meta"] = {
         "grace": g_ver,
+        "rust": r_ver,
         "blood": b_ver,
         "clang": c_ver,
         "cpu": cpu,
@@ -109,6 +111,7 @@ def main():
         "methodology": "Interleaved ABBA rounds across all candidates; identical stdout checksums verified",
     }
     print(f"Grace : {g_ver}")
+    print(f"Rust  : {r_ver}")
     print(f"Blood : {b_ver}")
     print(f"Clang : {c_ver}")
     print(f"CPU   : {cpu}\n")
@@ -116,16 +119,26 @@ def main():
     blood_dir = ROOT / "bench/blood"
     run_build([BLOOD, "check", "."], cwd=blood_dir)
 
-    print("Building all native release binaries (-O3 -march=x86-64-v3)...")
+    print("Building all Rust release binaries (-C opt-level=3 -C target-cpu=x86-64-v3)...")
+    rust_env = os.environ.copy()
+    rust_env["RUSTFLAGS"] = "-C target-cpu=x86-64-v3"
+    run_build(["cargo", "build", "--release", "--bins"], cwd=RUST_DIR, env=rust_env)
+    rust_bin_dir = RUST_DIR / "target/release"
+
+    print("Building all Grace, Blood & Clang release binaries...")
     bins = {}
 
     std_workloads = [
         ("sieve_50m", "Sieve of Eratosthenes (50M bytes)", 1, 5),
         ("vec_churn", "Heap Churn & RAII Drop (500 x 8MB = 4GB)", 1, 5),
         ("quicksort_2m", "In-Place Quicksort (2M i64 = 16MB)", 1, 5),
+        ("mergesort_2m", "Bottom-Up Merge Sort (2M i64, 32MB)", 1, 5),
         ("vec_sum", "Vec Sum Bandwidth (500M reads, 8MB)", 2, 7),
         ("collatz", "Collatz Compute (1..=1M, baseline RSS)", 2, 7),
         ("tail_lcg", "Tail-Call LCG State Machine (50M steps)", 2, 7),
+        ("nbody", "N-Body Gravitational Sim (5M steps, f64)", 1, 5),
+        ("matmul", "Dense Matrix Multiply (512x512 f64, 268M FLOPs)", 1, 5),
+        ("spectral_norm", "Spectral Norm (N=2500, 10 power iters, f64)", 1, 5),
     ]
 
     for name, _, _, _ in std_workloads:
@@ -137,6 +150,8 @@ def main():
         run_build([GRACE, "build", str(ROOT / f"bench/grace/{name}.grace"), "--release", "--checked-arith", "-o", str(gc_out)])
         bins[f"grace_checked_{name}"] = gc_out
 
+        bins[f"rust_{name}"] = rust_bin_dir / name
+
         b_out = OUT_DIR / f"blood_{name}"
         run_build([BLOOD, "build", f"blood_bench.{name}.main", "--release", "-o", str(b_out)], cwd=blood_dir)
         bins[f"blood_{name}"] = b_out
@@ -146,12 +161,14 @@ def main():
         bins[f"blood_wrap_{name}"] = bw_out
 
         c_out = OUT_DIR / f"c_{name}"
-        run_build(["clang", "-O3", "-march=x86-64-v3", str(ROOT / f"bench/c/{name}.c"), "-o", str(c_out)])
+        run_build(["clang", "-O3", "-march=x86-64-v3", str(ROOT / f"bench/c/{name}.c"), "-lm", "-o", str(c_out)])
         bins[f"c_{name}"] = c_out
 
     bt_specs = [
         ("grace_arena", "Grace (enum + with arena)", [GRACE, "build", str(ROOT / "bench/grace/binary_trees.grace"), "--release", "-o", str(OUT_DIR / "grace_bt")], None),
         ("grace_arena_checked", "Grace (arena + checked)", [GRACE, "build", str(ROOT / "bench/grace/binary_trees.grace"), "--release", "--checked-arith", "-o", str(OUT_DIR / "grace_bt_checked")], None),
+        ("rust_arena", "Rust (bumpalo arena)", None, None),
+        ("rust_box", "Rust (Box<Tree> heap)", None, None),
         ("blood_enum_default", "Blood (enum heap, default)", [BLOOD, "build", "blood_bench.binary_trees.main", "--release", "-o", str(OUT_DIR / "blood_bt")], blood_dir),
         ("blood_enum_wrap", "Blood (enum heap, wrap)", [BLOOD, "build", "blood_bench.binary_trees_wrap.main", "--release", "-o", str(OUT_DIR / "blood_bt_wrap")], blood_dir),
         ("blood_pool_wrap", "Blood (Vec pool, wrap)", [BLOOD, "build", "blood_bench.binary_trees_pool.main", "--release", "-o", str(OUT_DIR / "blood_bt_pool")], blood_dir),
@@ -159,8 +176,13 @@ def main():
         ("c_malloc", "C (clang -O3 malloc/free)", ["clang", "-O3", "-march=x86-64-v3", str(ROOT / "bench/c/binary_trees_malloc.c"), "-o", str(OUT_DIR / "c_bt_malloc")], None),
     ]
     for key, _, cmd, cwd in bt_specs:
-        run_build(cmd, cwd=cwd)
-        bins[f"bt_{key}"] = Path(cmd[-1])
+        if cmd is not None:
+            run_build(cmd, cwd=cwd)
+            bins[f"bt_{key}"] = Path(cmd[-1])
+        elif key == "rust_arena":
+            bins[f"bt_{key}"] = rust_bin_dir / "binary_trees_arena"
+        elif key == "rust_box":
+            bins[f"bt_{key}"] = rust_bin_dir / "binary_trees_box"
 
     g_det_out = OUT_DIR / "grace_det_race_1000"
     run_build([GRACE, "build", str(ROOT / "bench/grace/det_race_1000.grace"), "--release", "-o", str(g_det_out)])
@@ -171,6 +193,7 @@ def main():
         cands = [
             ("grace", [str(bins[f"grace_{name}"])], None),
             ("grace_checked", [str(bins[f"grace_checked_{name}"])], None),
+            ("rust", [str(bins[f"rust_{name}"])], None),
             ("blood_default", [str(bins[f"blood_{name}"])], None),
             ("blood_wrap", [str(bins[f"blood_wrap_{name}"])], None),
             ("c_o3", [str(bins[f"c_{name}"])], None),
@@ -181,10 +204,14 @@ def main():
         checksum = res["grace"]["output"]
         results["workloads"][name] = {"label": label, "checksum": checksum, **res}
 
-        print(f"\n  {label}  [checksum={checksum}]")
+        g_ms = res["grace"]["median_ms"]
+        r_ms = res["rust"]["median_ms"]
+        b_ms = res["blood_default"]["median_ms"]
+        print(f"\n  {label}  [checksum={checksum} | vs Rust: {r_ms/g_ms:.2f}x | vs Blood: {b_ms/g_ms:.2f}x]")
         for key, tag in [
             ("grace", "Grace (-O3)          "),
             ("grace_checked", "Grace (-O3 checked)  "),
+            ("rust", "Rust (-O3 v3)        "),
             ("blood_default", "Blood (default chk)  "),
             ("blood_wrap", "Blood (@overflow)    "),
             ("c_o3", "C (clang -O3)        "),
