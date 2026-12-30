@@ -48,6 +48,7 @@ pub const FN_NOINLINE: i64   = 128
 pub const FN_COLD: i64       = 256
 pub const FN_HOT: i64        = 512
 pub const FN_SERVER: i64     = 1024
+pub const FN_HAS_REQ: i64    = 2048
 
 // Struct flags (bitmask in NK_STRUCT.i0; bit 0 remains is_pub)
 pub const STRUCT_PUB: i64    = 1
@@ -537,6 +538,10 @@ pub static mut g_proved_bounds: HashSet = 0
 pub static mut g_proved_div0: HashSet   = 0
 pub static mut g_proved_preconds: i64   = 0
 pub static mut g_proved_refines: i64    = 0
+pub static mut g_req_unproved_fns: HashSet = 0
+pub static mut g_req_called_fns: HashSet   = 0
+pub static mut g_chk_f64_vecs: HashSet     = 0
+pub static mut g_chk_ran: i64              = 0
 
 fn sym_ht_grow() {
     let old_cap = g_sym_ht_mask + 1
@@ -1318,6 +1323,10 @@ pub fn ast_init() {
         g_proved_div0.clear()
         g_proved_preconds = 0
         g_proved_refines = 0
+        g_req_unproved_fns.clear()
+        g_req_called_fns.clear()
+        g_chk_f64_vecs.clear()
+        g_chk_ran = 0
         return
     }
     g_n_kind   = Vec.with_capacity(32768)
@@ -1412,6 +1421,10 @@ pub fn ast_init() {
     g_proved_div0   = HashSet.with_capacity(64)
     g_proved_preconds = 0
     g_proved_refines  = 0
+    g_req_unproved_fns = HashSet.with_capacity(8)
+    g_req_called_fns   = HashSet.with_capacity(8)
+    g_chk_f64_vecs     = HashSet.with_capacity(8)
+    g_chk_ran          = 0
     g_ast_inited = 1
 }
 

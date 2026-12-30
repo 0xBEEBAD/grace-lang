@@ -1221,7 +1221,14 @@ fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
             else if nc == 92 { lit.push_byte(92) }
             else if nc == 34 { lit.push_byte(34) }
             else if nc == 36 { lit.push_byte(36) }
-            else if nc == 48 { lit.push_byte(0) }
+            else if nc == 48 {
+                diag_error(
+                    "embedded_nul",
+                    "string literal cannot contain NUL byte (`\\0`); `str` is NUL-terminated",
+                    st, en,
+                    "use `Bytes` (`Bytes.new()` + `.push(0)`) for binary data containing NUL bytes"
+                )
+            }
             else { lit.push_byte(nc) }
             i += 2
             continue
@@ -1855,9 +1862,10 @@ fn parse_closure_expr() -> i64 {
         g_p_no_pipe_type = saved_pipe
         p_expect(TK_PIPE, "`|`")
     }
-    if p_eat(TK_ARROW) { let _ = parse_type() }
+    var ret_ty: i64 = -1
+    if p_eat(TK_ARROW) { ret_ty = parse_type() }
     let body = parse_expr()
-    let id = ast_new_sym(NK_CLOSURE, st, p_prev_end(), body, 0, 0, 0, 0, 0)
+    let id = ast_new_sym(NK_CLOSURE, st, p_prev_end(), body, ret_ty, 0, 0, 0, 0)
     ast_commit_kids(id, mark)
     id
 }
@@ -2331,6 +2339,7 @@ fn parse_fn_item(flags_in: i64, owner_sym: i64) -> i64 {
             g_p_no_struct = 1
             let re = parse_expr()
             g_p_no_struct = saved
+            flags = flags | FN_HAS_REQ
             g_kid_stk.push(ast_new_sym(NK_CLAUSE_REQ, rst, p_prev_end(), re, 0, 0, 0, 0, 0))
         } else if p_at_sym(SYM_ENSURES) {
             let est = p_start()
@@ -2636,7 +2645,23 @@ fn parse_item() -> i64 {
 // Parse a single source file into the current AST pool (does NOT reset `g_n_*`!).
 pub fn parse_file_into_ast(src: str, file_dir: str, span_base: i64) -> i64 {
     lex_source(src)
-    ast_reserve(g_n_kind.len() + tok_count())
+    let tc = tok_count()
+    if g_lex_file_has_nul != 0 {
+        var ti: i64 = 0
+        while ti < tc {
+            let tk: i64 = g_tok_kind[ti]
+            if (tk == TK_STR || tk == TK_CSTR || tk == TK_BSTR) && g_tok_int[ti] != 0 {
+                diag_error(
+                    "embedded_nul",
+                    "string literal cannot contain NUL byte (`\\0`); `str` is NUL-terminated",
+                    span_base + g_tok_start[ti], span_base + g_tok_end[ti],
+                    "use `Bytes` (`Bytes.new()` + `.push(0)`) for binary data containing NUL bytes"
+                )
+            }
+            ti += 1
+        }
+    }
+    ast_reserve(g_n_kind.len() + tc)
     g_p_pos = 0
     g_p_no_struct = 0
     g_p_span_base = span_base

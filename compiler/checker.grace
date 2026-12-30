@@ -42,6 +42,9 @@ static mut g_loc_len_of: Vec    = 0 // DBM `== v.len()`: 0=none, >0=vec SymId, <
 static mut g_loc_const: Vec     = 0
 static mut g_loc_ty: Vec        = 0
 static mut g_loc_tname: Vec     = 0 // named type SymId (0 if none)
+static mut g_loc_velem: Vec     = 0 // Vec element TY_* (TY_ANY if unresolved / non-Vec)
+static mut g_loc_stmt_id: Vec   = 0 // NK_STMT_LET/VAR node for bare Vec.new() (-1 otherwise)
+static mut g_chk_fn_has_velem: i64 = 0
 
 // Overflow string pool for multi-vec DBM lists ("a|b") & multi-proj borrows ("p.x,q.y")
 static mut g_chk_str_pool: StrVec = 0
@@ -62,6 +65,12 @@ const LF_NONZERO: i64   = 32
 const LF_POS: i64       = 64
 const LF_HAS_CONST: i64 = 128
 const LF_DBM_MASK: i64  = 240 // LF_NONNEG | LF_NONZERO | LF_POS | LF_HAS_CONST
+
+// 3-valued static precondition verdict
+const REQ_VIOLATED: i64 = -1
+const REQ_UNKNOWN: i64  = 0
+const REQ_PROVED: i64   = 1
+static mut g_chk_ce_ok: i64 = 0
 
 // Current function context
 static mut g_cur_mod: i64 = 0
@@ -265,6 +274,13 @@ fn chk_ensure_sym_table() {
 
 fn chk_init() {
     chk_init_syms()
+    g_proved_preconds = 0
+    g_proved_refines = 0
+    g_req_unproved_fns.clear()
+    g_req_called_fns.clear()
+    g_chk_f64_vecs.clear()
+    g_chk_ran = 1
+    g_chk_fn_has_velem = 0
     g_chk_mod_std_str = g_mod_by_key.get_or("std.str", -2)
     g_chk_mod_std_ui = g_mod_by_key.get_or("std.ui", -1)
     if g_chk_inited == 1 {
@@ -312,6 +328,8 @@ fn chk_init() {
     g_loc_const  = Vec.with_capacity(128)
     g_loc_ty     = Vec.with_capacity(128)
     g_loc_tname  = Vec.with_capacity(128)
+    g_loc_velem  = Vec.with_capacity(128)
+    g_loc_stmt_id = Vec.with_capacity(128)
     g_chk_str_pool = StrVec.with_capacity(64)
     g_snap_fl    = Vec.with_capacity(512)
     g_snap_lt    = Vec.with_capacity(512)
@@ -362,6 +380,8 @@ fn loc_push_ty(sym: i64, flags: i64, prov: i64, lt_len: i64, len_of: i64, cval: 
     g_loc_const.push(cval)
     g_loc_ty.push(ty)
     g_loc_tname.push(tname)
+    g_loc_velem.push(TY_ANY)
+    g_loc_stmt_id.push(-1)
 }
 
 fn loc_push(sym: i64, flags: i64, prov: i64, lt_len: i64, len_of: i64, cval: i64) {
@@ -391,6 +411,8 @@ fn loc_truncate(mark: i64) {
     g_loc_const.set_len(mark)
     g_loc_ty.set_len(mark)
     g_loc_tname.set_len(mark)
+    g_loc_velem.set_len(mark)
+    g_loc_stmt_id.set_len(mark)
 }
 
 fn chk_pool_put(s: str) -> i64 {
@@ -404,6 +426,54 @@ fn chk_pool_str(id: i64) -> str {
     if id == 0 { return "" }
     if id > 0 { return sym_str(id) }
     g_chk_str_pool.get(0 - id - 1)
+}
+
+fn chk_vec_elem_ty_from_type(ty: i64) -> i64 {
+    if ty < 0 { return TY_ANY }
+    let k: i64 = g_n_kind[ty]
+    if k == NK_TY_REF { return chk_vec_elem_ty_from_type(g_n_i1[ty]) }
+    if k == NK_TY_PATH && g_n_sym1[ty] == SYM_VEC && ast_clen(ty) > 0 {
+        return chk_ty_from_type_node(ast_child(ty, 0))
+    }
+    TY_ANY
+}
+
+fn chk_vec_elem_ty_from_init(e: i64) -> i64 {
+    if e < 0 || g_n_kind[e] != NK_METHOD_CALL { return TY_ANY }
+    let r: i64 = g_n_i0[e]
+    let ms: i64 = g_n_sym0[e]
+    if ms != SYM_NEW && ms != SYM_WITH_CAPACITY && ms != SYM_ZEROED { return TY_ANY }
+    if r >= 0 && g_n_kind[r] == NK_INDEX {
+        let b: i64 = g_n_i0[r]
+        let idx: i64 = g_n_i1[r]
+        if b >= 0 && g_n_kind[b] == NK_PATH && g_n_sym0[b] == SYM_VEC && idx >= 0 {
+            if g_n_kind[idx] >= NK_TY_PATH && g_n_kind[idx] <= NK_TY_REFINED {
+                return chk_ty_from_type_node(idx)
+            }
+            if g_n_kind[idx] == NK_PATH {
+                let fl = sym_flags(g_n_sym0[idx])
+                if (fl & SYMF_PRIM_INT) != 0 { return TY_INT }
+                if (fl & SYMF_PRIM_FLOAT) != 0 { return TY_FLOAT }
+                if (fl & SYMF_PRIM_BOOL) != 0 { return TY_BOOL }
+                if (fl & SYMF_PRIM_STR) != 0 { return TY_STR }
+                return TY_NAMED
+            }
+        }
+    }
+    TY_ANY
+}
+
+fn chk_is_vec_init(e: i64) -> bool {
+    if e < 0 || g_n_kind[e] != NK_METHOD_CALL { return false }
+    let r: i64 = g_n_i0[e]
+    let ms: i64 = g_n_sym0[e]
+    if ms != SYM_NEW && ms != SYM_WITH_CAPACITY && ms != SYM_ZEROED { return false }
+    if r >= 0 && g_n_kind[r] == NK_PATH && g_n_sym0[r] == SYM_VEC { return true }
+    if r >= 0 && g_n_kind[r] == NK_INDEX {
+        let b: i64 = g_n_i0[r]
+        if b >= 0 && g_n_kind[b] == NK_PATH && g_n_sym0[b] == SYM_VEC { return true }
+    }
+    false
 }
 
 fn chk_ty_from_type_node(ty: i64) -> i64 {
@@ -738,7 +808,10 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
         let sym = mod_resolve_local_sym(g_cur_mod, nsym)
         if sym >= 0 {
             let sk: i64 = g_n_kind[sym]
-            if sk == NK_FN { return TY_FN }
+            if sk == NK_FN {
+                if (g_n_i0[sym] & FN_HAS_REQ) != 0 { g_req_unproved_fns.insert(sym) }
+                return TY_FN
+            }
             if sk == NK_CONST || sk == NK_STATIC {
                 return g_global_ty.get_or((g_res_mod << 32) | (g_res_sym & 0xFFFFFFFF), TY_ANY)
             }
@@ -806,6 +879,9 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
     }
     if k == NK_BLOCK {
         if g_n_i0[e] >= 0 { return chk_infer_expr_ty(g_n_i0[e]) }
+    }
+    if k == NK_COMPTIME || k == NK_TRY {
+        return chk_infer_expr_ty(g_n_i0[e])
     }
     TY_ANY
 }
@@ -1805,6 +1881,289 @@ fn try_prove_index(id: i64, base: i64, index: i64) {
 }
 
 // ---------------------------------------------------------------------------
+// Static Precondition (`requires`) Verifier at Call Sites
+// ---------------------------------------------------------------------------
+fn chk_find_param_arg(psym: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
+    if fn_node < 0 || call_e < 0 || psym <= 0 { return -1 }
+    let fcl = ast_clen(fn_node)
+    let nargs = ast_clen(call_e)
+    var p_idx: i64 = 0
+    var has_self = false
+    var i: i64 = 0
+    while i < fcl {
+        let ch = ast_child(fn_node, i)
+        if g_n_kind[ch] == NK_PARAM {
+            if p_idx == 0 && g_n_i2[ch] != 0 && recv >= 0 {
+                has_self = true
+                if g_n_sym0[ch] == psym { return recv }
+            } else if g_n_sym0[ch] == psym {
+                let ai = if has_self { p_idx - 1 } else { p_idx }
+                if ai >= 0 && ai < nargs { return g_n_i0[ast_child(call_e, ai)] }
+                return -1
+            }
+            p_idx += 1
+        }
+        i += 1
+    }
+    -1
+}
+
+fn chk_subst_req_expr(e: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
+    if e >= 0 && fn_node >= 0 && g_n_kind[e] == NK_PATH {
+        let arg = chk_find_param_arg(g_n_sym0[e], fn_node, call_e, recv)
+        if arg >= 0 { return arg }
+    }
+    e
+}
+
+fn chk_eval_req_int(e: i64, fn_node: i64, call_e: i64, recv: i64, depth: i64) -> i64 {
+    g_chk_ce_ok = 0
+    if e < 0 || depth > 24 { return 0 }
+    let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT || k == NK_LIT_CHAR || k == NK_LIT_BYTE || k == NK_LIT_BOOL {
+        g_chk_ce_ok = 1
+        return g_n_i0[e]
+    }
+    if k == NK_PATH {
+        let sym: i64 = g_n_sym0[e]
+        if fn_node >= 0 {
+            let arg = chk_find_param_arg(sym, fn_node, call_e, recv)
+            if arg >= 0 {
+                return chk_eval_req_int(arg, -1, -1, -1, depth + 1)
+            }
+            // Callee-module constant reference
+            let saved_mod = g_cur_mod
+            g_cur_mod = g_n_mod[fn_node]
+            let nid = mod_resolve_local_sym(g_cur_mod, sym)
+            g_cur_mod = saved_mod
+            if nid >= 0 && g_n_kind[nid] == NK_CONST {
+                let s2 = g_cur_mod
+                g_cur_mod = g_res_mod
+                let v = chk_eval_req_int(g_n_i1[nid], -1, -1, -1, depth + 1)
+                g_cur_mod = s2
+                return v
+            }
+            return 0
+        }
+        let idx = loc_find_sym(sym)
+        if idx >= 0 {
+            if (g_loc_flags[idx] & LF_HAS_CONST) != 0 {
+                g_chk_ce_ok = 1
+                return g_loc_const[idx]
+            }
+            return 0
+        }
+        let nid = mod_resolve_local_sym(g_cur_mod, sym)
+        if nid >= 0 && g_n_kind[nid] == NK_CONST {
+            let saved_mod = g_cur_mod
+            g_cur_mod = g_res_mod
+            let v = chk_eval_req_int(g_n_i1[nid], -1, -1, -1, depth + 1)
+            g_cur_mod = saved_mod
+            return v
+        }
+        return 0
+    }
+    if k == NK_CAST {
+        return chk_eval_req_int(g_n_i0[e], fn_node, call_e, recv, depth + 1)
+    }
+    if k == NK_COMPTIME {
+        let inner: i64 = g_n_i0[e]
+        if inner >= 0 && g_n_kind[inner] == NK_BLOCK && ast_clen(inner) == 0 {
+            return chk_eval_req_int(g_n_i0[inner], fn_node, call_e, recv, depth + 1)
+        }
+        return chk_eval_req_int(inner, fn_node, call_e, recv, depth + 1)
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[e]
+        let v = chk_eval_req_int(g_n_i1[e], fn_node, call_e, recv, depth + 1)
+        if g_chk_ce_ok == 0 { return 0 }
+        if op == UOP_NEG { return 0 - v }
+        if op == UOP_BITNOT { return ~v }
+        if op == UOP_NOT { return if v == 0 { 1 } else { 0 } }
+        return v
+    }
+    if k == NK_BINARY {
+        let op: i64 = g_n_i0[e]
+        let lv = chk_eval_req_int(g_n_i1[e], fn_node, call_e, recv, depth + 1)
+        if g_chk_ce_ok == 0 { return 0 }
+        let rv = chk_eval_req_int(g_n_i2[e], fn_node, call_e, recv, depth + 1)
+        if g_chk_ce_ok == 0 { return 0 }
+        if op == BOP_ADD { return lv + rv }
+        if op == BOP_SUB { return lv - rv }
+        if op == BOP_MUL { return lv * rv }
+        if op == BOP_DIV {
+            if rv == 0 { g_chk_ce_ok = 0; return 0 }
+            return lv / rv
+        }
+        if op == BOP_MOD {
+            if rv == 0 { g_chk_ce_ok = 0; return 0 }
+            return lv % rv
+        }
+        if op == BOP_SHL { return lv << rv }
+        if op == BOP_SHR { return lv >> rv }
+        if op == BOP_BITAND { return lv & rv }
+        if op == BOP_BITOR { return lv | rv }
+        if op == BOP_BITXOR { return lv ^ rv }
+        g_chk_ce_ok = 0
+        return 0
+    }
+    0
+}
+
+fn chk_req_expr_flags(e: i64, depth: i64) -> i64 {
+    if e < 0 || depth > 12 { return 0 }
+    let cv = chk_eval_req_int(e, -1, -1, -1, depth)
+    if g_chk_ce_ok != 0 {
+        if cv > 0 { return LF_NONNEG | LF_POS | LF_NONZERO }
+        if cv == 0 { return LF_NONNEG }
+        return LF_NONZERO
+    }
+    let k: i64 = g_n_kind[e]
+    if k == NK_PATH {
+        let idx = loc_find_sym(g_n_sym0[e])
+        if idx >= 0 { return g_loc_flags[idx] & (LF_NONNEG | LF_POS | LF_NONZERO) }
+        return 0
+    }
+    if k == NK_METHOD_CALL && g_n_sym0[e] == SYM_LEN {
+        return LF_NONNEG
+    }
+    if k == NK_CAST {
+        return chk_req_expr_flags(g_n_i0[e], depth + 1)
+    }
+    if k == NK_BINARY && g_n_i0[e] == BOP_ADD {
+        let lf = chk_req_expr_flags(g_n_i1[e], depth + 1)
+        let rf = chk_req_expr_flags(g_n_i2[e], depth + 1)
+        if (lf & LF_NONNEG) != 0 && (rf & LF_POS) != 0 { return LF_NONNEG | LF_POS | LF_NONZERO }
+        if (lf & LF_POS) != 0 && (rf & LF_NONNEG) != 0 { return LF_NONNEG | LF_POS | LF_NONZERO }
+        if (lf & LF_NONNEG) != 0 && (rf & LF_NONNEG) != 0 { return LF_NONNEG }
+    }
+    0
+}
+
+fn chk_eval_precond(req: i64, fn_node: i64, call_e: i64, recv: i64) -> i64 {
+    if req < 0 { return REQ_UNKNOWN }
+    let k: i64 = g_n_kind[req]
+    if k == NK_LIT_BOOL {
+        return if g_n_i0[req] != 0 { REQ_PROVED } else { REQ_VIOLATED }
+    }
+    if k == NK_UNARY && g_n_i0[req] == UOP_NOT {
+        let r = chk_eval_precond(g_n_i1[req], fn_node, call_e, recv)
+        if r == REQ_PROVED { return REQ_VIOLATED }
+        if r == REQ_VIOLATED { return REQ_PROVED }
+        return REQ_UNKNOWN
+    }
+    if k != NK_BINARY { return REQ_UNKNOWN }
+    let op: i64 = g_n_i0[req]
+    let lhs: i64 = g_n_i1[req]
+    let rhs: i64 = g_n_i2[req]
+    if op == BOP_AND {
+        let lv = chk_eval_precond(lhs, fn_node, call_e, recv)
+        let rv = chk_eval_precond(rhs, fn_node, call_e, recv)
+        if lv == REQ_VIOLATED || rv == REQ_VIOLATED { return REQ_VIOLATED }
+        if lv == REQ_PROVED && rv == REQ_PROVED { return REQ_PROVED }
+        return REQ_UNKNOWN
+    }
+    if op == BOP_OR {
+        let lv = chk_eval_precond(lhs, fn_node, call_e, recv)
+        let rv = chk_eval_precond(rhs, fn_node, call_e, recv)
+        if lv == REQ_PROVED || rv == REQ_PROVED { return REQ_PROVED }
+        if lv == REQ_VIOLATED && rv == REQ_VIOLATED { return REQ_VIOLATED }
+        return REQ_UNKNOWN
+    }
+    if op < BOP_EQ || op > BOP_GE { return REQ_UNKNOWN }
+
+    let lv = chk_eval_req_int(lhs, fn_node, call_e, recv, 0)
+    let lok = g_chk_ce_ok
+    let rv = chk_eval_req_int(rhs, fn_node, call_e, recv, 0)
+    let rok = g_chk_ce_ok
+    if lok != 0 && rok != 0 {
+        var sat = false
+        if op == BOP_EQ { sat = lv == rv }
+        else if op == BOP_NE { sat = lv != rv }
+        else if op == BOP_LT { sat = lv < rv }
+        else if op == BOP_LE { sat = lv <= rv }
+        else if op == BOP_GT { sat = lv > rv }
+        else if op == BOP_GE { sat = lv >= rv }
+        return if sat { REQ_PROVED } else { REQ_VIOLATED }
+    }
+
+    let sl = chk_subst_req_expr(lhs, fn_node, call_e, recv)
+    let sr = chk_subst_req_expr(rhs, fn_node, call_e, recv)
+    if sl >= 0 && sr >= 0 && g_n_kind[sl] == NK_PATH && g_n_kind[sr] == NK_PATH && g_n_sym0[sl] == g_n_sym0[sr] {
+        if op == BOP_EQ || op == BOP_LE || op == BOP_GE { return REQ_PROVED }
+        return REQ_VIOLATED
+    }
+
+    let lfl = if sl >= 0 && (sl != lhs || fn_node < 0) { chk_req_expr_flags(sl, 0) } else { 0 }
+    let rfl = if sr >= 0 && (sr != rhs || fn_node < 0) { chk_req_expr_flags(sr, 0) } else { 0 }
+
+    if rok != 0 {
+        if rv == 0 {
+            if op == BOP_NE && (lfl & LF_NONZERO) != 0 { return REQ_PROVED }
+            if op == BOP_EQ && (lfl & LF_NONZERO) != 0 { return REQ_VIOLATED }
+            if op == BOP_GE && (lfl & LF_NONNEG) != 0 { return REQ_PROVED }
+            if op == BOP_GT && (lfl & LF_POS) != 0 { return REQ_PROVED }
+            if op == BOP_LT && (lfl & LF_NONNEG) != 0 { return REQ_VIOLATED }
+            if op == BOP_LE && (lfl & LF_POS) != 0 { return REQ_VIOLATED }
+        } else if rv < 0 {
+            if (op == BOP_GT || op == BOP_GE || op == BOP_NE) && (lfl & LF_NONNEG) != 0 { return REQ_PROVED }
+            if (op == BOP_LT || op == BOP_LE || op == BOP_EQ) && (lfl & LF_NONNEG) != 0 { return REQ_VIOLATED }
+        }
+    }
+    if lok != 0 {
+        if lv == 0 {
+            if op == BOP_NE && (rfl & LF_NONZERO) != 0 { return REQ_PROVED }
+            if op == BOP_EQ && (rfl & LF_NONZERO) != 0 { return REQ_VIOLATED }
+            if op == BOP_LE && (rfl & LF_NONNEG) != 0 { return REQ_PROVED }
+            if op == BOP_LT && (rfl & LF_POS) != 0 { return REQ_PROVED }
+            if op == BOP_GT && (rfl & LF_NONNEG) != 0 { return REQ_VIOLATED }
+            if op == BOP_GE && (rfl & LF_POS) != 0 { return REQ_VIOLATED }
+        } else if lv < 0 {
+            if (op == BOP_LT || op == BOP_LE || op == BOP_NE) && (rfl & LF_NONNEG) != 0 { return REQ_PROVED }
+            if (op == BOP_GT || op == BOP_GE || op == BOP_EQ) && (rfl & LF_NONNEG) != 0 { return REQ_VIOLATED }
+        }
+    }
+    if (op == BOP_LT || op == BOP_LE) && sl >= 0 && g_n_kind[sl] == NK_PATH && sr >= 0 {
+        let lidx = loc_find_sym(g_n_sym0[sl])
+        if lidx >= 0 {
+            let vid = expr_len_of_vec(sr)
+            if vid != 0 {
+                if dbm_id_has(g_loc_lt_len[lidx], vid) { return REQ_PROVED }
+                if op == BOP_LE && dbm_id_has(g_loc_len_of[lidx], vid) { return REQ_PROVED }
+            }
+        }
+    }
+    REQ_UNKNOWN
+}
+
+fn check_call_preconds(fn_node: i64, call_e: i64, recv: i64, callee_label: str) {
+    if fn_node < 0 { return }
+    g_req_called_fns.insert(fn_node)
+    let fcl = ast_clen(fn_node)
+    var ci: i64 = 0
+    while ci < fcl {
+        let ch = ast_child(fn_node, ci)
+        if g_n_kind[ch] == NK_CLAUSE_REQ {
+            let res = chk_eval_precond(g_n_i0[ch], fn_node, call_e, recv)
+            if res == REQ_PROVED {
+                g_proved_preconds += 1
+            } else if res == REQ_VIOLATED {
+                g_req_unproved_fns.insert(fn_node)
+                diag_error(
+                    "precondition_violated",
+                    str.concat("call to `", str.concat(callee_label, "` violates `requires` precondition")),
+                    g_n_start[call_e], g_n_end[call_e],
+                    "ensure arguments satisfy the function's `requires` clause"
+                )
+            } else {
+                g_req_unproved_fns.insert(fn_node)
+            }
+        }
+        ci += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Statement & Expression Checking (Single-Pass Bottom-Up Type Propagation!)
 // ---------------------------------------------------------------------------
 fn check_block_with_void(blk: i64, discard_tail: bool) -> i64 {
@@ -1902,11 +2261,20 @@ fn check_stmt(st_id: i64) {
         let final_ty = if decl_ty != TY_ANY { decl_ty } else { init_ty }
         var final_tn = chk_tname_from_type_node(ty_node)
         if final_tn == 0 { final_tn = init_tn }
+        if final_tn == 0 && init_e >= 0 && g_n_kind[init_e] == NK_METHOD_CALL && chk_is_vec_init(init_e) { final_tn = SYM_VEC }
         let pat_node: i64 = g_n_i3[st_id]
         if pat_node >= 0 && g_n_kind[pat_node] == NK_PAT_TUPLE {
             bind_pattern_locals(pat_node)
         } else if bsym > 0 {
             loc_push_ty(bsym, fl, prov, 0, len_of, cval, final_ty, final_tn)
+            if final_tn == SYM_VEC {
+                let vidx = g_loc_flags.len() - 1
+                var ve_ty = chk_vec_elem_ty_from_type(ty_node)
+                if ve_ty == TY_ANY { ve_ty = chk_vec_elem_ty_from_init(init_e) }
+                g_loc_velem[vidx] = ve_ty
+                if ve_ty != TY_ANY { g_chk_fn_has_velem = 1 }
+                else if ty_node < 0 { g_loc_stmt_id[vidx] = st_id }
+            }
             if (fl & LF_REF) != 0 && init_e >= 0 {
                 let lidx = g_loc_flags.len() - 1
                 let bprojs = collect_ref_borrow_projs(init_e)
@@ -2055,7 +2423,10 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let sym = mod_resolve_local_sym(g_cur_mod, nsym)
         if sym >= 0 {
             let sk: i64 = g_n_kind[sym]
-            if sk == NK_FN { return TY_FN }
+            if sk == NK_FN {
+                if (g_n_i0[sym] & FN_HAS_REQ) != 0 { g_req_unproved_fns.insert(sym) }
+                return TY_FN
+            }
             if sk == NK_CONST || sk == NK_STATIC {
                 return g_global_ty.get_or((g_res_mod << 32) | (g_res_sym & 0xFFFFFFFF), TY_ANY)
             }
@@ -2172,6 +2543,10 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         let _ = check_expr(idx_e, false)
         try_prove_index(e, base, idx_e)
         g_chk_last_tn = 0
+        if g_chk_fn_has_velem != 0 && base >= 0 && g_n_kind[base] == NK_PATH {
+            let bi = loc_find_sym(g_n_sym0[base])
+            if bi >= 0 && g_loc_velem[bi] != TY_ANY { return g_loc_velem[bi] }
+        }
         return TY_ANY
     }
 
@@ -2396,10 +2771,11 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 let ck: i64 = g_n_kind[ch]
                 if ck == NK_CLAUSE_EFF {
                     check_effect_requirement(g_n_sym0[ch], sym_str(csym), g_n_start[e], g_n_end[e])
-                } else if ck == NK_CLAUSE_REQ {
-                    g_proved_preconds += 1
                 }
                 ci += 1
+            }
+            if (g_n_i0[fn_node] & FN_HAS_REQ) != 0 {
+                check_call_preconds(fn_node, e, -1, sym_str(csym))
             }
             g_chk_last_tn = chk_tname_from_type_node(g_n_i1[fn_node])
             return chk_ty_from_type_node(g_n_i1[fn_node])
@@ -2586,9 +2962,11 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
         var declared_read = false
         var is_ui_handle = false
         var ui_method: i64 = -1
+        var impl_fn_node: i64 = -1
         if !is_mod_call && r_tn > 0 {
             is_ui_handle = (sym_flags(r_tn) & SYMF_UI_HANDLE) != 0
             let imf = chk_impl_method(r_tn, msym)
+            impl_fn_node = imf
             if is_ui_handle {
                 ui_method = imf
                 if ui_method < 0 && g_chk_mod_std_ui >= 0 {
@@ -2684,6 +3062,26 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                     g_n_start[aval], g_n_end[aval], ""
                 )
             }
+            if !is_mod_call && msym == SYM_PUSH && i == 0 && recv_is_path && r_tn == SYM_VEC {
+                let rli = loc_find_sym(recv_sym)
+                if rli >= 0 && aty != TY_ANY {
+                    let cur_ve: i64 = g_loc_velem[rli]
+                    if cur_ve == TY_ANY {
+                        g_loc_velem[rli] = aty
+                        g_chk_fn_has_velem = 1
+                        if aty == TY_FLOAT && g_loc_stmt_id[rli] >= 0 {
+                            g_chk_f64_vecs.insert(g_loc_stmt_id[rli])
+                        }
+                    } else if cur_ve != aty && ((cur_ve == TY_FLOAT) != (aty == TY_FLOAT)) {
+                        diag_error(
+                            "type_mismatch",
+                            str.concat("argument type mismatch for `Vec.push`: expected `", str.concat(chk_ty_label(cur_ve), str.concat("`, found `", str.concat(chk_ty_label(aty), "`")))),
+                            g_n_start[aval], g_n_end[aval],
+                            "use `Vec[f64].new()` for floats or keep element types consistent"
+                        )
+                    }
+                }
+            }
             if amode == PM_TAKE {
                 check_active_borrows(aval, false, g_n_start[aval], g_n_end[aval])
                 dbm_invalidate_var(root_place_sym(aval))
@@ -2710,11 +3108,15 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                 if ck == NK_CLAUSE_EFF {
                     let lbl = if recv_is_path { str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))) } else { sym_str(msym) }
                     check_effect_requirement(g_n_sym0[ch], lbl, g_n_start[e], g_n_end[e])
-                } else if ck == NK_CLAUSE_REQ {
-                    g_proved_preconds += 1
                 }
                 ci += 1
             }
+            if (g_n_i0[mod_fn_node] & FN_HAS_REQ) != 0 {
+                let lbl = if recv_is_path { str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))) } else { sym_str(msym) }
+                check_call_preconds(mod_fn_node, e, -1, lbl)
+            }
+        } else if impl_fn_node >= 0 && (g_n_i0[impl_fn_node] & FN_HAS_REQ) != 0 {
+            check_call_preconds(impl_fn_node, e, recv, sym_str(msym))
         }
         g_chk_last_tn = chk_method_ret_tname(recv, msym, r_tn)
         return chk_method_ret_ty(recv, msym, recv_ty, r_tn, mod_fn_node)
@@ -2743,6 +3145,8 @@ fn check_expr(e: i64, discarded: bool) -> i64 {
                             str.concat("item `", str.concat(sym_str(fsym), str.concat("` in module `", str.concat(g_mod_key.get(tmod), "` is private")))),
                             g_n_start[e], g_n_end[e], "mark it `pub` to access from another module"
                         )
+                    } else if g_n_kind[sym] == NK_FN {
+                        if (g_n_i0[sym] & FN_HAS_REQ) != 0 { g_req_unproved_fns.insert(sym) }
                     }
                     g_chk_last_tn = 0
                     return TY_ANY
@@ -3270,6 +3674,7 @@ fn check_fn_node(f: i64, owner_sym: i64) {
     g_chk_fn_count += 1
     g_cur_mod = g_n_mod[f]
     g_cur_fn_body = body
+    g_chk_fn_has_velem = 0
     g_loop_starts.clear()
 
     g_cur_fn_is_main_or_test = if g_cur_mod == 0 && g_n_sym0[f] == SYM_MAIN { 1 } else { 0 }
@@ -3305,10 +3710,26 @@ fn check_fn_node(f: i64, owner_sym: i64) {
                 ptn = owner_sym
             }
             loc_push_ty(psym, fl, 0, 0, 0, 0, pt, ptn)
+            if ptn == SYM_VEC {
+                let pve = chk_vec_elem_ty_from_type(pty)
+                if pve != TY_ANY {
+                    g_loc_velem[g_loc_flags.len() - 1] = pve
+                    g_chk_fn_has_velem = 1
+                }
+            }
         } else if ck == NK_CLAUSE_EFF {
             g_cur_fn_effs.push(g_n_sym0[ch])
         } else if ck == NK_CLAUSE_REQ {
-            apply_dbm_guard(g_n_i0[ch])
+            let req_e: i64 = g_n_i0[ch]
+            let rty = check_expr(req_e, false)
+            if rty != TY_ANY && rty != TY_BOOL {
+                diag_error(
+                    "type_mismatch",
+                    str.concat("`requires` condition must be `bool`, found `", str.concat(chk_ty_label(rty), "`")),
+                    g_n_start[req_e], g_n_end[req_e], ""
+                )
+            }
+            apply_dbm_guard(req_e)
         }
         i += 1
     }
@@ -3396,11 +3817,16 @@ pub fn check_module(mod_node: i64) -> i64 {
             }
         } else if (k == NK_CONST || k == NK_STATIC) && g_mod_from_gmeta[mid] == 0 {
             g_cur_mod = mid
+            g_cur_fn_is_main_or_test = 0
+            g_cur_fn_effs.clear()
+            g_active_with_effs.clear()
             check_type_node(g_n_i0[it])
+            if g_n_i1[it] >= 0 { let _ = check_expr(g_n_i1[it], false) }
         } else if k == NK_TEST {
             g_chk_fn_count += 1
             g_cur_mod = g_n_mod[it]
             g_cur_fn_body = g_n_i0[it]
+            g_chk_fn_has_velem = 0
             g_loop_starts.clear()
             g_cur_fn_is_main_or_test = 1
             g_cur_fn_ret_is_ref = 0

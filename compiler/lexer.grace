@@ -22,6 +22,8 @@ static mut g_kw_syms: Vec         = 0
 
 static mut g_lex_pos: i64        = 0
 static mut g_lex_has_interp: i64 = 0
+static mut g_lex_has_nul: i64    = 0
+pub static mut g_lex_file_has_nul: i64 = 0
 
 pub fn lex_lit_put(s: str) -> i64 {
     if str.len(s) == 0 { return 0 }
@@ -287,13 +289,15 @@ fn lex_unescape_into(src: Bytes, len: i64, start_pos: i64, mut sb: StringBuilder
     else if c == 92 { sb.push_byte(92) }    // \\
     else if c == 34 { sb.push_byte(34) }    // \"
     else if c == 39 { sb.push_byte(39) }    // \'
-    else if c == 48 { sb.push_byte(0) }     // \0
+    else if c == 48 { g_lex_has_nul = 1; sb.push_byte(0) } // \0
     else if c == 36 { sb.push_byte(36) }    // \$
     else if c == 120 {                      // \xNN
         let h1 = hex_val(lex_peek(src, len, p))
         let h2 = hex_val(lex_peek(src, len, p + 1))
         if h1 >= 0 && h2 >= 0 {
-            sb.push_byte((h1 << 4) | h2)
+            let bv = (h1 << 4) | h2
+            if bv == 0 { g_lex_has_nul = 1 }
+            sb.push_byte(bv)
             p += 2
         }
     } else if c == 117 && lex_peek(src, len, p) == 123 { // \u{...}
@@ -305,6 +309,7 @@ fn lex_unescape_into(src: Bytes, len: i64, start_pos: i64, mut sb: StringBuilder
             p += 1
         }
         if p < len && lex_peek(src, len, p) == 125 { p += 1 }
+        if cp == 0 { g_lex_has_nul = 1 }
         if cp < 128 {
             sb.push_byte(cp)
         } else if cp < 2048 {
@@ -328,6 +333,7 @@ fn lex_unescape_into(src: Bytes, len: i64, start_pos: i64, mut sb: StringBuilder
 
 // Fast-path string scanner: avoids StringBuilder entirely for plain unescaped strings!
 fn lex_string(src: Bytes, len: i64, start_pos: i64, allow_interp: bool) -> str {
+    g_lex_has_nul = 0
     var p = start_pos
     var has_interp: i64 = 0
     var needs_decode: i64 = 0
@@ -335,6 +341,7 @@ fn lex_string(src: Bytes, len: i64, start_pos: i64, allow_interp: bool) -> str {
     while q < len {
         let ch = src[q]
         if ch == 34 { break } // "
+        if ch == 0 { g_lex_has_nul = 1 }
         if ch == 92 { // \
             needs_decode = 1
             q += 2
@@ -427,6 +434,7 @@ fn lex_string(src: Bytes, len: i64, start_pos: i64, allow_interp: bool) -> str {
 
 // Scans raw string `r#"..."#` starting at `r`, returning decoded string.
 fn lex_raw_string(src: Bytes, len: i64, start_pos: i64) -> str {
+    g_lex_has_nul = 0
     var p = start_pos + 1 // skip 'r'
     var hashes: i64 = 0
     while p < len && src[p] == 35 {
@@ -437,6 +445,7 @@ fn lex_raw_string(src: Bytes, len: i64, start_pos: i64) -> str {
     let body_start = p
     var body_end = len
     while p < len {
+        if src[p] == 0 { g_lex_has_nul = 1 }
         if src[p] == 34 {
             var matched = true
             var h: i64 = 0
@@ -461,12 +470,14 @@ fn lex_raw_string(src: Bytes, len: i64, start_pos: i64) -> str {
 
 // Scans triple-quoted block string `"""..."""` starting right AFTER opening `"""`.
 fn lex_block_string(src: Bytes, len: i64, start_pos: i64) -> str {
+    g_lex_has_nul = 0
     var p = start_pos
     if lex_peek(src, len, p) == 13 { p += 1 }
     if lex_peek(src, len, p) == 10 { p += 1 }
     let body_start = p
     var body_end = len
     while p + 2 < len {
+        if src[p] == 0 { g_lex_has_nul = 1 }
         if src[p] == 34 && src[p + 1] == 34 && src[p + 2] == 34 {
             body_end = p
             p += 3
@@ -482,6 +493,7 @@ pub fn lex_source(source: str) {
     let src = Bytes.from_str(source)
     let len = src.len()
     lex_init_pools(len)
+    g_lex_file_has_nul = 0
     var pos: i64 = 0
     var nl: i64 = 0
 
@@ -547,7 +559,8 @@ pub fn lex_source(source: str) {
                     if check_p < len && src[check_p] == 34 {
                         let s = lex_raw_string(src, len, pos)
                         pos = g_lex_pos
-                        lex_push(TK_STR, start, pos, cur_nl, 0, lex_lit_put(s), 0)
+                        if g_lex_has_nul != 0 { g_lex_file_has_nul = 1 }
+                        lex_push(TK_STR, start, pos, cur_nl, g_lex_has_nul, lex_lit_put(s), 0)
                         continue
                     }
                 }
@@ -558,7 +571,8 @@ pub fn lex_source(source: str) {
                 if n1 == 34 {
                     let s = lex_string(src, len, pos + 2, false)
                     pos = g_lex_pos
-                    lex_push(TK_BSTR, start, pos, cur_nl, 0, lex_lit_put(s), 0)
+                    if g_lex_has_nul != 0 { g_lex_file_has_nul = 1 }
+                    lex_push(TK_BSTR, start, pos, cur_nl, g_lex_has_nul, lex_lit_put(s), 0)
                     continue
                 }
                 if n1 == 39 {
@@ -583,7 +597,8 @@ pub fn lex_source(source: str) {
             if c == 99 && pos + 1 < len && src[pos + 1] == 34 {
                 let s = lex_string(src, len, pos + 2, false)
                 pos = g_lex_pos
-                lex_push(TK_CSTR, start, pos, cur_nl, 0, lex_lit_put(s), 0)
+                if g_lex_has_nul != 0 { g_lex_file_has_nul = 1 }
+                lex_push(TK_CSTR, start, pos, cur_nl, g_lex_has_nul, lex_lit_put(s), 0)
                 continue
             }
 
@@ -692,7 +707,8 @@ pub fn lex_source(source: str) {
             if pos + 2 < len && src[pos + 1] == 34 && src[pos + 2] == 34 {
                 let s = lex_block_string(src, len, pos + 3)
                 pos = g_lex_pos
-                lex_push(TK_STR, start, pos, cur_nl, 0, lex_lit_put(s), 0)
+                if g_lex_has_nul != 0 { g_lex_file_has_nul = 1 }
+                lex_push(TK_STR, start, pos, cur_nl, g_lex_has_nul, lex_lit_put(s), 0)
                 continue
             }
             let s = lex_string(src, len, pos + 1, true)
@@ -700,7 +716,8 @@ pub fn lex_source(source: str) {
             if g_lex_has_interp == 1 {
                 lex_push(TK_INTERP, start, pos, cur_nl, 0, lex_lit_put(s), 0)
             } else {
-                lex_push(TK_STR, start, pos, cur_nl, 0, lex_lit_put(s), 0)
+                if g_lex_has_nul != 0 { g_lex_file_has_nul = 1 }
+                lex_push(TK_STR, start, pos, cur_nl, g_lex_has_nul, lex_lit_put(s), 0)
             }
             continue
         }

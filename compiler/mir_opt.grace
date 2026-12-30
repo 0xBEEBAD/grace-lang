@@ -2490,6 +2490,40 @@ fn ic_match_scaled_idx(m: MirMod, v: i64, mut out_idx: Vec[i64]) -> i64 {
     0
 }
 
+@cold
+fn ic_try_elim_sext(m: MirMod, a: i64, b: i64) -> i64 {
+    let sh = mir_const_i64_val(m, b)
+    if sh != 32 && sh != 48 && sh != 56 { return -1 }
+    let da = m.vreg_def[a]
+    if m.in_dead[da] != 0 || m.in_op[da] != MOP_SHL { return -1 }
+    if !mir_is_const_i64(m, m.in_b[da]) || mir_const_i64_val(m, m.in_b[da]) != sh { return -1 }
+    let x = m.in_a[da]
+    if x < 0 || m.vreg_def[x] < 0 { return -1 }
+    let dx = m.vreg_def[x]
+    if m.in_dead[dx] != 0 { return -1 }
+    let xop = m.in_op[dx]
+    if xop == MOP_LOAD || xop == MOP_LOAD_IDX {
+        let mw = m.in_sub[dx]
+        if mw == MW_I8 || (mw == MW_I16 && sh <= 48) || (mw == MW_I32 && sh <= 32) ||
+           (mw == MW_U8 && sh <= 48) || (mw == MW_U16 && sh <= 32)
+        {
+            return x
+        }
+    } else if xop == MOP_ASHR && mir_is_const_i64(m, m.in_b[dx]) {
+        let sh2 = mir_const_i64_val(m, m.in_b[dx])
+        let xa = m.in_a[dx]
+        if sh2 >= sh && xa >= 0 && m.vreg_def[xa] >= 0 {
+            let dxa = m.vreg_def[xa]
+            if m.in_dead[dxa] == 0 && m.in_op[dxa] == MOP_SHL &&
+               mir_is_const_i64(m, m.in_b[dxa]) && mir_const_i64_val(m, m.in_b[dxa]) == sh2
+            {
+                return x
+            }
+        }
+    }
+    -1
+}
+
 /// Performs algebraic simplification, strength reduction (`shl`, `lea`, `lshr`, `and`),
 /// constant reassociation, addressing-mode fusion (`LOAD`/`STORE` -> `LOAD_IDX`/
 /// `STORE_IDX`/`LEA`), and compare+branch fusion (`ICMP`+`BR` -> `BR_ICMP`).
@@ -2801,7 +2835,15 @@ fn opt_instcombine_fast(mut m: MirMod, fid: i64, mut fcfg: MirFastCfg, mut sc: M
                             round_changes += 1
                         } else if is_i64_like && a >= 0 && m.vreg_def[a] >= 0 {
                             let da = m.vreg_def[a]
-                            if m.in_dead[da] == 0 && m.in_op[da] == MOP_AND && mir_is_const_i64(m, m.in_b[da]) {
+                            if m.in_dead[da] == 0 && (m.in_op[da] == MOP_LOAD || m.in_op[da] == MOP_LOAD_IDX) &&
+                               ((m.in_sub[da] == MW_U8 && (cb & 0xFF) == 0xFF) ||
+                                (m.in_sub[da] == MW_U16 && (cb & 0xFFFF) == 0xFFFF) ||
+                                (m.in_sub[da] == MW_U32 && (cb & 0xFFFFFFFF) == 0xFFFFFFFF))
+                            {
+                                ic_to_copy(mut m, iid, a)
+                                made_copy = true
+                                round_changes += 1
+                            } else if m.in_dead[da] == 0 && m.in_op[da] == MOP_AND && mir_is_const_i64(m, m.in_b[da]) {
                                 let x = m.in_a[da]
                                 let cv = ic_emit_const_i64_before(mut m, iid, ty, mir_const_i64_val(m, m.in_b[da]) & cb)
                                 m.in_a[iid] = x
@@ -2936,6 +2978,13 @@ fn opt_instcombine_fast(mut m: MirMod, fid: i64, mut fcfg: MirFastCfg, mut sc: M
                     } else if mir_is_const_i64(m, a) && mir_const_i64_val(m, a) == 0 {
                         ic_to_const_i64(mut m, iid, 0)
                         round_changes += 1
+                    } else if op == MOP_ASHR && is_i64_like && mir_is_const_i64(m, b) && a >= 0 && m.vreg_def[a] >= 0 {
+                        let sx = ic_try_elim_sext(m, a, b)
+                        if sx >= 0 {
+                            ic_to_copy(mut m, iid, sx)
+                            made_copy = true
+                            round_changes += 1
+                        }
                     }
                 } else if op == MOP_NOT {
                     if a >= 0 && m.vreg_def[a] >= 0 {
@@ -6104,6 +6153,113 @@ fn dom_bool_hash(v: i64) -> i64 {
     h ^ (h >> 11)
 }
 
+fn dom_val_ult_bound(m: MirMod, ctx: OptCtx, y: i64, max_hi: i64) -> bool {
+    if y < 0 || max_hi < 0 { return false }
+    var ki: i64 = 0
+    let nf = ctx.dom_cmp_fi.len()
+    while ki < nf {
+        let idx = ctx.dom_cmp_fi[ki]
+        let fcc = ctx.dom_f_cc[idx]
+        let fa = ctx.dom_f_a[idx]
+        let fb = ctx.dom_f_b[idx]
+        if fa == y && mir_is_const_i64(m, fb) {
+            let c = mir_const_i64_val(m, fb)
+            if fcc == CC_ULT && c > 0 && c - 1 <= max_hi { return true }
+            if fcc == CC_ULE && c >= 0 && c <= max_hi { return true }
+        } else if fb == y && mir_is_const_i64(m, fa) {
+            let c = mir_const_i64_val(m, fa)
+            if fcc == CC_UGT && c > 0 && c - 1 <= max_hi { return true }
+            if fcc == CC_UGE && c >= 0 && c <= max_hi { return true }
+        }
+        ki += 1
+    }
+    false
+}
+
+@cold
+fn dom_in_signed_range(m: MirMod, ctx: OptCtx, x: i64, sh: i64) -> bool {
+    if x < 0 { return false }
+    let max_pos = (1 << (63 - sh)) - 1
+    let min_neg = 0 - max_pos - 1
+    if dom_val_ult_bound(m, ctx, x, max_pos) { return true }
+    if x < m.vreg_def.len() && m.vreg_def[x] >= 0 {
+        let dx = m.vreg_def[x]
+        if m.in_dead[dx] == 0 {
+            let dop = m.in_op[dx]
+            if dop == MOP_ADD {
+                var y: i64 = -1
+                var k: i64 = 0
+                if mir_is_const_i64(m, m.in_b[dx]) { y = m.in_a[dx]; k = mir_const_i64_val(m, m.in_b[dx]) }
+                else if mir_is_const_i64(m, m.in_a[dx]) { y = m.in_b[dx]; k = mir_const_i64_val(m, m.in_a[dx]) }
+                if y >= 0 {
+                    if k >= 0 && k <= max_pos && dom_val_ult_bound(m, ctx, y, max_pos - k) { return true }
+                    if k < 0 && k >= min_neg && dom_val_ult_bound(m, ctx, y, max_pos) { return true }
+                }
+            } else if dop == MOP_SUB && mir_is_const_i64(m, m.in_b[dx]) {
+                let k = mir_const_i64_val(m, m.in_b[dx])
+                if k >= 0 && k <= max_pos + 1 && dom_val_ult_bound(m, ctx, m.in_a[dx], max_pos) { return true }
+            }
+        }
+    }
+    false
+}
+
+@cold
+fn dom_in_unsigned_range(m: MirMod, ctx: OptCtx, x: i64, mask: i64) -> bool {
+    if x < 0 || mask <= 0 { return false }
+    if dom_val_ult_bound(m, ctx, x, mask) { return true }
+    if x < m.vreg_def.len() && m.vreg_def[x] >= 0 {
+        let dx = m.vreg_def[x]
+        if m.in_dead[dx] == 0 && m.in_op[dx] == MOP_ADD {
+            var y: i64 = -1
+            var k: i64 = 0
+            if mir_is_const_i64(m, m.in_b[dx]) { y = m.in_a[dx]; k = mir_const_i64_val(m, m.in_b[dx]) }
+            else if mir_is_const_i64(m, m.in_a[dx]) { y = m.in_b[dx]; k = mir_const_i64_val(m, m.in_a[dx]) }
+            if y >= 0 && k >= 0 && k <= mask && dom_val_ult_bound(m, ctx, y, mask - k) { return true }
+        }
+    }
+    false
+}
+
+@cold
+fn dom_try_narrow_elim(mut m: MirMod, mut ctx: OptCtx, iid: i64, op: i64, r_node: i64) -> bool {
+    if !mir_is_const_i64(m, m.in_b[iid]) { return false }
+    var x: i64 = -1
+    if op == MOP_ASHR {
+        let sh = mir_const_i64_val(m, m.in_b[iid])
+        if sh != 32 && sh != 48 && sh != 56 { return false }
+        let sv = m.in_a[iid]
+        if sv < 0 || m.vreg_def[sv] < 0 { return false }
+        let ds = m.vreg_def[sv]
+        if m.in_dead[ds] != 0 || m.in_op[ds] != MOP_SHL { return false }
+        if !mir_is_const_i64(m, m.in_b[ds]) || mir_const_i64_val(m, m.in_b[ds]) != sh { return false }
+        let cand = m.in_a[ds]
+        if dom_in_signed_range(m, ctx, cand, sh) { x = cand }
+    } else {
+        let mask = mir_const_i64_val(m, m.in_b[iid])
+        if mask != 0xFF && mask != 0xFFFF && mask != 0xFFFFFFFF { return false }
+        let cand = m.in_a[iid]
+        if dom_in_unsigned_range(m, ctx, cand, mask) { x = cand }
+    }
+    if x < 0 { return false }
+    ic_to_copy(mut m, iid, x)
+    let dst = m.in_dst[iid]
+    if dst >= 0 && types_copy_compat(m.vreg_ty[dst], m.vreg_ty[x]) {
+        while ctx.dom_eq_map_c.len() <= dst {
+            ctx.dom_eq_map_c.push(-1)
+            ctx.dom_eq_map_r.push(-1)
+        }
+        if ctx.dom_eq_map_c[dst] < 0 {
+            ctx.dom_eq_v.push(dst)
+            ctx.dom_eq_prev_c.push(-1)
+            ctx.dom_eq_prev_r.push(-1)
+            ctx.dom_eq_map_c[dst] = x
+            ctx.dom_eq_map_r[dst] = r_node
+        }
+    }
+    true
+}
+
 /// Propagates single-predecessor branch facts along the dominator tree in O(N) time
 /// via iterative dominator-tree DFS and persistent self-unwinding scoped hash tables.
 pub fn opt_dom_simplify(mut m: MirMod, fid: i64) -> i64 {
@@ -6388,8 +6544,8 @@ fn opt_dom_simplify_fast(mut m: MirMod, fid: i64, mut fcfg: MirFastCfg, mut sc: 
             let has_cmp = ctx.dom_cmp_fi.len() > 0
             let has_bool = ctx.dom_bool_fi.len() > 0
             let has_sdiv = ctx.dom_sdiv_sx.len() > 0
-            let has_eq = ctx.dom_eq_v.len() > 0
-            let eq_len = ctx.dom_eq_map_c.len()
+            var has_eq = ctx.dom_eq_v.len() > 0
+            var eq_len = ctx.dom_eq_map_c.len()
 
             if has_cmp || has_bool || has_eq {
                 let bb = fcfg.rpo[r_node]
@@ -6564,6 +6720,12 @@ fn opt_dom_simplify_fast(mut m: MirMod, fid: i64, mut fcfg: MirFastCfg, mut sc: 
                                 break
                             }
                             cur = ctx.dom_bool_prev[cur]
+                        }
+                    } else if (op == MOP_ASHR || op == MOP_AND) && has_cmp {
+                        if dom_try_narrow_elim(mut m, mut ctx, iid, op, r_node) {
+                            has_eq = ctx.dom_eq_v.len() > 0
+                            eq_len = ctx.dom_eq_map_c.len()
+                            changes += 1
                         }
                     }
                     iid = nxt

@@ -901,16 +901,35 @@ pub fn rt_parse_f64(ptr: i64, len: i64, mut ok_ptr: i64) -> i64 {
         let f1 = rt_ascii_lower_byte(__mem.load_u8(ptr + i + 1))
         let f2 = rt_ascii_lower_byte(__mem.load_u8(ptr + i + 2))
         if f1 == 110 && f2 == 102 {
-            ok_ptr = 1
-            return if neg != 0 { RT_F64_NEG_INF } else { RT_F64_POS_INF }
+            var j = i + 3
+            if j + 5 <= len &&
+                rt_ascii_lower_byte(__mem.load_u8(ptr + j)) == 105 &&
+                rt_ascii_lower_byte(__mem.load_u8(ptr + j + 1)) == 110 &&
+                rt_ascii_lower_byte(__mem.load_u8(ptr + j + 2)) == 105 &&
+                rt_ascii_lower_byte(__mem.load_u8(ptr + j + 3)) == 116 &&
+                rt_ascii_lower_byte(__mem.load_u8(ptr + j + 4)) == 121
+            {
+                j += 5
+            }
+            while j < len && rt_is_ascii_space_ext(__mem.load_u8(ptr + j)) { j += 1 }
+            if j == len {
+                ok_ptr = 1
+                return if neg != 0 { RT_F64_NEG_INF } else { RT_F64_POS_INF }
+            }
+            return 0
         }
     }
     if f0 == 110 && i + 2 < len {
         let f1 = rt_ascii_lower_byte(__mem.load_u8(ptr + i + 1))
         let f2 = rt_ascii_lower_byte(__mem.load_u8(ptr + i + 2))
         if f1 == 97 && f2 == 110 {
-            ok_ptr = 1
-            return if neg != 0 { RT_F64_POS_NAN | RT_SIGN_BIT } else { RT_F64_POS_NAN }
+            var j = i + 3
+            while j < len && rt_is_ascii_space_ext(__mem.load_u8(ptr + j)) { j += 1 }
+            if j == len {
+                ok_ptr = 1
+                return if neg != 0 { RT_F64_POS_NAN | RT_SIGN_BIT } else { RT_F64_POS_NAN }
+            }
+            return 0
         }
     }
 
@@ -995,10 +1014,13 @@ pub fn rt_parse_f64(ptr: i64, len: i64, mut ok_ptr: i64) -> i64 {
                 if eneg != 0 { exp_val = 0 - exp_val }
                 i = j
             } else {
-                exp_val = 0
+                return 0
             }
         }
     }
+
+    while i < len && rt_is_ascii_space_ext(__mem.load_u8(ptr + i)) { i += 1 }
+    if i < len { return 0 }
 
     ok_ptr = 1
     let total_exp = exp_val + extra_int_exp + frac_exp
@@ -1654,15 +1676,20 @@ pub fn grace_str_parse_i64_or(s: i64, def: i64) -> i64 {
     let first = __mem.load_u8(p)
     if first < 48 || first > 57 { return def }
     var v: i64 = 0
+    let limit_rem: i64 = if neg != 0 { 8 } else { 7 }
     while true {
         let c = __mem.load_u8(p)
         if c < 48 || c > 57 { break }
-        v = v * 10 + (c - 48)
+        let d = c - 48
+        if v < -922337203685477580 || (v == -922337203685477580 && d > limit_rem) {
+            return def
+        }
+        v = v * 10 - d
         p += 1
     }
     while rt_is_ascii_ws(__mem.load_u8(p)) { p += 1 }
     if __mem.load_u8(p) != 0 { return def }
-    if neg != 0 { 0 - v } else { v }
+    if neg != 0 { v } else { 0 - v }
 }
 
 pub fn grace_str_parse_f64_bits(s: i64) -> i64 {

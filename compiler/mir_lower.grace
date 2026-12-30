@@ -228,10 +228,34 @@ const MF_STR_CMP_MTH: i64     = 64  // eq, cmp, find, rfind, find_from, starts_w
 const MF_BYTES_I64_MTH: i64   = 128 // slice_eq, slice_eq_str, eq, slice_hash, slice_parse_i64, find_byte, count_byte
 
 // Module-level symbol & type metadata (100% integer HashMaps keyed by SymId or packed (a<<32)|b)
-static mut g_ml_const_i64: HashMap      = 0 // fn_sym -> i64
-static mut g_ml_const_str_sym: HashMap  = 0 // const_sym -> ast lit/sym id (g_n_sym0[lit])
+const CE_ERR: i64   = 0
+const CE_INT: i64   = 1
+const CE_BOOL: i64  = 2
+const CE_FLOAT: i64 = 3
+const CE_STR: i64   = 4
+
+static mut g_ce_kind: i64            = 0
+static mut g_ce_val: i64             = 0
+static mut g_ce_steps: i64           = 0
+static mut g_ce_ret: i64             = 0
+static mut g_ce_brk: i64             = 0
+static mut g_ce_err_msg: str         = ""
+static mut g_ce_var_sym: Vec[i64]    = 0
+static mut g_ce_var_kind: Vec[i64]   = 0
+static mut g_ce_var_val: Vec[i64]    = 0
+
+static mut g_ml_const_i64: HashMap      = 0 // const_sym -> i64 (or bool 0/1 or f64 bits)
+static mut g_ml_const_kind: HashMap     = 0 // const_sym -> CE_*
+static mut g_ml_const_str_sym: HashMap  = 0 // const_sym -> ast lit node
+static mut g_ml_const_str_idx: HashMap  = 0 // const_sym -> index into g_ml_const_str_pool
+static mut g_ml_const_str_pool: StrVec  = 0 // evaluated const/static strings
+static mut g_ml_const_decl: HashMap     = 0 // const_sym -> NK_CONST ast node
+static mut g_ml_const_visiting: HashMap = 0 // const_sym -> 1 (cycle guard)
+static mut g_ml_const_list: Vec[i64]    = 0 // NK_CONST nodes deferred until prescan registers fns/structs
+static mut g_ml_const_ftag: HashMap     = 0 // const_sym -> FT_*
 static mut g_ml_static_kind: HashMap    = 0 // sym -> LK_*
 static mut g_ml_static_mty: HashMap     = 0 // sym -> MT_*
+static mut g_ml_static_ftag: HashMap    = 0 // sym -> FT_*
 static mut g_ml_static_decl: HashMap    = 0 // sym -> ast_node
 static mut g_ml_static_stype: HashMap   = 0 // sym -> st_sym
 static mut g_ml_static_velem: HashMap   = 0 // sym -> ve_id
@@ -243,6 +267,7 @@ static mut g_ml_ui_sym_cache: HashMap   = 0 // (rk<<32)|mth_sym -> ui_rt_sym
 static mut g_ml_exports: Vec[i64]       = 0 // fn_sym
 static mut g_ml_fn_ret_kind: HashMap    = 0 // fn_sym -> LK_*
 static mut g_ml_fn_ret_mtys: HashMap    = 0 // fn_sym -> MT_*
+static mut g_ml_fn_ret_ftag: HashMap    = 0 // fn_sym -> FT_*
 static mut g_ml_fn_ret_stype: HashMap   = 0 // fn_sym -> st_sym
 static mut g_ml_fn_ret_tkinds: HashMap  = 0 // fn_sym -> tk_sym
 static mut g_ml_fn_ret_velem: HashMap   = 0 // fn_sym -> ve_id
@@ -301,9 +326,14 @@ static mut g_ml_has_call: i64          = 0
 static mut g_ml_fn_throws: i64         = 0
 static mut g_ml_fn_ret_lk: i64         = 0
 static mut g_ml_fn_ret_mty: i64        = 1
+static mut g_ml_fn_ret_ftag_cur: i64   = 0
 static mut g_ml_fn_ret_is_ref_cur: i64 = 0
 static mut g_ml_want_raw_ref: i64      = 0
 static mut g_ml_fn_sym: i64            = 0
+static mut g_ml_cur_fn_body: i64       = -1
+static mut g_ml_fn_has_non_i64_loc: i64 = 0
+static mut g_ml_any_non_i64_field: i64 = 0
+static mut g_ml_any_int_flat_vec: i64  = 0
 static mut g_ml_arena_depth: i64       = 0
 static mut g_ml_hint_p0: i64           = 0
 static mut g_ml_hint_p1: i64           = 0
@@ -321,6 +351,7 @@ static mut g_ml_loc_stype: Vec[i64]    = 0 // struct SymId (0 if none)
 static mut g_ml_loc_tkinds: Vec[i64]   = 0 // tuple/fn tkinds SymId (0 if none)
 static mut g_ml_loc_velem: Vec[i64]    = 0 // ve_id (0=none, 1..10=FT_*, <0=-st_sym)
 static mut g_ml_loc_is_ptr: Vec[i64]   = 0 // 1 if slot holds ptr-to-target (ref / mut scalar)
+static mut g_ml_loc_ftag: Vec[i64]     = 0 // FT_* integer width/signedness (FT_I64..FT_U64)
 static mut g_ml_loc_base: i64          = 0
 
 // Per-function RAII drop stack (pure integer Vecs + cached NLL metadata!)
@@ -809,9 +840,13 @@ fn ml_init() {
     g_ml_fn_throws = 0
     g_ml_fn_ret_lk = LK_SCALAR
     g_ml_fn_ret_mty = MT_I64
+    g_ml_fn_ret_ftag_cur = FT_I64
     g_ml_fn_ret_is_ref_cur = 0
     g_ml_want_raw_ref = 0
     g_ml_fn_sym = 0
+    g_ml_fn_has_non_i64_loc = 0
+    g_ml_any_non_i64_field = 0
+    g_ml_any_int_flat_vec = 0
     g_ml_arena_depth = 0
     g_ml_loc_base = 0
     g_ml_drop_base = 0
@@ -819,16 +854,28 @@ fn ml_init() {
     g_ml_hint_p0 = 0
     g_ml_hint_p1 = 0
     g_ml_hint_s1_sym = 0
+    g_ml_cur_fn_body = -1
     g_ml_infer_owned = 0
     g_ml_idx_is_byte = 0
     g_ml_su_kind = 0
     g_ml_su_velem = 0
 
     if g_ml_inited == 1 {
+        g_ce_var_sym.clear()
+        g_ce_var_kind.clear()
+        g_ce_var_val.clear()
         g_ml_const_i64.clear()
+        g_ml_const_kind.clear()
         g_ml_const_str_sym.clear()
+        g_ml_const_str_idx.clear()
+        g_ml_const_str_pool.clear()
+        g_ml_const_decl.clear()
+        g_ml_const_visiting.clear()
+        g_ml_const_list.clear()
+        g_ml_const_ftag.clear()
         g_ml_static_kind.clear()
         g_ml_static_mty.clear()
+        g_ml_static_ftag.clear()
         g_ml_static_decl.clear()
         g_ml_static_stype.clear()
         g_ml_static_velem.clear()
@@ -839,6 +886,7 @@ fn ml_init() {
         g_ml_exports.clear()
         g_ml_fn_ret_kind.clear()
         g_ml_fn_ret_mtys.clear()
+        g_ml_fn_ret_ftag.clear()
         g_ml_fn_ret_stype.clear()
         g_ml_fn_ret_tkinds.clear()
         g_ml_fn_ret_velem.clear()
@@ -914,10 +962,21 @@ fn ml_init() {
         return
     }
 
+    g_ce_var_sym         = Vec[i64].with_capacity(32)
+    g_ce_var_kind        = Vec[i64].with_capacity(32)
+    g_ce_var_val         = Vec[i64].with_capacity(32)
     g_ml_const_i64       = HashMap.with_capacity(256)
-    g_ml_const_str_sym   = HashMap.with_capacity(64)
+    g_ml_const_kind      = HashMap.with_capacity(256)
+    g_ml_const_str_sym   = HashMap.with_capacity(32)
+    g_ml_const_str_idx   = HashMap.with_capacity(16)
+    g_ml_const_str_pool  = StrVec.with_capacity(16)
+    g_ml_const_decl      = HashMap.with_capacity(16)
+    g_ml_const_visiting  = HashMap.with_capacity(8)
+    g_ml_const_list      = Vec[i64].with_capacity(16)
+    g_ml_const_ftag      = HashMap.with_capacity(8)
     g_ml_static_kind     = HashMap.with_capacity(256)
     g_ml_static_mty      = HashMap.with_capacity(256)
+    g_ml_static_ftag     = HashMap.with_capacity(8)
     g_ml_static_decl     = HashMap.with_capacity(256)
     g_ml_static_stype    = HashMap.with_capacity(64)
     g_ml_static_velem    = HashMap.with_capacity(64)
@@ -928,6 +987,7 @@ fn ml_init() {
     g_ml_exports         = Vec[i64].with_capacity(16)
     g_ml_fn_ret_kind     = HashMap.with_capacity(1024)
     g_ml_fn_ret_mtys     = HashMap.with_capacity(1024)
+    g_ml_fn_ret_ftag     = HashMap.with_capacity(8)
     g_ml_fn_ret_stype    = HashMap.with_capacity(128)
     g_ml_fn_ret_tkinds   = HashMap.with_capacity(64)
     g_ml_fn_ret_velem    = HashMap.with_capacity(64)
@@ -980,6 +1040,7 @@ fn ml_init() {
     g_ml_loc_tkinds      = Vec[i64].with_capacity(128)
     g_ml_loc_velem       = Vec[i64].with_capacity(128)
     g_ml_loc_is_ptr      = Vec[i64].with_capacity(128)
+    g_ml_loc_ftag        = Vec[i64].with_capacity(128)
     g_ml_drop_sym        = Vec[i64].with_capacity(128)
     g_ml_drop_kind       = Vec[i64].with_capacity(128)
     g_ml_drop_slot       = Vec[i64].with_capacity(128)
@@ -1232,9 +1293,30 @@ fn ml_static_id_sym(mut m: MirMod, sym: i64) -> i64 {
     } else {
         let saved = g_ml_cur_mod
         g_ml_cur_mod = g_n_mod[decl]
-        let value = ml_eval_const_i64(init)
+        ml_ce_eval_top(init)
+        let ck = g_ce_kind
+        var value = g_ce_val
+        let err_msg = g_ce_err_msg
         g_ml_cur_mod = saved
-        gid = mir_add_global(mut m, sname, 8, value)
+        if ck == CE_ERR {
+            diag_error(
+                "const_eval",
+                str.concat("cannot evaluate static initializer for `", str.concat(ast_str0(decl), str.concat("`: ", err_msg))),
+                g_n_start[decl], g_n_end[decl],
+                "use a compile-time constant expression"
+            )
+            gid = mir_add_global(mut m, sname, 8, 0)
+        } else if ck == CE_STR {
+            let ro = mir_intern_str(mut m, g_ml_const_str_pool.get(value))
+            gid = mir_add_global_ro(mut m, sname, 8, ro)
+        } else {
+            let decl_ty = g_n_i0[decl]
+            let decl_lk = g_ml_static_kind.get_or(sym, LK_SCALAR)
+            if decl_lk == LK_SCALAR && ck == CE_INT {
+                value = ml_ce_narrow(value, ml_ftag_from_type_node(decl_ty))
+            }
+            gid = mir_add_global(mut m, sname, 8, value)
+        }
     }
     g_ml_static_gid.insert(sym, gid)
     gid
@@ -1461,7 +1543,7 @@ fn ml_emit_trap_ovf(mut m: MirMod) {
     if g_ml_terminated != 0 { return }
     if g_ml_ro_ovf_k < 0 {
         g_ml_ro_ovf_k = mir_intern_str(mut m, "overflow")
-        g_ml_ro_ovf_m = mir_intern_str(mut m, "signed integer overflow")
+        g_ml_ro_ovf_m = mir_intern_str(mut m, "integer overflow")
     }
     ml_emit_trap_ro(mut m, g_ml_ro_ovf_k, g_ml_ro_ovf_m)
 }
@@ -1658,6 +1740,7 @@ fn ml_loc_push_all_sym(sym: i64, slot: i64, kind: i64, mty: i64, vsub: i64, styp
     g_ml_loc_tkinds.push(tkinds)
     g_ml_loc_velem.push(velem)
     g_ml_loc_is_ptr.push(is_ptr)
+    g_ml_loc_ftag.push(FT_I64)
     if sym > 0 {
         if sym >= g_ml_sym_to_loc.len() { ml_ensure_sym_arrays() }
         g_ml_sym_to_loc[sym] = idx
@@ -1689,6 +1772,7 @@ fn ml_loc_truncate(mark: i64) {
     g_ml_loc_tkinds.set_len(mark)
     g_ml_loc_velem.set_len(mark)
     g_ml_loc_is_ptr.set_len(mark)
+    g_ml_loc_ftag.set_len(mark)
 }
 
 fn ml_loc_find_sym(sym: i64) -> i64 {
@@ -1842,6 +1926,9 @@ fn ml_emit_ret_ok(mut m: MirMod, val: i64) {
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_RET, MT_VOID, 0, -1, -1, -1, -1, 0)
     } else {
         var rv = ml_ensure_ty(mut m, val, g_ml_fn_ret_mty)
+        if g_ml_fn_ret_lk == LK_SCALAR && ml_ftag_is_narrow(g_ml_fn_ret_ftag_cur) {
+            rv = ml_narrow_int(mut m, rv, g_ml_fn_ret_ftag_cur)
+        }
         if ml_is_pair(g_ml_fn_ret_lk) {
             let idx = m.fn_param_vregs_start[g_ml_fid] + m.fn_nparams[g_ml_fid] - 1
             let dst = m.fn_param_vregs[idx]
@@ -1918,6 +2005,182 @@ fn ml_csv_i64_at(csv: str, idx: i64, def_val: i64) -> i64 {
         i += 1
     }
     def_val
+}
+
+fn ml_tkinds_elem_lk(tks: str, idx: i64, def_val: i64) -> i64 {
+    let n = str.len(tks)
+    if n == 0 || idx < 0 { return def_val }
+    var cur: i64 = 0
+    var start: i64 = 0
+    var depth: i64 = 0
+    var i: i64 = 0
+    while i <= n {
+        let c = if i < n { str.byte_at(tks, i) } else { 44 }
+        if c == 40 { depth += 1 }
+        else if c == 41 { if depth > 0 { depth -= 1 } }
+        else if c == 44 && depth == 0 {
+            if cur == idx {
+                var num_end = start
+                while num_end < i {
+                    let dc = str.byte_at(tks, num_end)
+                    if dc < 48 || dc > 57 { break }
+                    num_end += 1
+                }
+                if num_end > start {
+                    return str.parse_i64_or(str.slice(tks, start, num_end), def_val)
+                }
+                return def_val
+            }
+            cur += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    def_val
+}
+
+fn ml_tkinds_elem_sub(tks: str, idx: i64) -> i64 {
+    let n = str.len(tks)
+    if n == 0 || idx < 0 { return 0 }
+    var cur: i64 = 0
+    var start: i64 = 0
+    var depth: i64 = 0
+    var i: i64 = 0
+    while i <= n {
+        let c = if i < n { str.byte_at(tks, i) } else { 44 }
+        if c == 40 { depth += 1 }
+        else if c == 41 { if depth > 0 { depth -= 1 } }
+        else if c == 44 && depth == 0 {
+            if cur == idx {
+                var lp = start
+                while lp < i && str.byte_at(tks, lp) != 40 { lp += 1 }
+                if lp < i && i > lp + 1 && str.byte_at(tks, i - 1) == 41 {
+                    return sym_intern_str(str.slice(tks, lp + 1, i - 1))
+                }
+                return 0
+            }
+            cur += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    0
+}
+
+fn ml_fn_tk_arity(tks: str) -> i64 {
+    if !str.starts_with(tks, "fn:") { return -1 }
+    let n = str.len(tks)
+    var i: i64 = 3
+    while i < n {
+        let c = str.byte_at(tks, i)
+        if c < 48 || c > 57 { break }
+        i += 1
+    }
+    str.parse_i64_or(str.slice(tks, 3, i), 0)
+}
+
+fn ml_fn_tk_ret_lk(tks: str) -> i64 {
+    if !str.starts_with(tks, "fn:") { return LK_SCALAR }
+    let n = str.len(tks)
+    var c1: i64 = 3
+    while c1 < n && str.byte_at(tks, c1) != 58 { c1 += 1 }
+    if c1 >= n { return LK_SCALAR }
+    var c2 = c1 + 1
+    while c2 < n {
+        let c = str.byte_at(tks, c2)
+        if c < 48 || c > 57 { break }
+        c2 += 1
+    }
+    if c2 <= c1 + 1 { return LK_SCALAR }
+    str.parse_i64_or(str.slice(tks, c1 + 1, c2), LK_SCALAR)
+}
+
+fn ml_fn_tk_ret_mty(tks: str) -> i64 {
+    if !str.starts_with(tks, "fn:") { return MT_I64 }
+    let n = str.len(tks)
+    var colons: i64 = 0
+    var start: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        if str.byte_at(tks, i) == 58 {
+            colons += 1
+            if colons == 3 { start = i + 1; break }
+        }
+        i += 1
+    }
+    if colons < 3 { return MT_I64 }
+    var end = start
+    while end < n {
+        let c = str.byte_at(tks, end)
+        if c < 48 || c > 57 { break }
+        end += 1
+    }
+    if end <= start { return MT_I64 }
+    str.parse_i64_or(str.slice(tks, start, end), MT_I64)
+}
+
+fn ml_fn_tk_ret_sub(tks: str) -> i64 {
+    if !str.starts_with(tks, "fn:") { return 0 }
+    let n = str.len(tks)
+    var lp: i64 = 0
+    while lp < n && str.byte_at(tks, lp) != 40 { lp += 1 }
+    if lp >= n { return 0 }
+    var depth: i64 = 0
+    var rp = lp
+    while rp < n {
+        let c = str.byte_at(tks, rp)
+        if c == 40 { depth += 1 }
+        else if c == 41 {
+            depth -= 1
+            if depth == 0 { return sym_intern_str(str.slice(tks, lp + 1, rp)) }
+        }
+        rp += 1
+    }
+    0
+}
+
+fn ml_fn_tk_param_mty(tks: str, idx: i64) -> i64 {
+    if !str.starts_with(tks, "fn:") || idx < 0 { return -1 }
+    let n = str.len(tks)
+    var depth: i64 = 0
+    var semi: i64 = -1
+    var i: i64 = 0
+    while i < n {
+        let c = str.byte_at(tks, i)
+        if c == 40 { depth += 1 }
+        else if c == 41 { if depth > 0 { depth -= 1 } }
+        else if c == 59 && depth == 0 { semi = i; break }
+        i += 1
+    }
+    if semi < 0 || semi + 1 >= n { return -1 }
+    ml_csv_i64_at(str.slice(tks, semi + 1, n), idx, -1)
+}
+
+fn ml_encode_fn_tk_str(nargs: i64, ret_lk0: i64, ret_mty0: i64, ret_sub: i64, pmtys: Vec[i64]) -> i64 {
+    let ret_lk = if ret_lk0 == LK_OWNED_STR { LK_STR } else { ret_lk0 }
+    let ret_mty = if ret_mty0 == MT_VOID { MT_I64 } else { ret_mty0 }
+    var sb = StringBuilder.with_capacity(32)
+    sb.push_str("fn:")
+    sb.push_i64(nargs)
+    sb.push_byte(58)
+    sb.push_i64(ret_lk)
+    sb.push_byte(58)
+    sb.push_i64(ret_mty)
+    if ret_sub > 0 {
+        sb.push_byte(40)
+        sb.push_str(sym_str(ret_sub))
+        sb.push_byte(41)
+    }
+    if pmtys.len() > 0 {
+        sb.push_byte(59)
+        var i: i64 = 0
+        while i < pmtys.len() {
+            if i > 0 { sb.push_byte(44) }
+            sb.push_i64(pmtys[i])
+            i += 1
+        }
+    }
+    sym_intern_str(sb.finish())
 }
 
 fn ml_fn_param_mty_at_sym(fn_sym: i64, idx: i64) -> i64 {
@@ -2085,18 +2348,38 @@ fn ml_encode_tuple_type_kinds(ty: i64) -> i64 {
     if t < 0 { return 0 }
     let tk: i64 = g_n_kind[t]
     if tk == NK_TY_FN {
-        return sym_intern_str(str.concat("fn:", str.from_i64(ast_clen(t))))
+        let np = ast_clen(t)
+        let rty: i64 = g_n_i0[t]
+        let rlk = ml_infer_type_node_kind(rty)
+        let rmt = ml_type_node_to_mty(rty)
+        let rsub = ml_encode_tuple_type_kinds(rty)
+        var pmtys = Vec[i64].with_capacity(np)
+        var pi: i64 = 0
+        while pi < np {
+            var pmt = ml_type_node_to_mty(ast_child(t, pi))
+            if pmt == MT_VOID { pmt = MT_I64 }
+            pmtys.push(pmt)
+            pi += 1
+        }
+        return ml_encode_fn_tk_str(np, rlk, rmt, rsub, pmtys)
     }
     if tk != NK_TY_TUPLE { return 0 }
     let n = ast_clen(t)
     if n == 0 { return 0 }
-    var sb = StringBuilder.with_capacity(n * 4)
+    var sb = StringBuilder.with_capacity(n * 8)
     var i: i64 = 0
     while i < n {
         if i > 0 { sb.push_byte(44) }
-        var ek = ml_infer_type_node_kind(ast_child(t, i))
+        let et = ast_child(t, i)
+        var ek = ml_infer_type_node_kind(et)
         if ek == LK_OWNED_STR { ek = LK_STR }
         sb.push_i64(ek)
+        let sub_tk = ml_encode_tuple_type_kinds(et)
+        if sub_tk > 0 {
+            sb.push_byte(40)
+            sb.push_str(sym_str(sub_tk))
+            sb.push_byte(41)
+        }
         i += 1
     }
     sym_intern_str(sb.finish())
@@ -2255,7 +2538,11 @@ fn ml_is_const_int_expr(e: i64) -> bool {
     if k == NK_LIT_INT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return true }
     if k == NK_PATH {
         let nid = mod_resolve_local_sym(g_ml_cur_mod, g_n_sym0[e])
-        return nid >= 0 && g_n_kind[nid] == NK_CONST && !g_ml_const_str_sym.contains(mod_mangle_sym(g_res_mod, g_res_sym))
+        if nid >= 0 && g_n_kind[nid] == NK_CONST {
+            let ms = mod_mangle_sym(g_res_mod, g_res_sym)
+            return !g_ml_const_str_sym.contains(ms) && !g_ml_const_str_idx.contains(ms)
+        }
+        return false
     }
     if k == NK_UNARY {
         let op: i64 = g_n_i0[e]
@@ -2270,26 +2557,353 @@ fn ml_is_const_int_expr(e: i64) -> bool {
     false
 }
 
-fn ml_eval_const_i64(e: i64) -> i64 {
-    if e < 0 { return 0 }
+fn ml_ce_narrow(v: i64, ft: i64) -> i64 {
+    if ft == FT_U8 { return v & 0xFF }
+    if ft == FT_I8 { return (v << 56) >> 56 }
+    if ft == FT_U16 { return v & 0xFFFF }
+    if ft == FT_I16 { return (v << 48) >> 48 }
+    if ft == FT_U32 { return v & 0xFFFFFFFF }
+    if ft == FT_I32 { return (v << 32) >> 32 }
+    v
+}
+
+fn ml_ce_str_put(s: str) -> i64 {
+    let idx = g_ml_const_str_pool.len()
+    g_ml_const_str_pool.push(s)
+    idx
+}
+
+fn ml_ce_fail(msg: str) {
+    g_ce_kind = CE_ERR
+    g_ce_val = 0
+    if str.len(g_ce_err_msg) == 0 { g_ce_err_msg = msg }
+}
+
+fn ml_ce_eval_const_decl(ms: i64, nid: i64, depth: i64) {
+    if g_ml_const_str_sym.contains(ms) {
+        let lit = g_ml_const_str_sym.get_or(ms, -1)
+        g_ce_kind = CE_STR
+        g_ce_val = ml_ce_str_put(ast_str0(lit))
+        return
+    }
+    if g_ml_const_str_idx.contains(ms) {
+        g_ce_kind = CE_STR
+        g_ce_val = g_ml_const_str_idx.get_or(ms, 0)
+        return
+    }
+    if g_ml_const_kind.contains(ms) {
+        g_ce_kind = g_ml_const_kind.get_or(ms, CE_INT)
+        g_ce_val = g_ml_const_i64.get_or(ms, 0)
+        return
+    }
+    if g_ml_const_visiting.contains(ms) {
+        ml_ce_fail("cyclic constant definition")
+        return
+    }
+    g_ml_const_visiting.insert(ms, 1)
+    let saved_mod = g_ml_cur_mod
+    let saved_ret = g_ce_ret
+    let saved_brk = g_ce_brk
+    g_ml_cur_mod = g_n_mod[nid]
+    g_ce_ret = 0
+    g_ce_brk = 0
+    let init = g_n_i1[nid]
+    ml_ce_eval(init, depth + 1)
+    g_ml_cur_mod = saved_mod
+    g_ce_ret = saved_ret
+    g_ce_brk = saved_brk
+    let _ = g_ml_const_visiting.remove(ms)
+    if g_ce_kind == CE_ERR { return }
+    let decl_ty = g_n_i0[nid]
+    let decl_lk = ml_infer_type_node_kind(decl_ty)
+    if g_ce_kind == CE_STR {
+        g_ml_const_str_idx.insert(ms, g_ce_val)
+        g_ml_const_kind.insert(ms, CE_STR)
+        return
+    }
+    if decl_lk == LK_FLOAT && g_ce_kind == CE_INT {
+        g_ce_kind = CE_FLOAT
+    } else if decl_lk == LK_BOOL && g_ce_kind == CE_INT {
+        g_ce_val = if g_ce_val != 0 { 1 } else { 0 }
+        g_ce_kind = CE_BOOL
+    } else if decl_lk == LK_SCALAR && g_ce_kind == CE_INT {
+        g_ce_val = ml_ce_narrow(g_ce_val, ml_ftag_from_type_node(decl_ty))
+    }
+    g_ml_const_i64.insert(ms, g_ce_val)
+    g_ml_const_kind.insert(ms, g_ce_kind)
+}
+
+fn ml_ce_call_fn(fn_node: i64, call_e: i64, depth: i64) {
+    if fn_node < 0 || g_n_kind[fn_node] != NK_FN { ml_ce_fail("unknown function in constant expression"); return }
+    let body: i64 = g_n_i2[fn_node]
+    if body < 0 { ml_ce_fail("cannot call extern or bodyless function at compile time"); return }
+    if g_n_i3[fn_node] >= 0 { ml_ce_fail("cannot call throwing function at compile time"); return }
+    let fcl = ast_clen(fn_node)
+    var np: i64 = 0
+    var fi: i64 = 0
+    while fi < fcl {
+        let ch = ast_child(fn_node, fi)
+        let ck: i64 = g_n_kind[ch]
+        if ck == NK_CLAUSE_EFF { ml_ce_fail("cannot call effectful function at compile time"); return }
+        if ck == NK_PARAM { np += 1 }
+        fi += 1
+    }
+    let nargs = ast_clen(call_e)
+    if nargs != np { ml_ce_fail("argument count mismatch in constant call"); return }
+    var ak = Vec[i64].with_capacity(nargs)
+    var av = Vec[i64].with_capacity(nargs)
+    var ai: i64 = 0
+    while ai < nargs {
+        ml_ce_eval(g_n_i0[ast_child(call_e, ai)], depth + 1)
+        if g_ce_kind == CE_ERR { return }
+        ak.push(g_ce_kind)
+        av.push(g_ce_val)
+        ai += 1
+    }
+    let vmark = g_ce_var_sym.len()
+    ai = 0
+    fi = 0
+    while fi < fcl && ai < nargs {
+        let ch = ast_child(fn_node, fi)
+        if g_n_kind[ch] == NK_PARAM {
+            var pk = ak[ai]
+            var pv = av[ai]
+            let pty = g_n_i1[ch]
+            if ml_infer_type_node_kind(pty) == LK_FLOAT && pk == CE_INT {
+                pv = math.f64_to_bits(pv as f64)
+                pk = CE_FLOAT
+            } else if pk == CE_INT {
+                pv = ml_ce_narrow(pv, ml_ftag_from_type_node(pty))
+            }
+            g_ce_var_sym.push(g_n_sym0[ch])
+            g_ce_var_kind.push(pk)
+            g_ce_var_val.push(pv)
+            ai += 1
+        }
+        fi += 1
+    }
+    let saved_mod = g_ml_cur_mod
+    let saved_ret = g_ce_ret
+    let saved_brk = g_ce_brk
+    g_ml_cur_mod = g_n_mod[fn_node]
+    g_ce_ret = 0
+    g_ce_brk = 0
+    ml_ce_eval(body, depth + 1)
+    g_ml_cur_mod = saved_mod
+    g_ce_ret = saved_ret
+    g_ce_brk = saved_brk
+    g_ce_var_sym.set_len(vmark)
+    g_ce_var_kind.set_len(vmark)
+    g_ce_var_val.set_len(vmark)
+    if g_ce_kind != CE_ERR {
+        let rty = g_n_i1[fn_node]
+        if ml_infer_type_node_kind(rty) == LK_FLOAT && g_ce_kind == CE_INT {
+            g_ce_val = math.f64_to_bits(g_ce_val as f64)
+            g_ce_kind = CE_FLOAT
+        } else if g_ce_kind == CE_INT {
+            g_ce_val = ml_ce_narrow(g_ce_val, ml_ftag_from_type_node(rty))
+        }
+    }
+}
+
+fn ml_ce_eval(e: i64, depth: i64) {
+    if e < 0 { g_ce_kind = CE_INT; g_ce_val = 0; return }
+    g_ce_steps += 1
+    if g_ce_steps > 100000 || depth > 64 {
+        ml_ce_fail("compile-time evaluation exceeded step or recursion limit")
+        return
+    }
     let k: i64 = g_n_kind[e]
-    if k == NK_LIT_INT || k == NK_LIT_FLOAT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE {
-        return g_n_i0[e]
+    if k == NK_LIT_INT || k == NK_LIT_CHAR || k == NK_LIT_BYTE {
+        g_ce_kind = CE_INT
+        g_ce_val = g_n_i0[e]
+        return
+    }
+    if k == NK_LIT_BOOL {
+        g_ce_kind = CE_BOOL
+        g_ce_val = g_n_i0[e]
+        return
+    }
+    if k == NK_LIT_FLOAT {
+        g_ce_kind = CE_FLOAT
+        g_ce_val = g_n_i0[e]
+        return
+    }
+    if k == NK_LIT_STR || k == NK_LIT_CSTR {
+        g_ce_kind = CE_STR
+        g_ce_val = ml_ce_str_put(ast_str0(e))
+        return
+    }
+    if k == NK_COMPTIME {
+        ml_ce_eval(g_n_i0[e], depth + 1)
+        return
+    }
+    if k == NK_BLOCK {
+        let vmark = g_ce_var_sym.len()
+        let ns = ast_clen(e)
+        var i: i64 = 0
+        while i < ns {
+            let st = ast_child(e, i)
+            let sk: i64 = g_n_kind[st]
+            if sk == NK_STMT_EXPR {
+                ml_ce_eval(g_n_i0[st], depth + 1)
+            } else if sk == NK_STMT_LET || sk == NK_STMT_VAR {
+                ml_ce_eval(g_n_i1[st], depth + 1)
+                if g_ce_kind != CE_ERR {
+                    var vk = g_ce_kind
+                    var vv = g_ce_val
+                    let ty = g_n_i0[st]
+                    if ml_infer_type_node_kind(ty) == LK_FLOAT && vk == CE_INT {
+                        vv = math.f64_to_bits(vv as f64)
+                        vk = CE_FLOAT
+                    } else if vk == CE_INT {
+                        vv = ml_ce_narrow(vv, ml_ftag_from_type_node(ty))
+                    }
+                    g_ce_var_sym.push(g_n_sym0[st])
+                    g_ce_var_kind.push(vk)
+                    g_ce_var_val.push(vv)
+                }
+            } else {
+                ml_ce_fail("unsupported statement in constant block")
+            }
+            if g_ce_kind == CE_ERR || g_ce_ret != 0 || g_ce_brk != 0 { break }
+            i += 1
+        }
+        if g_ce_kind != CE_ERR && g_ce_ret == 0 && g_ce_brk == 0 {
+            let tail: i64 = g_n_i0[e]
+            if tail >= 0 { ml_ce_eval(tail, depth + 1) }
+            else { g_ce_kind = CE_INT; g_ce_val = 0 }
+        }
+        g_ce_var_sym.set_len(vmark)
+        g_ce_var_kind.set_len(vmark)
+        g_ce_var_val.set_len(vmark)
+        return
+    }
+    if k == NK_RETURN {
+        let rv: i64 = g_n_i0[e]
+        if rv >= 0 { ml_ce_eval(rv, depth + 1) } else { g_ce_kind = CE_INT; g_ce_val = 0 }
+        if g_ce_kind != CE_ERR { g_ce_ret = 1 }
+        return
+    }
+    if k == NK_BREAK {
+        g_ce_brk = 1
+        g_ce_kind = CE_INT
+        g_ce_val = 0
+        return
+    }
+    if k == NK_CONTINUE {
+        g_ce_brk = 2
+        g_ce_kind = CE_INT
+        g_ce_val = 0
+        return
+    }
+    if k == NK_IF {
+        ml_ce_eval(g_n_i0[e], depth + 1)
+        if g_ce_kind == CE_ERR { return }
+        if g_ce_val != 0 {
+            ml_ce_eval(g_n_i1[e], depth + 1)
+        } else if g_n_i2[e] >= 0 {
+            ml_ce_eval(g_n_i2[e], depth + 1)
+        } else {
+            g_ce_kind = CE_INT
+            g_ce_val = 0
+        }
+        return
+    }
+    if k == NK_WHILE {
+        while true {
+            ml_ce_eval(g_n_i0[e], depth + 1)
+            if g_ce_kind == CE_ERR { return }
+            if g_ce_val == 0 { break }
+            ml_ce_eval(g_n_i1[e], depth + 1)
+            if g_ce_kind == CE_ERR || g_ce_ret != 0 { return }
+            if g_ce_brk == 1 { g_ce_brk = 0; break }
+            if g_ce_brk == 2 { g_ce_brk = 0 }
+        }
+        g_ce_kind = CE_INT
+        g_ce_val = 0
+        return
+    }
+    if k == NK_ASSIGN {
+        let aop: i64 = g_n_i0[e]
+        let tgt: i64 = g_n_i1[e]
+        if tgt < 0 || g_n_kind[tgt] != NK_PATH { ml_ce_fail("unsupported assignment target in constant expression"); return }
+        let tsym: i64 = g_n_sym0[tgt]
+        var vi: i64 = g_ce_var_sym.len() - 1
+        while vi >= 0 {
+            if g_ce_var_sym[vi] == tsym { break }
+            vi -= 1
+        }
+        if vi < 0 { ml_ce_fail("cannot mutate non-local variable at compile time"); return }
+        ml_ce_eval(g_n_i2[e], depth + 1)
+        if g_ce_kind == CE_ERR { return }
+        let rk = g_ce_kind
+        let rv = g_ce_val
+        if aop == AOP_ASSIGN {
+            g_ce_var_kind[vi] = rk
+            g_ce_var_val[vi] = rv
+            g_ce_kind = CE_INT
+            g_ce_val = 0
+            return
+        }
+        let lk = g_ce_var_kind[vi]
+        let lv = g_ce_var_val[vi]
+        if lk == CE_FLOAT || rk == CE_FLOAT {
+            let lf = if lk == CE_FLOAT { math.f64_from_bits(lv) } else { lv as f64 }
+            let rf = if rk == CE_FLOAT { math.f64_from_bits(rv) } else { rv as f64 }
+            var rf_out = lf
+            if aop == AOP_ADD { rf_out = lf + rf }
+            else if aop == AOP_SUB { rf_out = lf - rf }
+            else if aop == AOP_MUL { rf_out = lf * rf }
+            else if aop == AOP_DIV { rf_out = lf / rf }
+            else { ml_ce_fail("unsupported float compound assignment at compile time"); return }
+            g_ce_var_kind[vi] = CE_FLOAT
+            g_ce_var_val[vi] = math.f64_to_bits(rf_out)
+        } else if lk == CE_INT && rk == CE_INT {
+            var res = lv
+            if aop == AOP_ADD { res = lv + rv }
+            else if aop == AOP_SUB { res = lv - rv }
+            else if aop == AOP_MUL { res = lv * rv }
+            else if aop == AOP_DIV { if rv == 0 { ml_ce_fail("division by zero in constant expression"); return }; res = lv / rv }
+            else if aop == AOP_MOD { if rv == 0 { ml_ce_fail("remainder by zero in constant expression"); return }; res = lv % rv }
+            else if aop == AOP_BITAND { res = lv & rv }
+            else if aop == AOP_BITOR { res = lv | rv }
+            else if aop == AOP_BITXOR { res = lv ^ rv }
+            else if aop == AOP_SHL { res = lv << rv }
+            else if aop == AOP_SHR { res = lv >> rv }
+            else { ml_ce_fail("unsupported compound assignment at compile time"); return }
+            g_ce_var_val[vi] = res
+        } else {
+            ml_ce_fail("type mismatch in constant compound assignment")
+            return
+        }
+        g_ce_kind = CE_INT
+        g_ce_val = 0
+        return
     }
     if k == NK_PATH {
         let sym: i64 = g_n_sym0[e]
+        var vi: i64 = g_ce_var_sym.len() - 1
+        while vi >= 0 {
+            if g_ce_var_sym[vi] == sym {
+                g_ce_kind = g_ce_var_kind[vi]
+                g_ce_val = g_ce_var_val[vi]
+                return
+            }
+            vi -= 1
+        }
         let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
         if nid >= 0 && g_n_kind[nid] == NK_CONST {
-            let ms = mod_mangle_sym(g_res_mod, g_res_sym)
-            if g_ml_const_i64.contains(ms) { return g_ml_const_i64.get_or(ms, 0) }
-            let saved = g_ml_cur_mod
-            g_ml_cur_mod = g_res_mod
-            let v = ml_eval_const_i64(g_n_i1[nid])
-            g_ml_cur_mod = saved
-            g_ml_const_i64.insert(ms, v)
-            return v
+            ml_ce_eval_const_decl(mod_mangle_sym(g_res_mod, g_res_sym), nid, depth + 1)
+            return
         }
-        return g_ml_const_i64.get_or(sym, 0)
+        if g_ml_const_i64.contains(sym) {
+            g_ce_kind = g_ml_const_kind.get_or(sym, CE_INT)
+            g_ce_val = g_ml_const_i64.get_or(sym, 0)
+            return
+        }
+        ml_ce_fail(str.concat("non-constant identifier `", str.concat(sym_str(sym), "`")))
+        return
     }
     if k == NK_FIELD_ACCESS {
         let base: i64 = g_n_i0[e]
@@ -2299,52 +2913,235 @@ fn ml_eval_const_i64(e: i64) -> i64 {
             if tmod >= 0 {
                 let nid = mod_resolve_member_sym(tmod, fsym)
                 if nid >= 0 && g_n_kind[nid] == NK_CONST {
-                    let ms = mod_mangle_sym(tmod, fsym)
-                    if g_ml_const_i64.contains(ms) { return g_ml_const_i64.get_or(ms, 0) }
-                    let saved = g_ml_cur_mod
-                    g_ml_cur_mod = tmod
-                    let v = ml_eval_const_i64(g_n_i1[nid])
-                    g_ml_cur_mod = saved
-                    g_ml_const_i64.insert(ms, v)
-                    return v
+                    ml_ce_eval_const_decl(mod_mangle_sym(tmod, fsym), nid, depth + 1)
+                    return
                 }
             }
         }
-        return 0
+        ml_ce_fail("unsupported field access in constant expression")
+        return
     }
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
-        if cal >= 0 && g_n_kind[cal] == NK_PATH && ast_clen(e) >= 1 {
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
             let csym: i64 = g_n_sym0[cal]
-            if csym == SYM_SIZEOF { return ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], false) }
-            if csym == SYM_ALIGNOF { return ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], true) }
+            if ast_clen(e) >= 1 && (csym == SYM_SIZEOF || csym == SYM_ALIGNOF) {
+                g_ce_kind = CE_INT
+                g_ce_val = ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], csym == SYM_ALIGNOF)
+                return
+            }
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, csym)
+            if nid >= 0 && g_n_kind[nid] == NK_FN {
+                ml_ce_call_fn(nid, e, depth + 1)
+                return
+            }
         }
-        return 0
+        ml_ce_fail("unsupported call in constant expression")
+        return
+    }
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[e]
+        let msym: i64 = g_n_sym0[e]
+        if r >= 0 && g_n_kind[r] == NK_PATH {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[r])
+            if tmod >= 0 {
+                let nid = mod_resolve_member_sym(tmod, msym)
+                if nid >= 0 && g_n_kind[nid] == NK_FN {
+                    ml_ce_call_fn(nid, e, depth + 1)
+                    return
+                }
+            }
+        }
+        ml_ce_fail("unsupported method call in constant expression")
+        return
+    }
+    if k == NK_CAST {
+        ml_ce_eval(g_n_i0[e], depth + 1)
+        if g_ce_kind == CE_ERR { return }
+        let dst_ty = g_n_i1[e]
+        let dk = ml_infer_type_node_kind(dst_ty)
+        if dk == LK_FLOAT {
+            if g_ce_kind == CE_INT {
+                g_ce_val = math.f64_to_bits(g_ce_val as f64)
+                g_ce_kind = CE_FLOAT
+            }
+            return
+        }
+        if dk == LK_BOOL {
+            g_ce_val = if g_ce_val != 0 { 1 } else { 0 }
+            g_ce_kind = CE_BOOL
+            return
+        }
+        if g_ce_kind == CE_FLOAT {
+            g_ce_val = math.f64_from_bits(g_ce_val) as i64
+            g_ce_kind = CE_INT
+        } else if g_ce_kind == CE_BOOL {
+            g_ce_kind = CE_INT
+        }
+        if g_ce_kind == CE_INT {
+            g_ce_val = ml_ce_narrow(g_ce_val, ml_ftag_from_type_node(dst_ty))
+        }
+        return
     }
     if k == NK_UNARY {
         let op: i64 = g_n_i0[e]
-        let v = ml_eval_const_i64(g_n_i1[e])
-        if op == UOP_NEG { return 0 - v }
-        if op == UOP_BITNOT { return ~v }
-        if op == UOP_NOT { return if v == 0 { 1 } else { 0 } }
-        return v
+        ml_ce_eval(g_n_i1[e], depth + 1)
+        if g_ce_kind == CE_ERR { return }
+        if op == UOP_NEG {
+            if g_ce_kind == CE_FLOAT {
+                g_ce_val = math.f64_to_bits(0.0 - math.f64_from_bits(g_ce_val))
+            } else if g_ce_kind == CE_INT {
+                g_ce_val = 0 - g_ce_val
+            } else {
+                ml_ce_fail("unsupported unary `-` in constant expression")
+            }
+            return
+        }
+        if op == UOP_BITNOT {
+            if g_ce_kind == CE_INT { g_ce_val = ~g_ce_val; return }
+            ml_ce_fail("unsupported unary `~` in constant expression")
+            return
+        }
+        if op == UOP_NOT {
+            if g_ce_kind == CE_BOOL || g_ce_kind == CE_INT {
+                g_ce_kind = CE_BOOL
+                g_ce_val = if g_ce_val == 0 { 1 } else { 0 }
+                return
+            }
+            ml_ce_fail("unsupported unary `!` in constant expression")
+            return
+        }
+        return
     }
     if k == NK_BINARY {
         let op: i64 = g_n_i0[e]
-        let l = ml_eval_const_i64(g_n_i1[e])
-        let r = ml_eval_const_i64(g_n_i2[e])
-        if op == BOP_ADD { return l + r }
-        if op == BOP_SUB { return l - r }
-        if op == BOP_MUL { return l * r }
-        if op == BOP_DIV && r != 0 { return l / r }
-        if op == BOP_MOD && r != 0 { return l % r }
-        if op == BOP_SHL { return l << r }
-        if op == BOP_SHR { return l >> r }
-        if op == BOP_BITOR { return l | r }
-        if op == BOP_BITAND { return l & r }
-        if op == BOP_BITXOR { return l ^ r }
+        if op == BOP_AND {
+            ml_ce_eval(g_n_i1[e], depth + 1)
+            if g_ce_kind == CE_ERR { return }
+            if g_ce_val == 0 { g_ce_kind = CE_BOOL; g_ce_val = 0; return }
+            ml_ce_eval(g_n_i2[e], depth + 1)
+            if g_ce_kind == CE_ERR { return }
+            g_ce_kind = CE_BOOL
+            g_ce_val = if g_ce_val != 0 { 1 } else { 0 }
+            return
+        }
+        if op == BOP_OR {
+            ml_ce_eval(g_n_i1[e], depth + 1)
+            if g_ce_kind == CE_ERR { return }
+            if g_ce_val != 0 { g_ce_kind = CE_BOOL; g_ce_val = 1; return }
+            ml_ce_eval(g_n_i2[e], depth + 1)
+            if g_ce_kind == CE_ERR { return }
+            g_ce_kind = CE_BOOL
+            g_ce_val = if g_ce_val != 0 { 1 } else { 0 }
+            return
+        }
+        ml_ce_eval(g_n_i1[e], depth + 1)
+        if g_ce_kind == CE_ERR { return }
+        let lk = g_ce_kind
+        let lv = g_ce_val
+        ml_ce_eval(g_n_i2[e], depth + 1)
+        if g_ce_kind == CE_ERR { return }
+        let rk = g_ce_kind
+        let rv = g_ce_val
+        if lk == CE_STR && rk == CE_STR {
+            let ls = g_ml_const_str_pool.get(lv)
+            let rs = g_ml_const_str_pool.get(rv)
+            if op == BOP_ADD {
+                g_ce_kind = CE_STR
+                g_ce_val = ml_ce_str_put(str.concat(ls, rs))
+                return
+            }
+            if op >= BOP_EQ && op <= BOP_GE {
+                let c = str.cmp(ls, rs)
+                var sat = false
+                if op == BOP_EQ { sat = c == 0 }
+                else if op == BOP_NE { sat = c != 0 }
+                else if op == BOP_LT { sat = c < 0 }
+                else if op == BOP_LE { sat = c <= 0 }
+                else if op == BOP_GT { sat = c > 0 }
+                else if op == BOP_GE { sat = c >= 0 }
+                g_ce_kind = CE_BOOL
+                g_ce_val = if sat { 1 } else { 0 }
+                return
+            }
+            ml_ce_fail("unsupported string operator in constant expression")
+            return
+        }
+        if lk == CE_FLOAT || rk == CE_FLOAT {
+            let lf = if lk == CE_FLOAT { math.f64_from_bits(lv) } else { lv as f64 }
+            let rf = if rk == CE_FLOAT { math.f64_from_bits(rv) } else { rv as f64 }
+            if op == BOP_ADD { g_ce_kind = CE_FLOAT; g_ce_val = math.f64_to_bits(lf + rf); return }
+            if op == BOP_SUB { g_ce_kind = CE_FLOAT; g_ce_val = math.f64_to_bits(lf - rf); return }
+            if op == BOP_MUL { g_ce_kind = CE_FLOAT; g_ce_val = math.f64_to_bits(lf * rf); return }
+            if op == BOP_DIV { g_ce_kind = CE_FLOAT; g_ce_val = math.f64_to_bits(lf / rf); return }
+            if op >= BOP_EQ && op <= BOP_GE {
+                var sat = false
+                if op == BOP_EQ { sat = lf == rf }
+                else if op == BOP_NE { sat = lf != rf }
+                else if op == BOP_LT { sat = lf < rf }
+                else if op == BOP_LE { sat = lf <= rf }
+                else if op == BOP_GT { sat = lf > rf }
+                else if op == BOP_GE { sat = lf >= rf }
+                g_ce_kind = CE_BOOL
+                g_ce_val = if sat { 1 } else { 0 }
+                return
+            }
+            ml_ce_fail("unsupported float operator in constant expression")
+            return
+        }
+        if (lk == CE_INT || lk == CE_BOOL) && (rk == CE_INT || rk == CE_BOOL) {
+            if op == BOP_ADD { g_ce_kind = CE_INT; g_ce_val = lv + rv; return }
+            if op == BOP_SUB { g_ce_kind = CE_INT; g_ce_val = lv - rv; return }
+            if op == BOP_MUL { g_ce_kind = CE_INT; g_ce_val = lv * rv; return }
+            if op == BOP_DIV {
+                if rv == 0 { ml_ce_fail("division by zero in constant expression"); return }
+                g_ce_kind = CE_INT; g_ce_val = lv / rv; return
+            }
+            if op == BOP_MOD {
+                if rv == 0 { ml_ce_fail("remainder by zero in constant expression"); return }
+                g_ce_kind = CE_INT; g_ce_val = lv % rv; return
+            }
+            if op == BOP_SHL { g_ce_kind = CE_INT; g_ce_val = lv << rv; return }
+            if op == BOP_SHR { g_ce_kind = CE_INT; g_ce_val = lv >> rv; return }
+            if op == BOP_BITOR { g_ce_kind = CE_INT; g_ce_val = lv | rv; return }
+            if op == BOP_BITAND { g_ce_kind = CE_INT; g_ce_val = lv & rv; return }
+            if op == BOP_BITXOR { g_ce_kind = CE_INT; g_ce_val = lv ^ rv; return }
+            if op >= BOP_EQ && op <= BOP_GE {
+                var sat = false
+                if op == BOP_EQ { sat = lv == rv }
+                else if op == BOP_NE { sat = lv != rv }
+                else if op == BOP_LT { sat = lv < rv }
+                else if op == BOP_LE { sat = lv <= rv }
+                else if op == BOP_GT { sat = lv > rv }
+                else if op == BOP_GE { sat = lv >= rv }
+                g_ce_kind = CE_BOOL
+                g_ce_val = if sat { 1 } else { 0 }
+                return
+            }
+        }
+        ml_ce_fail("unsupported binary operation in constant expression")
+        return
     }
-    0
+    ml_ce_fail("unsupported expression in constant initializer")
+}
+
+fn ml_ce_eval_top(e: i64) {
+    g_ce_kind = CE_ERR
+    g_ce_val = 0
+    g_ce_steps = 0
+    g_ce_ret = 0
+    g_ce_brk = 0
+    g_ce_err_msg = ""
+    g_ce_var_sym.clear()
+    g_ce_var_kind.clear()
+    g_ce_var_val.clear()
+    ml_ce_eval(e, 0)
+}
+
+fn ml_eval_const_i64(e: i64) -> i64 {
+    ml_ce_eval_top(e)
+    if g_ce_kind == CE_ERR || g_ce_kind == CE_STR { return 0 }
+    g_ce_val
 }
 
 // ===========================================================================
@@ -2553,34 +3350,113 @@ fn ml_infer_expr_tkinds(e: i64) -> i64 {
         if lidx >= 0 { return g_ml_loc_tkinds[lidx] }
         let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
         if nid >= 0 && g_n_kind[nid] == NK_FN {
-            let np = g_ml_fn_param_count.get_or(mod_mangle_sym(g_res_mod, g_res_sym), 0)
-            return sym_intern_str(str.concat("fn:", str.from_i64(np)))
+            let ms = mod_mangle_sym(g_res_mod, g_res_sym)
+            let np = g_ml_fn_param_count.get_or(ms, 0)
+            let rlk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
+            let rmt = g_ml_fn_ret_mtys.get_or(ms, MT_I64)
+            let rsub = g_ml_fn_ret_tkinds.get_or(ms, 0)
+            var pmtys = Vec[i64].with_capacity(np)
+            var pi: i64 = 0
+            while pi < np { pmtys.push(ml_fn_param_mty_at_sym(ms, pi)); pi += 1 }
+            return ml_encode_fn_tk_str(np, rlk, rmt, rsub, pmtys)
         }
         return 0
     }
-    if k == NK_CLOSURE { return sym_intern_str(str.concat("fn:", str.from_i64(ast_clen(e)))) }
+    if k == NK_CLOSURE {
+        let np = ast_clen(e)
+        let rty: i64 = g_n_i1[e]
+        var rlk = LK_SCALAR
+        var rmt = MT_I64
+        var rsub: i64 = 0
+        var pmtys = Vec[i64].with_capacity(np)
+        var pi: i64 = 0
+        while pi < np {
+            let pt = g_n_i1[ast_child(e, pi)]
+            var pmt = ml_type_node_to_mty(pt)
+            if pmt == MT_VOID { pmt = MT_I64 }
+            pmtys.push(pmt)
+            pi += 1
+        }
+        if rty >= 0 {
+            rlk = ml_infer_type_node_kind(rty)
+            rmt = ml_type_node_to_mty(rty)
+            rsub = ml_encode_tuple_type_kinds(rty)
+        } else {
+            let mark = g_ml_loc_kind.len()
+            pi = 0
+            while pi < np {
+                let p = ast_child(e, pi)
+                let pt = g_n_i1[p]
+                let pk = ml_infer_type_node_kind(pt)
+                ml_loc_push_all_sym(g_n_sym0[p], -1, pk, ml_lk_to_mty(pk), ml_lk_to_vsub(pk), ml_resolve_type_struct_in(pt, g_ml_cur_mod), ml_encode_tuple_type_kinds(pt), 0, 0)
+                pi += 1
+            }
+            rlk = ml_infer_expr_kind(g_n_i0[e])
+            rmt = ml_lk_to_mty(rlk)
+            rsub = ml_infer_expr_tkinds(g_n_i0[e])
+            ml_loc_truncate(mark)
+        }
+        return ml_encode_fn_tk_str(np, rlk, rmt, rsub, pmtys)
+    }
     if k == NK_TUPLE {
         let n = ast_clen(e)
         if n == 0 { return 0 }
-        var sb = StringBuilder.with_capacity(n * 4)
+        var sb = StringBuilder.with_capacity(n * 8)
         var i: i64 = 0
         while i < n {
             if i > 0 { sb.push_byte(44) }
-            var ek = ml_infer_expr_kind(ast_child(e, i))
+            let ce = ast_child(e, i)
+            var ek = ml_infer_expr_kind(ce)
             if ek == LK_OWNED_STR { ek = LK_STR }
             sb.push_i64(ek)
+            let sub_tk = ml_infer_expr_tkinds(ce)
+            if sub_tk > 0 {
+                sb.push_byte(40)
+                sb.push_str(sym_str(sub_tk))
+                sb.push_byte(41)
+            }
             i += 1
         }
         return sym_intern_str(sb.finish())
     }
+    if k == NK_FIELD_ACCESS {
+        let base: i64 = g_n_i0[e]
+        let fsym: i64 = g_n_sym0[e]
+        let tidx = sym_parse_tuple_idx(fsym)
+        if tidx >= 0 {
+            let btks = ml_infer_expr_tkinds(base)
+            if btks > 0 { return ml_tkinds_elem_sub(sym_str(btks), tidx) }
+            return 0
+        }
+        if base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find_sym(g_n_sym0[base]) < 0 {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[base])
+            if tmod >= 0 {
+                let nid = mod_resolve_member_sym(tmod, fsym)
+                if nid >= 0 && g_n_kind[nid] == NK_FN {
+                    let ms = mod_mangle_sym(tmod, fsym)
+                    let np = g_ml_fn_param_count.get_or(ms, 0)
+                    let rlk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
+                    let rmt = g_ml_fn_ret_mtys.get_or(ms, MT_I64)
+                    let rsub = g_ml_fn_ret_tkinds.get_or(ms, 0)
+                    var pmtys = Vec[i64].with_capacity(np)
+                    var pi: i64 = 0
+                    while pi < np { pmtys.push(ml_fn_param_mty_at_sym(ms, pi)); pi += 1 }
+                    return ml_encode_fn_tk_str(np, rlk, rmt, rsub, pmtys)
+                }
+            }
+        }
+        return 0
+    }
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
-        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+        if cal >= 0 && g_n_kind[cal] == NK_PATH && ml_loc_find_sym(g_n_sym0[cal]) < 0 {
             let nid = mod_resolve_local_sym(g_ml_cur_mod, g_n_sym0[cal])
             if nid >= 0 && g_n_kind[nid] == NK_FN {
                 return g_ml_fn_ret_tkinds.get_or(mod_mangle_sym(g_res_mod, g_res_sym), 0)
             }
         }
+        let ctks = ml_infer_expr_tkinds(cal)
+        if ctks > 0 { return ml_fn_tk_ret_sub(sym_str(ctks)) }
         return 0
     }
     if k == NK_METHOD_CALL {
@@ -2629,6 +3505,33 @@ fn ml_fn_result_kind_and_owned(ms: i64) -> i64 {
     rk
 }
 
+fn ml_push_pat_kinds_temp(pat: i64, lk: i64, tk: i64) {
+    if pat < 0 { return }
+    let pk: i64 = g_n_kind[pat]
+    if pk == NK_PAT_IDENT {
+        let sym: i64 = g_n_sym0[pat]
+        if sym > 0 && sym != SYM_UNDERSCORE {
+            let kind = if lk == LK_OWNED_STR { LK_STR } else { lk }
+            ml_loc_push_all_sym(sym, -1, kind, ml_lk_to_mty(kind), ml_lk_to_vsub(kind), 0, tk, 0, 0)
+        }
+        return
+    }
+    if pk == NK_PAT_OR && ast_clen(pat) > 0 {
+        ml_push_pat_kinds_temp(ast_child(pat, 0), lk, tk)
+        return
+    }
+    if pk == NK_PAT_TUPLE {
+        let tk_s = if tk > 0 { sym_str(tk) } else { "" }
+        var i: i64 = 0
+        while i < ast_clen(pat) {
+            let ek = if tk > 0 { ml_tkinds_elem_lk(tk_s, i, LK_SCALAR) } else { LK_SCALAR }
+            let sub = if tk > 0 { ml_tkinds_elem_sub(tk_s, i) } else { 0 }
+            ml_push_pat_kinds_temp(ast_child(pat, i), ek, sub)
+            i += 1
+        }
+    }
+}
+
 pub fn ml_infer_expr_kind(e: i64) -> i64 {
     g_ml_infer_owned = 0
     if e < 0 { return LK_SCALAR }
@@ -2644,7 +3547,11 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
             let nk: i64 = g_n_kind[nid]
             if nk == NK_STATIC { return g_ml_static_kind.get_or(ms, LK_SCALAR) }
             if nk == NK_CONST {
-                if g_ml_const_str_sym.contains(ms) { return LK_STR }
+                if g_ml_const_str_sym.contains(ms) || g_ml_const_str_idx.contains(ms) { return LK_STR }
+                let ck = g_ml_const_kind.get_or(ms, 0)
+                if ck == CE_BOOL { return LK_BOOL }
+                if ck == CE_FLOAT { return LK_FLOAT }
+                if ck == CE_STR { return LK_STR }
                 return ml_infer_type_node_kind(g_n_i0[nid])
             }
             if nk == NK_FN { return LK_FN }
@@ -2696,7 +3603,7 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
         let tidx = sym_parse_tuple_idx(fsym)
         if tidx >= 0 {
             let tks = ml_infer_expr_tkinds(base)
-            if tks > 0 { return ml_csv_i64_at(sym_str(tks), tidx, LK_SCALAR) }
+            if tks > 0 { return ml_tkinds_elem_lk(sym_str(tks), tidx, LK_SCALAR) }
             return LK_SCALAR
         }
         if base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find_sym(g_n_sym0[base]) < 0 {
@@ -2708,7 +3615,11 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
                     let nk: i64 = g_n_kind[nid]
                     if nk == NK_STATIC { return g_ml_static_kind.get_or(ms, LK_SCALAR) }
                     if nk == NK_CONST {
-                        if g_ml_const_str_sym.contains(ms) { return LK_STR }
+                        if g_ml_const_str_sym.contains(ms) || g_ml_const_str_idx.contains(ms) { return LK_STR }
+                        let ck = g_ml_const_kind.get_or(ms, 0)
+                        if ck == CE_BOOL { return LK_BOOL }
+                        if ck == CE_FLOAT { return LK_FLOAT }
+                        if ck == CE_STR { return LK_STR }
                         return ml_infer_type_node_kind(g_n_i0[nid])
                     }
                     if nk == NK_FN { return LK_FN }
@@ -2736,6 +3647,8 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
                 }
             }
         }
+        let ctks = ml_infer_expr_tkinds(cal)
+        if ctks > 0 { return ml_fn_tk_ret_lk(sym_str(ctks)) }
         return LK_SCALAR
     }
     if k == NK_METHOD_CALL {
@@ -2993,16 +3906,35 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
             let tk = ml_infer_expr_kind(g_n_i0[tb])
             g_ml_infer_owned = 0
             if tk == LK_OWNED_STR { return LK_STR }
-            return tk
+            if tk != LK_SCALAR { return tk }
+        }
+        let eb: i64 = g_n_i2[e]
+        if eb >= 0 {
+            let ek = ml_infer_expr_kind(eb)
+            g_ml_infer_owned = 0
+            if ek == LK_OWNED_STR { return LK_STR }
+            return ek
         }
         return LK_SCALAR
     }
     if k == NK_MATCH {
-        if ast_clen(e) > 0 {
-            let tk = ml_infer_expr_kind(g_n_i2[ast_child(e, 0)])
-            g_ml_infer_owned = 0
-            if tk == LK_OWNED_STR { return LK_STR }
-            return tk
+        let na = ast_clen(e)
+        if na > 0 {
+            let scr: i64 = g_n_i0[e]
+            let slk = ml_infer_expr_kind(scr)
+            let stk = ml_infer_expr_tkinds(scr)
+            var ai: i64 = 0
+            while ai < na {
+                let arm = ast_child(e, ai)
+                let mark = g_ml_loc_kind.len()
+                ml_push_pat_kinds_temp(g_n_i0[arm], slk, stk)
+                let tk = ml_infer_expr_kind(g_n_i2[arm])
+                ml_loc_truncate(mark)
+                g_ml_infer_owned = 0
+                if tk == LK_OWNED_STR { return LK_STR }
+                if tk != LK_SCALAR { return tk }
+                ai += 1
+            }
         }
         return LK_SCALAR
     }
@@ -3427,13 +4359,245 @@ fn ml_emit_field_store(mut m: MirMod, bp: i64, off: i64, ftag: i64, val: i64) {
     let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, mw, -1, ptr, iv, -1, off)
 }
 
-fn ml_emit_arith_op(mut m: MirMod, op: i64, l0: i64, r0: i64) -> i64 {
+fn ml_ftag_is_unsigned(ft: i64) -> bool {
+    ft == FT_U8 || ft == FT_U16 || ft == FT_U32 || ft == FT_U64
+}
+
+fn ml_ftag_is_narrow(ft: i64) -> bool {
+    ft >= FT_U8 && ft <= FT_I32
+}
+
+fn ml_ftag_is_int(ft: i64) -> bool {
+    ft >= FT_I64 && ft <= FT_U64
+}
+
+fn ml_const_narrow_val(v: i64, ft: i64) -> i64 {
+    if ft == FT_U8 { return v & 0xFF }
+    if ft == FT_U16 { return v & 0xFFFF }
+    if ft == FT_U32 { return v & 0xFFFFFFFF }
+    if ft == FT_I8 { return (v << 56) >> 56 }
+    if ft == FT_I16 { return (v << 48) >> 48 }
+    if ft == FT_I32 { return (v << 32) >> 32 }
+    v
+}
+
+fn ml_infer_expr_ftag(e: i64) -> i64 {
+    if e < 0 { return FT_I64 }
+    let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT {
+        let sf: i64 = g_n_sym1[e]
+        if sf > 0 {
+            let ft = ml_ftag_from_sym(sf)
+            if ml_ftag_is_int(ft) { return ft }
+        }
+        return FT_I64
+    }
+    if k == NK_PATH {
+        let has_glob = g_ml_static_ftag.len() != 0 || g_ml_const_ftag.len() != 0
+        if g_ml_fn_has_non_i64_loc == 0 && !has_glob { return FT_I64 }
+        let sym: i64 = g_n_sym0[e]
+        let li = ml_loc_find_sym(sym)
+        if li >= 0 { return g_ml_loc_ftag[li] }
+        if !has_glob { return FT_I64 }
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
+        if nid >= 0 {
+            let ms = mod_mangle_sym(g_res_mod, g_res_sym)
+            let nk: i64 = g_n_kind[nid]
+            if nk == NK_STATIC { return g_ml_static_ftag.get_or(ms, FT_I64) }
+            if nk == NK_CONST { return g_ml_const_ftag.get_or(ms, FT_I64) }
+        }
+        return FT_I64
+    }
+    if k == NK_FIELD_ACCESS {
+        let has_glob = g_ml_static_ftag.len() != 0 || g_ml_const_ftag.len() != 0
+        if g_ml_any_non_i64_field == 0 && !has_glob { return FT_I64 }
+        let base: i64 = g_n_i0[e]
+        let fsym: i64 = g_n_sym0[e]
+        if has_glob && base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find_sym(g_n_sym0[base]) < 0 {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[base])
+            if tmod >= 0 {
+                let nid = mod_resolve_member_sym(tmod, fsym)
+                if nid >= 0 {
+                    let ms = mod_mangle_sym(tmod, fsym)
+                    let nk: i64 = g_n_kind[nid]
+                    if nk == NK_STATIC { return g_ml_static_ftag.get_or(ms, FT_I64) }
+                    if nk == NK_CONST { return g_ml_const_ftag.get_or(ms, FT_I64) }
+                }
+                return FT_I64
+            }
+        }
+        if g_ml_any_non_i64_field != 0 {
+            let st = ml_infer_expr_stype(base)
+            if st > 0 {
+                let ft = g_ml_struct_ftag.get_or(ml_pack2(st, fsym), FT_I64)
+                if ml_ftag_is_int(ft) { return ft }
+            }
+        }
+        return FT_I64
+    }
+    if k == NK_INDEX {
+        let base: i64 = g_n_i0[e]
+        if g_ml_any_int_flat_vec == 0 && (base < 0 || g_n_kind[base] != NK_METHOD_CALL) { return FT_I64 }
+        if lk_is_flat_vec(ml_infer_expr_kind(base)) {
+            let ve = ml_infer_expr_velem(base)
+            if ve >= FT_U8 && ve <= FT_U64 { return ve }
+        }
+        return FT_I64
+    }
+    if k == NK_CAST {
+        let ft = ml_ftag_from_type_node(g_n_i1[e])
+        if ml_ftag_is_int(ft) { return ft }
+        return FT_I64
+    }
+    if k == NK_CALL {
+        if g_ml_fn_ret_ftag.len() == 0 { return FT_I64 }
+        let cal: i64 = g_n_i0[e]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH && ml_loc_find_sym(g_n_sym0[cal]) < 0 {
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, g_n_sym0[cal])
+            if nid >= 0 && g_n_kind[nid] == NK_FN {
+                return g_ml_fn_ret_ftag.get_or(mod_mangle_sym(g_res_mod, g_res_sym), FT_I64)
+            }
+        }
+        return FT_I64
+    }
+    if k == NK_METHOD_CALL {
+        let msym: i64 = g_n_sym0[e]
+        let has_fn = g_ml_fn_ret_ftag.len() != 0
+        let maybe_pop = msym == SYM_POP && g_ml_any_int_flat_vec != 0
+        if !has_fn && !maybe_pop { return FT_I64 }
+        let r: i64 = g_n_i0[e]
+        if has_fn {
+            if r >= 0 && g_n_kind[r] == NK_PATH && ml_loc_find_sym(g_n_sym0[r]) < 0 {
+                let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[r])
+                if tmod >= 0 {
+                    let nid = mod_resolve_member_sym(tmod, msym)
+                    if nid >= 0 && g_n_kind[nid] == NK_FN {
+                        return g_ml_fn_ret_ftag.get_or(mod_mangle_sym(tmod, msym), FT_I64)
+                    }
+                }
+            }
+            let rst = ml_infer_expr_stype(r)
+            if rst > 0 {
+                let ms = g_ml_impl_mth.get_or(ml_pack2(rst, msym), 0)
+                if ms > 0 { return g_ml_fn_ret_ftag.get_or(ms, FT_I64) }
+            }
+        }
+        if maybe_pop && lk_is_flat_vec(ml_infer_expr_kind(r)) {
+            let ve = ml_infer_expr_velem(r)
+            if ve >= FT_U8 && ve <= FT_U64 { return ve }
+        }
+        return FT_I64
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[e]
+        if op == UOP_NEG || op == UOP_BITNOT || op == UOP_MUT || op == UOP_TAKE {
+            return ml_infer_expr_ftag(g_n_i1[e])
+        }
+        return FT_I64
+    }
+    if k == NK_BINARY {
+        let op: i64 = g_n_i0[e]
+        if op >= BOP_EQ && op <= BOP_OR { return FT_I64 }
+        return ml_bin_result_ftag(op, g_n_i1[e], g_n_i2[e])
+    }
+    if k == NK_IF && g_n_i1[e] >= 0 && g_n_i2[e] >= 0 {
+        let tft = ml_infer_expr_ftag(g_n_i1[e])
+        if tft != FT_I64 && ml_infer_expr_ftag(g_n_i2[e]) == tft { return tft }
+        return FT_I64
+    }
+    if k == NK_BLOCK { return ml_infer_expr_ftag(g_n_i0[e]) }
+    if k == NK_TRY { return ml_infer_expr_ftag(g_n_i0[e]) }
+    FT_I64
+}
+
+fn ml_bin_result_ftag(op: i64, le: i64, re: i64) -> i64 {
+    let lft = ml_infer_expr_ftag(le)
+    if op == BOP_SHL || op == BOP_SHR { return lft }
+    let rft = ml_infer_expr_ftag(re)
+    if lft == rft { return lft }
+    if lft != FT_I64 && re >= 0 && g_n_kind[re] == NK_LIT_INT && g_n_sym1[re] == 0 {
+        if lft == FT_U64 || !ml_ftag_is_unsigned(lft) || g_n_i0[re] >= 0 { return lft }
+    }
+    if rft != FT_I64 && le >= 0 && g_n_kind[le] == NK_LIT_INT && g_n_sym1[le] == 0 {
+        if rft == FT_U64 || !ml_ftag_is_unsigned(rft) || g_n_i0[le] >= 0 { return rft }
+    }
+    if ml_ftag_is_unsigned(lft) && ml_ftag_is_unsigned(rft) { return FT_U64 }
+    FT_I64
+}
+
+fn ml_narrow_int(mut m: MirMod, v0: i64, ft: i64) -> i64 {
+    let v = ml_ensure_ty(mut m, v0, MT_I64)
+    if ft == FT_U8 {
+        let r = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_AND, MT_I64, 0, r, v, ml_const_i64(mut m, 0xFF), -1, 0)
+        return r
+    }
+    if ft == FT_U16 {
+        let r = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_AND, MT_I64, 0, r, v, ml_const_i64(mut m, 0xFFFF), -1, 0)
+        return r
+    }
+    if ft == FT_U32 {
+        let r = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_AND, MT_I64, 0, r, v, ml_const_i64(mut m, 0xFFFFFFFF), -1, 0)
+        return r
+    }
+    if ft == FT_I8 || ft == FT_I16 || ft == FT_I32 {
+        let sh = if ft == FT_I8 { 56 } else if ft == FT_I16 { 48 } else { 32 }
+        let s = ml_const_i64(mut m, sh)
+        let t = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_SHL, MT_I64, 0, t, v, s, -1, 0)
+        let r = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ASHR, MT_I64, 0, r, t, s, -1, 0)
+        return r
+    }
+    v
+}
+
+fn ml_emit_arith_op_ft(mut m: MirMod, op: i64, l0: i64, r0: i64, ft: i64) -> i64 {
     let l = ml_ensure_ty(mut m, l0, MT_I64)
     let r = ml_ensure_ty(mut m, r0, MT_I64)
     var mop = MOP_ADD
     var ovf_op = MOP_SADD_OVF
     if op == BOP_SUB { mop = MOP_SUB; ovf_op = MOP_SSUB_OVF }
     else if op == BOP_MUL { mop = MOP_MUL; ovf_op = MOP_SMUL_OVF }
+
+    if ml_ftag_is_narrow(ft) {
+        let raw = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, g_ml_cur_bb, mop, MT_I64, 0, raw, l, r, -1, 0)
+        let narrowed = ml_narrow_int(mut m, raw, ft)
+        if g_ml_checked_arith != 0 && g_mod_is_rt[g_ml_cur_mod] == 0 {
+            let trap_bb = mir_add_bb(mut m, g_ml_fid)
+            let ok_bb = mir_add_bb(mut m, g_ml_fid)
+            ml_emit_br_icmp(mut m, CC_NE, narrowed, raw, trap_bb, ok_bb)
+            ml_switch_bb(trap_bb)
+            ml_emit_trap_ovf(mut m)
+            ml_switch_bb(ok_bb)
+        }
+        return narrowed
+    }
+
+    if ft == FT_U64 {
+        let out = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, g_ml_cur_bb, mop, MT_I64, 0, out, l, r, -1, 0)
+        if g_ml_checked_arith != 0 && g_mod_is_rt[g_ml_cur_mod] == 0 {
+            let trap_bb = mir_add_bb(mut m, g_ml_fid)
+            let ok_bb = mir_add_bb(mut m, g_ml_fid)
+            if op == BOP_ADD {
+                ml_emit_br_icmp(mut m, CC_ULT, out, l, trap_bb, ok_bb)
+            } else if op == BOP_SUB {
+                ml_emit_br_icmp(mut m, CC_ULT, l, r, trap_bb, ok_bb)
+            } else {
+                let hi = mir_new_vreg(mut m, MT_I64)
+                let _ = mir_emit(mut m, g_ml_cur_bb, MOP_MULHI_U, MT_I64, 0, hi, l, r, -1, 0)
+                ml_emit_br_icmp(mut m, CC_NE, hi, ml_const_i64(mut m, 0), trap_bb, ok_bb)
+            }
+            ml_switch_bb(trap_bb)
+            ml_emit_trap_ovf(mut m)
+            ml_switch_bb(ok_bb)
+        }
+        return out
+    }
 
     if g_ml_checked_arith != 0 && g_mod_is_rt[g_ml_cur_mod] == 0 {
         let ovf = mir_new_vreg(mut m, MT_BOOL)
@@ -3450,7 +4614,11 @@ fn ml_emit_arith_op(mut m: MirMod, op: i64, l0: i64, r0: i64) -> i64 {
     out
 }
 
-fn ml_emit_div_or_mod(mut m: MirMod, op: i64, l0: i64, r0: i64, span_key: i64) -> i64 {
+fn ml_emit_arith_op(mut m: MirMod, op: i64, l0: i64, r0: i64) -> i64 {
+    ml_emit_arith_op_ft(mut m, op, l0, r0, FT_I64)
+}
+
+fn ml_emit_div_or_mod_ft(mut m: MirMod, op: i64, l0: i64, r0: i64, span_key: i64, ft: i64) -> i64 {
     let l = ml_ensure_ty(mut m, l0, MT_I64)
     let r = ml_ensure_ty(mut m, r0, MT_I64)
     if g_proved_div0.contains(span_key) {
@@ -3465,9 +4633,17 @@ fn ml_emit_div_or_mod(mut m: MirMod, op: i64, l0: i64, r0: i64, span_key: i64) -
         ml_switch_bb(ok_bb)
     }
     let out = mir_new_vreg(mut m, MT_I64)
-    let mop = if op == BOP_MOD { MOP_SREM } else { MOP_SDIV }
+    var mop = if op == BOP_MOD { MOP_SREM } else { MOP_SDIV }
+    if ml_ftag_is_unsigned(ft) {
+        mop = if op == BOP_MOD { MOP_UREM } else { MOP_UDIV }
+    }
     let _ = mir_emit(mut m, g_ml_cur_bb, mop, MT_I64, 0, out, l, r, -1, 0)
+    if ml_ftag_is_narrow(ft) { return ml_narrow_int(mut m, out, ft) }
     out
+}
+
+fn ml_emit_div_or_mod(mut m: MirMod, op: i64, l0: i64, r0: i64, span_key: i64) -> i64 {
+    ml_emit_div_or_mod_ft(mut m, op, l0, r0, span_key, FT_I64)
 }
 
 fn ml_emit_float_arith(mut m: MirMod, op: i64, l: i64, lk: i64, r: i64, rk: i64) -> i64 {
@@ -3496,22 +4672,27 @@ fn ml_emit_float_cmp(mut m: MirMod, op: i64, l: i64, lk: i64, r: i64, rk: i64) -
     out
 }
 
-fn ml_emit_compound_op(mut m: MirMod, aop: i64, cur: i64, rhs: i64, span_key: i64) -> i64 {
-    if aop == AOP_ADD { return ml_emit_arith_op(mut m, BOP_ADD, cur, rhs) }
-    if aop == AOP_SUB { return ml_emit_arith_op(mut m, BOP_SUB, cur, rhs) }
-    if aop == AOP_MUL { return ml_emit_arith_op(mut m, BOP_MUL, cur, rhs) }
-    if aop == AOP_DIV { return ml_emit_div_or_mod(mut m, BOP_DIV, cur, rhs, span_key) }
-    if aop == AOP_MOD { return ml_emit_div_or_mod(mut m, BOP_MOD, cur, rhs, span_key) }
+fn ml_emit_compound_op_ft(mut m: MirMod, aop: i64, cur: i64, rhs: i64, span_key: i64, ft: i64) -> i64 {
+    if aop == AOP_ADD { return ml_emit_arith_op_ft(mut m, BOP_ADD, cur, rhs, ft) }
+    if aop == AOP_SUB { return ml_emit_arith_op_ft(mut m, BOP_SUB, cur, rhs, ft) }
+    if aop == AOP_MUL { return ml_emit_arith_op_ft(mut m, BOP_MUL, cur, rhs, ft) }
+    if aop == AOP_DIV { return ml_emit_div_or_mod_ft(mut m, BOP_DIV, cur, rhs, span_key, ft) }
+    if aop == AOP_MOD { return ml_emit_div_or_mod_ft(mut m, BOP_MOD, cur, rhs, span_key, ft) }
     let l = ml_ensure_ty(mut m, cur, MT_I64)
     let r = ml_ensure_ty(mut m, rhs, MT_I64)
     var mop = MOP_AND
     if aop == AOP_BITOR { mop = MOP_OR }
     else if aop == AOP_BITXOR { mop = MOP_XOR }
     else if aop == AOP_SHL { mop = MOP_SHL }
-    else if aop == AOP_SHR { mop = MOP_ASHR }
+    else if aop == AOP_SHR { mop = if ml_ftag_is_unsigned(ft) { MOP_LSHR } else { MOP_ASHR } }
     let out = mir_new_vreg(mut m, MT_I64)
     let _ = mir_emit(mut m, g_ml_cur_bb, mop, MT_I64, 0, out, l, r, -1, 0)
+    if ml_ftag_is_narrow(ft) && aop != AOP_SHR { return ml_narrow_int(mut m, out, ft) }
     out
+}
+
+fn ml_emit_compound_op(mut m: MirMod, aop: i64, cur: i64, rhs: i64, span_key: i64) -> i64 {
+    ml_emit_compound_op_ft(mut m, aop, cur, rhs, span_key, FT_I64)
 }
 
 // ===========================================================================
@@ -5410,7 +6591,7 @@ fn ml_emit_instance_stdlib_sym(mut m: MirMod, rk: i64, rv: i64, msym: i64, av: V
         let rsym = ml_inst_rt_sym(rk, "grace_sb_", msym)
         if rsym == ML_RT_SB_CAP { return ml_emit_rt_call_sym(mut m, ML_RT_SB_CAP, MT_I64, g_ml_tmp_args) }
         if rsym == ML_RT_SB_PUSH_F64 && g_ml_tmp_args.len() >= 2 {
-            g_ml_tmp_args[1] = ml_ensure_ty(mut m, g_ml_tmp_args[1], MT_I64)
+            g_ml_tmp_args[1] = ml_ensure_ty(mut m, ml_to_f64_numeric(mut m, g_ml_tmp_args[1], LK_FLOAT), MT_I64)
         }
         let _ = ml_emit_rt_call_sym(mut m, rsym, MT_VOID, g_ml_tmp_args)
         return ml_const_i64(mut m, 0)
@@ -5922,6 +7103,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     var cap_tkinds = Vec[i64].with_capacity(ncap)
     var cap_is_ptrs = Vec[i64].with_capacity(ncap)
     var cap_velems = Vec[i64].with_capacity(ncap)
+    var cap_ftags = Vec[i64].with_capacity(ncap)
     var cap_offsets = Vec[i64].with_capacity(ncap)
     var payload_size = 0
     var ci: i64 = 0
@@ -5943,6 +7125,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
         cap_stypes.push(g_ml_loc_stype[li])
         cap_tkinds.push(g_ml_loc_tkinds[li])
         cap_is_ptrs.push(g_ml_loc_is_ptr[li])
+        cap_ftags.push(g_ml_loc_ftag[li])
         ci += 1
     }
 
@@ -5959,6 +7142,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     let s_throws = g_ml_fn_throws
     let s_rlk = g_ml_fn_ret_lk
     let s_rmty = g_ml_fn_ret_mty
+    let s_rftag = g_ml_fn_ret_ftag_cur
     let s_rref = g_ml_fn_ret_is_ref_cur
     let s_arena = g_ml_arena_depth
     let s_lbase = g_ml_loc_base
@@ -5967,6 +7151,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     let s_h0 = g_ml_hint_p0
     let s_h1 = g_ml_hint_p1
     let s_s1 = g_ml_hint_s1_sym
+    let s_fbody = g_ml_cur_fn_body
     let lmark = g_ml_loc_kind.len()
     let dmark = g_ml_drop_kind.len()
     let dfmark = g_ml_defer_expr.len()
@@ -5982,6 +7167,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     g_ml_fn_throws = 0
     g_ml_fn_ret_lk = LK_SCALAR
     g_ml_fn_ret_mty = MT_I64
+    g_ml_fn_ret_ftag_cur = FT_I64
     g_ml_fn_ret_is_ref_cur = 0
     g_ml_arena_depth = 0
     g_ml_loc_base = lmark
@@ -5990,6 +7176,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     g_ml_hint_p0 = 0
     g_ml_hint_p1 = 0
     g_ml_hint_s1_sym = 0
+    g_ml_cur_fn_body = body
 
     // Emit MOP_ARG instructions first in entry block
     let env_arg = mir_new_vreg(mut m, MT_PTR)
@@ -6016,6 +7203,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
         let value = ml_load_slot(mut m, src, cmty, cvsub)
         ml_store_slot(mut m, cslot, cmty, cvsub, value)
         ml_loc_push_all_sym(cap_syms[ci], cslot, ck, cmty, cvsub, cap_stypes[ci], cap_tkinds[ci], cap_velems[ci], 0)
+        g_ml_loc_ftag[g_ml_loc_ftag.len() - 1] = cap_ftags[ci]
         ci += 1
     }
 
@@ -6036,6 +7224,8 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
         let pslot = ml_value_slot(mut m, pmty, pvsub)
         ml_store_slot(mut m, pslot, pmty, pvsub, ml_ensure_ty(mut m, param_vregs[i], pmty))
         ml_loc_push_all_sym(psym, pslot, pkind, pmty, pvsub, pstype, ptk, 0, 0)
+        let pft = ml_ftag_from_type_node(pty)
+        if ml_ftag_is_int(pft) { g_ml_loc_ftag[g_ml_loc_ftag.len() - 1] = pft }
         i += 1
     }
 
@@ -6060,6 +7250,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     g_ml_fn_throws = s_throws
     g_ml_fn_ret_lk = s_rlk
     g_ml_fn_ret_mty = s_rmty
+    g_ml_fn_ret_ftag_cur = s_rftag
     g_ml_fn_ret_is_ref_cur = s_rref
     g_ml_arena_depth = s_arena
     g_ml_loc_base = s_lbase
@@ -6068,6 +7259,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     g_ml_hint_p0 = s_h0
     g_ml_hint_p1 = s_h1
     g_ml_hint_s1_sym = s_s1
+    g_ml_cur_fn_body = s_fbody
     ml_loc_truncate(lmark)
     ml_drop_truncate(dmark)
     ml_defer_truncate(dfmark)
@@ -6565,7 +7757,8 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
                 let _ = ml_emit_rt_call2(mut m, ML_RT_HTML_TEXT, MT_VOID, hptr, vp)
                 if owned != 0 && ek == LK_OWNED_STR { ml_emit_drop_ptr_val_sym(mut m, vp, ML_RT_STR_FREE, 0) }
             } else if ek == LK_FLOAT {
-                let text = ml_emit_rt_call2(mut m, ML_RT_STR_FROM_F64, MT_PTR, v, ml_const_i64(mut m, -1))
+                let fv = ml_to_f64_numeric(mut m, v, ek)
+                let text = ml_emit_rt_call2(mut m, ML_RT_STR_FROM_F64, MT_PTR, fv, ml_const_i64(mut m, -1))
                 let _ = ml_emit_rt_call2(mut m, ML_RT_HTML_RAW, MT_VOID, hptr, text)
                 ml_emit_drop_ptr_val_sym(mut m, text, ML_RT_STR_FREE, 0)
             } else if ek == LK_BOOL {
@@ -6735,8 +7928,8 @@ fn ml_ui_callback_arity(expr: i64, name: str) -> i64 {
     if g_n_kind[expr] == NK_CLOSURE { return ast_clen(expr) }
     let tks = ml_infer_expr_tkinds(expr)
     if tks > 0 {
-        let kinds = sym_str(tks)
-        if str.starts_with(kinds, "fn:") { return str.parse_i64_or(str.slice(kinds, 3, str.len(kinds)), 0) }
+        let ar = ml_fn_tk_arity(sym_str(tks))
+        if ar >= 0 { return ar }
     }
     if ml_ui_event_kind(name) == LK_UI_EVENT { return 0 }
     1
@@ -6836,7 +8029,8 @@ fn ml_emit_ui_node_into(mut m: MirMod, parent: i64, vn: i64) {
             let _ = ml_emit_rt_call2(mut m, ML_RT_UI_APPEND_TEXT, MT_VOID, parent, ml_ensure_ty(mut m, val, MT_PTR))
             ml_release_text_temp(mut m, ex, val)
         } else if ek == LK_FLOAT {
-            let text = ml_emit_rt_call2(mut m, ML_RT_STR_FROM_F64, MT_PTR, val, ml_const_i64(mut m, -1))
+            let fv = ml_to_f64_numeric(mut m, val, ek)
+            let text = ml_emit_rt_call2(mut m, ML_RT_STR_FROM_F64, MT_PTR, fv, ml_const_i64(mut m, -1))
             let _ = ml_emit_rt_call2(mut m, ML_RT_UI_APPEND_TEXT, MT_VOID, parent, text)
             ml_emit_drop_ptr_val_sym(mut m, text, ML_RT_STR_FREE, 0)
         } else if ek == LK_BOOL {
@@ -7031,7 +8225,10 @@ fn ml_declare_fn(f: i64, owner_sym: i64) {
     let ve = ml_velem_from_type_in(rty, mid)
     if rst > 0 { g_ml_fn_ret_stype.insert(sym, rst) }
     if rtup > 0 { g_ml_fn_ret_tkinds.insert(sym, rtup) }
-    if ve != 0 { g_ml_fn_ret_velem.insert(sym, ve); rk = LK_FLAT_VEC }
+    if ve != 0 {
+        g_ml_fn_ret_velem.insert(sym, ve); rk = LK_FLAT_VEC
+        if ve >= FT_U8 && ve <= FT_U64 { g_ml_any_int_flat_vec = 1 }
+    }
     if rty >= 0 && g_n_kind[rty] == NK_TY_REF { g_ml_fn_ret_is_ref.insert(sym, 1) }
     if sym == SYM_MAIN && rmt == MT_VOID { rmt = MT_I64 }
     if external { g_ml_ext_fn_ret_lk.insert(sym, rk) }
@@ -7039,6 +8236,8 @@ fn ml_declare_fn(f: i64, owner_sym: i64) {
     else if rk == LK_UINODE && ml_fn_returns_owned(f, LK_UINODE) { g_ml_ui_owned.insert(sym, 1) }
     g_ml_fn_ret_kind.insert(sym, rk)
     g_ml_fn_ret_mtys.insert(sym, rmt)
+    let rft = ml_ftag_from_type_node(rty)
+    if !external && ml_ftag_is_int(rft) && rft != FT_I64 { g_ml_fn_ret_ftag.insert(sym, rft) }
 
     let cl = ast_clen(f)
     let pmty_start = g_ml_pmty_pool.len()
@@ -7084,11 +8283,15 @@ fn ml_layout_struct(it: i64, st_sym: i64) {
         g_ml_struct_fidx.insert(key, i)
         g_ml_struct_foff.insert(key, off)
         g_ml_struct_ftag.insert(key, tag)
+        if ml_ftag_is_int(tag) && tag != FT_I64 { g_ml_any_non_i64_field = 1 }
         g_ml_struct_fkind.insert(key, ml_infer_type_node_kind(ty))
         let st = ml_resolve_type_struct_in(ty, g_ml_cur_mod)
         let ve = ml_velem_from_type_in(ty, g_ml_cur_mod)
         if st > 0 { g_ml_struct_fstype.insert(key, st) }
-        if ve != 0 { g_ml_struct_fvelem.insert(key, ve); g_ml_struct_fkind.insert(key, LK_FLAT_VEC) }
+        if ve != 0 {
+            g_ml_struct_fvelem.insert(key, ve); g_ml_struct_fkind.insert(key, LK_FLAT_VEC)
+            if ve >= FT_U8 && ve <= FT_U64 { g_ml_any_int_flat_vec = 1 }
+        }
         off += size
         i += 1
     }
@@ -7110,9 +8313,29 @@ fn ml_prescan(root: i64) {
         } else if k == NK_CONST {
             let sym = mod_mangle_sym(mid, raw_sym)
             let e = g_n_i1[it]
-            if e >= 0 && (g_n_kind[e] == NK_LIT_STR || g_n_kind[e] == NK_LIT_CSTR) {
-                g_ml_const_str_sym.insert(sym, e)
-            } else { g_ml_const_i64.insert(sym, ml_eval_const_i64(e)) }
+            let cft = ml_ftag_from_type_node(g_n_i0[it])
+            if ml_ftag_is_int(cft) && cft != FT_I64 { g_ml_const_ftag.insert(sym, cft) }
+            if e >= 0 {
+                let ek: i64 = g_n_kind[e]
+                if ek == NK_LIT_INT || ek == NK_LIT_CHAR || ek == NK_LIT_BYTE {
+                    var cv: i64 = g_n_i0[e]
+                    if ml_ftag_is_narrow(cft) { cv = ml_const_narrow_val(cv, cft) }
+                    g_ml_const_i64.insert(sym, cv)
+                    g_ml_const_kind.insert(sym, if cft == FT_F64 || cft == FT_F32 { CE_FLOAT } else { CE_INT })
+                } else if ek == NK_LIT_BOOL {
+                    g_ml_const_i64.insert(sym, g_n_i0[e])
+                    g_ml_const_kind.insert(sym, CE_BOOL)
+                } else if ek == NK_LIT_FLOAT {
+                    g_ml_const_i64.insert(sym, g_n_i0[e])
+                    g_ml_const_kind.insert(sym, CE_FLOAT)
+                } else if ek == NK_LIT_STR || ek == NK_LIT_CSTR {
+                    g_ml_const_str_sym.insert(sym, e)
+                    g_ml_const_kind.insert(sym, CE_STR)
+                } else {
+                    g_ml_const_decl.insert(sym, it)
+                    g_ml_const_list.push(it)
+                }
+            }
         } else if k == NK_STATIC {
             let sym = mod_mangle_sym(mid, raw_sym)
             let ty = g_n_i0[it]
@@ -7120,10 +8343,15 @@ fn ml_prescan(root: i64) {
             let lk = ml_infer_type_node_kind(ty)
             g_ml_static_kind.insert(sym, lk)
             g_ml_static_mty.insert(sym, ml_lk_to_mty(lk))
+            let sft = ml_ftag_from_type_node(ty)
+            if ml_ftag_is_int(sft) && sft != FT_I64 { g_ml_static_ftag.insert(sym, sft) }
             let st = ml_resolve_type_struct_in(ty, mid)
             let ve = ml_velem_from_type_in(ty, mid)
             if st > 0 { g_ml_static_stype.insert(sym, st) }
-            if ve != 0 { g_ml_static_velem.insert(sym, ve); g_ml_static_kind.insert(sym, LK_FLAT_VEC) }
+            if ve != 0 {
+                g_ml_static_velem.insert(sym, ve); g_ml_static_kind.insert(sym, LK_FLAT_VEC)
+                if ve >= FT_U8 && ve <= FT_U64 { g_ml_any_int_flat_vec = 1 }
+            }
         } else if k == NK_STRUCT {
             ml_layout_struct(it, mod_mangle_sym(mid, raw_sym))
         } else if k == NK_ENUM {
@@ -7167,6 +8395,31 @@ fn ml_prescan(root: i64) {
         }
         i += 1
     }
+    // Evaluate all non-literal `const` initializers once functions & structs are registered.
+    i = 0
+    while i < g_ml_const_list.len() {
+        let it: i64 = g_ml_const_list[i]
+        let mid: i64 = g_n_mod[it]
+        let sym = mod_mangle_sym(mid, g_n_sym0[it])
+        if !g_ml_const_kind.contains(sym) {
+            g_ml_cur_mod = mid
+            g_ce_steps = 0
+            g_ce_err_msg = ""
+            g_ce_var_sym.clear()
+            g_ce_var_kind.clear()
+            g_ce_var_val.clear()
+            ml_ce_eval_const_decl(sym, it, 0)
+            if g_ce_kind == CE_ERR {
+                diag_error(
+                    "const_eval",
+                    str.concat("cannot evaluate constant `", str.concat(ast_str0(it), str.concat("` at compile time: ", g_ce_err_msg))),
+                    g_n_start[it], g_n_end[it],
+                    "use a compile-time constant expression"
+                )
+            }
+        }
+        i += 1
+    }
     // Resolve wrappers independently of import order. Only promote a return
     // once every path is known to yield a newly allocated string.
     var changed = true
@@ -7198,6 +8451,8 @@ fn ml_begin_fn(mut m: MirMod, fid: i64) {
     g_ml_fn_sym = fsym
     g_ml_fn_ret_mty = m.fn_ret_ty[fid]
     g_ml_fn_ret_lk = g_ml_fn_ret_kind.get_or(fsym, LK_SCALAR)
+    g_ml_fn_ret_ftag_cur = if g_ml_fn_ret_ftag.len() != 0 { g_ml_fn_ret_ftag.get_or(fsym, FT_I64) } else { FT_I64 }
+    g_ml_fn_has_non_i64_loc = 0
     let ff = if fid < g_ml_fid_flags.len() { g_ml_fid_flags[fid] } else { 0 }
     g_ml_fn_ret_is_ref_cur = if (ff & 2) != 0 { 1 } else { 0 }
     g_ml_fn_throws = if (ff & 1) != 0 { 1 } else { 0 }
@@ -7230,6 +8485,7 @@ fn ml_lower_body(mut m: MirMod, fid: i64, f: i64, root: i64) {
         return
     }
     let body = if test_body { g_n_i0[f] } else { g_n_i2[f] }
+    g_ml_cur_fn_body = body
     ml_scan_returned_vars(body)
     let owner = g_ml_owner.get_or(g_ml_fn_sym, 0)
     let np = m.fn_nparams[fid]
@@ -7254,15 +8510,48 @@ fn ml_lower_body(mut m: MirMod, fid: i64, f: i64, root: i64) {
             let kind = ml_infer_type_node_kind(ty)
             let st = if g_n_i2[p] != 0 { owner } else { ml_resolve_type_struct_in(ty, g_ml_cur_mod) }
             let refslot = if ml_param_is_ref_slot(p) { 1 } else { 0 }
-            let pv: i64 = g_ml_call_args[j]
-            let mt = m.vreg_ty[pv]
+            let pv0: i64 = g_ml_call_args[j]
+            let mt = m.vreg_ty[pv0]
             let sub = ml_lk_to_vsub(kind)
+            let pft = ml_ftag_from_type_node(ty)
+            let pv = if refslot == 0 && kind == LK_SCALAR && ml_ftag_is_narrow(pft) {
+                ml_narrow_int(mut m, pv0, pft)
+            } else { pv0 }
             let slot = ml_value_slot(mut m, mt, sub)
             ml_store_slot(mut m, slot, mt, sub, pv)
-            ml_loc_push_all_sym(g_n_sym0[p], slot, kind, mt, sub, st, ml_encode_tuple_type_kinds(ty), ml_velem_from_type_in(ty, g_ml_cur_mod), refslot)
+            let pve = ml_velem_from_type_in(ty, g_ml_cur_mod)
+            if pve >= FT_U8 && pve <= FT_U64 { g_ml_any_int_flat_vec = 1 }
+            ml_loc_push_all_sym(g_n_sym0[p], slot, kind, mt, sub, st, ml_encode_tuple_type_kinds(ty), pve, refslot)
+            if ml_ftag_is_int(pft) {
+                g_ml_loc_ftag[g_ml_loc_ftag.len() - 1] = pft
+                if pft != FT_I64 { g_ml_fn_has_non_i64_loc = 1 }
+            }
             j += 1
         }
         i += 1
+    }
+    if !test_body && (g_n_i0[f] & FN_HAS_REQ) != 0 {
+        let is_pub = (g_n_i0[f] & (FN_PUB | FN_EXPORT)) != 0
+        let need_rt_req = is_pub || g_req_unproved_fns.contains(f) || !g_req_called_fns.contains(f)
+        if need_rt_req {
+            i = 0
+            while i < fcl && g_ml_terminated == 0 {
+                let ch = ast_child(f, i)
+                if g_n_kind[ch] == NK_CLAUSE_REQ {
+                    let cond = ml_emit_expr(mut m, g_n_i0[ch])
+                    if g_ml_terminated == 0 {
+                        let ok_bb = mir_add_bb(mut m, g_ml_fid)
+                        let fail_bb = mir_add_bb(mut m, g_ml_fid)
+                        ml_emit_br(mut m, cond, ok_bb, fail_bb)
+                        ml_switch_bb(fail_bb)
+                        let msg = str.concat("precondition failed in `", str.concat(ast_str0(f), str.concat("` at ", ast_format_loc(g_n_start[ch]))))
+                        ml_emit_trap(mut m, "precondition_failed", msg)
+                        ml_switch_bb(ok_bb)
+                    }
+                }
+                i += 1
+            }
+        }
     }
     if g_ml_has_server_fn != 0 && g_link_platform != NATIVE_WEB && g_ml_fn_sym == SYM_MAIN {
         ast_ensure_strs()
@@ -7927,6 +9216,63 @@ fn ml_nll_lookup_slot(sym: i64, nll_base: i64, nll_end: i64) -> i64 {
     -1
 }
 
+fn ml_infer_vec_velem_from_pushes(node: i64, var_sym: i64) -> i64 {
+    if node < 0 || var_sym <= 0 { return 0 }
+    let k: i64 = g_n_kind[node]
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[node]
+        if g_n_sym0[node] == SYM_PUSH && ast_clen(node) == 1 && r >= 0 && g_n_kind[r] == NK_PATH && g_n_sym0[r] == var_sym {
+            let arg = g_n_i0[ast_child(node, 0)]
+            if ml_infer_expr_kind(arg) == LK_FLOAT { return FT_F64 }
+            return 0
+        }
+        var ci: i64 = 0
+        while ci < ast_clen(node) {
+            let v = ml_infer_vec_velem_from_pushes(g_n_i0[ast_child(node, ci)], var_sym)
+            if v != 0 { return v }
+            ci += 1
+        }
+        return ml_infer_vec_velem_from_pushes(r, var_sym)
+    }
+    if k == NK_BLOCK {
+        var ci: i64 = 0
+        while ci < ast_clen(node) {
+            let v = ml_infer_vec_velem_from_pushes(ast_child(node, ci), var_sym)
+            if v != 0 { return v }
+            ci += 1
+        }
+        return ml_infer_vec_velem_from_pushes(g_n_i0[node], var_sym)
+    }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_RETURN || k == NK_TRY || k == NK_COMPTIME || k == NK_LOOP {
+        return ml_infer_vec_velem_from_pushes(g_n_i0[node], var_sym)
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR {
+        return ml_infer_vec_velem_from_pushes(g_n_i1[node], var_sym)
+    }
+    if k == NK_WHILE || k == NK_FOR {
+        let v0 = ml_infer_vec_velem_from_pushes(g_n_i0[node], var_sym)
+        if v0 != 0 { return v0 }
+        return ml_infer_vec_velem_from_pushes(g_n_i1[node], var_sym)
+    }
+    if k == NK_IF {
+        let v0 = ml_infer_vec_velem_from_pushes(g_n_i0[node], var_sym)
+        if v0 != 0 { return v0 }
+        let v1 = ml_infer_vec_velem_from_pushes(g_n_i1[node], var_sym)
+        if v1 != 0 { return v1 }
+        return ml_infer_vec_velem_from_pushes(g_n_i2[node], var_sym)
+    }
+    if k == NK_MATCH {
+        var ci: i64 = 0
+        while ci < ast_clen(node) {
+            let arm = ast_child(node, ci)
+            let v = ml_infer_vec_velem_from_pushes(g_n_i2[arm], var_sym)
+            if v != 0 { return v }
+            ci += 1
+        }
+    }
+    0
+}
+
 fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, nll_base: i64, nll_end: i64) {
     if s < 0 || g_ml_terminated != 0 { return }
     let k = g_n_kind[s]
@@ -7966,9 +9312,21 @@ fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, nll_base: i64
     if nsym <= 0 || nsym == SYM_UNDERSCORE { let _ = ml_emit_expr(mut m, b); return }
     let by_ref = g_n_i2[s] != 0 || (a >= 0 && g_n_kind[a] == NK_TY_REF)
     var ve = ml_velem_from_type_in(a, g_ml_cur_mod)
+    if ve == 0 && a < 0 {
+        if g_chk_ran != 0 {
+            if g_chk_f64_vecs.len() > 0 && g_chk_f64_vecs.contains(s) { ve = FT_F64 }
+        } else if b >= 0 && g_n_kind[b] == NK_METHOD_CALL {
+            let br: i64 = g_n_i0[b]
+            let bm: i64 = g_n_sym0[b]
+            if (bm == SYM_NEW || bm == SYM_WITH_CAPACITY) && br >= 0 && g_n_kind[br] == NK_PATH && g_n_sym0[br] == SYM_VEC {
+                ve = ml_infer_vec_velem_from_pushes(g_ml_cur_fn_body, nsym)
+            }
+        }
+    }
     if !by_ref {
         let su = ml_try_stack_unbox(mut m, nsym, b, ve)
         if su >= 0 {
+            if g_ml_su_velem >= FT_U8 && g_ml_su_velem <= FT_U64 { g_ml_any_int_flat_vec = 1 }
             ml_loc_push_all_sym(nsym, su, g_ml_su_kind, MT_PTR, 0, 0, 0, g_ml_su_velem, 0)
             let ns = ml_nll_lookup_slot(nsym, nll_base, nll_end)
             let lu = if ns >= 0 { g_nll_lu[ns] } else { -1 }
@@ -8004,9 +9362,25 @@ fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, nll_base: i64
     var mt = ml_lk_to_mty(kind)
     if by_ref || st > 0 { mt = MT_PTR }
     let sub = ml_lk_to_vsub(kind)
+    if ve >= FT_U8 && ve <= FT_U64 { g_ml_any_int_flat_vec = 1 }
+    var loc_ft: i64 = FT_I64
+    if a >= 0 {
+        loc_ft = ml_ftag_from_type_node(a)
+        if !ml_ftag_is_int(loc_ft) { loc_ft = FT_I64 }
+        if !by_ref && kind == LK_SCALAR && ml_ftag_is_narrow(loc_ft) && ml_infer_expr_ftag(b) != loc_ft {
+            v = ml_narrow_int(mut m, v, loc_ft)
+        }
+    } else if !by_ref && kind == LK_SCALAR {
+        loc_ft = ml_infer_expr_ftag(b)
+        if !ml_ftag_is_int(loc_ft) { loc_ft = FT_I64 }
+    }
     let slot = ml_value_slot(mut m, mt, sub)
     ml_store_slot(mut m, slot, mt, sub, v)
     ml_loc_push_all_sym(nsym, slot, kind, mt, sub, st, tk, ve, if by_ref { 1 } else { 0 })
+    if loc_ft != FT_I64 {
+        g_ml_loc_ftag[g_ml_loc_ftag.len() - 1] = loc_ft
+        g_ml_fn_has_non_i64_loc = 1
+    }
     if !by_ref && owned != 0 && !ml_ret_var_has(nsym) {
         let drop_fn = ml_struct_drop_sym_id(st)
         if drop_fn > 0 {
@@ -8183,7 +9557,10 @@ fn ml_print(mut m: MirMod, e: i64, name: str) -> i64 {
         if lk == LK_BOOL { v = ml_bool_str(mut m, v) }
         if str.starts_with(name, "e") { sym = str.concat("grace_io_", name) }
         else { sym = str.concat(sym, "_str") }
-    } else if lk == LK_FLOAT { sym = str.concat(sym, "_f64") }
+    } else if lk == LK_FLOAT {
+        v = ml_to_f64_numeric(mut m, v, lk)
+        sym = str.concat(sym, "_f64")
+    }
     else { sym = str.concat(sym, "_i64") }
     let _ = ml_emit_rt_call1(mut m, sym_intern_str(sym), MT_VOID, v)
     if release { let _ = ml_emit_rt_call1(mut m, ML_RT_STR_FREE, MT_VOID, v) }
@@ -8322,6 +9699,7 @@ fn ml_call(mut m: MirMod, e: i64, tail: bool) -> i64 {
             return ml_error(mut m, e, str.concat("unknown function ", sym_str(csym)))
         }
     }
+    let ctks = ml_infer_expr_tkinds(cal)
     let fnval = if g_n_kind[cal] == NK_CLOSURE {
         ml_emit_closure_val(mut m, cal, 0, 0, true)
     } else { ml_emit_expr(mut m, cal) }
@@ -8329,6 +9707,34 @@ fn ml_call(mut m: MirMod, e: i64, tail: bool) -> i64 {
     let end = g_ml_arg_stk.len()
     ml_load_call_args(mark, end)
     g_ml_arg_stk.set_len(mark)
+    if ctks > 0 {
+        let tks_s = sym_str(ctks)
+        var ai: i64 = 0
+        while ai < g_ml_call_args.len() {
+            let pmty = ml_fn_tk_param_mty(tks_s, ai)
+            if pmty >= 0 && pmty != MT_I64 {
+                if pmty == MT_F64 {
+                    let arg_e = g_n_i0[ast_child(e, ai)]
+                    let ak = ml_vreg_fast_kind(m, g_ml_call_args[ai], arg_e)
+                    g_ml_call_args[ai] = ml_to_f64_numeric(mut m, g_ml_call_args[ai], ak)
+                } else if pmty == MT_F32 {
+                    let arg_e = g_n_i0[ast_child(e, ai)]
+                    let ak = ml_vreg_fast_kind(m, g_ml_call_args[ai], arg_e)
+                    let f64v = ml_to_f64_numeric(mut m, g_ml_call_args[ai], ak)
+                    g_ml_call_args[ai] = ml_ensure_ty(mut m, f64v, MT_F32)
+                } else {
+                    g_ml_call_args[ai] = ml_ensure_ty(mut m, g_ml_call_args[ai], pmty)
+                }
+            }
+            ai += 1
+        }
+        let raw = ml_emit_indirect_call(mut m, fnval, g_ml_call_args)
+        let ret_mty = ml_fn_tk_ret_mty(tks_s)
+        if ret_mty != MT_I64 && ret_mty != MT_VOID {
+            return ml_ensure_ty(mut m, raw, ret_mty)
+        }
+        return raw
+    }
     ml_emit_indirect_call(mut m, fnval, g_ml_call_args)
 }
 
@@ -8614,9 +10020,14 @@ fn ml_emit_symbol_sym(mut m: MirMod, e: i64, sym: i64) -> i64 {
     if gid >= 0 { return ml_load_slot(mut m, ml_const_global(mut m, gid), g_ml_static_mty.get_or(sym, MT_I64), 0) }
     let cnode = g_ml_const_str_sym.get_or(sym, -1)
     if cnode >= 0 { return ml_const_ast_str0(mut m, cnode) }
+    if g_ml_const_str_idx.contains(sym) {
+        return ml_const_str(mut m, g_ml_const_str_pool.get(g_ml_const_str_idx.get_or(sym, 0)))
+    }
     if g_ml_const_i64.contains(sym) {
         let v = g_ml_const_i64.get_or(sym, 0)
-        if ml_infer_expr_kind(e) == LK_FLOAT { return ml_const_f64_bits(mut m, v) }
+        let ck = g_ml_const_kind.get_or(sym, CE_INT)
+        if ck == CE_FLOAT || ml_infer_expr_kind(e) == LK_FLOAT { return ml_const_f64_bits(mut m, v) }
+        if ck == CE_BOOL || ml_infer_expr_kind(e) == LK_BOOL { return ml_const_bool(mut m, v) }
         return ml_const_i64(mut m, v)
     }
     if g_ml_defined_fns.contains(sym) { return ml_emit_fn_ref_closure_sym(mut m, sym) }
@@ -8665,8 +10076,14 @@ fn ml_read_field(mut m: MirMod, e: i64) -> i64 {
     var off = if st > 0 { g_ml_struct_foff.get_or(key, -1) } else { -1 }
     if off < 0 {
         let idx = sym_parse_tuple_idx(fsym)
-        if idx >= 0 { off = idx * 8 }
-        else { return ml_error(mut m, e, str.concat("unknown field ", str.concat(sym_str(st), str.concat(".", sym_str(fsym))))) }
+        if idx >= 0 {
+            off = idx * 8
+            let btks = ml_infer_expr_tkinds(b)
+            let elk = if btks > 0 { ml_tkinds_elem_lk(sym_str(btks), idx, LK_SCALAR) } else { LK_SCALAR }
+            let eft = if elk == LK_FLOAT { FT_F64 } else { FT_I64 }
+            return ml_emit_field_load(mut m, ptr, off, eft, elk)
+        }
+        return ml_error(mut m, e, str.concat("unknown field ", str.concat(sym_str(st), str.concat(".", sym_str(fsym)))))
     }
     ml_emit_field_load(mut m, ptr, off, g_ml_struct_ftag.get_or(key, FT_I64), g_ml_struct_fkind.get_or(key, LK_SCALAR))
 }
@@ -8703,12 +10120,14 @@ fn ml_bind_pat(mut m: MirMod, pat: i64, v: i64, tk: i64) {
         let sub = ast_child(pat, i)
         let kind = g_n_kind[sub]
         if kind == NK_PAT_IDENT || kind == NK_PAT_TUPLE {
-            let lk = if tk > 0 { ml_csv_i64_at(tk_s, i, LK_SCALAR) } else { LK_SCALAR }
-            let field = ml_emit_field_load(mut m, v, i * 8, FT_I64, lk)
+            let lk = if tk > 0 { ml_tkinds_elem_lk(tk_s, i, LK_SCALAR) } else { LK_SCALAR }
+            let sub_tk = if tk > 0 { ml_tkinds_elem_sub(tk_s, i) } else { 0 }
+            let ft = if lk == LK_FLOAT { FT_F64 } else { FT_I64 }
+            let field = ml_emit_field_load(mut m, v, i * 8, ft, lk)
             if kind == NK_PAT_TUPLE {
-                ml_bind_pat(mut m, sub, field, 0)
+                ml_bind_pat(mut m, sub, field, sub_tk)
             } else {
-                ml_pat_bind_sym(mut m, g_n_sym0[sub], field, lk, 0, g_ml_loc_kind.len())
+                ml_pat_bind_sym(mut m, g_n_sym0[sub], field, lk, sub_tk, g_ml_loc_kind.len())
             }
         }
         i += 1
@@ -8810,9 +10229,19 @@ fn ml_pat_test(mut m: MirMod, pat: i64, v: i64, lk: i64, tk: i64, yes: i64, no: 
                 ml_pat_eq(mut m, v, lk, rhs, LK_STR, yes, no)
                 return
             }
+            if g_ml_const_str_idx.contains(sym) {
+                let rhs = ml_const_str(mut m, g_ml_const_str_pool.get(g_ml_const_str_idx.get_or(sym, 0)))
+                ml_pat_eq(mut m, v, lk, rhs, LK_STR, yes, no)
+                return
+            }
             if g_ml_const_i64.contains(sym) {
-                let rhs = ml_const_i64(mut m, g_ml_const_i64.get_or(sym, 0))
-                ml_pat_eq(mut m, v, lk, rhs, LK_SCALAR, yes, no)
+                let cv = g_ml_const_i64.get_or(sym, 0)
+                let ck = g_ml_const_kind.get_or(sym, CE_INT)
+                if ck == CE_FLOAT {
+                    ml_pat_eq(mut m, v, lk, ml_const_f64_bits(mut m, cv), LK_FLOAT, yes, no)
+                } else {
+                    ml_pat_eq(mut m, v, lk, ml_const_i64(mut m, cv), if ck == CE_BOOL { LK_BOOL } else { LK_SCALAR }, yes, no)
+                }
                 return
             }
         }
@@ -8847,14 +10276,15 @@ fn ml_pat_test(mut m: MirMod, pat: i64, v: i64, lk: i64, tk: i64, yes: i64, no: 
     while i < n {
         let sub = ast_child(pat, i)
         if g_n_kind[sub] != NK_PAT_WILD {
-            var kind = if tk > 0 { ml_csv_i64_at(tk_s, i, LK_SCALAR) } else { LK_SCALAR }
-            var nested: i64 = 0
+            var kind = if tk > 0 { ml_tkinds_elem_lk(tk_s, i, LK_SCALAR) } else { LK_SCALAR }
+            var nested: i64 = if tk > 0 { ml_tkinds_elem_sub(tk_s, i) } else { 0 }
             if variant >= 0 {
                 let ty = g_n_i0[ast_child(variant, i)]
                 kind = ml_infer_type_node_kind(ty)
                 nested = ml_encode_tuple_type_kinds(ty)
             }
-            let field = ml_emit_field_load(mut m, v, off + i * 8, FT_I64, kind)
+            let ft = if kind == LK_FLOAT { FT_F64 } else { FT_I64 }
+            let field = ml_emit_field_load(mut m, v, off + i * 8, ft, kind)
             let next = if i + 1 == n { yes } else { mir_add_bb(mut m, g_ml_fid) }
             ml_pat_test(mut m, sub, field, kind, nested, next, no, mark)
             if next == yes { return }
@@ -9058,7 +10488,7 @@ fn ml_short_circuit(mut m: MirMod, op: i64, l: i64, lk: i64, rhs: i64) -> i64 {
     ml_load_slot(mut m, slot, mt, 0)
 }
 
-fn ml_bin_value(mut m: MirMod, e: i64, op: i64, lhs: i64, lk: i64, rhs: i64, rk: i64) -> i64 {
+fn ml_bin_value_ft(mut m: MirMod, e: i64, op: i64, lhs: i64, lk: i64, rhs: i64, rk: i64, ft: i64) -> i64 {
     let cmp = op >= BOP_EQ && op <= BOP_GE
     if op == BOP_ADD && lk_is_str(lk) != lk_is_str(rk) {
         return ml_error(mut m, e, "string addition requires two string operands")
@@ -9091,23 +10521,29 @@ fn ml_bin_value(mut m: MirMod, e: i64, op: i64, lhs: i64, lk: i64, rhs: i64, rk:
     }
     var a = lhs
     var b = rhs
+    var use_unsigned = ml_ftag_is_unsigned(ft)
     if lk_is_str(lk) && lk_is_str(rk) {
         if op == BOP_ADD { return ml_emit_rt_call2(mut m, ML_RT_STR_CONCAT, MT_PTR, lhs, rhs) }
         if cmp {
             a = ml_emit_rt_call2(mut m, ML_RT_STR_CMP, MT_I64, lhs, rhs)
             b = ml_const_i64(mut m, 0)
+            use_unsigned = false
         }
     }
-    if !cmp { return ml_emit_compound_op(mut m, op + 1, a, b, ast_span_key(e)) }
+    if !cmp { return ml_emit_compound_op_ft(mut m, op + 1, a, b, ast_span_key(e), ft) }
     var cc = CC_EQ
     if op == BOP_NE { cc = CC_NE }
-    else if op == BOP_LT { cc = CC_SLT }
-    else if op == BOP_LE { cc = CC_SLE }
-    else if op == BOP_GT { cc = CC_SGT }
-    else if op == BOP_GE { cc = CC_SGE }
+    else if op == BOP_LT { cc = if use_unsigned { CC_ULT } else { CC_SLT } }
+    else if op == BOP_LE { cc = if use_unsigned { CC_ULE } else { CC_SLE } }
+    else if op == BOP_GT { cc = if use_unsigned { CC_UGT } else { CC_SGT } }
+    else if op == BOP_GE { cc = if use_unsigned { CC_UGE } else { CC_SGE } }
     let v = mir_new_vreg(mut m, MT_BOOL)
     let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, cc, v, a, b, -1, 0)
     v
+}
+
+fn ml_bin_value(mut m: MirMod, e: i64, op: i64, lhs: i64, lk: i64, rhs: i64, rk: i64) -> i64 {
+    ml_bin_value_ft(mut m, e, op, lhs, lk, rhs, rk, FT_I64)
 }
 
 fn ml_emit_proved_byte(mut m: MirMod, base: i64, idx: i64) -> i64 {
@@ -9174,7 +10610,8 @@ fn ml_indexed(mut m: MirMod, e: i64, aop: i64, val: i64, rk: i64) -> i64 {
     if aop != AOP_ASSIGN {
         let cur = ml_emit_field_load(mut m, addr, 0, tag, lk)
         if aop == 0 { return cur }
-        fv = ml_bin_value(mut m, e, aop - 1, cur, lk, val, rk)
+        let ift = if ml_ftag_is_int(tag) { tag } else { FT_I64 }
+        fv = ml_bin_value_ft(mut m, e, aop - 1, cur, lk, val, rk, ift)
     }
     ml_emit_field_store(mut m, addr, 0, tag, fv)
     ml_const_i64(mut m, 0)
@@ -9201,13 +10638,16 @@ fn ml_assign(mut m: MirMod, e: i64) -> i64 {
             let lk: i64 = g_ml_loc_kind[li]
             let mt: i64 = g_ml_loc_mty[li]
             let sub: i64 = g_ml_loc_vsub[li]
+            let ft: i64 = g_ml_loc_ftag[li]
             var ptr: i64 = g_ml_loc_slot[li]
             if g_ml_loc_is_ptr[li] != 0 { ptr = ml_load_slot(mut m, ptr, MT_PTR, 0) }
             if op != AOP_ASSIGN {
                 let cur = ml_load_slot(mut m, ptr, mt, sub)
                 let input = val
-                val = ml_bin_value(mut m, e, op - 1, cur, lk, val, rk)
+                val = ml_bin_value_ft(mut m, e, op - 1, cur, lk, val, rk, ft)
                 if op == AOP_ADD && lk_is_str(lk) && lk_is_str(rk) { ml_release_text_temp(mut m, rhs, input) }
+            } else if lk == LK_SCALAR && ml_ftag_is_narrow(ft) && ml_infer_expr_ftag(rhs) != ft {
+                val = ml_narrow_int(mut m, val, ft)
             }
             ml_store_slot(mut m, ptr, mt, sub, val)
             return ml_const_i64(mut m, 0)
@@ -9223,11 +10663,14 @@ fn ml_assign(mut m: MirMod, e: i64) -> i64 {
         let st = ml_infer_expr_stype(g_n_i0[target])
         if st > 0 { tag = g_ml_struct_ftag.get_or(ml_pack2(st, g_n_sym0[target]), -1) }
     }
+    var aft = if tag >= 0 && ml_ftag_is_int(tag) { tag } else { ml_infer_expr_ftag(target) }
     if op != AOP_ASSIGN {
         let cur = if tag < 0 { ml_load_slot(mut m, ptr, mt, sub) } else { ml_emit_field_load(mut m, ptr, 0, tag, lk) }
         let input = val
-        val = ml_bin_value(mut m, e, op - 1, cur, lk, val, rk)
+        val = ml_bin_value_ft(mut m, e, op - 1, cur, lk, val, rk, aft)
         if op == AOP_ADD && lk_is_str(lk) && lk_is_str(rk) { ml_release_text_temp(mut m, rhs, input) }
+    } else if tag < 0 && lk == LK_SCALAR && ml_ftag_is_narrow(aft) && ml_infer_expr_ftag(rhs) != aft {
+        val = ml_narrow_int(mut m, val, aft)
     }
     if tag < 0 { ml_store_slot(mut m, ptr, mt, sub, val) }
     else { ml_emit_field_store(mut m, ptr, 0, tag, val) }
@@ -9254,7 +10697,8 @@ fn ml_aggregate(mut m: MirMod, e: i64) -> i64 {
             let off = g_ml_struct_foff.get_or(key, i * 8)
             ml_emit_field_store(mut m, ptr, off, g_ml_struct_ftag.get_or(key, FT_I64), v)
         } else {
-            ml_emit_field_store(mut m, ptr, i * 8, FT_I64, v)
+            let tv = if v >= 0 && m.vreg_ty[v] == MT_F32 { ml_ensure_ty(mut m, v, MT_F64) } else { v }
+            ml_emit_field_store(mut m, ptr, i * 8, FT_I64, tv)
         }
         i += 1
     }
@@ -9289,7 +10733,10 @@ fn ml_sequence(mut m: MirMod, e: i64) -> i64 {
         if interp {
             if lk == LK_BOOL { val = ml_bool_str(mut m, val) }
             if lk_is_str(lk) || lk == LK_BOOL { push = ML_RT_SB_PUSH_STR }
-            else if lk == LK_FLOAT { push = ML_RT_SB_PUSH_F64 }
+            else if lk == LK_FLOAT {
+                val = ml_to_f64_numeric(mut m, val, lk)
+                push = ML_RT_SB_PUSH_F64
+            }
             else { push = ML_RT_SB_PUSH_I64 }
         }
         let _ = ml_emit_rt_call2(mut m, push, MT_VOID, ptr, val)
@@ -9308,7 +10755,15 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
     let k = g_n_kind[e]
     let a = g_n_i0[e]
     let b = g_n_i1[e]
-    if k == NK_LIT_INT || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return ml_const_i64(mut m, a) }
+    if k == NK_LIT_INT {
+        let sf: i64 = g_n_sym1[e]
+        if sf > 0 {
+            let ft = ml_ftag_from_sym(sf)
+            if ml_ftag_is_narrow(ft) { return ml_const_i64(mut m, ml_const_narrow_val(a, ft)) }
+        }
+        return ml_const_i64(mut m, a)
+    }
+    if k == NK_LIT_CHAR || k == NK_LIT_BYTE { return ml_const_i64(mut m, a) }
     if k == NK_PATH { return ml_emit_path(mut m, e) }
     if k == NK_METHOD_CALL { return ml_method(mut m, e, false) }
     if k == NK_CALL { return ml_call(mut m, e, false) }
@@ -9326,7 +10781,12 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
         let rhs = ml_emit_expr(mut m, right)
         if g_ml_terminated != 0 { return -1 }
         let rk = ml_vreg_fast_kind(m, rhs, right)
-        let result = ml_bin_value(mut m, e, a, lhs, lk, rhs, rk)
+        let bft = if lk == LK_FLOAT || rk == LK_FLOAT || lk_is_str(lk) || lk_is_str(rk) {
+            FT_I64
+        } else {
+            ml_bin_result_ftag(a, b, right)
+        }
+        let result = ml_bin_value_ft(mut m, e, a, lhs, lk, rhs, rk, bft)
         if lk_is_str(lk) && lk_is_str(rk) {
             ml_release_text_temp(mut m, right, rhs)
             ml_release_text_temp(mut m, b, lhs)
@@ -9366,11 +10826,18 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_EQ, r, v, ml_const_i64(mut m, 0), -1, 0)
             return r
         }
-        if a == UOP_NEG && lk != LK_FLOAT { return ml_emit_arith_op(mut m, BOP_SUB, ml_const_i64(mut m, 0), v) }
+        if a == UOP_NEG && lk != LK_FLOAT {
+            let uft = ml_infer_expr_ftag(b)
+            return ml_emit_arith_op_ft(mut m, BOP_SUB, ml_const_i64(mut m, 0), v, uft)
+        }
         let mt = if a == UOP_NEG { MT_F64 } else { MT_I64 }
         let op = if a == UOP_NEG { MOP_FNEG } else { MOP_NOT }
         let r = mir_new_vreg(mut m, mt)
         let _ = mir_emit(mut m, g_ml_cur_bb, op, mt, 0, r, ml_ensure_ty(mut m, v, mt), -1, -1, 0)
+        if a == UOP_BITNOT {
+            let uft = ml_infer_expr_ftag(b)
+            if ml_ftag_is_narrow(uft) { return ml_narrow_int(mut m, r, uft) }
+        }
         return r
     }
     if k == NK_INTERP_STR || k == NK_ARRAY_LIT || k == NK_LIT_BSTR { return ml_sequence(mut m, e) }
@@ -9388,13 +10855,21 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
         let v = ml_emit_expr(mut m, a)
         let lk = ml_vreg_fast_kind(m, v, a)
         let dk = ml_infer_type_node_kind(b)
-        if dk == LK_FLOAT { return ml_to_f64_numeric(mut m, v, lk) }
+        let cft = ml_ftag_from_type_node(b)
+        if dk == LK_FLOAT {
+            let fv = ml_to_f64_numeric(mut m, v, lk)
+            if cft == FT_F32 { return ml_ensure_ty(mut m, fv, MT_F32) }
+            return fv
+        }
         if lk == LK_FLOAT {
             let dst = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_F64_TO_I64, MT_I64, 0, dst, ml_ensure_ty(mut m, v, MT_F64), -1, -1, 0)
+            if ml_ftag_is_narrow(cft) { return ml_narrow_int(mut m, dst, cft) }
             return dst
         }
-        return ml_ensure_ty(mut m, v, ml_lk_to_mty(dk))
+        let res = ml_ensure_ty(mut m, v, ml_lk_to_mty(dk))
+        if dk == LK_SCALAR && ml_ftag_is_narrow(cft) { return ml_narrow_int(mut m, res, cft) }
+        return res
     }
     if k == NK_BREAK || k == NK_CONTINUE {
         let top = g_ml_loop_cont.len() - 1
