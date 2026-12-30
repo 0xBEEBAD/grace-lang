@@ -21,20 +21,33 @@ static mut g_p_no_pipe_type: i64 = 0
 static mut g_p_span_base: i64 = 0
 static mut g_p_cur_dir: str = ""
 static mut g_p_src: str = ""
+static mut g_p_has_include: i64 = 0
+static mut g_p_has_view: i64 = 0
+static mut g_p_has_server: i64 = 0
 
+@inline
 fn p_kind() -> i64 { g_tok_kind[g_p_pos] }
+@inline
 fn p_start() -> i64 { g_tok_start[g_p_pos] + g_p_span_base }
+@inline
 fn p_end() -> i64 { g_tok_end[g_p_pos] + g_p_span_base }
+@inline
 fn p_nl() -> bool { g_tok_nl[g_p_pos] != 0 }
+@inline
 fn p_int() -> i64 { g_tok_int[g_p_pos] }
-fn p_text() -> str { g_tok_text.get(g_p_pos) }
-fn p_tag() -> str { g_tok_tag.get(g_p_pos) }
+@inline
+fn p_sym() -> i64 { g_tok_sym[g_p_pos] }
+@inline
+fn p_tag_sym() -> i64 { g_tok_tag_sym[g_p_pos] }
+fn p_text() -> str { lex_tok_str(g_p_pos) }
 
+@inline
 fn p_prev_end() -> i64 {
     if g_p_pos > 0 { return g_tok_end[g_p_pos - 1] + g_p_span_base }
     g_p_span_base
 }
 
+@inline
 fn p_peek_kind(off: i64) -> i64 {
     let idx = g_p_pos + off
     let n = g_tok_kind.len()
@@ -42,28 +55,34 @@ fn p_peek_kind(off: i64) -> i64 {
     g_tok_kind[idx]
 }
 
-fn p_peek_text(off: i64) -> str {
+@inline
+fn p_peek_sym(off: i64) -> i64 {
     let idx = g_p_pos + off
-    if idx >= g_tok_kind.len() { return "" }
-    g_tok_text.get(idx)
+    if idx >= g_tok_kind.len() { return 0 }
+    g_tok_sym[idx]
 }
 
+@inline
 fn p_at(k: i64) -> bool { g_tok_kind[g_p_pos] == k }
+@inline
 fn p_eof() -> bool { g_tok_kind[g_p_pos] == TK_EOF }
 
-fn p_at_word(w: str) -> bool {
-    g_tok_kind[g_p_pos] == TK_IDENT && str.eq(g_tok_text.get(g_p_pos), w)
+@inline
+fn p_at_sym(sym: i64) -> bool {
+    g_tok_kind[g_p_pos] == TK_IDENT && g_tok_sym[g_p_pos] == sym
 }
 
+@inline
 fn p_bump() {
     if g_tok_kind[g_p_pos] != TK_EOF {
         g_p_pos += 1
     }
 }
 
+@inline
 fn p_eat(k: i64) -> bool {
     if g_tok_kind[g_p_pos] == k {
-        p_bump()
+        g_p_pos += 1
         return true
     }
     false
@@ -72,7 +91,7 @@ fn p_eat(k: i64) -> bool {
 fn p_expect(k: i64, what: str) -> i64 {
     let sp = p_end()
     if g_tok_kind[g_p_pos] == k {
-        p_bump()
+        g_p_pos += 1
         return sp
     }
     diag_error("syntax_error", str.concat("expected ", what), p_start(), p_end(), "")
@@ -80,32 +99,43 @@ fn p_expect(k: i64, what: str) -> i64 {
 }
 
 fn p_stmt_break() -> bool {
-    if p_at(TK_SEMI) || p_at(TK_RBRACE) || p_eof() { return true }
-    if !p_nl() { return false }
+    let k = g_tok_kind[g_p_pos]
+    if k == TK_SEMI || k == TK_RBRACE || k == TK_EOF { return true }
+    if g_tok_nl[g_p_pos] == 0 { return false }
     if g_p_pos > 0 && tok_suppresses_newline(g_tok_kind[g_p_pos - 1]) { return false }
-    if tok_continues_from_newline(p_kind(), p_text()) { return false }
+    if k == TK_DOT || k == TK_ELSE || k == TK_CATCH || k == TK_WHERE || k == TK_WITH || k == TK_THROWS {
+        return false
+    }
+    if k == TK_IDENT {
+        let s: i64 = g_tok_sym[g_p_pos]
+        if s == SYM_REQUIRES || s == SYM_ENSURES || s == SYM_ON_CLOSE { return false }
+    }
     true
 }
 
-fn p_ident() -> str {
-    let k = p_kind()
+fn p_ident_sym() -> i64 {
+    let k = g_tok_kind[g_p_pos]
     if k == TK_IDENT || k == TK_SELF_LOWER || k == TK_SELF_UPPER || (k >= TK_AS && k <= TK_WITH) {
-        let s = p_text()
-        p_bump()
+        let s: i64 = g_tok_sym[g_p_pos]
+        g_p_pos += 1
         return s
     }
     diag_error("expected_ident", "expected identifier", p_start(), p_end(), "")
-    ""
+    0
 }
 
-fn p_member_ident() -> str {
-    let k = p_kind()
+fn p_ident() -> str {
+    sym_str(p_ident_sym())
+}
+
+fn p_member_ident_sym() -> i64 {
+    let k = g_tok_kind[g_p_pos]
     if k == TK_INT {
-        let s = p_text()
-        p_bump()
+        let s = sym_intern_str(str.from_i64(g_tok_int[g_p_pos]))
+        g_p_pos += 1
         return s
     }
-    p_ident()
+    p_ident_sym()
 }
 
 // Skip balanced `[ ... ]` or `( ... )` when we don't need full generic AST
@@ -129,10 +159,10 @@ fn parse_type() -> i64 {
     var base = parse_base_type()
     // Optional `?` (Option)
     while p_eat(TK_QUESTION) {
-        base = ast_new(NK_TY_OPT, st, p_prev_end(), base, 0, 0, 0, "", "")
+        base = ast_new_sym(NK_TY_OPT, st, p_prev_end(), base, 0, 0, 0, 0, 0)
     }
     // Optional trailing provenance clause `of(static)` / `of(a, b)` on any type
-    if p_at_word("of") && p_peek_kind(1) == TK_LPAREN {
+    if p_at_sym(SYM_OF) && p_peek_kind(1) == TK_LPAREN {
         p_bump()
         p_skip_balanced(TK_LPAREN, TK_RPAREN)
     }
@@ -146,63 +176,122 @@ fn parse_type() -> i64 {
 
 fn parse_base_type() -> i64 {
     let st = p_start()
-    // `ref [mut] T [of(...)]` or `&[mut] T`
-    if p_at_word("ref") || p_at(TK_AMP) {
-        p_bump()
+    let k0 = g_tok_kind[g_p_pos]
+    // Fast path: plain identifier type (`i64`, `str`, `bool`, `Vec`, `MirMod`, etc.)
+    if k0 == TK_IDENT {
+        let s0: i64 = g_tok_sym[g_p_pos]
+        if s0 == SYM_REF {
+            g_p_pos += 1
+            var is_mut: i64 = 0
+            if p_eat(TK_MUT) { is_mut = 1 }
+            let inner = parse_base_type()
+            var prov_sym: i64 = 0
+            if p_at_sym(SYM_OF) {
+                g_p_pos += 1
+                if p_at(TK_LPAREN) {
+                    g_p_pos += 1
+                    var sb = StringBuilder.with_capacity(32)
+                    var depth: i64 = 1
+                    while !p_eof() && depth > 0 {
+                        if p_at(TK_LPAREN) { depth += 1; sb.push_byte(40); g_p_pos += 1 }
+                        else if p_at(TK_RPAREN) {
+                            depth -= 1
+                            if depth > 0 { sb.push_byte(41) }
+                            g_p_pos += 1
+                        } else if p_at(TK_COMMA) { sb.push_byte(44); g_p_pos += 1 }
+                        else if p_at(TK_DOT) { sb.push_byte(46); g_p_pos += 1 }
+                        else { sb.push_str(p_text()); p_bump() }
+                    }
+                    prov_sym = sym_intern_str(sb.finish())
+                }
+            }
+            return ast_new_sym(NK_TY_REF, st, p_prev_end(), is_mut, inner, 0, 0, prov_sym, 0)
+        }
+        if s0 == SYM_OF && p_peek_kind(1) == TK_LPAREN {
+            g_p_pos += 1
+            p_skip_balanced(TK_LPAREN, TK_RPAREN)
+            return ast_new_sym(NK_TY_PATH, st, p_prev_end(), 0, 0, 0, 0, SYM_OF, SYM_OF)
+        }
+        if s0 == SYM_OWN {
+            g_p_pos += 1
+            let _ = p_eat(TK_MUT)
+            return parse_base_type()
+        }
+        g_p_pos += 1
+        var full_sym = s0
+        var last_sym = s0
+        if g_tok_kind[g_p_pos] == TK_DOT {
+            var full_sb = StringBuilder.with_capacity(32)
+            full_sb.push_str(sym_str(s0))
+            while p_eat(TK_DOT) {
+                last_sym = p_ident_sym()
+                full_sb.push_byte(46)
+                full_sb.push_str(sym_str(last_sym))
+            }
+            full_sym = sym_intern_str(full_sb.finish())
+        }
+        if g_tok_kind[g_p_pos] == TK_LBRACKET && g_tok_nl[g_p_pos] == 0 {
+            g_p_pos += 1
+            let mark = g_kid_stk.len()
+            while !p_at(TK_RBRACKET) && !p_eof() {
+                g_kid_stk.push(parse_type())
+                if !p_eat(TK_COMMA) { break }
+            }
+            p_expect(TK_RBRACKET, "`]`")
+            let id = ast_new_sym(NK_TY_PATH, st, p_prev_end(), 0, 0, 0, 0, full_sym, last_sym)
+            ast_commit_kids(id, mark)
+            return id
+        }
+        return ast_new_sym(NK_TY_PATH, st, p_prev_end(), 0, 0, 0, 0, full_sym, last_sym)
+    }
+    // `&[mut] T`
+    if k0 == TK_AMP {
+        g_p_pos += 1
         var is_mut: i64 = 0
         if p_eat(TK_MUT) { is_mut = 1 }
         let inner = parse_base_type()
-        var prov: str = ""
-        if p_at_word("of") {
-            p_bump()
+        var prov_sym: i64 = 0
+        if p_at_sym(SYM_OF) {
+            g_p_pos += 1
             if p_at(TK_LPAREN) {
-                p_bump()
+                g_p_pos += 1
                 var sb = StringBuilder.with_capacity(32)
                 var depth: i64 = 1
                 while !p_eof() && depth > 0 {
-                    if p_at(TK_LPAREN) { depth += 1; sb.push_byte(40); p_bump() }
+                    if p_at(TK_LPAREN) { depth += 1; sb.push_byte(40); g_p_pos += 1 }
                     else if p_at(TK_RPAREN) {
                         depth -= 1
                         if depth > 0 { sb.push_byte(41) }
-                        p_bump()
-                    } else if p_at(TK_COMMA) { sb.push_byte(44); p_bump() }
-                    else if p_at(TK_DOT) { sb.push_byte(46); p_bump() }
+                        g_p_pos += 1
+                    } else if p_at(TK_COMMA) { sb.push_byte(44); g_p_pos += 1 }
+                    else if p_at(TK_DOT) { sb.push_byte(46); g_p_pos += 1 }
                     else { sb.push_str(p_text()); p_bump() }
                 }
-                prov = sb.finish()
+                prov_sym = sym_intern_str(sb.finish())
             }
         }
-        return ast_new(NK_TY_REF, st, p_prev_end(), is_mut, inner, 0, 0, prov, "")
-    }
-    // `of(...)` provenance type argument e.g. `Token[of(src)]`
-    if p_at_word("of") && p_peek_kind(1) == TK_LPAREN {
-        p_bump()
-        p_skip_balanced(TK_LPAREN, TK_RPAREN)
-        return ast_new(NK_TY_PATH, st, p_prev_end(), 0, 0, 0, 0, "of", "of")
-    }
-    // `own [mut] fn(...)` or `own T`
-    if p_at_word("own") {
-        p_bump()
-        let _ = p_eat(TK_MUT)
-        return parse_base_type()
+        return ast_new_sym(NK_TY_REF, st, p_prev_end(), is_mut, inner, 0, 0, prov_sym, 0)
     }
     // `mut T`
-    if p_eat(TK_MUT) {
+    if k0 == TK_MUT {
+        g_p_pos += 1
         let inner = parse_base_type()
-        return ast_new(NK_TY_REF, st, p_prev_end(), 1, inner, 0, 0, "", "")
+        return ast_new_sym(NK_TY_REF, st, p_prev_end(), 1, inner, 0, 0, 0, 0)
     }
     // `dyn Trait`
-    if p_eat(TK_DYN) {
+    if k0 == TK_DYN {
+        g_p_pos += 1
         return parse_base_type()
     }
     // `never` or `!`
-    if p_eat(TK_NEVER) || p_eat(TK_BANG) {
-        return ast_new(NK_TY_NEVER, st, p_prev_end(), 0, 0, 0, 0, "", "")
+    if k0 == TK_NEVER || k0 == TK_BANG {
+        g_p_pos += 1
+        return ast_new_sym(NK_TY_NEVER, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
     }
     // Refined type `{ x: T | pred }`
-    if p_at(TK_LBRACE) {
-        p_bump()
-        let bname = p_ident()
+    if k0 == TK_LBRACE {
+        g_p_pos += 1
+        let bsym = p_ident_sym()
         p_expect(TK_COLON, "`:`")
         let bty = parse_type()
         var pred: i64 = -1
@@ -210,73 +299,81 @@ fn parse_base_type() -> i64 {
             pred = parse_expr()
         }
         p_expect(TK_RBRACE, "`}`")
-        return ast_new(NK_TY_REFINED, st, p_prev_end(), bty, pred, 0, 0, bname, "")
+        return ast_new_sym(NK_TY_REFINED, st, p_prev_end(), bty, pred, 0, 0, bsym, 0)
     }
     // Slice `[T]` or fixed array `[T; N]`
-    if p_eat(TK_LBRACKET) {
+    if k0 == TK_LBRACKET {
+        g_p_pos += 1
         let elem = parse_type()
         if p_eat(TK_SEMI) {
             let len_e = parse_expr()
             p_expect(TK_RBRACKET, "`]`")
-            return ast_new(NK_TY_ARRAY, st, p_prev_end(), elem, len_e, 0, 0, "", "")
+            return ast_new_sym(NK_TY_ARRAY, st, p_prev_end(), elem, len_e, 0, 0, 0, 0)
         }
         p_expect(TK_RBRACKET, "`]`")
-        return ast_new(NK_TY_SLICE, st, p_prev_end(), elem, 0, 0, 0, "", "")
+        return ast_new_sym(NK_TY_SLICE, st, p_prev_end(), elem, 0, 0, 0, 0, 0)
     }
     // Tuple / unit `(T1, T2)` or `()`
-    if p_eat(TK_LPAREN) {
+    if k0 == TK_LPAREN {
+        g_p_pos += 1
         if p_eat(TK_RPAREN) {
-            return ast_new(NK_TY_UNIT, st, p_prev_end(), 0, 0, 0, 0, "", "")
+            return ast_new_sym(NK_TY_UNIT, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
         }
-        var kids = Vec.new()
+        let mark = g_kid_stk.len()
         while !p_at(TK_RPAREN) && !p_eof() {
-            kids.push(parse_type())
+            g_kid_stk.push(parse_type())
             if !p_eat(TK_COMMA) { break }
         }
         p_expect(TK_RPAREN, "`)`")
-        let id = ast_new(NK_TY_TUPLE, st, p_prev_end(), 0, 0, 0, 0, "", "")
-        ast_set_children(id, kids)
+        let id = ast_new_sym(NK_TY_TUPLE, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
+        ast_commit_kids(id, mark)
         return id
     }
     // Function type `fn(T1, T2) -> R`
-    if p_eat(TK_FN) {
+    if k0 == TK_FN {
+        g_p_pos += 1
         p_expect(TK_LPAREN, "`(`")
-        var kids = Vec.new()
+        let mark = g_kid_stk.len()
         while !p_at(TK_RPAREN) && !p_eof() {
-            kids.push(parse_type())
+            g_kid_stk.push(parse_type())
             if !p_eat(TK_COMMA) { break }
         }
         p_expect(TK_RPAREN, "`)`")
         var rty: i64 = -1
         if p_eat(TK_ARROW) { rty = parse_type() }
-        // Optional throws / with on fn type
         if p_eat(TK_THROWS) { let _ = parse_type() }
         if p_eat(TK_WITH) { let _ = parse_effect_row_skip() }
-        let id = ast_new(NK_TY_FN, st, p_prev_end(), rty, 0, 0, 0, "", "")
-        ast_set_children(id, kids)
+        let id = ast_new_sym(NK_TY_FN, st, p_prev_end(), rty, 0, 0, 0, 0, 0)
+        ast_commit_kids(id, mark)
         return id
     }
-    // Named path type `Foo.Bar[T1, T2]`
-    var full_sb = StringBuilder.with_capacity(32)
-    var last: str = p_ident()
-    full_sb.push_str(last)
-    while p_eat(TK_DOT) {
-        last = p_ident()
-        full_sb.push_byte(46)
-        full_sb.push_str(last)
+    // Keyword-as-type-name (`Self`, etc.)
+    let first_sym = p_ident_sym()
+    var full_sym = first_sym
+    var last_sym = first_sym
+    if g_tok_kind[g_p_pos] == TK_DOT {
+        var full_sb = StringBuilder.with_capacity(32)
+        full_sb.push_str(sym_str(first_sym))
+        while p_eat(TK_DOT) {
+            last_sym = p_ident_sym()
+            full_sb.push_byte(46)
+            full_sb.push_str(sym_str(last_sym))
+        }
+        full_sym = sym_intern_str(full_sb.finish())
     }
-    var targs = Vec.new()
-    if p_at(TK_LBRACKET) && !p_nl() {
-        p_bump()
+    if g_tok_kind[g_p_pos] == TK_LBRACKET && g_tok_nl[g_p_pos] == 0 {
+        g_p_pos += 1
+        let mark = g_kid_stk.len()
         while !p_at(TK_RBRACKET) && !p_eof() {
-            targs.push(parse_type())
+            g_kid_stk.push(parse_type())
             if !p_eat(TK_COMMA) { break }
         }
         p_expect(TK_RBRACKET, "`]`")
+        let id = ast_new_sym(NK_TY_PATH, st, p_prev_end(), 0, 0, 0, 0, full_sym, last_sym)
+        ast_commit_kids(id, mark)
+        return id
     }
-    let id = ast_new(NK_TY_PATH, st, p_prev_end(), 0, 0, 0, 0, full_sb.finish(), last)
-    ast_set_children(id, targs)
-    id
+    ast_new_sym(NK_TY_PATH, st, p_prev_end(), 0, 0, 0, 0, full_sym, last_sym)
 }
 
 fn parse_effect_row_skip() -> i64 {
@@ -302,13 +399,13 @@ fn parse_pattern() -> i64 {
     let st = p_start()
     var first = parse_base_pattern()
     if p_at(TK_PIPE) {
-        var alts = Vec.new()
-        alts.push(first)
+        let mark = g_kid_stk.len()
+        g_kid_stk.push(first)
         while p_eat(TK_PIPE) {
-            alts.push(parse_base_pattern())
+            g_kid_stk.push(parse_base_pattern())
         }
-        let id = ast_new(NK_PAT_OR, st, p_prev_end(), 0, 0, 0, 0, "", "")
-        ast_set_children(id, alts)
+        let id = ast_new_sym(NK_PAT_OR, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
+        ast_commit_kids(id, mark)
         return id
     }
     first
@@ -316,72 +413,86 @@ fn parse_pattern() -> i64 {
 
 fn parse_base_pattern() -> i64 {
     let st = p_start()
-    // Wildcard `_`
-    if p_at_word("_") {
-        p_bump()
-        return ast_new(NK_PAT_WILD, st, p_prev_end(), 0, 0, 0, 0, "_", "")
+    let k0 = g_tok_kind[g_p_pos]
+    // Fast path: plain identifier or `_` (98% of `let x = ...` / `var i = ...`)
+    if k0 == TK_IDENT {
+        let s0: i64 = g_tok_sym[g_p_pos]
+        if s0 == SYM_UNDERSCORE {
+            g_p_pos += 1
+            return ast_new_sym(NK_PAT_WILD, st, p_prev_end(), 0, 0, 0, 0, SYM_UNDERSCORE, 0)
+        }
+        if !(s0 == SYM_REF && p_peek_kind(1) == TK_IDENT) {
+            g_p_pos += 1
+            let nk = g_tok_kind[g_p_pos]
+            if nk != TK_DOT && !(nk == TK_LPAREN && g_tok_nl[g_p_pos] == 0) && !(nk == TK_LBRACE && g_tok_nl[g_p_pos] == 0) {
+                return ast_new_sym(NK_PAT_IDENT, st, p_prev_end(), 0, 0, 0, 0, s0, 0)
+            }
+            // Fall through to qualified/variant pattern starting with `s0`
+            return parse_ident_pattern_tail(st, 0, s0)
+        }
     }
     // Negative number literal or range pattern
-    if p_at(TK_MINUS) && (p_peek_kind(1) == TK_INT || p_peek_kind(1) == TK_FLOAT) {
-        p_bump()
+    if k0 == TK_MINUS && (p_peek_kind(1) == TK_INT || p_peek_kind(1) == TK_FLOAT) {
+        g_p_pos += 1
         let v = 0 - p_int()
-        let raw = str.concat("-", p_text())
-        p_bump()
-        let lit = ast_new(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, raw, "")
+        g_p_pos += 1
+        let lit = ast_new_sym(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, 0, 0)
         if p_at(TK_DOTDOT) || p_at(TK_DOTDOTEQ) {
             var incl: i64 = 0
             if p_at(TK_DOTDOTEQ) { incl = 1 }
-            p_bump()
+            g_p_pos += 1
             let hi = parse_pat_lit_expr()
-            return ast_new(NK_PAT_RANGE, st, p_prev_end(), lit, hi, incl, 0, "", "")
+            return ast_new_sym(NK_PAT_RANGE, st, p_prev_end(), lit, hi, incl, 0, 0, 0)
         }
-        return ast_new(NK_PAT_LIT, st, p_prev_end(), lit, 0, 0, 0, "", "")
+        return ast_new_sym(NK_PAT_LIT, st, p_prev_end(), lit, 0, 0, 0, 0, 0)
     }
-    if p_at(TK_INT) || p_at(TK_CHAR) || p_at(TK_BYTE) || p_at(TK_STR) || p_at(TK_TRUE) || p_at(TK_FALSE) {
+    if k0 == TK_INT || k0 == TK_CHAR || k0 == TK_BYTE || k0 == TK_STR || k0 == TK_TRUE || k0 == TK_FALSE {
         let lit = parse_pat_lit_expr()
         if p_at(TK_DOTDOT) || p_at(TK_DOTDOTEQ) {
             var incl: i64 = 0
             if p_at(TK_DOTDOTEQ) { incl = 1 }
-            p_bump()
+            g_p_pos += 1
             let hi = parse_pat_lit_expr()
-            return ast_new(NK_PAT_RANGE, st, p_prev_end(), lit, hi, incl, 0, "", "")
+            return ast_new_sym(NK_PAT_RANGE, st, p_prev_end(), lit, hi, incl, 0, 0, 0)
         }
-        return ast_new(NK_PAT_LIT, st, p_prev_end(), lit, 0, 0, 0, "", "")
+        return ast_new_sym(NK_PAT_LIT, st, p_prev_end(), lit, 0, 0, 0, 0, 0)
     }
     // Tuple pattern `(a, b)`
-    if p_eat(TK_LPAREN) {
-        var kids = Vec.new()
+    if k0 == TK_LPAREN {
+        g_p_pos += 1
+        let mark = g_kid_stk.len()
         while !p_at(TK_RPAREN) && !p_eof() {
-            kids.push(parse_pattern())
+            g_kid_stk.push(parse_pattern())
             if !p_eat(TK_COMMA) { break }
         }
         p_expect(TK_RPAREN, "`)`")
-        let id = ast_new(NK_PAT_TUPLE, st, p_prev_end(), 0, 0, 0, 0, "", "")
-        ast_set_children(id, kids)
+        let id = ast_new_sym(NK_PAT_TUPLE, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
+        ast_commit_kids(id, mark)
         return id
     }
     // Shorthand enum variant `.Variant(...)`
-    if p_eat(TK_DOT) {
-        let vname = p_ident()
-        var kids = Vec.new()
+    if k0 == TK_DOT {
+        g_p_pos += 1
+        let vsym = p_ident_sym()
+        let mark = g_kid_stk.len()
         if p_eat(TK_LPAREN) {
             while !p_at(TK_RPAREN) && !p_eof() {
-                kids.push(parse_pattern())
+                g_kid_stk.push(parse_pattern())
                 if !p_eat(TK_COMMA) { break }
             }
             p_expect(TK_RPAREN, "`)`")
         } else if p_eat(TK_LBRACE) {
             while !p_at(TK_RBRACE) && !p_eof() {
                 if p_eat(TK_DOTDOT) { break }
-                let fname = p_ident()
-                if p_eat(TK_COLON) { kids.push(parse_pattern()) }
-                else { kids.push(ast_new(NK_PAT_IDENT, st, p_prev_end(), 0, 0, 0, 0, fname, "")) }
+                let fsym = p_ident_sym()
+                if p_eat(TK_COLON) { g_kid_stk.push(parse_pattern()) }
+                else { g_kid_stk.push(ast_new_sym(NK_PAT_IDENT, st, p_prev_end(), 0, 0, 0, 0, fsym, 0)) }
                 if !p_eat(TK_COMMA) { break }
             }
             p_expect(TK_RBRACE, "`}`")
         }
-        let id = ast_new(NK_PAT_VARIANT, st, p_prev_end(), 0, 0, 0, 0, vname, vname)
-        ast_set_children(id, kids)
+        let id = ast_new_sym(NK_PAT_VARIANT, st, p_prev_end(), 0, 0, 0, 0, vsym, vsym)
+        ast_commit_kids(id, mark)
         return id
     }
     // `mut x` or `ref x` or `&x`
@@ -390,97 +501,101 @@ fn parse_base_pattern() -> i64 {
     if p_eat(TK_AMP) {
         if p_eat(TK_MUT) { is_mut = 1 }
     }
-    if p_at_word("ref") && p_peek_kind(1) == TK_IDENT {
-        p_bump()
+    if p_at_sym(SYM_REF) && p_peek_kind(1) == TK_IDENT {
+        g_p_pos += 1
         if p_eat(TK_MUT) { is_mut = 1 }
     }
-    let first = p_ident()
-    var full_sb = StringBuilder.with_capacity(32)
-    full_sb.push_str(first)
-    var last: str = first
+    let first_sym = p_ident_sym()
+    parse_ident_pattern_tail(st, is_mut, first_sym)
+}
+
+fn parse_ident_pattern_tail(st: i64, is_mut: i64, first_sym: i64) -> i64 {
+    var full_sym = first_sym
+    var last_sym = first_sym
     var has_dot = false
-    while p_eat(TK_DOT) {
+    if g_tok_kind[g_p_pos] == TK_DOT {
         has_dot = true
-        last = p_ident()
-        full_sb.push_byte(46)
-        full_sb.push_str(last)
+        var full_sb = StringBuilder.with_capacity(32)
+        full_sb.push_str(sym_str(first_sym))
+        while p_eat(TK_DOT) {
+            last_sym = p_ident_sym()
+            full_sb.push_byte(46)
+            full_sb.push_str(sym_str(last_sym))
+        }
+        full_sym = sym_intern_str(full_sb.finish())
     }
-    let full = full_sb.finish()
-    // Variant with payload `Enum.Var(a, b)` or `Var(a, b)` or `Struct { f: p }`
-    if p_at(TK_LPAREN) && !p_nl() {
-        p_bump()
-        var kids = Vec.new()
+    if g_tok_kind[g_p_pos] == TK_LPAREN && g_tok_nl[g_p_pos] == 0 {
+        g_p_pos += 1
+        let mark = g_kid_stk.len()
         while !p_at(TK_RPAREN) && !p_eof() {
-            kids.push(parse_pattern())
+            g_kid_stk.push(parse_pattern())
             if !p_eat(TK_COMMA) { break }
         }
         p_expect(TK_RPAREN, "`)`")
-        let id = ast_new(NK_PAT_VARIANT, st, p_prev_end(), 0, 0, 0, 0, last, full)
-        ast_set_children(id, kids)
+        let id = ast_new_sym(NK_PAT_VARIANT, st, p_prev_end(), 0, 0, 0, 0, last_sym, full_sym)
+        ast_commit_kids(id, mark)
         return id
     }
-    if p_at(TK_LBRACE) && !p_nl() {
-        p_bump()
-        var kids = Vec.new()
+    if g_tok_kind[g_p_pos] == TK_LBRACE && g_tok_nl[g_p_pos] == 0 {
+        g_p_pos += 1
+        let mark = g_kid_stk.len()
         while !p_at(TK_RBRACE) && !p_eof() {
             if p_eat(TK_DOTDOT) { let _ = p_eat(TK_COMMA); break }
-            let fname = p_ident()
-            if p_eat(TK_COLON) { kids.push(parse_pattern()) }
-            else { kids.push(ast_new(NK_PAT_IDENT, st, p_prev_end(), 0, 0, 0, 0, fname, "")) }
+            let fsym = p_ident_sym()
+            if p_eat(TK_COLON) { g_kid_stk.push(parse_pattern()) }
+            else { g_kid_stk.push(ast_new_sym(NK_PAT_IDENT, st, p_prev_end(), 0, 0, 0, 0, fsym, 0)) }
             if !p_eat(TK_COMMA) { break }
         }
         p_expect(TK_RBRACE, "`}`")
-        let id = ast_new(NK_PAT_VARIANT, st, p_prev_end(), 0, 0, 0, 0, last, full)
-        ast_set_children(id, kids)
+        let id = ast_new_sym(NK_PAT_VARIANT, st, p_prev_end(), 0, 0, 0, 0, last_sym, full_sym)
+        ast_commit_kids(id, mark)
         return id
     }
     if has_dot {
-        return ast_new(NK_PAT_VARIANT, st, p_prev_end(), 0, 0, 0, 0, last, full)
+        return ast_new_sym(NK_PAT_VARIANT, st, p_prev_end(), 0, 0, 0, 0, last_sym, full_sym)
     }
-    ast_new(NK_PAT_IDENT, st, p_prev_end(), is_mut, 0, 0, 0, first, "")
+    ast_new_sym(NK_PAT_IDENT, st, p_prev_end(), is_mut, 0, 0, 0, first_sym, 0)
 }
 
 fn parse_pat_lit_expr() -> i64 {
     let st = p_start()
     if p_eat(TK_MINUS) {
         let v = 0 - p_int()
-        let raw = str.concat("-", p_text())
-        p_bump()
-        return ast_new(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, raw, "")
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, 0, 0)
     }
-    let k = p_kind()
+    let k = g_tok_kind[g_p_pos]
     if k == TK_INT {
-        let v = p_int()
-        let raw = p_text()
-        let sf = p_tag()
-        p_bump()
-        return ast_new(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, raw, sf)
+        let v = g_tok_int[g_p_pos]
+        let sf = g_tok_tag_sym[g_p_pos]
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, 0, sf)
     }
     if k == TK_CHAR {
-        let v = p_int()
-        p_bump()
-        return ast_new(NK_LIT_CHAR, st, p_prev_end(), v, 0, 0, 0, "", "")
+        let v = g_tok_int[g_p_pos]
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_CHAR, st, p_prev_end(), v, 0, 0, 0, 0, 0)
     }
     if k == TK_BYTE {
-        let v = p_int()
-        p_bump()
-        return ast_new(NK_LIT_BYTE, st, p_prev_end(), v, 0, 0, 0, "", "")
+        let v = g_tok_int[g_p_pos]
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_BYTE, st, p_prev_end(), v, 0, 0, 0, 0, 0)
     }
     if k == TK_STR {
         let s = p_text()
-        p_bump()
-        return ast_new(NK_LIT_STR, st, p_prev_end(), 0, 0, 0, 0, s, "")
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_STR, st, p_prev_end(), 0, 0, 0, 0, ast_lit_put(s), 0)
     }
     if k == TK_TRUE {
-        p_bump()
-        return ast_new(NK_LIT_BOOL, st, p_prev_end(), 1, 0, 0, 0, "true", "")
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_BOOL, st, p_prev_end(), 1, 0, 0, 0, SYM_TRUE, 0)
     }
     if k == TK_FALSE {
-        p_bump()
-        return ast_new(NK_LIT_BOOL, st, p_prev_end(), 0, 0, 0, 0, "false", "")
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_BOOL, st, p_prev_end(), 0, 0, 0, 0, SYM_FALSE, 0)
     }
     p_bump()
-    ast_new(NK_LIT_INT, st, p_prev_end(), 0, 0, 0, 0, "0", "")
+    ast_new_sym(NK_LIT_INT, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -489,18 +604,18 @@ fn parse_pat_lit_expr() -> i64 {
 fn parse_block() -> i64 {
     let st = p_start()
     p_expect(TK_LBRACE, "`{`")
-    var stmts = Vec.new()
+    let mark = g_kid_stk.len()
     var tail: i64 = -1
 
     while !p_at(TK_RBRACE) && !p_eof() {
         let loop_pos = g_p_pos
         if p_eat(TK_SEMI) { continue }
-        let k = p_kind()
+        let k = g_tok_kind[g_p_pos]
         if k == TK_LET || k == TK_VAR || k == TK_DEFER || k == TK_ERRDEFER || k == TK_CHECK || k == TK_USE {
-            stmts.push(parse_stmt())
+            g_kid_stk.push(parse_stmt())
             let _ = p_eat(TK_SEMI)
-        } else if k == TK_IDENT && str.eq(p_text(), "assert") {
-            stmts.push(parse_stmt())
+        } else if k == TK_IDENT && g_tok_sym[g_p_pos] == SYM_ASSERT {
+            g_kid_stk.push(parse_stmt())
             let _ = p_eat(TK_SEMI)
         } else if k == TK_FN || k == TK_STRUCT || k == TK_ENUM || k == TK_CONST || k == TK_TYPE {
             // Nested item inside block
@@ -508,65 +623,65 @@ fn parse_block() -> i64 {
         } else {
             let e = parse_expr()
             if p_eat(TK_SEMI) {
-                stmts.push(ast_new(NK_STMT_EXPR, g_n_start[e], p_prev_end(), e, 0, 0, 0, "", ""))
+                g_kid_stk.push(ast_new_sym(NK_STMT_EXPR, g_n_start[e], p_prev_end(), e, 0, 0, 0, 0, 0))
             } else if p_at(TK_RBRACE) {
                 tail = e
                 break
             } else {
-                stmts.push(ast_new(NK_STMT_EXPR, g_n_start[e], g_n_end[e], e, 0, 0, 0, "", ""))
+                g_kid_stk.push(ast_new_sym(NK_STMT_EXPR, g_n_start[e], g_n_end[e], e, 0, 0, 0, 0, 0))
             }
         }
         if g_p_pos == loop_pos { p_bump() }
     }
     let en = p_expect(TK_RBRACE, "`}`")
-    let id = ast_new(NK_BLOCK, st, en, tail, 0, 0, 0, "", "")
-    ast_set_children(id, stmts)
+    let id = ast_new_sym(NK_BLOCK, st, en, tail, 0, 0, 0, 0, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
 fn parse_stmt() -> i64 {
     let st = p_start()
-    let k = p_kind()
+    let k = g_tok_kind[g_p_pos]
     if k == TK_LET || k == TK_VAR || k == TK_USE {
         var is_var = k == TK_VAR
-        p_bump()
+        g_p_pos += 1
         if k == TK_USE && p_eat(TK_MUT) { is_var = true }
         var is_ref: i64 = 0
         if p_eat(TK_AMP) { is_ref = 1 }
-        else if p_at_word("ref") && p_peek_kind(1) == TK_IDENT {
-            p_bump()
+        else if p_at_sym(SYM_REF) && p_peek_kind(1) == TK_IDENT {
+            g_p_pos += 1
             is_ref = 1
         }
         let pat = parse_pattern()
-        var bname: str = ""
-        if g_n_kind[pat] == NK_PAT_IDENT { bname = g_n_s0.get(pat) }
+        var bsym: i64 = 0
+        if g_n_kind[pat] == NK_PAT_IDENT { bsym = g_n_sym0[pat] }
         var ty: i64 = -1
         if p_eat(TK_COLON) { ty = parse_type() }
         var init_e: i64 = -1
         if p_eat(TK_EQ) { init_e = parse_expr() }
         var sk = NK_STMT_LET
         if is_var { sk = NK_STMT_VAR }
-        return ast_new(sk, st, p_prev_end(), ty, init_e, is_ref, pat, bname, "")
+        return ast_new_sym(sk, st, p_prev_end(), ty, init_e, is_ref, pat, bsym, 0)
     }
     if k == TK_DEFER || k == TK_ERRDEFER {
         var is_err: i64 = 0
         if k == TK_ERRDEFER { is_err = 1 }
-        p_bump()
+        g_p_pos += 1
         let e = parse_expr()
-        return ast_new(NK_STMT_DEFER, st, p_prev_end(), e, is_err, 0, 0, "", "")
+        return ast_new_sym(NK_STMT_DEFER, st, p_prev_end(), e, is_err, 0, 0, 0, 0)
     }
     if k == TK_CHECK {
-        p_bump()
+        g_p_pos += 1
         let saved = g_p_no_struct
         g_p_no_struct = 1
         let cond = parse_expr()
         g_p_no_struct = saved
         p_expect(TK_ELSE, "`else`")
         let else_e = parse_expr()
-        return ast_new(NK_STMT_CHECK, st, p_prev_end(), cond, else_e, 0, 0, "", "")
+        return ast_new_sym(NK_STMT_CHECK, st, p_prev_end(), cond, else_e, 0, 0, 0, 0)
     }
-    if k == TK_IDENT && str.eq(p_text(), "assert") {
-        p_bump()
+    if k == TK_IDENT && g_tok_sym[g_p_pos] == SYM_ASSERT {
+        g_p_pos += 1
         var cond: i64 = -1
         var msg: i64 = -1
         if p_eat(TK_LPAREN) {
@@ -579,10 +694,10 @@ fn parse_stmt() -> i64 {
             cond = parse_expr()
             if p_eat(TK_COMMA) { msg = parse_expr() }
         }
-        return ast_new(NK_STMT_ASSERT, st, p_prev_end(), cond, msg, 0, 0, "", "")
+        return ast_new_sym(NK_STMT_ASSERT, st, p_prev_end(), cond, msg, 0, 0, 0, 0)
     }
     let e = parse_expr()
-    ast_new(NK_STMT_EXPR, st, p_prev_end(), e, 0, 0, 0, "", "")
+    ast_new_sym(NK_STMT_EXPR, st, p_prev_end(), e, 0, 0, 0, 0, 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -595,23 +710,25 @@ fn parse_expr() -> i64 {
 fn parse_assign() -> i64 {
     let st = p_start()
     let lhs = parse_coalesce()
-    let k = p_kind()
+    let k = g_tok_kind[g_p_pos]
     var aop: i64 = 0
     if k == TK_EQ { aop = AOP_ASSIGN }
-    else if k == TK_PLUSEQ { aop = AOP_ADD }
-    else if k == TK_MINUSEQ { aop = AOP_SUB }
-    else if k == TK_STAREQ { aop = AOP_MUL }
-    else if k == TK_SLASHEQ { aop = AOP_DIV }
-    else if k == TK_PERCENTEQ { aop = AOP_MOD }
-    else if k == TK_AMPEQ { aop = AOP_BITAND }
-    else if k == TK_PIPEEQ { aop = AOP_BITOR }
-    else if k == TK_CARETEQ { aop = AOP_BITXOR }
-    else if k == TK_SHLEQ { aop = AOP_SHL }
-    else if k == TK_SHREQ { aop = AOP_SHR }
+    else if k >= TK_PLUSEQ && k <= TK_SHREQ {
+        if k == TK_PLUSEQ { aop = AOP_ADD }
+        else if k == TK_MINUSEQ { aop = AOP_SUB }
+        else if k == TK_STAREQ { aop = AOP_MUL }
+        else if k == TK_SLASHEQ { aop = AOP_DIV }
+        else if k == TK_PERCENTEQ { aop = AOP_MOD }
+        else if k == TK_AMPEQ { aop = AOP_BITAND }
+        else if k == TK_PIPEEQ { aop = AOP_BITOR }
+        else if k == TK_CARETEQ { aop = AOP_BITXOR }
+        else if k == TK_SHLEQ { aop = AOP_SHL }
+        else if k == TK_SHREQ { aop = AOP_SHR }
+    }
     if aop != 0 {
-        p_bump()
+        g_p_pos += 1
         let rhs = parse_assign()
-        return ast_new(NK_ASSIGN, st, p_prev_end(), aop, lhs, rhs, 0, "", "")
+        return ast_new_sym(NK_ASSIGN, st, p_prev_end(), aop, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -621,7 +738,7 @@ fn parse_coalesce() -> i64 {
     var lhs = parse_or()
     while p_eat(TK_QUESTQUEST) {
         let rhs = parse_or()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), BOP_COALESCE, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), BOP_COALESCE, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -631,7 +748,7 @@ fn parse_or() -> i64 {
     var lhs = parse_and()
     while p_eat(TK_PIPEPIPE) {
         let rhs = parse_and()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), BOP_OR, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), BOP_OR, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -641,7 +758,7 @@ fn parse_and() -> i64 {
     var lhs = parse_is()
     while p_eat(TK_AMPAMP) {
         let rhs = parse_is()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), BOP_AND, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), BOP_AND, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -651,7 +768,7 @@ fn parse_is() -> i64 {
     var lhs = parse_eq()
     if p_eat(TK_IS) {
         let pat = parse_pattern()
-        lhs = ast_new(NK_IS, st, p_prev_end(), lhs, pat, 0, 0, "", "")
+        lhs = ast_new_sym(NK_IS, st, p_prev_end(), lhs, pat, 0, 0, 0, 0)
     }
     lhs
 }
@@ -659,12 +776,11 @@ fn parse_is() -> i64 {
 fn parse_eq() -> i64 {
     let st = p_start()
     var lhs = parse_rel()
-    while p_at(TK_EQEQ) || p_at(TK_BANGEQ) {
-        var op = BOP_EQ
-        if p_at(TK_BANGEQ) { op = BOP_NE }
-        p_bump()
+    while g_tok_kind[g_p_pos] == TK_EQEQ || g_tok_kind[g_p_pos] == TK_BANGEQ {
+        let op = if g_tok_kind[g_p_pos] == TK_BANGEQ { BOP_NE } else { BOP_EQ }
+        g_p_pos += 1
         let rhs = parse_rel()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -672,36 +788,39 @@ fn parse_eq() -> i64 {
 fn parse_rel() -> i64 {
     let st = p_start()
     var lhs = parse_range()
-    while p_at(TK_LT) || p_at(TK_LTEQ) || p_at(TK_GT) || p_at(TK_GTEQ) {
-        var op = BOP_LT
-        if p_at(TK_LTEQ) { op = BOP_LE }
-        else if p_at(TK_GT) { op = BOP_GT }
-        else if p_at(TK_GTEQ) { op = BOP_GE }
-        p_bump()
+    while true {
+        let k = g_tok_kind[g_p_pos]
+        var op: i64 = 0
+        if k == TK_LT { op = BOP_LT }
+        else if k == TK_LTEQ { op = BOP_LE }
+        else if k == TK_GT { op = BOP_GT }
+        else if k == TK_GTEQ { op = BOP_GE }
+        else { break }
+        g_p_pos += 1
         let rhs = parse_range()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
 
 fn parse_range() -> i64 {
     let st = p_start()
-    if p_at(TK_DOTDOT) || p_at(TK_DOTDOTEQ) {
-        var incl: i64 = 0
-        if p_at(TK_DOTDOTEQ) { incl = 1 }
-        p_bump()
+    let k0 = g_tok_kind[g_p_pos]
+    if k0 == TK_DOTDOT || k0 == TK_DOTDOTEQ {
+        let incl = if k0 == TK_DOTDOTEQ { 1 } else { 0 }
+        g_p_pos += 1
         var rhs: i64 = -1
         if can_start_expr() { rhs = parse_bitor() }
-        return ast_new(NK_RANGE, st, p_prev_end(), -1, rhs, incl, 0, "", "")
+        return ast_new_sym(NK_RANGE, st, p_prev_end(), -1, rhs, incl, 0, 0, 0)
     }
     var lhs = parse_bitor()
-    if p_at(TK_DOTDOT) || p_at(TK_DOTDOTEQ) {
-        var incl: i64 = 0
-        if p_at(TK_DOTDOTEQ) { incl = 1 }
-        p_bump()
+    let k1 = g_tok_kind[g_p_pos]
+    if k1 == TK_DOTDOT || k1 == TK_DOTDOTEQ {
+        let incl = if k1 == TK_DOTDOTEQ { 1 } else { 0 }
+        g_p_pos += 1
         var rhs: i64 = -1
         if can_start_expr() { rhs = parse_bitor() }
-        return ast_new(NK_RANGE, st, p_prev_end(), lhs, rhs, incl, 0, "", "")
+        return ast_new_sym(NK_RANGE, st, p_prev_end(), lhs, rhs, incl, 0, 0, 0)
     }
     lhs
 }
@@ -711,7 +830,7 @@ fn parse_bitor() -> i64 {
     var lhs = parse_bitxor()
     while p_eat(TK_PIPE) {
         let rhs = parse_bitxor()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), BOP_BITOR, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), BOP_BITOR, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -721,7 +840,7 @@ fn parse_bitxor() -> i64 {
     var lhs = parse_bitand()
     while p_eat(TK_CARET) {
         let rhs = parse_bitand()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), BOP_BITXOR, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), BOP_BITXOR, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -731,7 +850,7 @@ fn parse_bitand() -> i64 {
     var lhs = parse_shift()
     while p_eat(TK_AMP) {
         let rhs = parse_shift()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), BOP_BITAND, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), BOP_BITAND, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -739,12 +858,11 @@ fn parse_bitand() -> i64 {
 fn parse_shift() -> i64 {
     let st = p_start()
     var lhs = parse_add()
-    while p_at(TK_SHL) || p_at(TK_SHR) {
-        var op = BOP_SHL
-        if p_at(TK_SHR) { op = BOP_SHR }
-        p_bump()
+    while g_tok_kind[g_p_pos] == TK_SHL || g_tok_kind[g_p_pos] == TK_SHR {
+        let op = if g_tok_kind[g_p_pos] == TK_SHR { BOP_SHR } else { BOP_SHL }
+        g_p_pos += 1
         let rhs = parse_add()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -752,12 +870,11 @@ fn parse_shift() -> i64 {
 fn parse_add() -> i64 {
     let st = p_start()
     var lhs = parse_mul()
-    while (p_at(TK_PLUS) || p_at(TK_MINUS)) && !p_nl() {
-        var op = BOP_ADD
-        if p_at(TK_MINUS) { op = BOP_SUB }
-        p_bump()
+    while (g_tok_kind[g_p_pos] == TK_PLUS || g_tok_kind[g_p_pos] == TK_MINUS) && g_tok_nl[g_p_pos] == 0 {
+        let op = if g_tok_kind[g_p_pos] == TK_MINUS { BOP_SUB } else { BOP_ADD }
+        g_p_pos += 1
         let rhs = parse_mul()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -765,13 +882,16 @@ fn parse_add() -> i64 {
 fn parse_mul() -> i64 {
     let st = p_start()
     var lhs = parse_cast()
-    while (p_at(TK_STAR) || p_at(TK_SLASH) || p_at(TK_PERCENT)) && !p_nl() {
-        var op = BOP_MUL
-        if p_at(TK_SLASH) { op = BOP_DIV }
-        else if p_at(TK_PERCENT) { op = BOP_MOD }
-        p_bump()
+    while g_tok_nl[g_p_pos] == 0 {
+        let k = g_tok_kind[g_p_pos]
+        var op: i64 = 0
+        if k == TK_STAR { op = BOP_MUL }
+        else if k == TK_SLASH { op = BOP_DIV }
+        else if k == TK_PERCENT { op = BOP_MOD }
+        else { break }
+        g_p_pos += 1
         let rhs = parse_cast()
-        lhs = ast_new(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, "", "")
+        lhs = ast_new_sym(NK_BINARY, st, p_prev_end(), op, lhs, rhs, 0, 0, 0)
     }
     lhs
 }
@@ -781,127 +901,132 @@ fn parse_cast() -> i64 {
     var lhs = parse_unary()
     while p_eat(TK_AS) {
         let ty = parse_type()
-        lhs = ast_new(NK_CAST, st, p_prev_end(), lhs, ty, 0, 0, "", "")
+        lhs = ast_new_sym(NK_CAST, st, p_prev_end(), lhs, ty, 0, 0, 0, 0)
     }
     lhs
 }
 
 fn parse_unary() -> i64 {
     let st = p_start()
-    if p_eat(TK_MINUS) {
+    let k = g_tok_kind[g_p_pos]
+    if k == TK_MINUS {
+        g_p_pos += 1
         let e = parse_unary()
-        return ast_new(NK_UNARY, st, p_prev_end(), UOP_NEG, e, 0, 0, "", "")
+        return ast_new_sym(NK_UNARY, st, p_prev_end(), UOP_NEG, e, 0, 0, 0, 0)
     }
-    if p_eat(TK_BANG) {
+    if k == TK_BANG {
+        g_p_pos += 1
         let e = parse_unary()
-        return ast_new(NK_UNARY, st, p_prev_end(), UOP_NOT, e, 0, 0, "", "")
+        return ast_new_sym(NK_UNARY, st, p_prev_end(), UOP_NOT, e, 0, 0, 0, 0)
     }
-    if p_eat(TK_TILDE) {
+    if k == TK_TILDE {
+        g_p_pos += 1
         let e = parse_unary()
-        return ast_new(NK_UNARY, st, p_prev_end(), UOP_BITNOT, e, 0, 0, "", "")
+        return ast_new_sym(NK_UNARY, st, p_prev_end(), UOP_BITNOT, e, 0, 0, 0, 0)
     }
-    if p_eat(TK_TAKE) {
+    if k == TK_TAKE {
+        g_p_pos += 1
         let e = parse_unary()
-        return ast_new(NK_UNARY, st, p_prev_end(), UOP_TAKE, e, 0, 0, "", "")
+        return ast_new_sym(NK_UNARY, st, p_prev_end(), UOP_TAKE, e, 0, 0, 0, 0)
     }
-    if p_eat(TK_MUT) {
+    if k == TK_MUT {
+        g_p_pos += 1
         let e = parse_unary()
-        return ast_new(NK_UNARY, st, p_prev_end(), UOP_MUT, e, 0, 0, "", "")
+        return ast_new_sym(NK_UNARY, st, p_prev_end(), UOP_MUT, e, 0, 0, 0, 0)
     }
-    if p_eat(TK_AMP) {
+    if k == TK_AMP {
+        g_p_pos += 1
         if p_eat(TK_MUT) {
             let e = parse_unary()
-            return ast_new(NK_UNARY, st, p_prev_end(), UOP_MUT, e, 0, 0, "", "")
+            return ast_new_sym(NK_UNARY, st, p_prev_end(), UOP_MUT, e, 0, 0, 0, 0)
         }
         return parse_unary()
     }
     parse_postfix()
 }
 
-fn parse_call_args() -> Vec {
+fn parse_call_args_into() {
     p_expect(TK_LPAREN, "`(`")
     let saved = g_p_no_struct
     g_p_no_struct = 0
-    var args = Vec.new()
     while !p_at(TK_RPAREN) && !p_eof() {
         let ast_st = p_start()
         var mode = PM_READ
-        var label: str = ""
-        if p_at(TK_IDENT) && p_peek_kind(1) == TK_COLON {
-            label = p_text()
-            p_bump()
-            p_bump()
+        var label_sym: i64 = 0
+        if g_tok_kind[g_p_pos] == TK_IDENT && p_peek_kind(1) == TK_COLON {
+            label_sym = g_tok_sym[g_p_pos]
+            g_p_pos += 2
         }
         if p_eat(TK_MUT) { mode = PM_MUT }
         else if p_eat(TK_TAKE) { mode = PM_TAKE }
         let val = parse_expr()
-        args.push(ast_new(NK_ARG, ast_st, p_prev_end(), val, mode, 0, 0, label, ""))
+        g_kid_stk.push(ast_new_sym(NK_ARG, ast_st, p_prev_end(), val, mode, 0, 0, label_sym, 0))
         if !p_eat(TK_COMMA) { break }
     }
     g_p_no_struct = saved
     p_expect(TK_RPAREN, "`)`")
-    args
 }
 
 fn parse_postfix() -> i64 {
     let st = p_start()
     var expr = parse_primary()
     loop {
-        if p_at(TK_LPAREN) && !p_nl() {
-            var args = parse_call_args()
-            if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() {
+        let k = g_tok_kind[g_p_pos]
+        if k == TK_LPAREN && g_tok_nl[g_p_pos] == 0 {
+            let mark = g_kid_stk.len()
+            parse_call_args_into()
+            if g_p_no_struct == 0 && g_tok_kind[g_p_pos] == TK_LBRACE && g_tok_nl[g_p_pos] == 0 {
                 let cl = parse_trailing_closure_block()
-                args.push(ast_new(NK_ARG, g_n_start[cl], g_n_end[cl], cl, 0, 0, 0, "", ""))
+                g_kid_stk.push(ast_new_sym(NK_ARG, g_n_start[cl], g_n_end[cl], cl, 0, 0, 0, 0, 0))
             }
-            let id = ast_new(NK_CALL, st, p_prev_end(), expr, 0, 0, 0, "", "")
-            ast_set_children(id, args)
+            let id = ast_new_sym(NK_CALL, st, p_prev_end(), expr, 0, 0, 0, 0, 0)
+            ast_commit_kids(id, mark)
             expr = id
             continue
         }
-        if p_at(TK_DOT) {
+        if k == TK_DOT {
             // Do not steal a newline-prefixed `.Variant` match arm onto previous expression!
-            if p_nl() {
-                let nt = p_peek_text(1)
-                if str.len(nt) > 0 {
-                    let c0 = str.byte_at(nt, 0)
-                    if c0 >= 65 && c0 <= 90 { break }
-                }
+            if g_tok_nl[g_p_pos] != 0 {
+                let ns = p_peek_sym(1)
+                let c0 = sym_first(ns)
+                if c0 >= 65 && c0 <= 90 { break }
             }
-            p_bump()
+            g_p_pos += 1
             // Dynamic field access `val.(field)`
-            if p_at(TK_LPAREN) {
-                p_bump()
+            if g_tok_kind[g_p_pos] == TK_LPAREN {
+                g_p_pos += 1
                 let _fe = parse_expr()
                 p_expect(TK_RPAREN, "`)`")
-                expr = ast_new(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, "__dyn", "")
+                expr = ast_new_sym(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, SYM_DYN_FIELD, 0)
                 continue
             }
-            let mem = p_member_ident()
+            let mem_sym = p_member_ident_sym()
             // Optional generic args on method `x.foo[T](...)`
-            if p_at(TK_LBRACKET) && !p_nl() && is_method_turbofish() {
+            if g_tok_kind[g_p_pos] == TK_LBRACKET && g_tok_nl[g_p_pos] == 0 && is_type_arg_brackets(0) {
                 p_skip_balanced(TK_LBRACKET, TK_RBRACKET)
             }
-            if p_at(TK_LPAREN) && !p_nl() {
-                var args = parse_call_args()
-                if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() {
+            let ak = g_tok_kind[g_p_pos]
+            if ak == TK_LPAREN && g_tok_nl[g_p_pos] == 0 {
+                let mark = g_kid_stk.len()
+                parse_call_args_into()
+                if g_p_no_struct == 0 && g_tok_kind[g_p_pos] == TK_LBRACE && g_tok_nl[g_p_pos] == 0 {
                     let cl = parse_trailing_closure_block()
-                    args.push(ast_new(NK_ARG, g_n_start[cl], g_n_end[cl], cl, 0, 0, 0, "", ""))
+                    g_kid_stk.push(ast_new_sym(NK_ARG, g_n_start[cl], g_n_end[cl], cl, 0, 0, 0, 0, 0))
                 }
-                let id = ast_new(NK_METHOD_CALL, st, p_prev_end(), expr, 0, 0, 0, mem, "")
-                ast_set_children(id, args)
+                let id = ast_new_sym(NK_METHOD_CALL, st, p_prev_end(), expr, 0, 0, 0, mem_sym, 0)
+                ast_commit_kids(id, mark)
                 expr = id
-            } else if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() && is_trailing_closure_ahead() {
+            } else if g_p_no_struct == 0 && ak == TK_LBRACE && g_tok_nl[g_p_pos] == 0 && is_trailing_closure_ahead() {
                 let cl = parse_trailing_closure_block()
-                var args = Vec.with_capacity(1)
-                args.push(ast_new(NK_ARG, g_n_start[cl], g_n_end[cl], cl, 0, 0, 0, "", ""))
-                let id = ast_new(NK_METHOD_CALL, st, p_prev_end(), expr, 0, 0, 0, mem, "")
-                ast_set_children(id, args)
+                let mark = g_kid_stk.len()
+                g_kid_stk.push(ast_new_sym(NK_ARG, g_n_start[cl], g_n_end[cl], cl, 0, 0, 0, 0, 0))
+                let id = ast_new_sym(NK_METHOD_CALL, st, p_prev_end(), expr, 0, 0, 0, mem_sym, 0)
+                ast_commit_kids(id, mark)
                 expr = id
-            } else if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() && is_struct_lit_ahead() && g_n_kind[expr] == NK_PATH {
-                // Module-qualified struct literal: `models.User { name: "Ada" }`
-                let mod_alias = g_n_s0.get(expr)
-                p_bump()
-                var fields = Vec.new()
+            } else if g_p_no_struct == 0 && ak == TK_LBRACE && g_tok_nl[g_p_pos] == 0 && is_struct_lit_ahead() && g_n_kind[expr] == NK_PATH {
+                let mod_alias_sym: i64 = g_n_sym0[expr]
+                g_p_pos += 1
+                let mark = g_kid_stk.len()
                 while !p_at(TK_RBRACE) && !p_eof() {
                     if p_eat(TK_DOTDOT) {
                         let _rest = parse_expr()
@@ -909,58 +1034,59 @@ fn parse_postfix() -> i64 {
                         break
                     }
                     let fst = p_start()
-                    let fname = p_ident()
+                    let fsym = p_ident_sym()
                     var fval: i64 = -1
                     if p_eat(TK_COLON) { fval = parse_expr() }
-                    else { fval = ast_new(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fname, fname) }
-                    fields.push(ast_new(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fname, ""))
+                    else { fval = ast_new_sym(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fsym, fsym) }
+                    g_kid_stk.push(ast_new_sym(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fsym, 0))
                     if !p_eat(TK_COMMA) { break }
                 }
                 p_expect(TK_RBRACE, "`}`")
-                let id = ast_new(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, mem, mod_alias)
-                ast_set_children(id, fields)
+                let id = ast_new_sym(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, mem_sym, mod_alias_sym)
+                ast_commit_kids(id, mark)
                 expr = id
             } else {
-                expr = ast_new(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, mem, "")
+                expr = ast_new_sym(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, mem_sym, 0)
             }
             continue
         }
-        if p_at(TK_LBRACKET) && !p_nl() {
-            // Check if this is generic call `Foo[i64](...)` or `Vec[u32].new()` (never `nodes[i].field`!)
-            if g_n_kind[expr] == NK_PATH && is_type_arg_brackets(g_n_s0.get(expr)) {
-                if str.eq(g_n_s0.get(expr), "Vec") {
-                    p_bump()
+        if k == TK_LBRACKET && g_tok_nl[g_p_pos] == 0 {
+            if g_n_kind[expr] == NK_PATH && is_type_arg_brackets(g_n_sym0[expr]) {
+                if g_n_sym0[expr] == SYM_VEC {
+                    g_p_pos += 1
                     let targ = parse_type()
                     while p_eat(TK_COMMA) { let _ = parse_type() }
                     p_expect(TK_RBRACKET, "`]`")
-                    expr = ast_new(NK_INDEX, st, p_prev_end(), expr, targ, 0, 0, "", "")
+                    expr = ast_new_sym(NK_INDEX, st, p_prev_end(), expr, targ, 0, 0, 0, 0)
                     continue
                 }
                 p_skip_balanced(TK_LBRACKET, TK_RBRACKET)
                 continue
             }
-            p_bump()
+            g_p_pos += 1
             let saved = g_p_no_struct
             g_p_no_struct = 0
             let idx = parse_expr()
             g_p_no_struct = saved
             p_expect(TK_RBRACKET, "`]`")
-            expr = ast_new(NK_INDEX, st, p_prev_end(), expr, idx, 0, 0, "", "")
+            expr = ast_new_sym(NK_INDEX, st, p_prev_end(), expr, idx, 0, 0, 0, 0)
             continue
         }
-        if p_eat(TK_QUESTION) {
-            expr = ast_new(NK_TRY, st, p_prev_end(), expr, 0, 0, 0, "", "")
+        if k == TK_QUESTION {
+            g_p_pos += 1
+            expr = ast_new_sym(NK_TRY, st, p_prev_end(), expr, 0, 0, 0, 0, 0)
             continue
         }
-        if p_eat(TK_CATCH) {
-            var bname: str = ""
-            if p_at(TK_IDENT) && (p_peek_kind(1) == TK_FATARROW || p_peek_kind(1) == TK_LBRACE) {
-                bname = p_text()
-                p_bump()
+        if k == TK_CATCH {
+            g_p_pos += 1
+            var bsym: i64 = 0
+            if g_tok_kind[g_p_pos] == TK_IDENT && (p_peek_kind(1) == TK_FATARROW || p_peek_kind(1) == TK_LBRACE) {
+                bsym = g_tok_sym[g_p_pos]
+                g_p_pos += 1
                 let _ = p_eat(TK_FATARROW)
             }
             let h = parse_expr()
-            expr = ast_new(NK_CATCH, st, p_prev_end(), expr, h, 0, 0, bname, "")
+            expr = ast_new_sym(NK_CATCH, st, p_prev_end(), expr, h, 0, 0, bsym, 0)
             continue
         }
         break
@@ -968,33 +1094,27 @@ fn parse_postfix() -> i64 {
     expr
 }
 
-fn p_is_type_tok_word(w: str) -> bool {
-    if str.len(w) == 0 { return false }
-    let c0 = str.byte_at(w, 0)
+fn p_is_type_tok_sym(sym: i64) -> bool {
+    if sym <= 0 { return false }
+    let c0 = sym_first(sym)
     if c0 >= 65 && c0 <= 90 { return true }
-    str.eq(w, "i64") || str.eq(w, "i32") || str.eq(w, "i16") || str.eq(w, "i8") ||
-        str.eq(w, "u64") || str.eq(w, "u32") || str.eq(w, "u16") || str.eq(w, "u8") ||
-        str.eq(w, "f64") || str.eq(w, "f32") || str.eq(w, "bool") || str.eq(w, "str") ||
-        str.eq(w, "char") || str.eq(w, "usize") || str.eq(w, "isize") ||
-        str.eq(w, "u8x16") || str.eq(w, "u8x32") || str.eq(w, "i32x4") || str.eq(w, "i32x8") || str.eq(w, "i32x16") ||
-        str.eq(w, "i64x2") || str.eq(w, "i64x4") || str.eq(w, "f32x4") || str.eq(w, "f32x8") || str.eq(w, "f32x16") ||
-        str.eq(w, "f64x2") || str.eq(w, "f64x4")
+    (sym_flags(sym) & SYMF_TYPE_TOK) != 0
 }
 
 // Distinguish `Vec[u32].new()` / `Vec[CfgNode].with_capacity(n)` / `foo[i64](x)` from `nodes[i].field`!
-fn is_type_arg_brackets(base_name: str) -> bool {
-    var depth: i64 = 0
-    var i: i64 = 0
+fn is_type_arg_brackets(base_sym: i64) -> bool {
     let k1 = p_peek_kind(1)
-    // First token inside `[...]` cannot be a literal (`nodes[0].x`), unary op, etc.
     if k1 == TK_INT || k1 == TK_FLOAT || k1 == TK_STR || k1 == TK_CHAR || k1 == TK_MINUS {
         return false
     }
-    var base_is_upper = false
-    if str.len(base_name) > 0 {
-        let bc0 = str.byte_at(base_name, 0)
-        if bc0 >= 65 && bc0 <= 90 { base_is_upper = true }
+    let bc0 = sym_first(base_sym)
+    let base_is_upper = bc0 >= 65 && bc0 <= 90
+    if !base_is_upper {
+        if k1 != TK_IDENT { return false }
+        if !p_is_type_tok_sym(p_peek_sym(1)) && p_peek_kind(2) != TK_DOT { return false }
     }
+    var depth: i64 = 0
+    var i: i64 = 0
     while true {
         let k = p_peek_kind(i)
         if k == TK_EOF { return false }
@@ -1004,24 +1124,19 @@ fn is_type_arg_brackets(base_name: str) -> bool {
             if depth == 0 {
                 let after = p_peek_kind(i + 1)
                 if after == TK_DOT {
-                    // `Type[T].method()` requires an uppercase type receiver (never `nodes[i].field`!)
                     return base_is_upper
                 }
                 if after == TK_LBRACE {
-                    // `Struct[T] { ... }` only when struct literals are allowed and base is an uppercase type name
                     if g_p_no_struct != 0 || !base_is_upper { return false }
                     if k1 == TK_IDENT {
-                        let w1 = g_tok_text.get(g_p_pos + 1)
-                        if p_is_type_tok_word(w1) { return true }
+                        if p_is_type_tok_sym(p_peek_sym(1)) { return true }
                         if p_peek_kind(2) == TK_DOT { return true }
                     }
                     return false
                 }
                 if after == TK_LPAREN {
-                    // `foo[T](...)` requires a type keyword/uppercase ident inside `[...]`
                     if k1 == TK_IDENT {
-                        let w1 = g_tok_text.get(g_p_pos + 1)
-                        if p_is_type_tok_word(w1) { return true }
+                        if p_is_type_tok_sym(p_peek_sym(1)) { return true }
                         if p_peek_kind(2) == TK_DOT { return true }
                     }
                     return false
@@ -1034,10 +1149,6 @@ fn is_type_arg_brackets(base_name: str) -> bool {
         i += 1
     }
     false
-}
-
-fn is_method_turbofish() -> bool {
-    is_type_arg_brackets("")
 }
 
 fn record_include_str(mid: i64, fpath: str, content: str) with fs.Read {
@@ -1072,18 +1183,19 @@ fn resolve_include_str(rel: str, cur_dir: str, st: i64, en: i64) -> str with fs.
 }
 
 fn expand_include_strs_range(start_id: i64, end_id: i64, cur_dir: str) with fs.Read {
+    if g_p_has_include == 0 { return }
     var id: i64 = start_id
     while id < end_id {
         if g_n_kind[id] == NK_CALL && ast_clen(id) == 1 {
             let callee: i64 = g_n_i0[id]
-            if callee >= 0 && g_n_kind[callee] == NK_PATH && str.eq(g_n_s0.get(callee), "include_str") {
+            if callee >= 0 && g_n_kind[callee] == NK_PATH && g_n_sym0[callee] == SYM_INCLUDE_STR {
                 let arg = ast_child(id, 0)
                 let a0: i64 = g_n_i0[arg]
                 if a0 >= 0 && g_n_kind[a0] == NK_LIT_STR {
-                    let rel = g_n_s0.get(a0)
+                    let rel = ast_str0(a0)
                     let content = resolve_include_str(rel, cur_dir, g_n_start[id], g_n_end[id])
                     g_n_kind[id] = NK_LIT_STR
-                    g_n_s0.set(id, content)
+                    ast_set_lit0(id, content)
                 }
             }
         }
@@ -1091,17 +1203,18 @@ fn expand_include_strs_range(start_id: i64, end_id: i64, cur_dir: str) with fs.R
     }
 }
 
-// Parse interpolated string raw body `"hello $name, 1+2=${1 + 2}!"`
+// Parse interpolated string raw body `"hello $name, 1+2=${1 + 2}!"` (O(N) over Bytes!)
 fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
-    let n = str.len(raw)
-    var parts = Vec.new()
+    let rb = Bytes.from_str(raw)
+    let n = rb.len()
+    let mark = g_kid_stk.len()
     var lit = StringBuilder.with_capacity(64)
     var i: i64 = 0
 
     while i < n {
-        let c = str.byte_at(raw, i)
+        let c = rb[i]
         if c == 92 && i + 1 < n { // escape
-            let nc = str.byte_at(raw, i + 1)
+            let nc = rb[i + 1]
             if nc == 110 { lit.push_byte(10) }
             else if nc == 114 { lit.push_byte(13) }
             else if nc == 116 { lit.push_byte(9) }
@@ -1114,7 +1227,7 @@ fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
             continue
         }
         if c == 36 && i + 1 < n { // $
-            let nc = str.byte_at(raw, i + 1)
+            let nc = rb[i + 1]
             if nc == 36 {
                 lit.push_byte(36)
                 i += 2
@@ -1124,41 +1237,41 @@ fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
                 if lit.len() > 0 {
                     let s = lit.finish()
                     lit.clear()
-                    parts.push(ast_new(NK_LIT_STR, st, en, 0, 0, 0, 0, s, ""))
+                    g_kid_stk.push(ast_new_sym(NK_LIT_STR, st, en, 0, 0, 0, 0, ast_lit_put(s), 0))
                 }
                 i += 2
                 let expr_st = i
                 var depth: i64 = 1
                 while i < n && depth > 0 {
-                    let cc = str.byte_at(raw, i)
+                    let cc = rb[i]
                     if cc == 123 { depth += 1 }
                     else if cc == 125 { depth -= 1 }
                     if depth > 0 { i += 1 }
                 }
-                let expr_src = str.slice(raw, expr_st, i)
-                if i < n && str.byte_at(raw, i) == 125 { i += 1 }
+                let expr_src = rb.slice_str(expr_st, i - expr_st)
+                if i < n && rb[i] == 125 { i += 1 }
                 let sub = parse_embedded_expr(expr_src, st)
-                parts.push(sub)
+                g_kid_stk.push(sub)
                 continue
             }
             if (nc >= 65 && nc <= 90) || (nc >= 97 && nc <= 122) || nc == 95 { // $ident
                 if lit.len() > 0 {
                     let s = lit.finish()
                     lit.clear()
-                    parts.push(ast_new(NK_LIT_STR, st, en, 0, 0, 0, 0, s, ""))
+                    g_kid_stk.push(ast_new_sym(NK_LIT_STR, st, en, 0, 0, 0, 0, ast_lit_put(s), 0))
                 }
                 i += 1
                 let id_st = i
                 while i < n {
-                    let cc = str.byte_at(raw, i)
+                    let cc = rb[i]
                     if (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122) || (cc >= 48 && cc <= 57) || cc == 95 {
                         i += 1
                     } else {
                         break
                     }
                 }
-                let id_name = str.slice(raw, id_st, i)
-                parts.push(ast_new(NK_PATH, st, en, 0, 0, 0, 0, id_name, id_name))
+                let id_sym = sym_intern_bytes(rb, id_st, i - id_st)
+                g_kid_stk.push(ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, id_sym, id_sym))
                 continue
             }
         }
@@ -1166,27 +1279,28 @@ fn parse_interp_str_node(raw: str, st: i64, en: i64) -> i64 {
         i += 1
     }
     if lit.len() > 0 {
-        parts.push(ast_new(NK_LIT_STR, st, en, 0, 0, 0, 0, lit.finish(), ""))
+        g_kid_stk.push(ast_new_sym(NK_LIT_STR, st, en, 0, 0, 0, 0, ast_lit_put(lit.finish()), 0))
     }
-    let id = ast_new(NK_INTERP_STR, st, en, 0, 0, 0, 0, "", "")
-    ast_set_children(id, parts)
+    let id = ast_new_sym(NK_INTERP_STR, st, en, 0, 0, 0, 0, 0, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
 // Parses a small expression string (used by `${expr}` interpolation) by saving & restoring token pools.
 fn parse_embedded_expr(expr_src: str, span_off: i64) -> i64 {
-    // Save current token stream into local vectors
     let saved_pos = g_p_pos
     let saved_no_struct = g_p_no_struct
     let saved_base = g_p_span_base
     let n = g_tok_kind.len()
+    let nlits = g_lex_lits.len()
     var sv_kind = Vec.with_capacity(n)
     var sv_st = Vec.with_capacity(n)
     var sv_en = Vec.with_capacity(n)
     var sv_nl = Vec.with_capacity(n)
     var sv_iv = Vec.with_capacity(n)
-    var sv_txt = StrVec.with_capacity(n)
-    var sv_tag = StrVec.with_capacity(n)
+    var sv_sym = Vec.with_capacity(n)
+    var sv_tsym = Vec.with_capacity(n)
+    var sv_lits = StrVec.with_capacity(nlits)
     var i: i64 = 0
     while i < n {
         sv_kind.push(g_tok_kind[i])
@@ -1194,8 +1308,13 @@ fn parse_embedded_expr(expr_src: str, span_off: i64) -> i64 {
         sv_en.push(g_tok_end[i])
         sv_nl.push(g_tok_nl[i])
         sv_iv.push(g_tok_int[i])
-        sv_txt.push(g_tok_text.get(i))
-        sv_tag.push(g_tok_tag.get(i))
+        sv_sym.push(g_tok_sym[i])
+        sv_tsym.push(g_tok_tag_sym[i])
+        i += 1
+    }
+    i = 0
+    while i < nlits {
+        sv_lits.push(g_lex_lits.get(i))
         i += 1
     }
 
@@ -1207,9 +1326,17 @@ fn parse_embedded_expr(expr_src: str, span_off: i64) -> i64 {
 
     // Restore token stream
     tok_init()
+    g_tok_sym.clear()
+    g_tok_tag_sym.clear()
+    g_lex_lits.clear()
+    i = 0
+    while i < nlits {
+        g_lex_lits.push(sv_lits.get(i))
+        i += 1
+    }
     i = 0
     while i < n {
-        tok_push(sv_kind[i], sv_st[i], sv_en[i], sv_nl[i], sv_iv[i], sv_txt.get(i), sv_tag.get(i))
+        lex_push(sv_kind[i], sv_st[i], sv_en[i], sv_nl[i], sv_iv[i], sv_sym[i], sv_tsym[i])
         i += 1
     }
     g_p_pos = saved_pos
@@ -1220,80 +1347,139 @@ fn parse_embedded_expr(expr_src: str, span_off: i64) -> i64 {
 
 fn parse_primary() -> i64 {
     let st = p_start()
-    let k = p_kind()
+    let k = g_tok_kind[g_p_pos]
+
+    // Most common case first: identifier / path / struct literal / html|ui view
+    if k == TK_IDENT {
+        let name_sym: i64 = g_tok_sym[g_p_pos]
+        if name_sym == SYM_INCLUDE_STR { g_p_has_include = 1 }
+        // Unified View DSL: `html { ... }` or `ui { ... }`
+        if p_peek_kind(1) == TK_LBRACE && (name_sym == SYM_HTML || name_sym == SYM_UI) {
+            let vkind = if name_sym == SYM_UI { VIEW_UI } else { VIEW_HTML }
+            g_p_has_view = 1
+            g_p_pos += 2
+            let mark = g_kid_stk.len()
+            parse_view_nodes_into()
+            let en = p_expect(TK_RBRACE, "`}`")
+            let id = ast_new_sym(NK_VIEW, st, en, vkind, 0, 0, 0, 0, 0)
+            ast_commit_kids(id, mark)
+            return id
+        }
+        g_p_pos += 1
+        // Struct literal `Name { field: expr, ... }`
+        if g_p_no_struct == 0 && g_tok_kind[g_p_pos] == TK_LBRACE && g_tok_nl[g_p_pos] == 0 && is_struct_lit_ahead() {
+            g_p_pos += 1
+            let mark = g_kid_stk.len()
+            while !p_at(TK_RBRACE) && !p_eof() {
+                if p_eat(TK_DOTDOT) {
+                    let _rest = parse_expr()
+                    let _ = p_eat(TK_COMMA)
+                    break
+                }
+                let fst = p_start()
+                let fsym = p_ident_sym()
+                var fval: i64 = -1
+                if p_eat(TK_COLON) {
+                    fval = parse_expr()
+                } else {
+                    fval = ast_new_sym(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fsym, fsym)
+                }
+                g_kid_stk.push(ast_new_sym(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fsym, 0))
+                if !p_eat(TK_COMMA) { break }
+            }
+            p_expect(TK_RBRACE, "`}`")
+            let id = ast_new_sym(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, name_sym, 0)
+            ast_commit_kids(id, mark)
+            return id
+        }
+        return ast_new_sym(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, name_sym, name_sym)
+    }
 
     if k == TK_INT {
-        let v = p_int()
-        let raw = p_text()
-        let sf = p_tag()
-        p_bump()
-        return ast_new(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, raw, sf)
-    }
-    if k == TK_FLOAT {
-        let bits = p_int()
-        let raw = p_text()
-        let sf = p_tag()
-        p_bump()
-        return ast_new(NK_LIT_FLOAT, st, p_prev_end(), bits, 0, 0, 0, raw, sf)
-    }
-    if k == TK_TRUE {
-        p_bump()
-        return ast_new(NK_LIT_BOOL, st, p_prev_end(), 1, 0, 0, 0, "true", "")
-    }
-    if k == TK_FALSE {
-        p_bump()
-        return ast_new(NK_LIT_BOOL, st, p_prev_end(), 0, 0, 0, 0, "false", "")
-    }
-    if k == TK_CHAR {
-        let v = p_int()
-        p_bump()
-        return ast_new(NK_LIT_CHAR, st, p_prev_end(), v, 0, 0, 0, "", "")
-    }
-    if k == TK_BYTE {
-        let v = p_int()
-        p_bump()
-        return ast_new(NK_LIT_BYTE, st, p_prev_end(), v, 0, 0, 0, "", "")
+        let v = g_tok_int[g_p_pos]
+        let sf = g_tok_tag_sym[g_p_pos]
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_INT, st, p_prev_end(), v, 0, 0, 0, 0, sf)
     }
     if k == TK_STR {
         let s = p_text()
-        p_bump()
-        return ast_new(NK_LIT_STR, st, p_prev_end(), 0, 0, 0, 0, s, "")
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_STR, st, p_prev_end(), 0, 0, 0, 0, ast_lit_put(s), 0)
+    }
+    if k == TK_TRUE {
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_BOOL, st, p_prev_end(), 1, 0, 0, 0, SYM_TRUE, 0)
+    }
+    if k == TK_FALSE {
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_BOOL, st, p_prev_end(), 0, 0, 0, 0, SYM_FALSE, 0)
+    }
+    if k == TK_SELF_LOWER || k == TK_SELF_UPPER {
+        let name_sym: i64 = g_tok_sym[g_p_pos]
+        g_p_pos += 1
+        if g_p_no_struct == 0 && g_tok_kind[g_p_pos] == TK_LBRACE && g_tok_nl[g_p_pos] == 0 && is_struct_lit_ahead() {
+            g_p_pos += 1
+            let mark = g_kid_stk.len()
+            while !p_at(TK_RBRACE) && !p_eof() {
+                if p_eat(TK_DOTDOT) {
+                    let _rest = parse_expr()
+                    let _ = p_eat(TK_COMMA)
+                    break
+                }
+                let fst = p_start()
+                let fsym = p_ident_sym()
+                var fval: i64 = -1
+                if p_eat(TK_COLON) { fval = parse_expr() }
+                else { fval = ast_new_sym(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fsym, fsym) }
+                g_kid_stk.push(ast_new_sym(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fsym, 0))
+                if !p_eat(TK_COMMA) { break }
+            }
+            p_expect(TK_RBRACE, "`}`")
+            let id = ast_new_sym(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, name_sym, 0)
+            ast_commit_kids(id, mark)
+            return id
+        }
+        return ast_new_sym(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, name_sym, name_sym)
+    }
+    if k == TK_FLOAT {
+        let bits = g_tok_int[g_p_pos]
+        let raw = p_text()
+        let sf = g_tok_tag_sym[g_p_pos]
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_FLOAT, st, p_prev_end(), bits, 0, 0, 0, ast_lit_put(raw), sf)
+    }
+    if k == TK_CHAR {
+        let v = g_tok_int[g_p_pos]
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_CHAR, st, p_prev_end(), v, 0, 0, 0, 0, 0)
+    }
+    if k == TK_BYTE {
+        let v = g_tok_int[g_p_pos]
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_BYTE, st, p_prev_end(), v, 0, 0, 0, 0, 0)
     }
     if k == TK_INTERP {
         let raw = p_text()
         let en = p_end()
-        p_bump()
+        g_p_pos += 1
         return parse_interp_str_node(raw, st, en)
     }
     if k == TK_BSTR {
         let s = p_text()
-        p_bump()
-        return ast_new(NK_LIT_BSTR, st, p_prev_end(), 0, 0, 0, 0, s, "")
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_BSTR, st, p_prev_end(), 0, 0, 0, 0, ast_lit_put(s), 0)
     }
     if k == TK_CSTR {
         let s = p_text()
-        p_bump()
-        return ast_new(NK_LIT_CSTR, st, p_prev_end(), 0, 0, 0, 0, s, "")
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_CSTR, st, p_prev_end(), 0, 0, 0, 0, ast_lit_put(s), 0)
     }
     if k == TK_TAGSTR {
         let body = p_text()
-        let tag = p_tag()
-        let has_i = p_int()
-        p_bump()
-        return ast_new(NK_LIT_TAGSTR, st, p_prev_end(), has_i, 0, 0, 0, body, tag)
-    }
-
-    // Unified View DSL: `html { ... }` or `ui { ... }`
-    if k == TK_IDENT && (str.eq(p_text(), "html") || str.eq(p_text(), "ui")) && p_peek_kind(1) == TK_LBRACE {
-        var vkind = VIEW_HTML
-        if str.eq(p_text(), "ui") { vkind = VIEW_UI }
-        p_bump()
-        p_bump()
-        let vnodes = parse_view_nodes()
-        let en = p_expect(TK_RBRACE, "`}`")
-        let id = ast_new(NK_VIEW, st, en, vkind, 0, 0, 0, "", "")
-        ast_set_children(id, vnodes)
-        return id
+        let tag_sym = g_tok_tag_sym[g_p_pos]
+        let has_i = g_tok_int[g_p_pos]
+        g_p_pos += 1
+        return ast_new_sym(NK_LIT_TAGSTR, st, p_prev_end(), has_i, 0, 0, 0, ast_lit_put(body), tag_sym)
     }
 
     // Control flow expressions
@@ -1301,69 +1487,70 @@ fn parse_primary() -> i64 {
     if k == TK_MATCH { return parse_match_expr() }
     if k == TK_WHILE { return parse_while_expr() }
     if k == TK_LOOP {
-        p_bump()
+        g_p_pos += 1
         let body = parse_block()
-        return ast_new(NK_LOOP, st, p_prev_end(), body, 0, 0, 0, "", "")
+        return ast_new_sym(NK_LOOP, st, p_prev_end(), body, 0, 0, 0, 0, 0)
     }
     if k == TK_FOR { return parse_for_expr() }
     if k == TK_LBRACE {
         // Empty map literal `{:}`
         if p_peek_kind(1) == TK_COLON && p_peek_kind(2) == TK_RBRACE {
-            p_bump(); p_bump(); p_bump()
-            return ast_new(NK_ARRAY_LIT, st, p_prev_end(), 0, 0, 0, 0, "", "")
+            g_p_pos += 3
+            return ast_new_sym(NK_ARRAY_LIT, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
         }
         // Map literal `{"k": v, ...}`
         if p_peek_kind(1) == TK_STR && p_peek_kind(2) == TK_COLON {
-            p_bump()
-            var entries = Vec.new()
+            g_p_pos += 1
+            let mark = g_kid_stk.len()
             while !p_at(TK_RBRACE) && !p_eof() {
-                entries.push(parse_expr())
+                g_kid_stk.push(parse_expr())
                 p_expect(TK_COLON, "`:`")
-                entries.push(parse_expr())
+                g_kid_stk.push(parse_expr())
                 if !p_eat(TK_COMMA) { break }
             }
             p_expect(TK_RBRACE, "`}`")
-            let id = ast_new(NK_ARRAY_LIT, st, p_prev_end(), 0, 0, 0, 0, "", "")
-            ast_set_children(id, entries)
+            let id = ast_new_sym(NK_ARRAY_LIT, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
+            ast_commit_kids(id, mark)
             return id
         }
         return parse_trailing_closure_block()
     }
     if k == TK_RETURN {
-        p_bump()
+        g_p_pos += 1
         var val: i64 = -1
         if !p_stmt_break() && can_start_expr() { val = parse_expr() }
-        return ast_new(NK_RETURN, st, p_prev_end(), val, 0, 0, 0, "", "")
+        return ast_new_sym(NK_RETURN, st, p_prev_end(), val, 0, 0, 0, 0, 0)
     }
     if k == TK_BREAK {
-        p_bump()
+        g_p_pos += 1
         var val: i64 = -1
         if !p_stmt_break() && can_start_expr() { val = parse_expr() }
-        return ast_new(NK_BREAK, st, p_prev_end(), val, 0, 0, 0, "", "")
+        return ast_new_sym(NK_BREAK, st, p_prev_end(), val, 0, 0, 0, 0, 0)
     }
     if k == TK_CONTINUE {
-        p_bump()
-        return ast_new(NK_CONTINUE, st, p_prev_end(), 0, 0, 0, 0, "", "")
+        g_p_pos += 1
+        return ast_new_sym(NK_CONTINUE, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
     }
     if k == TK_THROW {
-        p_bump()
+        g_p_pos += 1
         let val = parse_expr()
-        return ast_new(NK_THROW, st, p_prev_end(), val, 0, 0, 0, "", "")
+        return ast_new_sym(NK_THROW, st, p_prev_end(), val, 0, 0, 0, 0, 0)
     }
     if k == TK_BECOME {
-        p_bump()
+        g_p_pos += 1
+        g_ast_become_cnt += 1
         let call = parse_expr()
-        return ast_new(NK_BECOME, st, p_prev_end(), call, 0, 0, 0, "", "")
+        return ast_new_sym(NK_BECOME, st, p_prev_end(), call, 0, 0, 0, 0, 0)
     }
     if k == TK_TRY {
-        p_bump()
+        g_p_pos += 1
         let inner = parse_expr()
-        return ast_new(NK_TRY, st, p_prev_end(), inner, 0, 0, 0, "", "")
+        return ast_new_sym(NK_TRY, st, p_prev_end(), inner, 0, 0, 0, 0, 0)
     }
     if k == TK_COMPTIME {
-        p_bump()
+        g_p_pos += 1
         let inner = parse_expr()
-        return ast_new(NK_COMPTIME, st, p_prev_end(), inner, 0, 0, 0, "", "")
+        return ast_new_sym(NK_COMPTIME, st, p_prev_end(), inner, 0, 0, 0, 0, 0)
     }
     if k == TK_WITH { return parse_with_expr() }
     if k == TK_HANDLE { return parse_handle_expr() }
@@ -1375,25 +1562,25 @@ fn parse_primary() -> i64 {
 
     // Parenthesized expr or tuple
     if k == TK_LPAREN {
-        p_bump()
+        g_p_pos += 1
         let saved = g_p_no_struct
         g_p_no_struct = 0
         if p_eat(TK_RPAREN) {
             g_p_no_struct = saved
-            return ast_new(NK_TUPLE, st, p_prev_end(), 0, 0, 0, 0, "", "")
+            return ast_new_sym(NK_TUPLE, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
         }
         let first = parse_expr()
         if p_eat(TK_COMMA) {
-            var elems = Vec.new()
-            elems.push(first)
+            let mark = g_kid_stk.len()
+            g_kid_stk.push(first)
             while !p_at(TK_RPAREN) && !p_eof() {
-                elems.push(parse_expr())
+                g_kid_stk.push(parse_expr())
                 if !p_eat(TK_COMMA) { break }
             }
             g_p_no_struct = saved
             p_expect(TK_RPAREN, "`)`")
-            let id = ast_new(NK_TUPLE, st, p_prev_end(), 0, 0, 0, 0, "", "")
-            ast_set_children(id, elems)
+            let id = ast_new_sym(NK_TUPLE, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
+            ast_commit_kids(id, mark)
             return id
         }
         g_p_no_struct = saved
@@ -1403,12 +1590,12 @@ fn parse_primary() -> i64 {
 
     // Array literal `[a, b, c]` or list comprehension `[expr for x in iter]`
     if k == TK_LBRACKET {
-        p_bump()
+        g_p_pos += 1
         let saved = g_p_no_struct
         g_p_no_struct = 0
-        var elems = Vec.new()
+        let mark = g_kid_stk.len()
         while !p_at(TK_RBRACKET) && !p_eof() {
-            elems.push(parse_expr())
+            g_kid_stk.push(parse_expr())
             if p_eat(TK_FOR) {
                 let _p = parse_pattern()
                 let _ = p_eat(TK_IN)
@@ -1420,81 +1607,47 @@ fn parse_primary() -> i64 {
         }
         g_p_no_struct = saved
         p_expect(TK_RBRACKET, "`]`")
-        let id = ast_new(NK_ARRAY_LIT, st, p_prev_end(), 0, 0, 0, 0, "", "")
-        ast_set_children(id, elems)
+        let id = ast_new_sym(NK_ARRAY_LIT, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
+        ast_commit_kids(id, mark)
         return id
     }
 
     // Shorthand enum literal `.Variant`, `.Variant(args)`, or `.Variant { f: v }`
     if k == TK_DOT {
-        p_bump()
-        let vname = p_ident()
-        if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() && is_struct_lit_ahead() {
-            p_bump()
-            var fields = Vec.new()
+        g_p_pos += 1
+        let vsym = p_ident_sym()
+        if g_p_no_struct == 0 && g_tok_kind[g_p_pos] == TK_LBRACE && g_tok_nl[g_p_pos] == 0 && is_struct_lit_ahead() {
+            g_p_pos += 1
+            let mark = g_kid_stk.len()
             while !p_at(TK_RBRACE) && !p_eof() {
                 let fst = p_start()
-                let fname = p_ident()
+                let fsym = p_ident_sym()
                 var fval: i64 = -1
                 if p_eat(TK_COLON) { fval = parse_expr() }
-                else { fval = ast_new(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fname, fname) }
-                fields.push(ast_new(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fname, ""))
+                else { fval = ast_new_sym(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fsym, fsym) }
+                g_kid_stk.push(ast_new_sym(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fsym, 0))
                 if !p_eat(TK_COMMA) { break }
             }
             p_expect(TK_RBRACE, "`}`")
-            let id = ast_new(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, vname, "")
-            ast_set_children(id, fields)
+            let id = ast_new_sym(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, vsym, 0)
+            ast_commit_kids(id, mark)
             return id
         }
-        return ast_new(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, vname, vname)
+        return ast_new_sym(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, vsym, vsym)
     }
 
     // Module alias `test.assert_eq(...)` when `use std.test` is in scope
     if k == TK_TEST && p_peek_kind(1) == TK_DOT {
-        p_bump()
-        return ast_new(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, "test", "test")
-    }
-
-    // Identifier / path / struct literal
-    if k == TK_IDENT || k == TK_SELF_LOWER || k == TK_SELF_UPPER {
-        let name = p_text()
-        p_bump()
-        // Struct literal `Name { field: expr, ... }`
-        if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() && is_struct_lit_ahead() {
-            p_bump()
-            var fields = Vec.new()
-            while !p_at(TK_RBRACE) && !p_eof() {
-                if p_eat(TK_DOTDOT) {
-                    let _rest = parse_expr()
-                    let _ = p_eat(TK_COMMA)
-                    break
-                }
-                let fst = p_start()
-                let fname = p_ident()
-                var fval: i64 = -1
-                if p_eat(TK_COLON) {
-                    fval = parse_expr()
-                } else {
-                    fval = ast_new(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fname, fname)
-                }
-                fields.push(ast_new(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fname, ""))
-                if !p_eat(TK_COMMA) { break }
-            }
-            p_expect(TK_RBRACE, "`}`")
-            let id = ast_new(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, name, "")
-            ast_set_children(id, fields)
-            return id
-        }
-        return ast_new(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, name, name)
+        g_p_pos += 1
+        return ast_new_sym(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, SYM_TEST, SYM_TEST)
     }
 
     diag_error("expected_expr", "expected expression", st, p_end(), "")
     p_bump()
-    ast_new(NK_LIT_INT, st, p_prev_end(), 0, 0, 0, 0, "0", "")
+    ast_new_sym(NK_LIT_INT, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
 }
 
 fn is_struct_lit_ahead() -> bool {
-    // Expect `{ }` or `{ ident : ... }` or `{ ident , ... }`
     let k1 = p_peek_kind(1)
     if k1 == TK_RBRACE { return true }
     if k1 == TK_IDENT {
@@ -1517,7 +1670,7 @@ fn parse_if_expr() -> i64 {
         if p_at(TK_IF) { else_e = parse_if_expr() }
         else { else_e = parse_block() }
     }
-    ast_new(NK_IF, st, p_prev_end(), cond, then_b, else_e, 0, "", "")
+    ast_new_sym(NK_IF, st, p_prev_end(), cond, then_b, else_e, 0, 0, 0)
 }
 
 fn parse_match_expr() -> i64 {
@@ -1528,7 +1681,7 @@ fn parse_match_expr() -> i64 {
     let scrut = parse_expr()
     g_p_no_struct = saved
     p_expect(TK_LBRACE, "`{`")
-    var arms = Vec.new()
+    let mark = g_kid_stk.len()
     while !p_at(TK_RBRACE) && !p_eof() {
         let loop_pos = g_p_pos
         let ast_st = p_start()
@@ -1538,12 +1691,12 @@ fn parse_match_expr() -> i64 {
         p_expect(TK_FATARROW, "`=>`")
         let body = parse_expr()
         let _ = p_eat(TK_COMMA)
-        arms.push(ast_new(NK_MATCH_ARM, ast_st, p_prev_end(), pat, guard, body, 0, "", ""))
+        g_kid_stk.push(ast_new_sym(NK_MATCH_ARM, ast_st, p_prev_end(), pat, guard, body, 0, 0, 0))
         if g_p_pos == loop_pos { p_bump() }
     }
     let en = p_expect(TK_RBRACE, "`}`")
-    let id = ast_new(NK_MATCH, st, en, scrut, 0, 0, 0, "", "")
-    ast_set_children(id, arms)
+    let id = ast_new_sym(NK_MATCH, st, en, scrut, 0, 0, 0, 0, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
@@ -1555,7 +1708,7 @@ fn parse_while_expr() -> i64 {
     let cond = parse_expr()
     g_p_no_struct = saved
     let body = parse_block()
-    ast_new(NK_WHILE, st, p_prev_end(), cond, body, 0, 0, "", "")
+    ast_new_sym(NK_WHILE, st, p_prev_end(), cond, body, 0, 0, 0, 0)
 }
 
 fn parse_for_expr() -> i64 {
@@ -1563,8 +1716,8 @@ fn parse_for_expr() -> i64 {
     p_expect(TK_FOR, "`for`")
     let _ = p_eat(TK_TAKE)
     let pat = parse_pattern()
-    var vname: str = "_"
-    if g_n_kind[pat] == NK_PAT_IDENT { vname = g_n_s0.get(pat) }
+    var vsym: i64 = SYM_UNDERSCORE
+    if g_n_kind[pat] == NK_PAT_IDENT { vsym = g_n_sym0[pat] }
     if p_eat(TK_COMMA) {
         let _second = parse_pattern()
     }
@@ -1574,7 +1727,7 @@ fn parse_for_expr() -> i64 {
     let iter = parse_expr()
     g_p_no_struct = saved
     let body = parse_block()
-    ast_new(NK_FOR, st, p_prev_end(), iter, body, pat, 0, vname, "")
+    ast_new_sym(NK_FOR, st, p_prev_end(), iter, body, pat, 0, vsym, 0)
 }
 
 fn parse_with_expr() -> i64 {
@@ -1582,15 +1735,15 @@ fn parse_with_expr() -> i64 {
     p_expect(TK_WITH, "`with`")
     let saved = g_p_no_struct
     g_p_no_struct = 1
-    var handlers = Vec.new()
+    let mark = g_kid_stk.len()
     while !p_at(TK_LBRACE) && !p_eof() {
-        handlers.push(parse_expr())
+        g_kid_stk.push(parse_expr())
         if !p_eat(TK_COMMA) { break }
     }
     g_p_no_struct = saved
     let body = parse_block()
-    let id = ast_new(NK_WITH, st, p_prev_end(), body, 0, 0, 0, "", "")
-    ast_set_children(id, handlers)
+    let id = ast_new_sym(NK_WITH, st, p_prev_end(), body, 0, 0, 0, 0, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
@@ -1614,50 +1767,50 @@ fn parse_trailing_closure_block() -> i64 {
         return parse_block()
     }
     p_expect(TK_LBRACE, "`{`")
-    var params = Vec.new()
+    let pmark = g_kid_stk.len()
     while !p_at(TK_FATARROW) && !p_eof() {
         let pst = p_start()
         var mode = PM_READ
         if p_eat(TK_MUT) { mode = PM_MUT }
         else if p_eat(TK_TAKE) { mode = PM_TAKE }
         let pat = parse_pattern()
-        var pname: str = "_"
-        if g_n_kind[pat] == NK_PAT_IDENT { pname = g_n_s0.get(pat) }
+        var psym: i64 = SYM_UNDERSCORE
+        if g_n_kind[pat] == NK_PAT_IDENT { psym = g_n_sym0[pat] }
         var pty: i64 = -1
         if p_eat(TK_COLON) { pty = parse_type() }
-        params.push(ast_new(NK_PARAM, pst, p_prev_end(), mode, pty, 0, 0, pname, ""))
+        g_kid_stk.push(ast_new_sym(NK_PARAM, pst, p_prev_end(), mode, pty, 0, 0, psym, 0))
         if !p_eat(TK_COMMA) { break }
     }
     p_expect(TK_FATARROW, "`=>`")
-    var stmts = Vec.new()
+    let smark = g_kid_stk.len()
     var tail: i64 = -1
     while !p_at(TK_RBRACE) && !p_eof() {
         let loop_pos = g_p_pos
         if p_eat(TK_SEMI) { continue }
-        let k = p_kind()
+        let k = g_tok_kind[g_p_pos]
         if k == TK_LET || k == TK_VAR || k == TK_DEFER || k == TK_ERRDEFER || k == TK_CHECK || k == TK_USE ||
-            (k == TK_IDENT && str.eq(p_text(), "assert"))
+            (k == TK_IDENT && g_tok_sym[g_p_pos] == SYM_ASSERT)
         {
-            stmts.push(parse_stmt())
+            g_kid_stk.push(parse_stmt())
             let _ = p_eat(TK_SEMI)
         } else {
             let e = parse_expr()
             if p_eat(TK_SEMI) {
-                stmts.push(ast_new(NK_STMT_EXPR, g_n_start[e], p_prev_end(), e, 0, 0, 0, "", ""))
+                g_kid_stk.push(ast_new_sym(NK_STMT_EXPR, g_n_start[e], p_prev_end(), e, 0, 0, 0, 0, 0))
             } else if p_at(TK_RBRACE) {
                 tail = e
                 break
             } else {
-                stmts.push(ast_new(NK_STMT_EXPR, g_n_start[e], g_n_end[e], e, 0, 0, 0, "", ""))
+                g_kid_stk.push(ast_new_sym(NK_STMT_EXPR, g_n_start[e], g_n_end[e], e, 0, 0, 0, 0, 0))
             }
         }
         if g_p_pos == loop_pos { p_bump() }
     }
     let en = p_expect(TK_RBRACE, "`}`")
-    let blk = ast_new(NK_BLOCK, st, en, tail, 0, 0, 0, "", "")
-    ast_set_children(blk, stmts)
-    let id = ast_new(NK_CLOSURE, st, en, blk, 0, 0, 0, "", "")
-    ast_set_children(id, params)
+    let blk = ast_new_sym(NK_BLOCK, st, en, tail, 0, 0, 0, 0, 0)
+    ast_commit_kids(blk, smark)
+    let id = ast_new_sym(NK_CLOSURE, st, en, blk, 0, 0, 0, 0, 0)
+    ast_commit_kids(id, pmark)
     id
 }
 
@@ -1676,12 +1829,12 @@ fn parse_handle_expr() -> i64 {
             p_skip_balanced(TK_LBRACE, TK_RBRACE)
         }
     }
-    ast_new(NK_HANDLE, st, p_prev_end(), body, 0, 0, 0, "", "")
+    ast_new_sym(NK_HANDLE, st, p_prev_end(), body, 0, 0, 0, 0, 0)
 }
 
 fn parse_closure_expr() -> i64 {
     let st = p_start()
-    var params = Vec.new()
+    let mark = g_kid_stk.len()
     if p_eat(TK_PIPEPIPE) {
         // zero params
     } else {
@@ -1693,10 +1846,10 @@ fn parse_closure_expr() -> i64 {
             var mode = PM_READ
             if p_eat(TK_MUT) { mode = PM_MUT }
             else if p_eat(TK_TAKE) { mode = PM_TAKE }
-            let pname = p_ident()
+            let psym = p_ident_sym()
             var pty: i64 = -1
             if p_eat(TK_COLON) { pty = parse_type() }
-            params.push(ast_new(NK_PARAM, pst, p_prev_end(), mode, pty, 0, 0, pname, ""))
+            g_kid_stk.push(ast_new_sym(NK_PARAM, pst, p_prev_end(), mode, pty, 0, 0, psym, 0))
             if !p_eat(TK_COMMA) { break }
         }
         g_p_no_pipe_type = saved_pipe
@@ -1704,13 +1857,13 @@ fn parse_closure_expr() -> i64 {
     }
     if p_eat(TK_ARROW) { let _ = parse_type() }
     let body = parse_expr()
-    let id = ast_new(NK_CLOSURE, st, p_prev_end(), body, 0, 0, 0, "", "")
-    ast_set_children(id, params)
+    let id = ast_new_sym(NK_CLOSURE, st, p_prev_end(), body, 0, 0, 0, 0, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
 fn can_start_expr() -> bool {
-    let k = p_kind()
+    let k = g_tok_kind[g_p_pos]
     k == TK_INT || k == TK_FLOAT || k == TK_CHAR || k == TK_BYTE ||
         k == TK_STR || k == TK_INTERP || k == TK_BSTR || k == TK_CSTR ||
         k == TK_TAGSTR || k == TK_IDENT || k == TK_TRUE || k == TK_FALSE ||
@@ -1729,22 +1882,22 @@ fn can_start_expr() -> bool {
 // ---------------------------------------------------------------------------
 fn parse_view_component_expr() -> i64 {
     let st = p_start()
-    let name = p_ident()
-    var expr = ast_new(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, name, name)
+    let nsym = p_ident_sym()
+    var expr = ast_new_sym(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, nsym, nsym)
     loop {
-        if p_at(TK_DOT) && !p_nl() {
-            p_bump()
-            let mem = p_ident()
-            if p_at(TK_LPAREN) && !p_nl() {
-                let args = parse_call_args()
-                let id = ast_new(NK_METHOD_CALL, st, p_prev_end(), expr, 0, 0, 0, mem, "")
-                ast_set_children(id, args)
+        if g_tok_kind[g_p_pos] == TK_DOT && g_tok_nl[g_p_pos] == 0 {
+            g_p_pos += 1
+            let msym = p_ident_sym()
+            if g_tok_kind[g_p_pos] == TK_LPAREN && g_tok_nl[g_p_pos] == 0 {
+                let mark = g_kid_stk.len()
+                parse_call_args_into()
+                let id = ast_new_sym(NK_METHOD_CALL, st, p_prev_end(), expr, 0, 0, 0, msym, 0)
+                ast_commit_kids(id, mark)
                 expr = id
-            } else if g_p_no_struct == 0 && p_at(TK_LBRACE) && !p_nl() && is_struct_lit_ahead() && g_n_kind[expr] == NK_PATH {
-                // Module-qualified struct literal: `models.User { name: "Ada" }`
-                let mod_alias = g_n_s0.get(expr)
-                p_bump()
-                var fields = Vec.new()
+            } else if g_p_no_struct == 0 && g_tok_kind[g_p_pos] == TK_LBRACE && g_tok_nl[g_p_pos] == 0 && is_struct_lit_ahead() && g_n_kind[expr] == NK_PATH {
+                let mod_alias_sym: i64 = g_n_sym0[expr]
+                g_p_pos += 1
+                let mark = g_kid_stk.len()
                 while !p_at(TK_RBRACE) && !p_eof() {
                     if p_eat(TK_DOTDOT) {
                         let _rest = parse_expr()
@@ -1752,24 +1905,25 @@ fn parse_view_component_expr() -> i64 {
                         break
                     }
                     let fst = p_start()
-                    let fname = p_ident()
+                    let fsym = p_ident_sym()
                     var fval: i64 = -1
                     if p_eat(TK_COLON) { fval = parse_expr() }
-                    else { fval = ast_new(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fname, fname) }
-                    fields.push(ast_new(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fname, ""))
+                    else { fval = ast_new_sym(NK_PATH, fst, p_prev_end(), 0, 0, 0, 0, fsym, fsym) }
+                    g_kid_stk.push(ast_new_sym(NK_ARG, fst, p_prev_end(), fval, 0, 0, 0, fsym, 0))
                     if !p_eat(TK_COMMA) { break }
                 }
                 p_expect(TK_RBRACE, "`}`")
-                let id = ast_new(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, mem, mod_alias)
-                ast_set_children(id, fields)
+                let id = ast_new_sym(NK_STRUCT_LIT, st, p_prev_end(), 0, 0, 0, 0, msym, mod_alias_sym)
+                ast_commit_kids(id, mark)
                 expr = id
             } else {
-                expr = ast_new(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, mem, "")
+                expr = ast_new_sym(NK_FIELD_ACCESS, st, p_prev_end(), expr, 0, 0, 0, msym, 0)
             }
-        } else if p_at(TK_LPAREN) && !p_nl() {
-            let args = parse_call_args()
-            let id = ast_new(NK_CALL, st, p_prev_end(), expr, 0, 0, 0, "", "")
-            ast_set_children(id, args)
+        } else if g_tok_kind[g_p_pos] == TK_LPAREN && g_tok_nl[g_p_pos] == 0 {
+            let mark = g_kid_stk.len()
+            parse_call_args_into()
+            let id = ast_new_sym(NK_CALL, st, p_prev_end(), expr, 0, 0, 0, 0, 0)
+            ast_commit_kids(id, mark)
             expr = id
         } else {
             break
@@ -1778,29 +1932,41 @@ fn parse_view_component_expr() -> i64 {
     expr
 }
 
-fn parse_view_word() -> str {
-    var sb = StringBuilder.with_capacity(24)
+fn parse_view_word_sym() -> i64 {
+    let k = g_tok_kind[g_p_pos]
+    var first_sym: i64 = 0
     var last_end: i64 = -1
-    let k = p_kind()
-    if tok_is_html_word(k) || k == TK_INT {
-        sb.push_str(p_text())
+    if tok_is_html_word(k) {
+        first_sym = g_tok_sym[g_p_pos]
         last_end = g_tok_end[g_p_pos]
-        p_bump()
+        g_p_pos += 1
+    } else if k == TK_INT {
+        first_sym = sym_intern_str(str.from_i64(g_tok_int[g_p_pos]))
+        last_end = g_tok_end[g_p_pos]
+        g_p_pos += 1
     } else {
         diag_error("expected_view_ident", "expected element, class, id, or attribute name", p_start(), p_end(), "")
-        return ""
+        return 0
     }
-    // Support hyphenated names like `data-island`, `aria-label`, `grid-2`
-    while p_at(TK_MINUS) && g_tok_start[g_p_pos] == last_end {
+    if !(g_tok_kind[g_p_pos] == TK_MINUS && g_tok_start[g_p_pos] == last_end) {
+        return first_sym
+    }
+    var sb = StringBuilder.with_capacity(24)
+    sb.push_str(sym_str(first_sym))
+    while g_tok_kind[g_p_pos] == TK_MINUS && g_tok_start[g_p_pos] == last_end {
         sb.push_byte(45)
         last_end = g_tok_end[g_p_pos]
-        p_bump()
+        g_p_pos += 1
         if g_tok_start[g_p_pos] == last_end {
-            let nk = p_kind()
-            if tok_is_html_word(nk) || nk == TK_INT {
-                sb.push_str(p_text())
+            let nk = g_tok_kind[g_p_pos]
+            if tok_is_html_word(nk) {
+                sb.push_str(sym_str(g_tok_sym[g_p_pos]))
                 last_end = g_tok_end[g_p_pos]
-                p_bump()
+                g_p_pos += 1
+            } else if nk == TK_INT {
+                sb.push_i64(g_tok_int[g_p_pos])
+                last_end = g_tok_end[g_p_pos]
+                g_p_pos += 1
             } else {
                 break
             }
@@ -1808,29 +1974,28 @@ fn parse_view_word() -> str {
             break
         }
     }
-    sb.finish()
+    sym_intern_str(sb.finish())
 }
 
-fn parse_view_nodes() -> Vec {
-    var nodes = Vec.new()
+fn parse_view_nodes_into() {
     while !p_at(TK_RBRACE) && !p_eof() {
         let loop_pos = g_p_pos
         if p_eat(TK_SEMI) { continue }
-        let k = p_kind()
+        let k = g_tok_kind[g_p_pos]
         if k == TK_IF {
-            nodes.push(parse_view_if())
+            g_kid_stk.push(parse_view_if())
         } else if k == TK_FOR {
-            nodes.push(parse_view_for())
+            g_kid_stk.push(parse_view_for())
         } else if k == TK_LET || k == TK_VAR {
             let s = parse_stmt()
-            nodes.push(ast_new(NK_VNODE_STMT, g_n_start[s], g_n_end[s], s, 0, 0, 0, "", ""))
+            g_kid_stk.push(ast_new_sym(NK_VNODE_STMT, g_n_start[s], g_n_end[s], s, 0, 0, 0, 0, 0))
         } else if k == TK_AT {
             let st = p_start()
-            p_bump()
-            if p_at(TK_IDENT) && (str.eq(p_text(), "raw") || str.eq(p_text(), "code")) && p_peek_kind(1) == TK_LPAREN {
-                let is_code = str.eq(p_text(), "code")
-                p_bump()
-                p_bump()
+            g_p_pos += 1
+            let ns = g_tok_sym[g_p_pos]
+            if g_tok_kind[g_p_pos] == TK_IDENT && (ns == SYM_RAW || ns == SYM_CODE) && p_peek_kind(1) == TK_LPAREN {
+                let is_code = ns == SYM_CODE
+                g_p_pos += 2
                 let saved = g_p_no_struct
                 g_p_no_struct = 0
                 let e = parse_expr()
@@ -1838,35 +2003,34 @@ fn parse_view_nodes() -> Vec {
                 let _ = p_eat(TK_COMMA)
                 p_expect(TK_RPAREN, "`)`")
                 if is_code {
-                    nodes.push(ast_new(NK_VNODE_CODE, st, p_prev_end(), e, 0, 0, 0, "", ""))
+                    g_kid_stk.push(ast_new_sym(NK_VNODE_CODE, st, p_prev_end(), e, 0, 0, 0, 0, 0))
                 } else {
-                    nodes.push(ast_new(NK_VNODE_RAW, st, p_prev_end(), e, 0, 0, 0, "", ""))
+                    g_kid_stk.push(ast_new_sym(NK_VNODE_RAW, st, p_prev_end(), e, 0, 0, 0, 0, 0))
                 }
             } else {
                 let comp = parse_view_component_expr()
-                nodes.push(ast_new(NK_VNODE_COMP, st, p_prev_end(), comp, 0, 0, 0, "", ""))
+                g_kid_stk.push(ast_new_sym(NK_VNODE_COMP, st, p_prev_end(), comp, 0, 0, 0, 0, 0))
             }
         } else if k == TK_LBRACE {
             let st = p_start()
-            p_bump()
+            g_p_pos += 1
             let saved = g_p_no_struct
             g_p_no_struct = 0
             let e = parse_expr()
             g_p_no_struct = saved
             p_expect(TK_RBRACE, "`}`")
-            nodes.push(ast_new(NK_VNODE_TEXT, st, p_prev_end(), e, 0, 0, 0, "", ""))
+            g_kid_stk.push(ast_new_sym(NK_VNODE_TEXT, st, p_prev_end(), e, 0, 0, 0, 0, 0))
         } else if k == TK_STR || k == TK_INTERP || k == TK_CSTR {
             let e = parse_primary()
-            nodes.push(ast_new(NK_VNODE_TEXT, g_n_start[e], g_n_end[e], e, 0, 0, 0, "", ""))
+            g_kid_stk.push(ast_new_sym(NK_VNODE_TEXT, g_n_start[e], g_n_end[e], e, 0, 0, 0, 0, 0))
         } else if k == TK_HASH || k == TK_DOT || k == TK_IDENT {
-            nodes.push(parse_view_element())
+            g_kid_stk.push(parse_view_element())
         } else {
             diag_error("unexpected_view_token", "unexpected token inside view block", p_start(), p_end(), "")
             p_bump()
         }
         if g_p_pos == loop_pos { p_bump() }
     }
-    nodes
 }
 
 fn parse_view_if() -> i64 {
@@ -1877,27 +2041,22 @@ fn parse_view_if() -> i64 {
     let cond = parse_expr()
     g_p_no_struct = saved
     p_expect(TK_LBRACE, "`{`")
-    let then_nodes = parse_view_nodes()
-    let then_n = then_nodes.len()
+    let mark = g_kid_stk.len()
+    parse_view_nodes_into()
+    let then_n = g_kid_stk.len() - mark
     p_expect(TK_RBRACE, "`}`")
-
-    var all = Vec.with_capacity(then_n + 4)
-    var i: i64 = 0
-    while i < then_n { all.push(then_nodes[i]); i += 1 }
 
     if p_eat(TK_ELSE) {
         if p_at(TK_IF) {
-            all.push(parse_view_if())
+            g_kid_stk.push(parse_view_if())
         } else {
             p_expect(TK_LBRACE, "`{`")
-            let enodes = parse_view_nodes()
+            parse_view_nodes_into()
             p_expect(TK_RBRACE, "`}`")
-            var j: i64 = 0
-            while j < enodes.len() { all.push(enodes[j]); j += 1 }
         }
     }
-    let id = ast_new(NK_VNODE_IF, st, p_prev_end(), cond, then_n, 0, 0, "", "")
-    ast_set_children(id, all)
+    let id = ast_new_sym(NK_VNODE_IF, st, p_prev_end(), cond, then_n, 0, 0, 0, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
@@ -1905,8 +2064,8 @@ fn parse_view_for() -> i64 {
     let st = p_start()
     p_expect(TK_FOR, "`for`")
     let pat = parse_pattern()
-    var vname: str = "_"
-    if g_n_kind[pat] == NK_PAT_IDENT { vname = g_n_s0.get(pat) }
+    var vsym: i64 = SYM_UNDERSCORE
+    if g_n_kind[pat] == NK_PAT_IDENT { vsym = g_n_sym0[pat] }
     if p_eat(TK_COMMA) { let _ = parse_pattern() }
     p_expect(TK_IN, "`in`")
     let saved = g_p_no_struct
@@ -1914,56 +2073,59 @@ fn parse_view_for() -> i64 {
     let iter = parse_expr()
     g_p_no_struct = saved
     p_expect(TK_LBRACE, "`{`")
-    let body = parse_view_nodes()
+    let mark = g_kid_stk.len()
+    parse_view_nodes_into()
     p_expect(TK_RBRACE, "`}`")
-    let id = ast_new(NK_VNODE_FOR, st, p_prev_end(), iter, pat, 0, 0, vname, "")
-    ast_set_children(id, body)
+    let id = ast_new_sym(NK_VNODE_FOR, st, p_prev_end(), iter, pat, 0, 0, vsym, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
 fn parse_view_element() -> i64 {
     let st = p_start()
-    var tag: str = "div"
+    var tag_sym: i64 = SYM_DIV
     var last_end: i64 = g_tok_start[g_p_pos]
     if !p_at(TK_HASH) && !p_at(TK_DOT) {
-        tag = parse_view_word()
+        tag_sym = parse_view_word_sym()
         last_end = g_tok_end[g_p_pos - 1]
     }
 
-    var elem_id: str = ""
-    var cls_sb = StringBuilder.with_capacity(48)
-    while g_tok_start[g_p_pos] == last_end && (p_at(TK_HASH) || p_at(TK_DOT)) {
-        let is_hash = p_at(TK_HASH)
-        p_bump()
-        let w = parse_view_word()
-        last_end = g_tok_end[g_p_pos - 1]
-        if is_hash {
-            elem_id = w
-        } else if str.len(w) > 0 {
-            if cls_sb.len() > 0 { cls_sb.push_byte(32) }
-            cls_sb.push_str(w)
+    var elem_id_sym: i64 = 0
+    var cls_node: i64 = -1
+    if g_tok_start[g_p_pos] == last_end && (p_at(TK_HASH) || p_at(TK_DOT)) {
+        var cls_sb = StringBuilder.with_capacity(48)
+        while g_tok_start[g_p_pos] == last_end && (p_at(TK_HASH) || p_at(TK_DOT)) {
+            let is_hash = p_at(TK_HASH)
+            g_p_pos += 1
+            let wsym = parse_view_word_sym()
+            last_end = g_tok_end[g_p_pos - 1]
+            if is_hash {
+                elem_id_sym = wsym
+            } else if wsym != 0 {
+                if cls_sb.len() > 0 { cls_sb.push_byte(32) }
+                cls_sb.push_str(sym_str(wsym))
+            }
+        }
+        if cls_sb.len() > 0 {
+            cls_node = ast_new_sym(NK_LIT_STR, st, p_prev_end(), 0, 0, 0, 0, ast_lit_put(cls_sb.finish()), 0)
         }
     }
-    var cls_node: i64 = -1
-    if cls_sb.len() > 0 {
-        cls_node = ast_new(NK_LIT_STR, st, p_prev_end(), 0, 0, 0, 0, cls_sb.finish(), "")
-    }
 
-    var kids = Vec.new()
+    let mark = g_kid_stk.len()
     var nattr: i64 = 0
-    if p_at(TK_LPAREN) && !p_nl() {
-        p_bump()
+    if g_tok_kind[g_p_pos] == TK_LPAREN && g_tok_nl[g_p_pos] == 0 {
+        g_p_pos += 1
         let saved = g_p_no_struct
         g_p_no_struct = 0
         while !p_at(TK_RPAREN) && !p_eof() {
             let ast_st = p_start()
-            let aname = parse_view_word()
-            if str.len(aname) == 0 { p_bump(); continue }
+            let asym = parse_view_word_sym()
+            if asym == 0 { p_bump(); continue }
             var aval: i64 = -1
             if p_eat(TK_COLON) || p_eat(TK_EQ) {
                 aval = parse_expr()
             }
-            kids.push(ast_new(NK_VATTR, ast_st, p_prev_end(), aval, 0, 0, 0, aname, ""))
+            g_kid_stk.push(ast_new_sym(NK_VATTR, ast_st, p_prev_end(), aval, 0, 0, 0, asym, 0))
             nattr += 1
             if !p_eat(TK_COMMA) { break }
         }
@@ -1971,16 +2133,14 @@ fn parse_view_element() -> i64 {
         p_expect(TK_RPAREN, "`)`")
     }
 
-    if p_at(TK_LBRACE) && !p_nl() {
-        p_bump()
-        let vch = parse_view_nodes()
+    if g_tok_kind[g_p_pos] == TK_LBRACE && g_tok_nl[g_p_pos] == 0 {
+        g_p_pos += 1
+        parse_view_nodes_into()
         p_expect(TK_RBRACE, "`}`")
-        var ci: i64 = 0
-        while ci < vch.len() { kids.push(vch[ci]); ci += 1 }
     }
 
-    let id = ast_new(NK_VNODE_ELEM, st, p_prev_end(), nattr, cls_node, 0, 0, tag, elem_id)
-    ast_set_children(id, kids)
+    let id = ast_new_sym(NK_VNODE_ELEM, st, p_prev_end(), nattr, cls_node, 0, 0, tag_sym, elem_id_sym)
+    ast_commit_kids(id, mark)
     id
 }
 
@@ -1993,15 +2153,15 @@ fn parse_view_element() -> i64 {
 fn parse_item_attrs() -> i64 {
     var mask: i64 = 0
     while p_at(TK_AT) || p_at(TK_ATBANG) {
-        p_bump()
-        let aname = p_ident()
-        if str.eq(aname, "export") || str.eq(aname, "wasm") {
+        g_p_pos += 1
+        let asym = p_ident_sym()
+        if asym == SYM_EXPORT || asym == SYM_WASM {
             mask = mask | FN_EXPORT
-        } else if str.eq(aname, "inline") {
+        } else if asym == SYM_INLINE {
             if p_at(TK_LPAREN) {
-                p_bump()
-                let arg = p_ident()
-                if str.eq(arg, "never") { mask = mask | FN_NOINLINE }
+                g_p_pos += 1
+                let arg = p_ident_sym()
+                if arg == SYM_NEVER { mask = mask | FN_NOINLINE }
                 else { mask = mask | FN_INLINE }
                 while !p_at(TK_RPAREN) && !p_eof() { p_bump() }
                 let _ = p_eat(TK_RPAREN)
@@ -2009,24 +2169,25 @@ fn parse_item_attrs() -> i64 {
                 mask = mask | FN_INLINE
             }
             continue
-        } else if str.eq(aname, "noinline") {
+        } else if asym == SYM_NOINLINE {
             mask = mask | FN_NOINLINE
-        } else if str.eq(aname, "cold") {
+        } else if asym == SYM_COLD {
             mask = mask | FN_COLD
-        } else if str.eq(aname, "hot") {
+        } else if asym == SYM_HOT {
             mask = mask | FN_HOT
-        } else if str.eq(aname, "server") {
+        } else if asym == SYM_SERVER {
             mask = mask | FN_SERVER
-        } else if str.eq(aname, "packed") {
+            g_p_has_server = 1
+        } else if asym == SYM_PACKED {
             mask = mask | (STRUCT_PACKED << 16)
-        } else if str.eq(aname, "value") {
+        } else if asym == SYM_VALUE {
             mask = mask | (STRUCT_VALUE << 16)
-        } else if str.eq(aname, "repr") && p_at(TK_LPAREN) {
-            p_bump()
+        } else if asym == SYM_REPR && p_at(TK_LPAREN) {
+            g_p_pos += 1
             while !p_at(TK_RPAREN) && !p_eof() {
-                let ra = p_ident()
-                if str.eq(ra, "packed") { mask = mask | (STRUCT_PACKED << 16) }
-                else if str.eq(ra, "C") || str.eq(ra, "c") || str.eq(ra, "value") { mask = mask | (STRUCT_VALUE << 16) }
+                let ra = p_ident_sym()
+                if ra == SYM_PACKED { mask = mask | (STRUCT_PACKED << 16) }
+                else if ra == SYM_C_UPPER || ra == SYM_C_LOWER || ra == SYM_VALUE { mask = mask | (STRUCT_VALUE << 16) }
                 if !p_eat(TK_COMMA) { break }
             }
             while !p_at(TK_RPAREN) && !p_eof() { p_bump() }
@@ -2039,7 +2200,7 @@ fn parse_item_attrs() -> i64 {
     mask
 }
 
-fn parse_import_paths(prefix: str, mut out_items: Vec) {
+fn parse_import_paths(prefix: str) {
     let st = p_start()
     var sb = StringBuilder.with_capacity(48)
     sb.push_str(prefix)
@@ -2048,27 +2209,27 @@ fn parse_import_paths(prefix: str, mut out_items: Vec) {
     sb.push_str(seg)
     while p_eat(TK_DOT) {
         if p_eat(TK_STAR) {
-            out_items.push(ast_new(NK_USE, st, p_prev_end(), USE_GLOB, 0, 0, 0, sb.finish(), "*"))
+            g_kid_stk.push(ast_new_sym(NK_USE, st, p_prev_end(), USE_GLOB, 0, 0, 0, sym_intern_str(sb.finish()), SYM_STAR))
             return
         }
         if p_eat(TK_LBRACE) {
-            let mod_pfx = sb.finish()
+            let mod_pfx_sym = sym_intern_str(sb.finish())
             while !p_at(TK_RBRACE) && !p_eof() {
                 let ist = p_start()
                 if p_eat(TK_STAR) {
-                    out_items.push(ast_new(NK_USE, ist, p_prev_end(), USE_GLOB, 0, 0, 0, mod_pfx, "*"))
+                    g_kid_stk.push(ast_new_sym(NK_USE, ist, p_prev_end(), USE_GLOB, 0, 0, 0, mod_pfx_sym, SYM_STAR))
                 } else if p_eat(TK_SELF_LOWER) {
-                    var al: str = ""
-                    if p_eat(TK_AS) { al = p_ident() }
-                    out_items.push(ast_new(NK_USE, ist, p_prev_end(), USE_MODULE, 0, 0, 0, mod_pfx, al))
+                    var al_sym: i64 = 0
+                    if p_eat(TK_AS) { al_sym = p_ident_sym() }
+                    g_kid_stk.push(ast_new_sym(NK_USE, ist, p_prev_end(), USE_MODULE, 0, 0, 0, mod_pfx_sym, al_sym))
                 } else {
-                    let sym = p_ident()
-                    var spec: str = sym
+                    let ssym = p_ident_sym()
+                    var spec_sym = ssym
                     if p_eat(TK_AS) {
                         let al = p_ident()
-                        spec = str.concat(sym, str.concat("=", al))
+                        spec_sym = sym_intern_str(str.concat(sym_str(ssym), str.concat("=", al)))
                     }
-                    out_items.push(ast_new(NK_USE, ist, p_prev_end(), USE_SYMBOL, 0, 0, 0, mod_pfx, spec))
+                    g_kid_stk.push(ast_new_sym(NK_USE, ist, p_prev_end(), USE_SYMBOL, 0, 0, 0, mod_pfx_sym, spec_sym))
                 }
                 if !p_eat(TK_COMMA) { break }
             }
@@ -2078,22 +2239,21 @@ fn parse_import_paths(prefix: str, mut out_items: Vec) {
         sb.push_byte(46)
         sb.push_str(p_ident())
     }
-    var alias: str = ""
-    if p_eat(TK_AS) { alias = p_ident() }
-    out_items.push(ast_new(NK_USE, st, p_prev_end(), USE_AUTO, 0, 0, 0, sb.finish(), alias))
+    var al_sym: i64 = 0
+    if p_eat(TK_AS) { al_sym = p_ident_sym() }
+    g_kid_stk.push(ast_new_sym(NK_USE, st, p_prev_end(), USE_AUTO, 0, 0, 0, sym_intern_str(sb.finish()), al_sym))
 }
 
-fn parse_fn_item(flags_in: i64, owner: str) -> i64 {
+fn parse_fn_item(flags_in: i64, owner_sym: i64) -> i64 {
     let st = p_start()
     var flags = flags_in
     p_expect(TK_FN, "`fn`")
-    let name = p_ident()
-    // Optional generic params `[T, U]`
+    let name_sym = p_ident_sym()
     if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
 
     // Parameter list
     p_expect(TK_LPAREN, "`(`")
-    var kids = Vec.new()
+    let mark = g_kid_stk.len()
     while !p_at(TK_RPAREN) && !p_eof() {
         let pst = p_start()
         var mode = PM_READ
@@ -2103,25 +2263,23 @@ fn parse_fn_item(flags_in: i64, owner: str) -> i64 {
             if p_eat(TK_MUT) { mode = PM_MUT }
         }
         var is_self: i64 = 0
-        var pname: str = ""
+        var psym: i64 = 0
         if p_at(TK_SELF_LOWER) {
-            pname = "self"
+            psym = SYM_SELF
             is_self = 1
-            p_bump()
-            // Modular split-borrow self projection: `self.{mut rx_bytes, mut frames}`
+            g_p_pos += 1
             if p_at(TK_DOT) && p_peek_kind(1) == TK_LBRACE {
-                p_bump()
+                g_p_pos += 1
                 mode = PM_MUT
                 p_skip_balanced(TK_LBRACE, TK_RBRACE)
             }
         } else {
-            pname = p_ident()
+            psym = p_ident_sym()
         }
         var pty: i64 = -1
         if p_eat(TK_COLON) { pty = parse_type() }
-        // Optional default value `= expr`
         if p_eat(TK_EQ) { let _ = parse_expr() }
-        kids.push(ast_new(NK_PARAM, pst, p_prev_end(), mode, pty, is_self, 0, pname, ""))
+        g_kid_stk.push(ast_new_sym(NK_PARAM, pst, p_prev_end(), mode, pty, is_self, 0, psym, 0))
         if !p_eat(TK_COMMA) { break }
     }
     p_expect(TK_RPAREN, "`)`")
@@ -2130,7 +2288,7 @@ fn parse_fn_item(flags_in: i64, owner: str) -> i64 {
     var ret_ty: i64 = -1
     if p_eat(TK_ARROW) { ret_ty = parse_type() }
 
-    // Throws / Effect clauses in either order (`throws E with A + B` OR `with A + B throws E`)
+    // Throws / Effect clauses in either order
     var throws_ty: i64 = -1
     loop {
         if p_eat(TK_THROWS) {
@@ -2140,18 +2298,18 @@ fn parse_fn_item(flags_in: i64, owner: str) -> i64 {
                 while !p_at(TK_RPAREN) && !p_eof() {
                     let est = p_start()
                     let et = parse_type()
-                    kids.push(ast_new(NK_CLAUSE_EFF, est, p_prev_end(), et, 0, 0, 0, g_n_s0.get(et), ""))
+                    g_kid_stk.push(ast_new_sym(NK_CLAUSE_EFF, est, p_prev_end(), et, 0, 0, 0, g_n_sym0[et], 0))
                     if !p_eat(TK_COMMA) && !p_eat(TK_PLUS) { break }
                 }
                 p_expect(TK_RPAREN, "`)`")
             } else {
                 let est = p_start()
                 let et = parse_type()
-                kids.push(ast_new(NK_CLAUSE_EFF, est, p_prev_end(), et, 0, 0, 0, g_n_s0.get(et), ""))
+                g_kid_stk.push(ast_new_sym(NK_CLAUSE_EFF, est, p_prev_end(), et, 0, 0, 0, g_n_sym0[et], 0))
                 while p_eat(TK_PLUS) {
                     let est2 = p_start()
                     let et2 = parse_type()
-                    kids.push(ast_new(NK_CLAUSE_EFF, est2, p_prev_end(), et2, 0, 0, 0, g_n_s0.get(et2), ""))
+                    g_kid_stk.push(ast_new_sym(NK_CLAUSE_EFF, est2, p_prev_end(), et2, 0, 0, 0, g_n_sym0[et2], 0))
                 }
             }
         } else {
@@ -2163,31 +2321,32 @@ fn parse_fn_item(flags_in: i64, owner: str) -> i64 {
     loop {
         if p_eat(TK_WHERE) {
             while !p_at(TK_LBRACE) && !p_at(TK_EQ) && !p_at(TK_SEMI) && !p_eof() {
-                if p_at_word("requires") || p_at_word("ensures") { break }
+                if p_at_sym(SYM_REQUIRES) || p_at_sym(SYM_ENSURES) { break }
                 p_bump()
             }
-        } else if p_at_word("requires") {
+        } else if p_at_sym(SYM_REQUIRES) {
             let rst = p_start()
-            p_bump()
+            g_p_pos += 1
             let saved = g_p_no_struct
             g_p_no_struct = 1
             let re = parse_expr()
             g_p_no_struct = saved
-            kids.push(ast_new(NK_CLAUSE_REQ, rst, p_prev_end(), re, 0, 0, 0, "", ""))
-        } else if p_at_word("ensures") {
+            g_kid_stk.push(ast_new_sym(NK_CLAUSE_REQ, rst, p_prev_end(), re, 0, 0, 0, 0, 0))
+        } else if p_at_sym(SYM_ENSURES) {
             let est = p_start()
-            p_bump()
+            g_p_pos += 1
             let saved = g_p_no_struct
             g_p_no_struct = 1
             let ee = parse_expr()
             g_p_no_struct = saved
-            kids.push(ast_new(NK_CLAUSE_ENS, est, p_prev_end(), ee, 0, 0, 0, "", ""))
+            g_kid_stk.push(ast_new_sym(NK_CLAUSE_ENS, est, p_prev_end(), ee, 0, 0, 0, 0, 0))
         } else {
             break
         }
     }
 
     // Body: `{ ... }` OR `= expr` OR signature-only
+    let b0 = g_ast_become_cnt
     var body: i64 = -1
     if p_at(TK_LBRACE) {
         body = parse_block()
@@ -2195,17 +2354,18 @@ fn parse_fn_item(flags_in: i64, owner: str) -> i64 {
         flags = flags | FN_EXPR_BODY
         body = parse_expr()
     }
-    let id = ast_new(NK_FN, st, p_prev_end(), flags, ret_ty, body, throws_ty, name, owner)
-    ast_set_children(id, kids)
+    let id = ast_new_sym(NK_FN, st, p_prev_end(), flags, ret_ty, body, throws_ty, name_sym, owner_sym)
+    ast_commit_kids(id, mark)
+    if g_ast_become_cnt != b0 { g_ast_tail_fns.insert(id, 1) }
     id
 }
 
 fn parse_struct_item(is_pub: i64) -> i64 {
     let st = p_start()
     p_expect(TK_STRUCT, "`struct`")
-    let name = p_ident()
+    let name_sym = p_ident_sym()
     if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
-    var fields = Vec.new()
+    let mark = g_kid_stk.len()
     if p_eat(TK_LBRACE) {
         while !p_at(TK_RBRACE) && !p_eof() {
             let _ = parse_item_attrs()
@@ -2215,11 +2375,11 @@ fn parse_struct_item(is_pub: i64) -> i64 {
                 if p_at(TK_LPAREN) { p_skip_balanced(TK_LPAREN, TK_RPAREN) }
             }
             let fst = p_start()
-            let fname = p_ident()
+            let fsym = p_ident_sym()
             p_expect(TK_COLON, "`:`")
             let fty = parse_type()
             if p_eat(TK_EQ) { let _ = parse_expr() }
-            fields.push(ast_new(NK_FIELD, fst, p_prev_end(), fty, fpub, 0, 0, fname, ""))
+            g_kid_stk.push(ast_new_sym(NK_FIELD, fst, p_prev_end(), fty, fpub, 0, 0, fsym, 0))
             let _ = p_eat(TK_COMMA)
         }
         p_expect(TK_RBRACE, "`}`")
@@ -2233,34 +2393,34 @@ fn parse_struct_item(is_pub: i64) -> i64 {
             }
             let fst = p_start()
             let fty = parse_type()
-            fields.push(ast_new(NK_FIELD, fst, p_prev_end(), fty, fpub, 0, 0, str.from_i64(idx), ""))
+            g_kid_stk.push(ast_new_sym(NK_FIELD, fst, p_prev_end(), fty, fpub, 0, 0, sym_intern_str(str.from_i64(idx)), 0))
             idx += 1
             if !p_eat(TK_COMMA) { break }
         }
         p_expect(TK_RPAREN, "`)`")
     }
-    let id = ast_new(NK_STRUCT, st, p_prev_end(), is_pub, 0, 0, 0, name, "")
-    ast_set_children(id, fields)
+    let id = ast_new_sym(NK_STRUCT, st, p_prev_end(), is_pub, 0, 0, 0, name_sym, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
 fn parse_enum_item(is_pub: i64) -> i64 {
     let st = p_start()
     p_expect(TK_ENUM, "`enum`")
-    let name = p_ident()
+    let name_sym = p_ident_sym()
     if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
-    var vars = Vec.new()
+    let mark = g_kid_stk.len()
     if p_eat(TK_LBRACE) {
         while !p_at(TK_RBRACE) && !p_eof() {
             let vst = p_start()
-            let vname = p_ident()
-            var vfields = Vec.new()
+            let vsym = p_ident_sym()
+            let fmark = g_kid_stk.len()
             if p_eat(TK_LPAREN) {
                 var idx: i64 = 0
                 while !p_at(TK_RPAREN) && !p_eof() {
                     let fst = p_start()
                     let fty = parse_type()
-                    vfields.push(ast_new(NK_FIELD, fst, p_prev_end(), fty, 0, 0, 0, str.from_i64(idx), ""))
+                    g_kid_stk.push(ast_new_sym(NK_FIELD, fst, p_prev_end(), fty, 0, 0, 0, sym_intern_str(str.from_i64(idx)), 0))
                     idx += 1
                     if !p_eat(TK_COMMA) { break }
                 }
@@ -2268,24 +2428,25 @@ fn parse_enum_item(is_pub: i64) -> i64 {
             } else if p_eat(TK_LBRACE) {
                 while !p_at(TK_RBRACE) && !p_eof() {
                     let fst = p_start()
-                    let fname = p_ident()
+                    let fsym = p_ident_sym()
                     p_expect(TK_COLON, "`:`")
                     let fty = parse_type()
-                    vfields.push(ast_new(NK_FIELD, fst, p_prev_end(), fty, 0, 0, 0, fname, ""))
+                    g_kid_stk.push(ast_new_sym(NK_FIELD, fst, p_prev_end(), fty, 0, 0, 0, fsym, 0))
                     let _ = p_eat(TK_COMMA)
                 }
                 p_expect(TK_RBRACE, "`}`")
             }
             if p_eat(TK_EQ) { let _ = parse_expr() }
-            let vid = ast_new(NK_VARIANT, vst, p_prev_end(), vfields.len(), 0, 0, 0, vname, "")
-            ast_set_children(vid, vfields)
-            vars.push(vid)
+            let arity = g_kid_stk.len() - fmark
+            let vid = ast_new_sym(NK_VARIANT, vst, p_prev_end(), arity, 0, 0, 0, vsym, 0)
+            ast_commit_kids(vid, fmark)
+            g_kid_stk.push(vid)
             let _ = p_eat(TK_COMMA)
         }
         p_expect(TK_RBRACE, "`}`")
     }
-    let id = ast_new(NK_ENUM, st, p_prev_end(), is_pub, 0, 0, 0, name, "")
-    ast_set_children(id, vars)
+    let id = ast_new_sym(NK_ENUM, st, p_prev_end(), is_pub, 0, 0, 0, name_sym, 0)
+    ast_commit_kids(id, mark)
     id
 }
 
@@ -2304,165 +2465,165 @@ fn parse_item() -> i64 {
     if p_eat(TK_MUST) { flags = flags | FN_MUST }
     if p_eat(TK_COPY) { }
 
-    let k = p_kind()
-    if k == TK_FN { return parse_fn_item(flags, "") }
+    let k = g_tok_kind[g_p_pos]
+    if k == TK_FN { return parse_fn_item(flags, 0) }
     if k == TK_STRUCT { return parse_struct_item(is_pub | sflags) }
     if k == TK_ENUM { return parse_enum_item(is_pub) }
     if k == TK_UNION {
-        p_bump()
-        let name = p_ident()
+        g_p_pos += 1
+        let nsym = p_ident_sym()
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
         if p_at(TK_LBRACE) { p_skip_balanced(TK_LBRACE, TK_RBRACE) }
-        return ast_new(NK_STRUCT, st, p_prev_end(), is_pub, 0, 0, 0, name, "")
+        return ast_new_sym(NK_STRUCT, st, p_prev_end(), is_pub, 0, 0, 0, nsym, 0)
     }
     if k == TK_TYPE {
-        p_bump()
-        let name = p_ident()
+        g_p_pos += 1
+        let nsym = p_ident_sym()
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
         p_expect(TK_EQ, "`=`")
         let ty = parse_type()
-        return ast_new(NK_TYPE_ALIAS, st, p_prev_end(), ty, is_pub, 0, 0, name, "")
+        return ast_new_sym(NK_TYPE_ALIAS, st, p_prev_end(), ty, is_pub, 0, 0, nsym, 0)
     }
     if k == TK_CONST {
-        p_bump()
-        let name = p_ident()
+        g_p_pos += 1
+        let nsym = p_ident_sym()
         var ty: i64 = -1
         if p_eat(TK_COLON) { ty = parse_type() }
         p_expect(TK_EQ, "`=`")
         let init_e = parse_expr()
-        return ast_new(NK_CONST, st, p_prev_end(), ty, init_e, is_pub, 0, name, "")
+        return ast_new_sym(NK_CONST, st, p_prev_end(), ty, init_e, is_pub, 0, nsym, 0)
     }
     // `static [mut] name: Ty = init`
-    if k == TK_IDENT && str.eq(p_text(), "static") {
-        p_bump()
+    if k == TK_IDENT && g_tok_sym[g_p_pos] == SYM_STATIC {
+        g_p_pos += 1
         var is_mut: i64 = 0
         if p_eat(TK_MUT) { is_mut = 1 }
-        let name = p_ident()
+        let nsym = p_ident_sym()
         var ty: i64 = -1
         if p_eat(TK_COLON) { ty = parse_type() }
         p_expect(TK_EQ, "`=`")
         let init_e = parse_expr()
-        return ast_new(NK_STATIC, st, p_prev_end(), ty, init_e, is_mut, is_pub, name, "")
+        return ast_new_sym(NK_STATIC, st, p_prev_end(), ty, init_e, is_mut, is_pub, nsym, 0)
     }
     if k == TK_TEST {
-        p_bump()
-        var tname: str = "test"
-        if p_at(TK_STR) { tname = p_text(); p_bump() }
+        g_p_pos += 1
+        var tname_lit: i64 = SYM_TEST
+        if p_at(TK_STR) { tname_lit = ast_lit_put(p_text()); g_p_pos += 1 }
         let body = parse_block()
-        return ast_new(NK_TEST, st, p_prev_end(), body, 0, 0, 0, tname, "")
+        return ast_new_sym(NK_TEST, st, p_prev_end(), body, 0, 0, 0, tname_lit, 0)
     }
     if k == TK_EFFECT {
-        p_bump()
-        let name = p_ident()
+        g_p_pos += 1
+        let nsym = p_ident_sym()
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
-        var ops = Vec.new()
+        let mark = g_kid_stk.len()
         if p_eat(TK_LBRACE) {
             while !p_at(TK_RBRACE) && !p_eof() {
                 let loop_pos = g_p_pos
-                if p_at(TK_IDENT) && (str.eq(p_text(), "once") || str.eq(p_text(), "multi") || str.eq(p_text(), "tail")) {
-                    p_bump()
+                if p_at_sym(SYM_ONCE) || p_at_sym(SYM_MULTI) || p_at_sym(SYM_TAIL) {
+                    g_p_pos += 1
                 }
-                if p_at(TK_FN) { ops.push(parse_fn_item(0, name)) }
+                if p_at(TK_FN) { g_kid_stk.push(parse_fn_item(0, nsym)) }
                 else { p_bump() }
                 if g_p_pos == loop_pos { p_bump() }
             }
             p_expect(TK_RBRACE, "`}`")
         }
-        let id = ast_new(NK_EFFECT, st, p_prev_end(), is_pub, 0, 0, 0, name, "")
-        ast_set_children(id, ops)
+        let id = ast_new_sym(NK_EFFECT, st, p_prev_end(), is_pub, 0, 0, 0, nsym, 0)
+        ast_commit_kids(id, mark)
         return id
     }
     if k == TK_HANDLER {
-        p_bump()
+        g_p_pos += 1
         var name: str = p_ident()
         while p_eat(TK_DOT) {
             name = str.concat(name, str.concat(".", p_ident()))
         }
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
         if p_at(TK_LPAREN) { p_skip_balanced(TK_LPAREN, TK_RPAREN) }
-        var eff_name: str = ""
+        var eff_sym: i64 = 0
         if p_eat(TK_FOR) {
             let et = parse_type()
-            eff_name = g_n_s0.get(et)
+            eff_sym = g_n_sym0[et]
         }
         if p_eat(TK_WITH) { let _ = parse_effect_row_skip() }
         if p_at(TK_LBRACE) { p_skip_balanced(TK_LBRACE, TK_RBRACE) }
-        return ast_new(NK_HANDLER, st, p_prev_end(), 0, 0, 0, 0, name, eff_name)
+        return ast_new_sym(NK_HANDLER, st, p_prev_end(), 0, 0, 0, 0, sym_intern_str(name), eff_sym)
     }
     if k == TK_TRAIT {
-        p_bump()
-        let name = p_ident()
+        g_p_pos += 1
+        let nsym = p_ident_sym()
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
         if p_eat(TK_COLON) { let _ = parse_type() }
-        var methods = Vec.new()
+        let mark = g_kid_stk.len()
         if p_eat(TK_LBRACE) {
             while !p_at(TK_RBRACE) && !p_eof() {
                 let loop_pos = g_p_pos
-                if p_at(TK_FN) { methods.push(parse_fn_item(0, name)) }
+                if p_at(TK_FN) { g_kid_stk.push(parse_fn_item(0, nsym)) }
                 else { p_bump() }
                 if g_p_pos == loop_pos { p_bump() }
             }
             p_expect(TK_RBRACE, "`}`")
         }
-        let id = ast_new(NK_TRAIT, st, p_prev_end(), is_pub, 0, 0, 0, name, "")
-        ast_set_children(id, methods)
+        let id = ast_new_sym(NK_TRAIT, st, p_prev_end(), is_pub, 0, 0, 0, nsym, 0)
+        ast_commit_kids(id, mark)
         return id
     }
     if k == TK_IMPL {
-        p_bump()
+        g_p_pos += 1
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
         let t1 = parse_type()
-        var target: str = g_n_s1.get(t1)
-        var tr_name: str = ""
+        var target_sym: i64 = g_n_sym1[t1]
+        var tr_sym: i64 = 0
         if p_eat(TK_FOR) {
-            tr_name = target
+            tr_sym = target_sym
             let t2 = parse_type()
-            target = g_n_s1.get(t2)
+            target_sym = g_n_sym1[t2]
         }
         if p_eat(TK_WHERE) {
             while !p_at(TK_LBRACE) && !p_eof() { p_bump() }
         }
-        var methods = Vec.new()
+        let mark = g_kid_stk.len()
         if p_eat(TK_LBRACE) {
             while !p_at(TK_RBRACE) && !p_eof() {
                 let loop_pos = g_p_pos
                 var mf: i64 = parse_item_attrs() & 0xFFFF
                 if p_eat(TK_PUB) { mf = mf | FN_PUB }
                 if p_eat(TK_MUST) { mf = mf | FN_MUST }
-                if p_at(TK_FN) { methods.push(parse_fn_item(mf, target)) }
+                if p_at(TK_FN) { g_kid_stk.push(parse_fn_item(mf, target_sym)) }
                 else { p_bump() }
                 if g_p_pos == loop_pos { p_bump() }
             }
             p_expect(TK_RBRACE, "`}`")
         }
-        let id = ast_new(NK_IMPL, st, p_prev_end(), 0, 0, 0, 0, target, tr_name)
-        ast_set_children(id, methods)
+        let id = ast_new_sym(NK_IMPL, st, p_prev_end(), 0, 0, 0, 0, target_sym, tr_sym)
+        ast_commit_kids(id, mark)
         return id
     }
     if k == TK_EXTERN {
-        p_bump()
-        var abi: str = "C"
-        if p_at(TK_STR) { abi = p_text(); p_bump() }
-        var fns = Vec.new()
+        g_p_pos += 1
+        var abi_sym: i64 = SYM_C_UPPER
+        if p_at(TK_STR) { abi_sym = sym_intern_str(p_text()); g_p_pos += 1 }
+        let mark = g_kid_stk.len()
         if p_eat(TK_LBRACE) {
             while !p_at(TK_RBRACE) && !p_eof() {
                 let loop_pos = g_p_pos
                 if p_eat(TK_PUB) {}
-                if p_at(TK_FN) { fns.push(parse_fn_item(FN_EXTERN, "")) }
+                if p_at(TK_FN) { g_kid_stk.push(parse_fn_item(FN_EXTERN, 0)) }
                 else { p_bump() }
                 if g_p_pos == loop_pos { p_bump() }
             }
             p_expect(TK_RBRACE, "`}`")
         } else if p_at(TK_FN) {
-            fns.push(parse_fn_item(FN_EXTERN, ""))
+            g_kid_stk.push(parse_fn_item(FN_EXTERN, 0))
         }
-        let id = ast_new(NK_EXTERN, st, p_prev_end(), 0, 0, 0, 0, abi, "")
-        ast_set_children(id, fns)
+        let id = ast_new_sym(NK_EXTERN, st, p_prev_end(), 0, 0, 0, 0, abi_sym, 0)
+        ast_commit_kids(id, mark)
         return id
     }
-    if k == TK_IDENT && str.eq(p_text(), "bench") {
-        p_bump()
-        if p_at(TK_STR) { p_bump() }
+    if k == TK_IDENT && g_tok_sym[g_p_pos] == SYM_BENCH {
+        g_p_pos += 1
+        if p_at(TK_STR) { g_p_pos += 1 }
         if p_at(TK_LBRACE) { p_skip_balanced(TK_LBRACE, TK_RBRACE) }
         return -1
     }
@@ -2475,42 +2636,72 @@ fn parse_item() -> i64 {
 // Parse a single source file into the current AST pool (does NOT reset `g_n_*`!).
 pub fn parse_file_into_ast(src: str, file_dir: str, span_base: i64) -> i64 {
     lex_source(src)
+    ast_reserve(g_n_kind.len() + tok_count())
     g_p_pos = 0
     g_p_no_struct = 0
     g_p_span_base = span_base
     g_p_cur_dir = file_dir
     g_p_src = src
+    g_p_has_include = 0
 
-    var items = Vec.new()
+    let mark = g_kid_stk.len()
     while !p_eof() {
         let loop_pos = g_p_pos
         if p_eat(TK_SEMI) { continue }
         if p_at(TK_USE) {
-            p_bump()
-            parse_import_paths("", items)
+            g_p_pos += 1
+            parse_import_paths("")
             let _ = p_eat(TK_SEMI)
             continue
         }
         let it = parse_item()
-        if it >= 0 { items.push(it) }
+        if it >= 0 { g_kid_stk.push(it) }
         if g_p_pos == loop_pos { p_bump() }
     }
-    let m = ast_new(NK_MODULE, span_base, span_base + str.len(src), 0, 0, 0, 0, "", "")
-    ast_set_children(m, items)
+    let m = ast_new_sym(NK_MODULE, span_base, span_base + str.len(src), 0, 0, 0, 0, 0, 0)
+    ast_commit_kids(m, mark)
     m
 }
 
 // ---------------------------------------------------------------------------
 // Recursive Module Linker (Embedded `std.*` + Local Multi-File Project Imports)
 // ---------------------------------------------------------------------------
-fn item_def_name(id: i64) -> str {
+fn item_def_sym(id: i64) -> i64 {
     let k: i64 = g_n_kind[id]
     if k == NK_FN || k == NK_STRUCT || k == NK_ENUM || k == NK_TYPE_ALIAS ||
         k == NK_CONST || k == NK_STATIC || k == NK_EFFECT || k == NK_TRAIT
     {
-        return g_n_s0.get(id)
+        return g_n_sym0[id]
     }
-    ""
+    0
+}
+
+fn push_hex_u64(mut sb: StringBuilder, v: i64) {
+    var sh: i64 = 60
+    while sh >= 0 {
+        let nib = (v >> sh) & 15
+        if nib < 10 { sb.push_byte(48 + nib) }
+        else { sb.push_byte(87 + nib) }
+        sh -= 4
+    }
+}
+
+// Deterministic 64-hex-char fingerprint for embedded std modules (already bound
+// to the compiler image digest by `compiler_identity()` in `native_cache.grace`).
+fn fast_std_hash64(canon: str, src: str) -> str {
+    let b = Bytes.from_str(src)
+    let n = b.len()
+    let half = n / 2
+    let h0 = b.slice_hash(0, n)
+    let h1 = b.slice_hash(0, half) ^ (n * 0x9E3779B97F4A7C15)
+    let h2 = b.slice_hash(half, n - half) ^ sym_intern_str(canon)
+    let h3 = (h0 ^ (h1 * 0xBF58476D1CE4E5B9)) ^ (h2 * 0x94D049BB133111EB)
+    var sb = StringBuilder.with_capacity(64)
+    push_hex_u64(mut sb, h0)
+    push_hex_u64(mut sb, h1)
+    push_hex_u64(mut sb, h2)
+    push_hex_u64(mut sb, h3)
+    sb.finish()
 }
 
 fn resolve_local_module_path(use_path: str, entry_dir: str) -> str with fs.Read {
@@ -2586,18 +2777,24 @@ fn link_set_visiting(mid: i64, val: i64) {
 }
 
 fn link_append_dep(mid: i64, dep_key: str) {
-    if str.len(dep_key) == 0 { return }
+    let dlen = str.len(dep_key)
+    if dlen == 0 { return }
     let prev = g_mod_deps_str.get(mid)
-    if str.len(prev) == 0 {
+    let plen = str.len(prev)
+    if plen == 0 {
         g_mod_deps_str.set(mid, dep_key)
         return
     }
-    // Deduplicate comma-separated direct deps
-    let parts = str.split(prev, ",")
-    var i: i64 = 0
-    while i < parts.len() {
-        if str.eq(parts.get(i), dep_key) { return }
-        i += 1
+    // Deduplicate comma-separated direct deps without allocating a StrVec
+    var pos: i64 = 0
+    while pos <= plen - dlen {
+        let hit = str.find_from(prev, dep_key, pos)
+        if hit < 0 { break }
+        let ok_l = hit == 0 || str.byte_at(prev, hit - 1) == 44
+        let end_p = hit + dlen
+        let ok_r = end_p == plen || str.byte_at(prev, end_p) == 44
+        if ok_l && ok_r { return }
+        pos = hit + 1
     }
     g_mod_deps_str.set(mid, str.concat(prev, str.concat(",", dep_key)))
 }
@@ -2607,6 +2804,12 @@ fn link_append_dep(mid: i64, dep_key: str) {
 fn ensure_module_loaded(request: str, entry_dir: str) -> i64 with fs.Read {
     let mod_path = platform_module(g_link_platform, request)
     if str.len(mod_path) == 0 { return -1 }
+    // Fast O(1) cache hit BEFORE touching the filesystem or slicing `std.*`!
+    if g_mod_by_key.contains(mod_path) {
+        let ex = g_mod_by_key.get_or(mod_path, -1)
+        if ex >= 0 && ex < g_link_visiting.len() && g_link_visiting[ex] == 1 { g_link_has_cycle = 1 }
+        return ex
+    }
     var is_std = false
     var canon: str = mod_path
     var fpath: str = ""
@@ -2617,27 +2820,21 @@ fn ensure_module_loaded(request: str, entry_dir: str) -> i64 with fs.Read {
         if !embedded_has_std(rest) { return -1 }
         is_std = true
         canon = str.concat("std.", rest)
-        if g_mod_by_key.contains(canon) {
-            let ex = g_mod_by_key.get_or(canon, -1)
-            if ex >= 0 && ex < g_link_visiting.len() && g_link_visiting[ex] == 1 { g_link_has_cycle = 1 }
-            return ex
-        }
         fpath = str.concat("std/", str.concat(rest, ".grace"))
         src = embedded_std_source(rest)
     } else {
         fpath = resolve_local_module_path(mod_path, entry_dir)
         if str.len(fpath) == 0 { return -1 }
-        if g_mod_by_key.contains(canon) {
-            let ex = g_mod_by_key.get_or(canon, -1)
-            if ex >= 0 && ex < g_link_visiting.len() && g_link_visiting[ex] == 1 { g_link_has_cycle = 1 }
-            return ex
-        }
         src = fs.read_text(fpath)
     }
 
     let mid = mod_register_module(canon)
-    let src_hash = crypto.sha256_str(src)
-    g_mod_fpath.set(mid, fpath)
+    let src_hash = if is_std && g_link_allow_gmeta == 0 {
+        fast_std_hash64(canon, src)
+    } else {
+        crypto.sha256_str(src)
+    }
+    mod_set_fpath(mid, fpath)
     g_mod_src_hash.set(mid, src_hash)
     link_set_visiting(mid, 1)
 
@@ -2694,7 +2891,7 @@ fn load_module_deps(mid: i64, entry_dir: str) with fs.Read {
         let it = ast_child(mod_node, i)
         if g_n_kind[it] == NK_USE {
             let uk: i64 = g_n_i0[it]
-            let upath = g_n_s0.get(it)
+            let upath = ast_str0(it)
             if uk == USE_AUTO {
                 let tmod = ensure_module_loaded(upath, entry_dir)
                 if tmod >= 0 {
@@ -2708,14 +2905,14 @@ fn load_module_deps(mid: i64, entry_dir: str) with fs.Read {
                     let sym = path_last_segment(upath)
                     let pmod = ensure_module_loaded(parent_mod, entry_dir)
                     if pmod >= 0 {
-                        let al = g_n_s1.get(it)
+                        let al = ast_str1(it)
                         g_n_i0[it] = USE_SYMBOL
                         g_n_i1[it] = pmod
-                        g_n_s0.set(it, parent_mod)
+                        ast_set_sym0(it, sym_intern_str(parent_mod))
                         if str.len(al) > 0 {
-                            g_n_s1.set(it, str.concat(sym, str.concat("=", al)))
+                            ast_set_sym1(it, sym_intern_str(str.concat(sym, str.concat("=", al))))
                         } else {
-                            g_n_s1.set(it, sym)
+                            ast_set_sym1(it, sym_intern_str(sym))
                         }
                         link_append_dep(mid, g_mod_key.get(pmod))
                     } else {
@@ -2754,15 +2951,15 @@ fn register_module_defs(mid: i64) {
     var i: i64 = 0
     while i < n {
         let it = ast_child(mod_node, i)
-        let dn = item_def_name(it)
-        if str.len(dn) > 0 {
-            mod_register_def(mid, dn, it, mod_item_is_pub(it))
+        let dsym = item_def_sym(it)
+        if dsym > 0 {
+            mod_register_def_sym(mid, dsym, it, mod_item_is_pub(it))
         }
         if g_n_kind[it] == NK_EXTERN {
             var fi = 0
             while fi < ast_clen(it) {
                 let f = ast_child(it, fi)
-                mod_register_def(mid, g_n_s0.get(f), f, mod_item_is_pub(f))
+                mod_register_def_sym(mid, g_n_sym0[f], f, mod_item_is_pub(f))
                 fi += 1
             }
         }
@@ -2771,8 +2968,7 @@ fn register_module_defs(mid: i64) {
             var vi: i64 = 0
             while vi < nv {
                 let v = ast_child(it, vi)
-                let vname = g_n_s0.get(v)
-                g_mod_var_enum.insert(mod_key_of(mid, vname), it)
+                mod_register_var_sym(mid, g_n_sym0[v], it)
                 vi += 1
             }
         }
@@ -2791,44 +2987,43 @@ fn bind_module_imports(mid: i64) {
             let uk: i64 = g_n_i0[it]
             let tmod: i64 = g_n_i1[it]
             if tmod < 0 { i += 1; continue }
-            let upath = g_n_s0.get(it)
-            let spec = g_n_s1.get(it)
             if uk == USE_MODULE {
-                var al: str = spec
-                if str.len(al) == 0 { al = path_last_segment(upath) }
-                mod_add_alias(mid, al, tmod)
+                var al_sym: i64 = g_n_sym1[it]
+                if al_sym <= 0 { al_sym = sym_intern_str(path_last_segment(ast_str0(it))) }
+                mod_add_alias_sym(mid, al_sym, tmod)
             } else if uk == USE_SYMBOL {
+                let spec_sym: i64 = g_n_sym1[it]
+                let spec = sym_str(spec_sym)
                 let eq = str.find(spec, "=")
-                var orig: str = spec
-                var local: str = spec
+                var orig_sym = spec_sym
+                var local_sym = spec_sym
                 if eq >= 0 {
-                    orig = str.slice(spec, 0, eq)
-                    local = str.slice(spec, eq + 1, str.len(spec))
+                    orig_sym = sym_intern_str(str.slice(spec, 0, eq))
+                    local_sym = sym_intern_str(str.slice(spec, eq + 1, str.len(spec)))
                 }
-                let target_node = mod_resolve_member(tmod, orig)
+                let target_node = mod_resolve_member_sym(tmod, orig_sym)
                 if target_node < 0 {
                     diag_error(
                         "unknown_module_item",
-                        str.concat("module `", str.concat(g_mod_key.get(tmod), str.concat("` has no item `", str.concat(orig, "`")))),
+                        str.concat("module `", str.concat(g_mod_key.get(tmod), str.concat("` has no item `", str.concat(sym_str(orig_sym), "`")))),
                         g_n_start[it], g_n_end[it],
                         ""
                     )
                 } else if tmod != mid && g_res_pub == 0 {
                     diag_error(
                         "private_item",
-                        str.concat("item `", str.concat(orig, str.concat("` in module `", str.concat(g_mod_key.get(tmod), "` is private")))),
+                        str.concat("item `", str.concat(sym_str(orig_sym), str.concat("` in module `", str.concat(g_mod_key.get(tmod), "` is private")))),
                         g_n_start[it], g_n_end[it],
                         "mark the item `pub` to import it"
                     )
                 } else {
-                    mod_add_sym_import(mid, local, tmod, orig)
-                    // If importing a pub enum, also make its variants resolvable
+                    mod_add_sym_import_sym(mid, local_sym, tmod, orig_sym)
                     if g_n_kind[target_node] == NK_ENUM {
                         let nv = ast_clen(target_node)
                         var vi: i64 = 0
                         while vi < nv {
-                            let vname = g_n_s0.get(ast_child(target_node, vi))
-                            g_mod_var_enum.insert(mod_key_of(mid, vname), target_node)
+                            let v = ast_child(target_node, vi)
+                            mod_register_var_sym(mid, g_n_sym0[v], target_node)
                             vi += 1
                         }
                     }
@@ -2840,15 +3035,15 @@ fn bind_module_imports(mid: i64) {
                     var j: i64 = 0
                     while j < tn {
                         let tit = ast_child(troot, j)
-                        let dn = item_def_name(tit)
-                        if str.len(dn) > 0 && (tmod == mid || mod_item_is_pub(tit) != 0) {
-                            mod_add_sym_import(mid, dn, tmod, dn)
+                        let dsym = item_def_sym(tit)
+                        if dsym > 0 && (tmod == mid || mod_item_is_pub(tit) != 0) {
+                            mod_add_sym_import_sym(mid, dsym, tmod, dsym)
                             if g_n_kind[tit] == NK_ENUM {
                                 let nv = ast_clen(tit)
                                 var vi: i64 = 0
                                 while vi < nv {
-                                    let vname = g_n_s0.get(ast_child(tit, vi))
-                                    g_mod_var_enum.insert(mod_key_of(mid, vname), tit)
+                                    let v = ast_child(tit, vi)
+                                    mod_register_var_sym(mid, g_n_sym0[v], tit)
                                     vi += 1
                                 }
                             }
@@ -2867,8 +3062,24 @@ pub fn parse_program_opts(entry_path: str, entry_src: str, allow_gmeta: bool, mo
     parse_program_for_target(entry_path, entry_src, allow_gmeta, mode_key, native_host())
 }
 
+fn p_cli_wants_eager_ast() -> bool {
+    let n = sys.argc()
+    var i: i64 = 1
+    while i < n {
+        let a = sys.arg(i)
+        if str.eq(a, "--supercompile") || str.eq(a, "--pe") { return true }
+        i += 1
+    }
+    false
+}
+
 pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bool, mode_key: str, target: i64) -> i64 with fs.Read {
+    g_p_has_view = 0
+    g_p_has_server = 0
     ast_init()
+    if !allow_gmeta && (str.eq(mode_key, "mir") || str.starts_with(mode_key, "check-")) && !p_cli_wants_eager_ast() {
+        ast_begin_lazy()
+    }
     g_link_platform = target
     link_reset_visiting()
     // A stub may omit diagnostics and has no executable body. Never opt in
@@ -2880,7 +3091,7 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
 
     // Module 0 is always the entry file
     let root_mid = mod_register_module("main")
-    g_mod_fpath.set(root_mid, entry_path)
+    mod_set_fpath(root_mid, entry_path)
     g_mod_src_hash.set(root_mid, crypto.sha256_str(entry_src))
     link_set_visiting(root_mid, 1)
     ast_register_source(0, str.len(entry_src), entry_path, entry_src)
@@ -2899,7 +3110,6 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
     // entry module's imports and subjects them to the normal resolver and checker.
     if str.eq(mode_key, "mir") {
         let _ = ensure_module_loaded("std.rt_core", entry_dir)
-        let _ = ensure_module_loaded("std.rt_swisstable", entry_dir)
         if g_mod_by_key.contains("std.ui") && !target_windows(target) {
             let _ = ensure_module_loaded("std.rt_ui_core", entry_dir)
             let _ = ensure_module_loaded("std.rt_ui_reactive", entry_dir)
@@ -2907,15 +3117,8 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
             let _ = ensure_module_loaded("std.rt_ui_ssr", entry_dir)
             let _ = ensure_module_loaded("std.rt_ui_rpc", entry_dir)
             let _ = ensure_module_loaded("std.rt_ui_platform", entry_dir)
-        } else {
-            var fi = 0
-            while fi < g_n_kind.len() {
-                if g_n_kind[fi] == NK_FN && (g_n_i0[fi] & FN_SERVER) != 0 {
-                    let _ = ensure_module_loaded("std.rt_ui_rpc", entry_dir)
-                    break
-                }
-                fi += 1
-            }
+        } else if g_p_has_server != 0 {
+            let _ = ensure_module_loaded("std.rt_ui_rpc", entry_dir)
         }
         if target != NATIVE_WEB && (g_mod_by_key.contains("std.net") || g_mod_by_key.contains("std.http")) {
             let _ = ensure_module_loaded("std.rt_net_http", entry_dir)
@@ -2928,16 +3131,16 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
         if g_mod_by_key.contains("std.regex") { let _ = ensure_module_loaded("std.regex_pure", entry_dir) }
         if g_mod_by_key.contains("std.cli") { let _ = ensure_module_loaded("std.cli_pure", entry_dir) }
         // html and ui literals lower directly even without an explicit import.
-        var has_view = g_mod_by_key.contains("std.web")
-        var vi = 0
-        while !has_view && vi < g_n_kind.len() {
-            has_view = g_n_kind[vi] == NK_VIEW
-            vi += 1
+        if g_p_has_view != 0 || g_mod_by_key.contains("std.web") {
+            let _ = ensure_module_loaded("std.web_pure", entry_dir)
         }
-        if has_view { let _ = ensure_module_loaded("std.web_pure", entry_dir) }
         if g_mod_by_key.contains("std.sys") || g_mod_by_key.contains("std.fs") ||
            g_mod_by_key.contains("std.time") || g_mod_by_key.contains("std.sqlite") {
             let _ = ensure_module_loaded("std.rt_fs_sys_time", entry_dir)
+        }
+        if g_mod_by_key.contains("std.collections") || g_mod_by_key.contains("std.web_pure") ||
+           g_mod_by_key.contains("std.prelude") {
+            let _ = ensure_module_loaded("std.rt_swisstable", entry_dir)
         }
     }
 

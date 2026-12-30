@@ -5,7 +5,7 @@
 
 use std.str
 use std.math
-use std.collections.{StrMap, Dict}
+use std.collections.{HashMap}
 use compiler.ast.*
 use compiler.mir.*
 use compiler.mir_rpc.{mir_rpc_call, mir_rpc_register}
@@ -50,65 +50,246 @@ const FT_F64: i64  = 9
 const FT_BOOL: i64 = 10
 
 // ===========================================================================
-// 2. Global Frontend Lowering State Tables
+// 2. Global Frontend Lowering State Tables (100% Symbol-Driven & Integer-Keyed)
 // ===========================================================================
 
 static mut g_ml_inited: i64        = 0
+static mut g_ml_syms_inited: i64   = 0
 static mut g_ml_checked_arith: i64 = 0
 static mut g_ml_elided_bounds: i64 = 0
 static mut g_ml_elided_div0: i64   = 0
 pub static mut g_ml_cur_mod: i64       = 0
 static mut g_ml_helper_id: i64     = 0
+static mut g_ml_has_server_fn: i64 = 0
 
-// Module-level symbol & type metadata
-static mut g_ml_const_i64: StrMap      = 0
-static mut g_ml_const_str_idx: StrMap  = 0
-static mut g_ml_const_str_val: StrVec  = 0
-static mut g_ml_static_kind: StrMap    = 0
-static mut g_ml_static_mty: StrMap     = 0
-static mut g_ml_static_decl: StrMap    = 0
-static mut g_ml_static_stype: Dict     = 0
-static mut g_ml_static_velem: Dict     = 0
+// Pre-interned runtime & method SymIds (populated once per process)
+static mut ML_RT_STR_FREE: i64 = 0
+static mut ML_RT_FREE: i64 = 0
+static mut ML_RT_VEC_FREE: i64 = 0
+static mut ML_RT_VEC_DROP_BUF: i64 = 0
+static mut ML_RT_BYTES_FREE: i64 = 0
+static mut ML_RT_BYTES_DROP_BUF: i64 = 0
+static mut ML_RT_ARENA_FREE: i64 = 0
+static mut ML_RT_MAP_FREE: i64 = 0
+static mut ML_RT_SET_FREE: i64 = 0
+static mut ML_RT_STRMAP_FREE: i64 = 0
+static mut ML_RT_BITSET_FREE: i64 = 0
+static mut ML_RT_DEQUE_FREE: i64 = 0
+static mut ML_RT_HEAP_FREE: i64 = 0
+static mut ML_RT_SB_FREE: i64 = 0
+static mut ML_RT_STRVEC_FREE: i64 = 0
+static mut ML_RT_HTML_FREE: i64 = 0
+static mut ML_RT_UI_FREE: i64 = 0
+static mut ML_RT_HTTP_FREE: i64 = 0
+static mut ML_RT_JSON_FREE: i64 = 0
+static mut ML_RT_RNG_FREE: i64 = 0
+static mut ML_RT_ATOMIC_FREE: i64 = 0
+static mut ML_RT_MUTEX_FREE: i64 = 0
+static mut ML_RT_JB_FREE: i64 = 0
+static mut ML_RT_DICT_FREE: i64 = 0
+static mut ML_RT_REGEX_FREE: i64 = 0
+static mut ML_RT_CLI_FREE: i64 = 0
+static mut ML_RT_HTTP_RESP_FREE: i64 = 0
+static mut ML_RT_HTTP_CRESP_FREE: i64 = 0
+static mut ML_RT_EVLOOP_FREE: i64 = 0
+static mut ML_RT_TRAP: i64 = 0
+static mut ML_RT_ALLOC_STRUCT_SLOW: i64 = 0
+static mut ML_RT_ALLOC: i64 = 0
+static mut ML_RT_ARENA_PUSH: i64 = 0
+static mut ML_RT_ARENA_POP: i64 = 0
+static mut ML_RT_SIM_ENTER: i64 = 0
+static mut ML_RT_SIM_LEAVE: i64 = 0
+static mut ML_RT_SIM_RACE2: i64 = 0
+static mut ML_RT_VEC_GROW: i64 = 0
+static mut ML_RT_VEC_POP: i64 = 0
+static mut ML_RT_VEC_CLEAR: i64 = 0
+static mut ML_RT_BYTES_GROW: i64 = 0
+static mut ML_RT_BYTES_NEW: i64 = 0
+static mut ML_RT_BYTES_INIT: i64 = 0
+static mut ML_RT_BYTES_INIT_CAP: i64 = 0
+static mut ML_RT_BYTES_INIT_ZEROED: i64 = 0
+static mut ML_RT_VEC_INIT: i64 = 0
+static mut ML_RT_VEC_INIT_CAP: i64 = 0
+static mut ML_RT_VEC_INIT_ZEROED: i64 = 0
+static mut ML_RT_BUF_GROW: i64 = 0
+static mut ML_RT_BUF_RESERVE: i64 = 0
+static mut ML_RT_BUF_RESIZE_ZEROED: i64 = 0
+static mut ML_RT_BUF_INIT_CAP: i64 = 0
+static mut ML_RT_BUF_INIT_ZEROED: i64 = 0
+static mut ML_RT_STR_LEN: i64 = 0
+static mut ML_RT_STR_EQ: i64 = 0
+static mut ML_RT_STR_CMP: i64 = 0
+static mut ML_RT_STR_CONCAT: i64 = 0
+static mut ML_RT_STR_BYTE_AT: i64 = 0
+static mut ML_RT_STR_FIND: i64 = 0
+static mut ML_RT_STR_FROM_F64: i64 = 0
+static mut ML_RT_STR_PARSE_I64_OR: i64 = 0
+static mut ML_RT_STR_PARSE_F64_OR: i64 = 0
+static mut ML_RT_SB_WITH_CAP: i64 = 0
+static mut ML_RT_SB_PUSH_STR: i64 = 0
+static mut ML_RT_SB_PUSH_I64: i64 = 0
+static mut ML_RT_SB_PUSH_F64: i64 = 0
+static mut ML_RT_SB_FINISH: i64 = 0
+static mut ML_RT_SB_LEN: i64 = 0
+static mut ML_RT_SB_CAP: i64 = 0
+static mut ML_RT_VEC_WITH_CAP: i64 = 0
+static mut ML_RT_VEC_PUSH: i64 = 0
+static mut ML_RT_STRVEC_WITH_CAP: i64 = 0
+static mut ML_RT_STRVEC_PUSH: i64 = 0
+static mut ML_RT_STRVEC_GET: i64 = 0
+static mut ML_RT_STRVEC_SET: i64 = 0
+static mut ML_RT_STRVEC_LEN: i64 = 0
+static mut ML_RT_MAP_GET_OR: i64 = 0
+static mut ML_RT_MAP_INSERT: i64 = 0
+static mut ML_RT_MAP_LEN: i64 = 0
+static mut ML_RT_STRMAP_GET_OR: i64 = 0
+static mut ML_RT_STRMAP_INSERT: i64 = 0
+static mut ML_RT_DICT_GET: i64 = 0
+static mut ML_RT_DICT_SET: i64 = 0
+static mut ML_RT_JSON_PARSE_OWNED: i64 = 0
+static mut ML_RT_PRINTLN_STR: i64 = 0
+static mut ML_RT_RT_INIT: i64 = 0
+static mut ML_RT_UI_ELEM: i64 = 0
+static mut ML_RT_UI_BEGIN_CHILD: i64 = 0
+static mut ML_RT_UI_END_CHILD: i64 = 0
+static mut ML_RT_UI_SET_PROP_BOOL: i64 = 0
+static mut ML_RT_UI_SET_PROP_STR: i64 = 0
+static mut ML_RT_UI_SET_PROP_F64: i64 = 0
+static mut ML_RT_UI_SET_PROP_I64: i64 = 0
+static mut ML_RT_UI_SET_PROP_FN: i64 = 0
+static mut ML_RT_UI_SET_STYLE: i64 = 0
+static mut ML_RT_UI_APPEND_CHILD: i64 = 0
+static mut ML_RT_UI_APPEND_TEXT: i64 = 0
+static mut ML_RT_UI_APPEND_BOOL: i64 = 0
+static mut ML_RT_UI_APPEND_I64: i64 = 0
+static mut ML_RT_UI_FRAGMENT: i64 = 0
+static mut ML_RT_UI_PROP_F64: i64 = 0
+static mut ML_RT_HTML_WITH_CAP: i64 = 0
+static mut ML_RT_HTML_RAW_LEN: i64 = 0
+static mut ML_RT_HTML_RAW: i64 = 0
+static mut ML_RT_HTML_TEXT: i64 = 0
+static mut ML_RT_HTML_BOOL: i64 = 0
+static mut ML_RT_HTML_I64: i64 = 0
+static mut ML_RT_HTML_CODE_GRACE: i64 = 0
+static mut ML_RT_HTML_FINISH: i64 = 0
 
-static mut g_ml_ui_methods: StrMap     = 0
-static mut g_ml_ui_owned: StrMap       = 0
-static mut g_ml_exports: StrVec        = 0
-static mut g_ml_fn_ret_kind: StrMap    = 0
-static mut g_ml_fn_ret_mtys: StrMap     = 0
-static mut g_ml_fn_ret_stype: Dict     = 0
-static mut g_ml_fn_ret_tkinds: Dict    = 0
-static mut g_ml_fn_ret_velem: Dict     = 0
-static mut g_ml_fn_param_mtys: Dict    = 0
-static mut g_ml_fn_param_count: StrMap = 0
-static mut g_ml_fn_ref_mask: StrMap    = 0
-static mut g_ml_fn_ret_is_ref: StrMap  = 0
-static mut g_ml_fn_thunk_gid: StrMap   = 0
-static mut g_ml_fn_thunk_fid: StrMap   = 0
-static mut g_ml_throwing_fns: StrMap   = 0
-static mut g_ml_tail_fns: StrMap       = 0
-static mut g_ml_defined_fns: StrMap    = 0
+// Frequently compared SymIds in mir_lower
+static mut MS_U8: i64 = 0
+static mut MS_I8: i64 = 0
+static mut MS_U16: i64 = 0
+static mut MS_I16: i64 = 0
+static mut MS_U32: i64 = 0
+static mut MS_I32: i64 = 0
+static mut MS_U64: i64 = 0
+static mut MS_I64: i64 = 0
+static mut MS_ISIZE: i64 = 0
+static mut MS_USIZE: i64 = 0
+static mut MS_CHAR: i64 = 0
+static mut MS_F32: i64 = 0
+static mut MS_F64: i64 = 0
+static mut MS_BOOL: i64 = 0
+static mut MS_NAMED: i64 = 0
+static mut MS_CAP: i64 = 0
+static mut MS_RESERVE: i64 = 0
+static mut MS_RESIZE_ZEROED: i64 = 0
+static mut MS_PUSH_ZEROED: i64 = 0
+static mut MS_PUSH_BYTE: i64 = 0
+static mut MS_INSERT: i64 = 0
+static mut MS_FROM_STR: i64 = 0
+static mut MS_PARSE_I64: i64 = 0
+static mut MS_PARSE_I64_OR: i64 = 0
+static mut MS_BATCH: i64 = 0
+static mut MS_SPAWN: i64 = 0
+static mut MS_TP_SUBMIT: i64 = 0
+static mut MS_TP_TRY_SUBMIT: i64 = 0
+static mut MS_ONCE_CALL: i64 = 0
+static mut MS_PURE_STYLE: i64 = 0
+static mut MS_MOD_UI_PURE: i64 = 0
+static mut MS_MOD_THREAD: i64 = 0
+static mut MS_MOD_SYNC_EXT: i64 = 0
+static mut MS_TRUE_STR: i64 = 0
+static mut MS_FALSE_STR: i64 = 0
+static mut MS_HTTP_SERVER: i64 = 0
 
-// `extern "C"` declarations
-static mut g_ml_ext_fn_ret_lk: StrMap  = 0 // name -> LK_*
+// Direct-indexed fast tables for built-in type/method SymIds (0..g_ml_fast_sym_lim-1)
+static mut g_ml_fast_sym_lim: i64 = 0
+static mut g_ml_fast_type_lk: Vec[i64] = 0
+static mut g_ml_fast_simd_lk: Vec[i64] = 0
+static mut g_ml_fast_ftag: Vec[i64] = 0
+static mut g_ml_fast_mth_fl: Vec[i64] = 0
 
-// Struct layout tables
-static mut g_ml_struct_fidx: StrMap    = 0
-static mut g_ml_struct_foff: StrMap    = 0
-static mut g_ml_struct_ftag: StrMap    = 0
-static mut g_ml_struct_fkind: StrMap   = 0
-static mut g_ml_struct_fstype: Dict    = 0
-static mut g_ml_struct_fvelem: Dict    = 0
-static mut g_ml_struct_flen: StrMap    = 0
-static mut g_ml_struct_size: StrMap    = 0
-static mut g_ml_struct_align: StrMap   = 0
+const MF_OWNED_STR_MTH: i64   = 1   // finish, get_str, at_str, get_path, to_str, tag, id, class, text, prop, to_json, to_html, join
+const MF_BOOL_MTH: i64        = 2   // is_empty, contains, starts_with, ends_with, has_prop, is_valid, is_match, has_key, has, ok, get_bool, test
+const MF_STR_OWNED_MTH: i64   = 4   // trim, to_ascii_lower, to_ascii_upper, to_lower, to_upper, slice, replace, replace_all, repeat, strip_prefix, strip_suffix, pad_left, pad_right
+const MF_NLL_SAFE_MOD: i64    = 8   // std.enc, std.crypto, std.crypto_pure, std.hash, std.fs, std.str, std.json, std.json_pure, std.bits, std.io, std.sort
+const MF_NLL_BORROW_RECV: i64 = 16  // json, data_ptr, as_ptr, ptr, raw_ptr, as_bytes, as_str, view, iter
+const MF_NLL_PRINT_FN: i64    = 32  // println, print, eprintln, eprint, assert
+const MF_STR_CMP_MTH: i64     = 64  // eq, cmp, find, rfind, find_from, starts_with, ends_with, count_byte, is_valid_utf8, parse_i64_or
+const MF_BYTES_I64_MTH: i64   = 128 // slice_eq, slice_eq_str, eq, slice_hash, slice_parse_i64, find_byte, count_byte
 
-// Enum metadata tables
-static mut g_ml_enum_niche: StrMap     = 0
-static mut g_ml_enum_names: StrVec     = 0
-static mut g_ml_var_enum: StrMap       = 0
-static mut g_ml_var_tag: StrMap        = 0
-static mut g_ml_var_arity: StrMap      = 0
-static mut g_ml_var_fb_enum: StrMap    = 0
+// Module-level symbol & type metadata (100% integer HashMaps keyed by SymId or packed (a<<32)|b)
+static mut g_ml_const_i64: HashMap      = 0 // fn_sym -> i64
+static mut g_ml_const_str_sym: HashMap  = 0 // const_sym -> ast lit/sym id (g_n_sym0[lit])
+static mut g_ml_static_kind: HashMap    = 0 // sym -> LK_*
+static mut g_ml_static_mty: HashMap     = 0 // sym -> MT_*
+static mut g_ml_static_decl: HashMap    = 0 // sym -> ast_node
+static mut g_ml_static_stype: HashMap   = 0 // sym -> st_sym
+static mut g_ml_static_velem: HashMap   = 0 // sym -> ve_id
+static mut g_ml_static_gid: HashMap     = 0 // sym -> MirMod gid
+
+static mut g_ml_ui_methods: HashMap     = 0 // ui_rt_sym -> ast_node
+static mut g_ml_ui_owned: HashMap       = 0 // fn_sym -> 1
+static mut g_ml_ui_sym_cache: HashMap   = 0 // (rk<<32)|mth_sym -> ui_rt_sym
+static mut g_ml_exports: Vec[i64]       = 0 // fn_sym
+static mut g_ml_fn_ret_kind: HashMap    = 0 // fn_sym -> LK_*
+static mut g_ml_fn_ret_mtys: HashMap    = 0 // fn_sym -> MT_*
+static mut g_ml_fn_ret_stype: HashMap   = 0 // fn_sym -> st_sym
+static mut g_ml_fn_ret_tkinds: HashMap  = 0 // fn_sym -> tk_sym
+static mut g_ml_fn_ret_velem: HashMap   = 0 // fn_sym -> ve_id
+static mut g_ml_fn_pmty_off: HashMap    = 0 // fn_sym -> offset in g_ml_pmty_pool (-1 if none)
+static mut g_ml_pmty_pool: Vec[i64]     = 0 // flat pool of param MT_* types
+static mut g_ml_fn_param_count: HashMap = 0 // fn_sym -> np
+static mut g_ml_fn_ref_mask: HashMap    = 0 // fn_sym -> mask
+static mut g_ml_fn_ret_is_ref: HashMap  = 0 // fn_sym -> 1
+static mut g_ml_fn_thunk_gid: HashMap   = 0 // fn_sym -> gid
+static mut g_ml_fn_thunk_fid: HashMap   = 0 // fn_sym -> tfid
+static mut g_ml_throwing_fns: HashMap   = 0 // fn_sym -> 1
+static mut g_ml_defined_fns: HashMap    = 0 // fn_sym -> ast_node
+static mut g_ml_ext_fn_ret_lk: HashMap  = 0 // fn_sym -> LK_*
+static mut g_ml_impl_mth: HashMap       = 0 // (st_sym<<32)|mth_sym -> fn_sym
+static mut g_ml_struct_drop_fn: HashMap = 0 // st_sym -> drop_fn_sym
+static mut g_ml_runtime: HashMap        = 0 // raw_sym -> mangled_fn_sym
+static mut g_ml_str_fns: Vec[i64]       = 0 // fn_sym
+static mut g_ml_owner: HashMap          = 0 // fn_sym -> owner_st_sym
+
+// Fast per-fid & runtime resolution caches (avoid StrMap/Dict on every call!)
+static mut g_ml_sym_to_fid: HashMap     = 0 // fn_sym -> fid
+static mut g_ml_rt_resolve_fid: HashMap = 0 // rt_sym -> (fid << 1) | release_struct
+static mut g_ml_fid_sym: Vec[i64]       = 0 // fid -> fn_sym
+static mut g_ml_fid_ast: Vec[i64]       = 0 // fid -> ast_node (-1 if synthetic)
+static mut g_ml_fid_pmty_off: Vec[i64]  = 0 // fid -> offset in g_ml_pmty_pool (-1 if none)
+static mut g_ml_fid_pcount: Vec[i64]    = 0 // fid -> declared param count
+static mut g_ml_fid_flags: Vec[i64]     = 0 // bit0=throws, bit1=ret_is_ref, bit2=ret_is_pair
+static mut g_ml_lit_ro: HashMap         = 0 // ast lit_id/sym_id -> MirMod ro_id
+static mut g_ml_inst_rt_cache: HashMap  = 0 // (rk<<32)|mth_sym -> rt_sym_id (0=uncached, -1=none)
+static mut g_ml_static_rt_cache: HashMap = 0 // (typ_sym<<32)|mth_sym -> rt_sym_id
+
+// Struct layout tables (keyed by st_sym or (st_sym<<32)|field_sym)
+static mut g_ml_struct_fidx: HashMap    = 0
+static mut g_ml_struct_foff: HashMap    = 0
+static mut g_ml_struct_ftag: HashMap    = 0
+static mut g_ml_struct_fkind: HashMap   = 0
+static mut g_ml_struct_fstype: HashMap  = 0 // -> field st_sym
+static mut g_ml_struct_fvelem: HashMap  = 0 // -> ve_id
+static mut g_ml_struct_flen: HashMap    = 0
+static mut g_ml_struct_size: HashMap    = 0
+static mut g_ml_struct_align: HashMap   = 0
+
+// Enum metadata tables (keyed by en_sym or (en_sym<<32)|var_sym)
+static mut g_ml_enum_niche: HashMap     = 0 // en_sym -> 1
+static mut g_ml_var_tag: HashMap        = 0 // (en_sym<<32)|v_sym -> tag
+static mut g_ml_var_arity: HashMap      = 0 // (en_sym<<32)|v_sym -> arity
+static mut g_ml_var_fb_enum: HashMap    = 0 // v_sym -> en_sym
 
 // Current function lowering cursor
 static mut g_ml_fid: i64               = -1
@@ -122,29 +303,33 @@ static mut g_ml_fn_ret_lk: i64         = 0
 static mut g_ml_fn_ret_mty: i64        = 1
 static mut g_ml_fn_ret_is_ref_cur: i64 = 0
 static mut g_ml_want_raw_ref: i64      = 0
-static mut g_ml_fn_name: str           = ""
+static mut g_ml_fn_sym: i64            = 0
 static mut g_ml_arena_depth: i64       = 0
 static mut g_ml_hint_p0: i64           = 0
 static mut g_ml_hint_p1: i64           = 0
-static mut g_ml_hint_s1: str           = ""
+static mut g_ml_hint_s1_sym: i64       = 0
 
-// Per-function lexical locals stack (parallel SoA arrays, O(1) push/truncate)
-static mut g_ml_loc_name: StrVec       = 0
+// Per-function lexical locals stack (100% flat integer Vecs + O(1) g_ml_sym_to_loc!)
+static mut g_ml_sym_to_loc: Vec[i64]   = 0 // sym -> top slot index (-1 if unbound)
+static mut g_ml_loc_sym: Vec[i64]      = 0 // local SymId
+static mut g_ml_loc_prev: Vec[i64]     = 0 // previous shadowed slot index for g_ml_loc_sym[i]
 static mut g_ml_loc_slot: Vec[i64]     = 0 // MOP_ALLOCA vreg
 static mut g_ml_loc_kind: Vec[i64]     = 0 // LK_*
 static mut g_ml_loc_mty: Vec[i64]      = 0 // MT_*
 static mut g_ml_loc_vsub: Vec[i64]     = 0 // VSUB_* (for SIMD)
-static mut g_ml_loc_stype: StrVec      = 0
-static mut g_ml_loc_tkinds: StrVec     = 0
-static mut g_ml_loc_velem: StrVec      = 0
+static mut g_ml_loc_stype: Vec[i64]    = 0 // struct SymId (0 if none)
+static mut g_ml_loc_tkinds: Vec[i64]   = 0 // tuple/fn tkinds SymId (0 if none)
+static mut g_ml_loc_velem: Vec[i64]    = 0 // ve_id (0=none, 1..10=FT_*, <0=-st_sym)
 static mut g_ml_loc_is_ptr: Vec[i64]   = 0 // 1 if slot holds ptr-to-target (ref / mut scalar)
 static mut g_ml_loc_base: i64          = 0
 
-// Per-function RAII drop stack
-static mut g_ml_drop_name: StrVec      = 0
+// Per-function RAII drop stack (pure integer Vecs + cached NLL metadata!)
+static mut g_ml_drop_sym: Vec[i64]     = 0
 static mut g_ml_drop_kind: Vec[i64]    = 0
 static mut g_ml_drop_slot: Vec[i64]    = 0
-static mut g_ml_drop_sfn: StrVec       = 0
+static mut g_ml_drop_sfn: Vec[i64]     = 0 // struct drop fn SymId (0 if none)
+static mut g_ml_drop_lu: Vec[i64]      = 0 // NLL last-use stmt idx (-1 if unknown/untracked)
+static mut g_ml_drop_pin: Vec[i64]     = 0 // NLL pinned flag (0 or 1)
 static mut g_ml_drop_base: i64         = 0
 
 // Per-function `defer` / `errdefer` LIFO stack
@@ -172,23 +357,449 @@ static mut g_ml_catch_defmark: Vec[i64] = 0
 const ML_NO_THROW: i64 = -2
 static mut g_ml_catch_type: Vec[i64]    = 0
 
-// Escaped/returned local names (suppresses stack-unboxing & RAII drop)
-static mut g_ml_ret_vars: StrMap        = 0
+// Escaped/returned local names (generation-stamped O(1) array, zero StrMap!)
+static mut g_ml_ret_gen: Vec[i64]       = 0
+static mut g_ml_cur_ret_gen: i64        = 1
+
+// Zero-allocation flat-stack NLL state (reused across all blocks!)
+static mut g_nll_slot: Vec[i64]         = 0 // sym -> slot in g_nll_sym/lu/pin (-1 outside scan)
+static mut g_nll_sym: Vec[i64]          = 0
+static mut g_nll_lu: Vec[i64]           = 0
+static mut g_nll_pin: Vec[i64]          = 0
+
+// Cached rodata IDs for hot runtime trap messages (avoid StrMap probes per index/arith!)
+static mut g_ml_ro_oob_k: i64           = -1
+static mut g_ml_ro_oob_m: i64           = -1
+static mut g_ml_ro_ovf_k: i64           = -1
+static mut g_ml_ro_ovf_m: i64           = -1
+static mut g_ml_ro_div_k: i64           = -1
+static mut g_ml_ro_div_m: i64           = -1
+
+// Non-reentrant scratch arg vectors & LIFO argument stack (zero heap alloc per call!)
+static mut g_ml_coerced_args: Vec[i64]  = 0
+static mut g_ml_tmp_args: Vec[i64]      = 0
+static mut g_ml_call_args: Vec[i64]     = 0
+static mut g_ml_arg_stk: Vec[i64]       = 0
+static mut g_ml_phi_bbs: Vec[i64]       = 0
+static mut g_ml_phi_vals: Vec[i64]      = 0
+static mut g_ml_empty_args: Vec[i64]    = 0
 
 // Auxiliary return channels
 static mut g_ml_infer_owned: i64        = 0
 static mut g_ml_idx_is_byte: i64        = 0
 static mut g_ml_su_kind: i64            = 0
-static mut g_ml_su_velem: str           = ""
+static mut g_ml_su_velem: i64           = 0
 
 pub fn mir_lower_elided_bounds() -> i64 { g_ml_elided_bounds }
 pub fn mir_lower_elided_div0() -> i64 { g_ml_elided_div0 }
 
+fn ml_pack2(a: i64, b: i64) -> i64 {
+    (a << 32) | (b & 0xFFFFFFFF)
+}
+
+fn ml_ensure_sym_arrays() {
+    let need = sym_count()
+    let cur = g_ml_sym_to_loc.len()
+    if cur < need {
+        g_ml_sym_to_loc.reserve(need - cur)
+        g_ml_ret_gen.reserve(need - cur)
+        g_nll_slot.reserve(need - cur)
+        var i: i64 = cur
+        while i < need {
+            g_ml_sym_to_loc.push(-1)
+            g_ml_ret_gen.push(0)
+            g_nll_slot.push(-1)
+            i += 1
+        }
+    }
+}
+
+fn ml_fast_set(mut v: Vec[i64], id: i64, val: i64) {
+    while v.len() <= id { v.push(0) }
+    v[id] = val
+}
+
+fn ml_fast_or(mut v: Vec[i64], id: i64, fl: i64) {
+    while v.len() <= id { v.push(0) }
+    v[id] = v[id] | fl
+}
+
+fn ml_reg_type_lk(name: str, lk: i64) {
+    ml_fast_set(mut g_ml_fast_type_lk, sym_intern_str(name), lk)
+}
+
+fn ml_reg_simd_lk(name: str, lk: i64) {
+    let id = sym_intern_str(name)
+    ml_fast_set(mut g_ml_fast_type_lk, id, lk)
+    ml_fast_set(mut g_ml_fast_simd_lk, id, lk)
+}
+
+fn ml_reg_ftag(name: str, ft: i64) {
+    ml_fast_set(mut g_ml_fast_ftag, sym_intern_str(name), ft)
+}
+
+fn ml_reg_mfl(name: str, fl: i64) {
+    ml_fast_or(mut g_ml_fast_mth_fl, sym_intern_str(name), fl)
+}
+
+fn ml_init_syms() {
+    if g_ml_syms_inited != 0 { return }
+    sym_init()
+    ML_RT_STR_FREE = sym_intern_str("grace_str_free")
+    ML_RT_FREE = sym_intern_str("grace_free")
+    ML_RT_VEC_FREE = sym_intern_str("grace_vec_free")
+    ML_RT_VEC_DROP_BUF = sym_intern_str("grace_vec_drop_buf")
+    ML_RT_BYTES_FREE = sym_intern_str("grace_bytes_free")
+    ML_RT_BYTES_DROP_BUF = sym_intern_str("grace_bytes_drop_buf")
+    ML_RT_ARENA_FREE = sym_intern_str("grace_arena_free")
+    ML_RT_MAP_FREE = sym_intern_str("grace_map_free")
+    ML_RT_SET_FREE = sym_intern_str("grace_set_free")
+    ML_RT_STRMAP_FREE = sym_intern_str("grace_strmap_free")
+    ML_RT_BITSET_FREE = sym_intern_str("grace_bitset_free")
+    ML_RT_DEQUE_FREE = sym_intern_str("grace_deque_free")
+    ML_RT_HEAP_FREE = sym_intern_str("grace_heap_free")
+    ML_RT_SB_FREE = sym_intern_str("grace_sb_free")
+    ML_RT_STRVEC_FREE = sym_intern_str("grace_strvec_free")
+    ML_RT_HTML_FREE = sym_intern_str("grace_html_free")
+    ML_RT_UI_FREE = sym_intern_str("grace_ui_free")
+    ML_RT_HTTP_FREE = sym_intern_str("grace_http_free")
+    ML_RT_JSON_FREE = sym_intern_str("grace_json_free")
+    ML_RT_RNG_FREE = sym_intern_str("grace_rng_free")
+    ML_RT_ATOMIC_FREE = sym_intern_str("grace_atomic_free")
+    ML_RT_MUTEX_FREE = sym_intern_str("grace_mutex_free")
+    ML_RT_JB_FREE = sym_intern_str("grace_jb_free")
+    ML_RT_DICT_FREE = sym_intern_str("grace_dict_free")
+    ML_RT_REGEX_FREE = sym_intern_str("grace_regex_free")
+    ML_RT_CLI_FREE = sym_intern_str("grace_cli_free")
+    ML_RT_HTTP_RESP_FREE = sym_intern_str("grace_http_resp_free")
+    ML_RT_HTTP_CRESP_FREE = sym_intern_str("grace_http_cresp_free")
+    ML_RT_EVLOOP_FREE = sym_intern_str("grace_evloop_free")
+    ML_RT_TRAP = sym_intern_str("grace_trap")
+    ML_RT_ALLOC_STRUCT_SLOW = sym_intern_str("grace_alloc_struct_slow")
+    ML_RT_ALLOC = sym_intern_str("grace_alloc")
+    ML_RT_ARENA_PUSH = sym_intern_str("grace_arena_push")
+    ML_RT_ARENA_POP = sym_intern_str("grace_arena_pop")
+    ML_RT_SIM_ENTER = sym_intern_str("grace_sim_enter")
+    ML_RT_SIM_LEAVE = sym_intern_str("grace_sim_leave")
+    ML_RT_SIM_RACE2 = sym_intern_str("grace_sim_race2")
+    ML_RT_VEC_GROW = sym_intern_str("grace_vec_grow")
+    ML_RT_VEC_POP = sym_intern_str("grace_vec_pop")
+    ML_RT_VEC_CLEAR = sym_intern_str("grace_vec_clear")
+    ML_RT_BYTES_GROW = sym_intern_str("grace_bytes_grow")
+    ML_RT_BYTES_NEW = sym_intern_str("grace_bytes_new")
+    ML_RT_BYTES_INIT = sym_intern_str("grace_bytes_init")
+    ML_RT_BYTES_INIT_CAP = sym_intern_str("grace_bytes_init_cap")
+    ML_RT_BYTES_INIT_ZEROED = sym_intern_str("grace_bytes_init_zeroed")
+    ML_RT_VEC_INIT = sym_intern_str("grace_vec_init")
+    ML_RT_VEC_INIT_CAP = sym_intern_str("grace_vec_init_cap")
+    ML_RT_VEC_INIT_ZEROED = sym_intern_str("grace_vec_init_zeroed")
+    ML_RT_BUF_GROW = sym_intern_str("grace_buf_grow")
+    ML_RT_BUF_RESERVE = sym_intern_str("grace_buf_reserve")
+    ML_RT_BUF_RESIZE_ZEROED = sym_intern_str("grace_buf_resize_zeroed")
+    ML_RT_BUF_INIT_CAP = sym_intern_str("grace_buf_init_cap")
+    ML_RT_BUF_INIT_ZEROED = sym_intern_str("grace_buf_init_zeroed")
+    ML_RT_STR_LEN = sym_intern_str("grace_str_len")
+    ML_RT_STR_EQ = sym_intern_str("grace_str_eq")
+    ML_RT_STR_CMP = sym_intern_str("grace_str_cmp")
+    ML_RT_STR_CONCAT = sym_intern_str("grace_str_concat")
+    ML_RT_STR_BYTE_AT = sym_intern_str("grace_str_byte_at")
+    ML_RT_STR_FIND = sym_intern_str("grace_str_find")
+    ML_RT_STR_FROM_F64 = sym_intern_str("grace_str_from_f64")
+    ML_RT_STR_PARSE_I64_OR = sym_intern_str("grace_str_parse_i64_or")
+    ML_RT_STR_PARSE_F64_OR = sym_intern_str("grace_str_parse_f64_or")
+    ML_RT_SB_WITH_CAP = sym_intern_str("grace_sb_with_capacity")
+    ML_RT_SB_PUSH_STR = sym_intern_str("grace_sb_push_str")
+    ML_RT_SB_PUSH_I64 = sym_intern_str("grace_sb_push_i64")
+    ML_RT_SB_PUSH_F64 = sym_intern_str("grace_sb_push_f64")
+    ML_RT_SB_FINISH = sym_intern_str("grace_sb_finish")
+    ML_RT_SB_LEN = sym_intern_str("grace_sb_len")
+    ML_RT_SB_CAP = sym_intern_str("grace_sb_capacity")
+    ML_RT_VEC_WITH_CAP = sym_intern_str("grace_vec_with_capacity")
+    ML_RT_VEC_PUSH = sym_intern_str("grace_vec_push")
+    ML_RT_STRVEC_WITH_CAP = sym_intern_str("grace_strvec_with_capacity")
+    ML_RT_STRVEC_PUSH = sym_intern_str("grace_strvec_push")
+    ML_RT_STRVEC_GET = sym_intern_str("grace_strvec_get")
+    ML_RT_STRVEC_SET = sym_intern_str("grace_strvec_set")
+    ML_RT_STRVEC_LEN = sym_intern_str("grace_strvec_len")
+    ML_RT_MAP_GET_OR = sym_intern_str("grace_map_get_or")
+    ML_RT_MAP_INSERT = sym_intern_str("grace_map_insert")
+    ML_RT_MAP_LEN = sym_intern_str("grace_map_len")
+    ML_RT_STRMAP_GET_OR = sym_intern_str("grace_strmap_get_or")
+    ML_RT_STRMAP_INSERT = sym_intern_str("grace_strmap_insert")
+    ML_RT_DICT_GET = sym_intern_str("grace_dict_get")
+    ML_RT_DICT_SET = sym_intern_str("grace_dict_set")
+    ML_RT_JSON_PARSE_OWNED = sym_intern_str("grace_json___parse_owned")
+    ML_RT_PRINTLN_STR = sym_intern_str("grace_println_str")
+    ML_RT_RT_INIT = sym_intern_str("grace_rt_init")
+    ML_RT_UI_ELEM = sym_intern_str("grace_ui_elem")
+    ML_RT_UI_BEGIN_CHILD = sym_intern_str("grace_ui_begin_child")
+    ML_RT_UI_END_CHILD = sym_intern_str("grace_ui_end_child")
+    ML_RT_UI_SET_PROP_BOOL = sym_intern_str("grace_ui_set_prop_bool")
+    ML_RT_UI_SET_PROP_STR = sym_intern_str("grace_ui_set_prop_str")
+    ML_RT_UI_SET_PROP_F64 = sym_intern_str("grace_ui_set_prop_f64")
+    ML_RT_UI_SET_PROP_I64 = sym_intern_str("grace_ui_set_prop_i64")
+    ML_RT_UI_SET_PROP_FN = sym_intern_str("grace_ui_set_prop_fn")
+    ML_RT_UI_SET_STYLE = sym_intern_str("grace_ui_set_style")
+    ML_RT_UI_APPEND_CHILD = sym_intern_str("grace_ui_append_child")
+    ML_RT_UI_APPEND_TEXT = sym_intern_str("grace_ui_append_text")
+    ML_RT_UI_APPEND_BOOL = sym_intern_str("grace_ui_append_bool")
+    ML_RT_UI_APPEND_I64 = sym_intern_str("grace_ui_append_i64")
+    ML_RT_UI_FRAGMENT = sym_intern_str("grace_ui_fragment")
+    ML_RT_UI_PROP_F64 = sym_intern_str("grace_ui_prop_f64")
+    ML_RT_HTML_WITH_CAP = sym_intern_str("grace_html_with_capacity")
+    ML_RT_HTML_RAW_LEN = sym_intern_str("grace_html_raw_len")
+    ML_RT_HTML_RAW = sym_intern_str("grace_html_raw")
+    ML_RT_HTML_TEXT = sym_intern_str("grace_html_text")
+    ML_RT_HTML_BOOL = sym_intern_str("grace_html_bool")
+    ML_RT_HTML_I64 = sym_intern_str("grace_html_i64")
+    ML_RT_HTML_CODE_GRACE = sym_intern_str("grace_html_code_grace")
+    ML_RT_HTML_FINISH = sym_intern_str("grace_html_finish")
+
+    MS_U8 = sym_intern_str("u8")
+    MS_I8 = sym_intern_str("i8")
+    MS_U16 = sym_intern_str("u16")
+    MS_I16 = sym_intern_str("i16")
+    MS_U32 = sym_intern_str("u32")
+    MS_I32 = sym_intern_str("i32")
+    MS_U64 = sym_intern_str("u64")
+    MS_I64 = sym_intern_str("i64")
+    MS_ISIZE = sym_intern_str("isize")
+    MS_USIZE = sym_intern_str("usize")
+    MS_CHAR = sym_intern_str("char")
+    MS_F32 = sym_intern_str("f32")
+    MS_F64 = sym_intern_str("f64")
+    MS_BOOL = sym_intern_str("bool")
+    MS_NAMED = sym_intern_str("__named")
+    MS_CAP = sym_intern_str("cap")
+    MS_RESERVE = sym_intern_str("reserve")
+    MS_RESIZE_ZEROED = sym_intern_str("resize_zeroed")
+    MS_PUSH_ZEROED = sym_intern_str("push_zeroed")
+    MS_PUSH_BYTE = sym_intern_str("push_byte")
+    MS_INSERT = sym_intern_str("insert")
+    MS_FROM_STR = sym_intern_str("from_str")
+    MS_PARSE_I64 = sym_intern_str("parse_i64")
+    MS_PARSE_I64_OR = sym_intern_str("parse_i64_or")
+    MS_BATCH = sym_intern_str("batch")
+    MS_SPAWN = sym_intern_str("spawn")
+    MS_TP_SUBMIT = sym_intern_str("ThreadPool_submit")
+    MS_TP_TRY_SUBMIT = sym_intern_str("ThreadPool_try_submit")
+    MS_ONCE_CALL = sym_intern_str("Once_call_once")
+    MS_PURE_STYLE = sym_intern_str("PureStyle")
+    MS_MOD_UI_PURE = sym_intern_str("std.ui_pure")
+    MS_MOD_THREAD = sym_intern_str("std.thread")
+    MS_MOD_SYNC_EXT = sym_intern_str("std.sync_ext")
+    MS_TRUE_STR = sym_intern_str("true")
+    MS_FALSE_STR = sym_intern_str("false")
+    MS_HTTP_SERVER = sym_intern_str("HttpServer")
+
+    g_ml_fast_type_lk = Vec[i64].with_capacity(512)
+    g_ml_fast_simd_lk = Vec[i64].with_capacity(512)
+    g_ml_fast_ftag    = Vec[i64].with_capacity(512)
+    g_ml_fast_mth_fl  = Vec[i64].with_capacity(512)
+
+    ml_reg_type_lk("bool", LK_BOOL)
+    ml_reg_type_lk("f64", LK_FLOAT)
+    ml_reg_type_lk("f32", LK_FLOAT)
+    ml_reg_type_lk("str", LK_STR)
+    ml_reg_type_lk("Bytes", LK_BYTES)
+    ml_reg_type_lk("Vec", LK_VEC)
+    ml_reg_type_lk("Arena", LK_ARENA)
+    ml_reg_type_lk("HashMap", LK_HASHMAP)
+    ml_reg_type_lk("SecureMap", LK_HASHMAP)
+    ml_reg_type_lk("HashSet", LK_HASHSET)
+    ml_reg_type_lk("StrMap", LK_STRMAP)
+    ml_reg_type_lk("BitSet", LK_BITSET)
+    ml_reg_type_lk("Deque", LK_DEQUE)
+    ml_reg_type_lk("BinaryHeap", LK_HEAP)
+    ml_reg_type_lk("StringBuilder", LK_SB)
+    ml_reg_type_lk("StrVec", LK_STRVEC)
+    ml_reg_type_lk("Html", LK_HTML)
+    ml_reg_type_lk("UiNode", LK_UINODE)
+    ml_reg_type_lk("App", LK_UI_APP)
+    ml_reg_type_lk("Window", LK_UI_WINDOW)
+    ml_reg_type_lk("Signal", LK_UI_SIGNAL)
+    ml_reg_type_lk("StrSignal", LK_UI_STR_SIGNAL)
+    ml_reg_type_lk("UiCanvas", LK_UI_CANVAS)
+    ml_reg_type_lk("UiEvent", LK_UI_EVENT)
+    ml_reg_type_lk("Color", LK_UI_COLOR)
+    ml_reg_type_lk("Style", LK_UI_STYLE)
+    ml_reg_type_lk("Router", LK_UI_ROUTER)
+    ml_reg_type_lk("Route", LK_UI_ROUTE)
+    ml_reg_type_lk("RouteCtx", LK_UI_ROUTE_CTX)
+    ml_reg_type_lk("HttpServer", LK_HTTP)
+    ml_reg_type_lk("JsonDoc", LK_JSON)
+    ml_reg_type_lk("Rng", LK_RNG)
+    ml_reg_type_lk("AtomicI64", LK_ATOMIC)
+    ml_reg_type_lk("Mutex", LK_MUTEX)
+    ml_reg_type_lk("JsonBuilder", LK_JSON_BUILDER)
+    ml_reg_type_lk("Dict", LK_DICT)
+    ml_reg_type_lk("Regex", LK_REGEX)
+    ml_reg_type_lk("Cli", LK_CLI)
+    ml_reg_type_lk("Request", LK_HTTP_REQ)
+    ml_reg_type_lk("Response", LK_HTTP_RESP)
+    ml_reg_type_lk("HttpResp", LK_HTTP_CLIENT_RESP)
+    ml_reg_type_lk("EventLoop", LK_EVENT_LOOP)
+
+    ml_reg_simd_lk("u8x16", LK_U8X16)
+    ml_reg_simd_lk("u8x32", LK_U8X32)
+    ml_reg_simd_lk("i32x4", LK_I32X4)
+    ml_reg_simd_lk("i32x8", LK_I32X8)
+    ml_reg_simd_lk("i32x16", LK_I32X16)
+    ml_reg_simd_lk("i64x2", LK_I64X2)
+    ml_reg_simd_lk("i64x4", LK_I64X4)
+    ml_reg_simd_lk("f32x4", LK_F32X4)
+    ml_reg_simd_lk("f32x8", LK_F32X8)
+    ml_reg_simd_lk("f32x16", LK_F32X16)
+    ml_reg_simd_lk("f64x2", LK_F64X2)
+    ml_reg_simd_lk("f64x4", LK_F64X4)
+    ml_reg_simd_lk("m8x16", LK_M8X16)
+    ml_reg_simd_lk("m8x32", LK_M8X32)
+    ml_reg_simd_lk("m32x4", LK_M32X4)
+    ml_reg_simd_lk("m32x8", LK_M32X8)
+    ml_reg_simd_lk("m32x16", LK_M32X16)
+    ml_reg_simd_lk("m64x2", LK_M64X2)
+    ml_reg_simd_lk("m64x4", LK_M64X4)
+
+    ml_reg_ftag("u8", FT_U8)
+    ml_reg_ftag("i8", FT_I8)
+    ml_reg_ftag("u16", FT_U16)
+    ml_reg_ftag("i16", FT_I16)
+    ml_reg_ftag("u32", FT_U32)
+    ml_reg_ftag("char", FT_U32)
+    ml_reg_ftag("i32", FT_I32)
+    ml_reg_ftag("u64", FT_U64)
+    ml_reg_ftag("usize", FT_U64)
+    ml_reg_ftag("f32", FT_F32)
+    ml_reg_ftag("f64", FT_F64)
+    ml_reg_ftag("bool", FT_BOOL)
+
+    ml_reg_mfl("finish", MF_OWNED_STR_MTH)
+    ml_reg_mfl("get_str", MF_OWNED_STR_MTH)
+    ml_reg_mfl("at_str", MF_OWNED_STR_MTH)
+    ml_reg_mfl("get_path", MF_OWNED_STR_MTH)
+    ml_reg_mfl("to_str", MF_OWNED_STR_MTH)
+    ml_reg_mfl("tag", MF_OWNED_STR_MTH)
+    ml_reg_mfl("id", MF_OWNED_STR_MTH)
+    ml_reg_mfl("class", MF_OWNED_STR_MTH)
+    ml_reg_mfl("text", MF_OWNED_STR_MTH)
+    ml_reg_mfl("prop", MF_OWNED_STR_MTH)
+    ml_reg_mfl("to_json", MF_OWNED_STR_MTH)
+    ml_reg_mfl("to_html", MF_OWNED_STR_MTH)
+    ml_reg_mfl("join", MF_OWNED_STR_MTH)
+
+    ml_reg_mfl("is_empty", MF_BOOL_MTH)
+    ml_reg_mfl("contains", MF_BOOL_MTH)
+    ml_reg_mfl("starts_with", MF_BOOL_MTH)
+    ml_reg_mfl("ends_with", MF_BOOL_MTH)
+    ml_reg_mfl("has_prop", MF_BOOL_MTH)
+    ml_reg_mfl("is_valid", MF_BOOL_MTH)
+    ml_reg_mfl("is_match", MF_BOOL_MTH)
+    ml_reg_mfl("has_key", MF_BOOL_MTH)
+    ml_reg_mfl("has", MF_BOOL_MTH)
+    ml_reg_mfl("ok", MF_BOOL_MTH)
+    ml_reg_mfl("get_bool", MF_BOOL_MTH)
+    ml_reg_mfl("test", MF_BOOL_MTH)
+
+    ml_reg_mfl("to_lower", MF_STR_OWNED_MTH)
+    ml_reg_mfl("to_upper", MF_STR_OWNED_MTH)
+    ml_reg_mfl("replace", MF_STR_OWNED_MTH)
+    ml_reg_mfl("trim", MF_STR_OWNED_MTH)
+    ml_reg_mfl("to_ascii_lower", MF_STR_OWNED_MTH)
+    ml_reg_mfl("to_ascii_upper", MF_STR_OWNED_MTH)
+    ml_reg_mfl("slice", MF_STR_OWNED_MTH)
+    ml_reg_mfl("replace_all", MF_STR_OWNED_MTH)
+    ml_reg_mfl("repeat", MF_STR_OWNED_MTH)
+    ml_reg_mfl("strip_prefix", MF_STR_OWNED_MTH)
+    ml_reg_mfl("strip_suffix", MF_STR_OWNED_MTH)
+    ml_reg_mfl("pad_left", MF_STR_OWNED_MTH)
+    ml_reg_mfl("pad_right", MF_STR_OWNED_MTH)
+
+    ml_reg_mfl("std.enc", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.crypto", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.crypto_pure", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.hash", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.fs", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.str", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.json", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.json_pure", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.bits", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.io", MF_NLL_SAFE_MOD)
+    ml_reg_mfl("std.sort", MF_NLL_SAFE_MOD)
+
+    ml_reg_mfl("json", MF_NLL_BORROW_RECV)
+    ml_reg_mfl("data_ptr", MF_NLL_BORROW_RECV)
+    ml_reg_mfl("as_ptr", MF_NLL_BORROW_RECV)
+    ml_reg_mfl("ptr", MF_NLL_BORROW_RECV)
+    ml_reg_mfl("raw_ptr", MF_NLL_BORROW_RECV)
+    ml_reg_mfl("as_bytes", MF_NLL_BORROW_RECV)
+    ml_reg_mfl("as_str", MF_NLL_BORROW_RECV)
+    ml_reg_mfl("view", MF_NLL_BORROW_RECV)
+    ml_reg_mfl("iter", MF_NLL_BORROW_RECV)
+
+    ml_reg_mfl("println", MF_NLL_PRINT_FN)
+    ml_reg_mfl("print", MF_NLL_PRINT_FN)
+    ml_reg_mfl("eprintln", MF_NLL_PRINT_FN)
+    ml_reg_mfl("eprint", MF_NLL_PRINT_FN)
+    ml_reg_mfl("assert", MF_NLL_PRINT_FN)
+
+    ml_reg_mfl("eq", MF_STR_CMP_MTH | MF_BYTES_I64_MTH)
+    ml_reg_mfl("cmp", MF_STR_CMP_MTH)
+    ml_reg_mfl("find", MF_STR_CMP_MTH)
+    ml_reg_mfl("rfind", MF_STR_CMP_MTH)
+    ml_reg_mfl("find_from", MF_STR_CMP_MTH)
+    ml_reg_mfl("starts_with", MF_STR_CMP_MTH)
+    ml_reg_mfl("ends_with", MF_STR_CMP_MTH)
+    ml_reg_mfl("count_byte", MF_STR_CMP_MTH | MF_BYTES_I64_MTH)
+    ml_reg_mfl("is_valid_utf8", MF_STR_CMP_MTH)
+    ml_reg_mfl("parse_i64_or", MF_STR_CMP_MTH)
+    ml_reg_mfl("slice_eq", MF_BYTES_I64_MTH)
+    ml_reg_mfl("slice_eq_str", MF_BYTES_I64_MTH)
+    ml_reg_mfl("slice_hash", MF_BYTES_I64_MTH)
+    ml_reg_mfl("slice_parse_i64", MF_BYTES_I64_MTH)
+    ml_reg_mfl("find_byte", MF_BYTES_I64_MTH)
+
+    let lim = sym_count()
+    while g_ml_fast_type_lk.len() < lim { g_ml_fast_type_lk.push(0) }
+    while g_ml_fast_simd_lk.len() < lim { g_ml_fast_simd_lk.push(0) }
+    while g_ml_fast_ftag.len() < lim { g_ml_fast_ftag.push(0) }
+    while g_ml_fast_mth_fl.len() < lim { g_ml_fast_mth_fl.push(0) }
+    g_ml_fast_sym_lim = lim
+    g_ml_syms_inited = 1
+}
+
+fn ml_lk_from_sym(sym: i64) -> i64 {
+    if sym > 0 && sym < g_ml_fast_sym_lim { return g_ml_fast_type_lk[sym] }
+    LK_SCALAR
+}
+
+fn ml_simd_lk_from_sym(sym: i64) -> i64 {
+    if sym > 0 && sym < g_ml_fast_sym_lim { return g_ml_fast_simd_lk[sym] }
+    0
+}
+
+fn ml_ftag_from_sym(sym: i64) -> i64 {
+    if sym > 0 && sym < g_ml_fast_sym_lim { return g_ml_fast_ftag[sym] }
+    FT_I64
+}
+
+fn ml_mth_fl(sym: i64) -> i64 {
+    if sym > 0 && sym < g_ml_fast_sym_lim { return g_ml_fast_mth_fl[sym] }
+    0
+}
+
 fn ml_init() {
+    ml_init_syms()
     g_ml_cur_mod = 0
     g_ml_elided_bounds = 0
     g_ml_elided_div0 = 0
     g_ml_helper_id = 0
+    g_ml_has_server_fn = 0
+    g_ml_ro_oob_k = -1
+    g_ml_ro_oob_m = -1
+    g_ml_ro_ovf_k = -1
+    g_ml_ro_ovf_m = -1
+    g_ml_ro_div_k = -1
+    g_ml_ro_div_m = -1
     g_ml_fid = -1
     g_ml_entry_bb = -1
     g_ml_cur_bb = -1
@@ -200,46 +811,62 @@ fn ml_init() {
     g_ml_fn_ret_mty = MT_I64
     g_ml_fn_ret_is_ref_cur = 0
     g_ml_want_raw_ref = 0
-    g_ml_fn_name = ""
+    g_ml_fn_sym = 0
     g_ml_arena_depth = 0
     g_ml_loc_base = 0
     g_ml_drop_base = 0
     g_ml_defer_base = 0
     g_ml_hint_p0 = 0
     g_ml_hint_p1 = 0
-    g_ml_hint_s1 = ""
+    g_ml_hint_s1_sym = 0
     g_ml_infer_owned = 0
     g_ml_idx_is_byte = 0
     g_ml_su_kind = 0
-    g_ml_su_velem = ""
+    g_ml_su_velem = 0
 
     if g_ml_inited == 1 {
         g_ml_const_i64.clear()
-        g_ml_const_str_idx.clear()
-        g_ml_const_str_val.clear()
+        g_ml_const_str_sym.clear()
         g_ml_static_kind.clear()
         g_ml_static_mty.clear()
         g_ml_static_decl.clear()
         g_ml_static_stype.clear()
         g_ml_static_velem.clear()
+        g_ml_static_gid.clear()
         g_ml_ui_methods.clear()
         g_ml_ui_owned.clear()
+        g_ml_ui_sym_cache.clear()
         g_ml_exports.clear()
         g_ml_fn_ret_kind.clear()
         g_ml_fn_ret_mtys.clear()
         g_ml_fn_ret_stype.clear()
         g_ml_fn_ret_tkinds.clear()
         g_ml_fn_ret_velem.clear()
-        g_ml_fn_param_mtys.clear()
+        g_ml_fn_pmty_off.clear()
+        g_ml_pmty_pool.clear()
         g_ml_fn_param_count.clear()
         g_ml_fn_ref_mask.clear()
         g_ml_fn_ret_is_ref.clear()
         g_ml_fn_thunk_gid.clear()
         g_ml_fn_thunk_fid.clear()
         g_ml_throwing_fns.clear()
-        g_ml_tail_fns.clear()
         g_ml_defined_fns.clear()
         g_ml_ext_fn_ret_lk.clear()
+        g_ml_impl_mth.clear()
+        g_ml_struct_drop_fn.clear()
+        g_ml_runtime.clear()
+        g_ml_str_fns.clear()
+        g_ml_owner.clear()
+        g_ml_sym_to_fid.clear()
+        g_ml_rt_resolve_fid.clear()
+        g_ml_fid_sym.clear()
+        g_ml_fid_ast.clear()
+        g_ml_fid_pmty_off.clear()
+        g_ml_fid_pcount.clear()
+        g_ml_fid_flags.clear()
+        g_ml_lit_ro.clear()
+        g_ml_inst_rt_cache.clear()
+        g_ml_static_rt_cache.clear()
         g_ml_struct_fidx.clear()
         g_ml_struct_foff.clear()
         g_ml_struct_ftag.clear()
@@ -250,24 +877,16 @@ fn ml_init() {
         g_ml_struct_size.clear()
         g_ml_struct_align.clear()
         g_ml_enum_niche.clear()
-        g_ml_enum_names.clear()
-        g_ml_var_enum.clear()
         g_ml_var_tag.clear()
         g_ml_var_arity.clear()
         g_ml_var_fb_enum.clear()
-        g_ml_loc_name.clear()
-        g_ml_loc_slot.clear()
-        g_ml_loc_kind.clear()
-        g_ml_loc_mty.clear()
-        g_ml_loc_vsub.clear()
-        g_ml_loc_stype.clear()
-        g_ml_loc_tkinds.clear()
-        g_ml_loc_velem.clear()
-        g_ml_loc_is_ptr.clear()
-        g_ml_drop_name.clear()
+        ml_loc_truncate(0)
+        g_ml_drop_sym.clear()
         g_ml_drop_kind.clear()
         g_ml_drop_slot.clear()
         g_ml_drop_sfn.clear()
+        g_ml_drop_lu.clear()
+        g_ml_drop_pin.clear()
         g_ml_defer_expr.clear()
         g_ml_defer_is_err.clear()
         g_ml_loop_cont.clear()
@@ -283,81 +902,121 @@ fn ml_init() {
         g_ml_catch_dmark.clear()
         g_ml_catch_defmark.clear()
         g_ml_catch_type.clear()
-        g_ml_ret_vars.clear()
+        g_ml_cur_ret_gen += 1
+        g_nll_sym.clear()
+        g_nll_lu.clear()
+        g_nll_pin.clear()
+        g_ml_coerced_args.clear()
+        g_ml_tmp_args.clear()
+        g_ml_call_args.clear()
+        g_ml_arg_stk.clear()
+        ml_ensure_sym_arrays()
         return
     }
 
-    g_ml_const_i64      = StrMap.with_capacity(256)
-    g_ml_const_str_idx  = StrMap.with_capacity(64)
-    g_ml_const_str_val  = StrVec.with_capacity(64)
-    g_ml_static_kind    = StrMap.with_capacity(128)
-    g_ml_static_mty     = StrMap.with_capacity(128)
-    g_ml_static_decl    = StrMap.with_capacity(128)
-    g_ml_static_stype   = Dict.with_capacity(64)
-    g_ml_static_velem   = Dict.with_capacity(64)
-    g_ml_ui_methods     = StrMap.with_capacity(32)
-    g_ml_ui_owned       = StrMap.with_capacity(32)
-    g_ml_exports        = StrVec.with_capacity(16)
-    g_ml_fn_ret_kind    = StrMap.with_capacity(512)
-    g_ml_fn_ret_mtys    = StrMap.with_capacity(512)
-    g_ml_fn_ret_stype   = Dict.with_capacity(128)
-    g_ml_fn_ret_tkinds  = Dict.with_capacity(64)
-    g_ml_fn_ret_velem   = Dict.with_capacity(64)
-    g_ml_fn_param_mtys  = Dict.with_capacity(512)
-    g_ml_fn_param_count = StrMap.with_capacity(512)
-    g_ml_fn_ref_mask    = StrMap.with_capacity(64)
-    g_ml_fn_ret_is_ref  = StrMap.with_capacity(32)
-    g_ml_fn_thunk_gid   = StrMap.with_capacity(64)
-    g_ml_fn_thunk_fid   = StrMap.with_capacity(64)
-    g_ml_throwing_fns   = StrMap.with_capacity(32)
-    g_ml_tail_fns       = StrMap.with_capacity(32)
-    g_ml_defined_fns    = StrMap.with_capacity(512)
-    g_ml_ext_fn_ret_lk  = StrMap.with_capacity(64)
-    g_ml_struct_fidx    = StrMap.with_capacity(128)
-    g_ml_struct_foff    = StrMap.with_capacity(128)
-    g_ml_struct_ftag    = StrMap.with_capacity(128)
-    g_ml_struct_fkind   = StrMap.with_capacity(128)
-    g_ml_struct_fstype  = Dict.with_capacity(64)
-    g_ml_struct_fvelem  = Dict.with_capacity(64)
-    g_ml_struct_flen    = StrMap.with_capacity(64)
-    g_ml_struct_size    = StrMap.with_capacity(64)
-    g_ml_struct_align   = StrMap.with_capacity(64)
-    g_ml_enum_niche     = StrMap.with_capacity(32)
-    g_ml_enum_names     = StrVec.with_capacity(32)
-    g_ml_var_enum       = StrMap.with_capacity(64)
-    g_ml_var_tag        = StrMap.with_capacity(64)
-    g_ml_var_arity      = StrMap.with_capacity(64)
-    g_ml_var_fb_enum    = StrMap.with_capacity(64)
-    g_ml_loc_name       = StrVec.with_capacity(128)
-    g_ml_loc_slot       = Vec[i64].with_capacity(128)
-    g_ml_loc_kind       = Vec[i64].with_capacity(128)
-    g_ml_loc_mty        = Vec[i64].with_capacity(128)
-    g_ml_loc_vsub       = Vec[i64].with_capacity(128)
-    g_ml_loc_stype      = StrVec.with_capacity(128)
-    g_ml_loc_tkinds     = StrVec.with_capacity(128)
-    g_ml_loc_velem      = StrVec.with_capacity(128)
-    g_ml_loc_is_ptr     = Vec[i64].with_capacity(128)
-    g_ml_drop_name      = StrVec.with_capacity(128)
-    g_ml_drop_kind      = Vec[i64].with_capacity(128)
-    g_ml_drop_slot      = Vec[i64].with_capacity(128)
-    g_ml_drop_sfn       = StrVec.with_capacity(128)
-    g_ml_defer_expr     = Vec[i64].with_capacity(32)
-    g_ml_defer_is_err   = Vec[i64].with_capacity(32)
-    g_ml_loop_cont      = Vec[i64].with_capacity(16)
-    g_ml_loop_exit      = Vec[i64].with_capacity(16)
-    g_ml_loop_rslot     = Vec[i64].with_capacity(16)
-    g_ml_loop_rmty      = Vec[i64].with_capacity(16)
-    g_ml_loop_broke     = Vec[i64].with_capacity(16)
-    g_ml_loop_cont_hit  = Vec[i64].with_capacity(16)
-    g_ml_loop_dmark     = Vec[i64].with_capacity(16)
-    g_ml_loop_defmark   = Vec[i64].with_capacity(16)
-    g_ml_catch_bb       = Vec[i64].with_capacity(16)
-    g_ml_catch_eslot    = Vec[i64].with_capacity(16)
-    g_ml_catch_dmark    = Vec[i64].with_capacity(16)
-    g_ml_catch_defmark  = Vec[i64].with_capacity(16)
-    g_ml_catch_type     = Vec[i64].with_capacity(16)
-    g_ml_ret_vars       = StrMap.with_capacity(64)
-    g_ml_inited         = 1
+    g_ml_const_i64       = HashMap.with_capacity(256)
+    g_ml_const_str_sym   = HashMap.with_capacity(64)
+    g_ml_static_kind     = HashMap.with_capacity(256)
+    g_ml_static_mty      = HashMap.with_capacity(256)
+    g_ml_static_decl     = HashMap.with_capacity(256)
+    g_ml_static_stype    = HashMap.with_capacity(64)
+    g_ml_static_velem    = HashMap.with_capacity(64)
+    g_ml_static_gid      = HashMap.with_capacity(256)
+    g_ml_ui_methods      = HashMap.with_capacity(32)
+    g_ml_ui_owned        = HashMap.with_capacity(32)
+    g_ml_ui_sym_cache    = HashMap.with_capacity(64)
+    g_ml_exports         = Vec[i64].with_capacity(16)
+    g_ml_fn_ret_kind     = HashMap.with_capacity(1024)
+    g_ml_fn_ret_mtys     = HashMap.with_capacity(1024)
+    g_ml_fn_ret_stype    = HashMap.with_capacity(128)
+    g_ml_fn_ret_tkinds   = HashMap.with_capacity(64)
+    g_ml_fn_ret_velem    = HashMap.with_capacity(64)
+    g_ml_fn_pmty_off     = HashMap.with_capacity(1024)
+    g_ml_pmty_pool       = Vec[i64].with_capacity(4096)
+    g_ml_fn_param_count  = HashMap.with_capacity(1024)
+    g_ml_fn_ref_mask     = HashMap.with_capacity(128)
+    g_ml_fn_ret_is_ref   = HashMap.with_capacity(32)
+    g_ml_fn_thunk_gid    = HashMap.with_capacity(64)
+    g_ml_fn_thunk_fid    = HashMap.with_capacity(64)
+    g_ml_throwing_fns    = HashMap.with_capacity(64)
+    g_ml_defined_fns     = HashMap.with_capacity(1024)
+    g_ml_ext_fn_ret_lk   = HashMap.with_capacity(64)
+    g_ml_impl_mth        = HashMap.with_capacity(256)
+    g_ml_struct_drop_fn  = HashMap.with_capacity(32)
+    g_ml_runtime         = HashMap.with_capacity(512)
+    g_ml_str_fns         = Vec[i64].with_capacity(128)
+    g_ml_owner           = HashMap.with_capacity(128)
+    g_ml_sym_to_fid      = HashMap.with_capacity(1024)
+    g_ml_rt_resolve_fid  = HashMap.with_capacity(512)
+    g_ml_fid_sym         = Vec[i64].with_capacity(512)
+    g_ml_fid_ast         = Vec[i64].with_capacity(512)
+    g_ml_fid_pmty_off    = Vec[i64].with_capacity(512)
+    g_ml_fid_pcount      = Vec[i64].with_capacity(512)
+    g_ml_fid_flags       = Vec[i64].with_capacity(512)
+    g_ml_lit_ro          = HashMap.with_capacity(512)
+    g_ml_inst_rt_cache   = HashMap.with_capacity(256)
+    g_ml_static_rt_cache = HashMap.with_capacity(128)
+    g_ml_struct_fidx     = HashMap.with_capacity(256)
+    g_ml_struct_foff     = HashMap.with_capacity(256)
+    g_ml_struct_ftag     = HashMap.with_capacity(256)
+    g_ml_struct_fkind    = HashMap.with_capacity(256)
+    g_ml_struct_fstype   = HashMap.with_capacity(64)
+    g_ml_struct_fvelem   = HashMap.with_capacity(64)
+    g_ml_struct_flen     = HashMap.with_capacity(64)
+    g_ml_struct_size     = HashMap.with_capacity(64)
+    g_ml_struct_align    = HashMap.with_capacity(64)
+    g_ml_enum_niche      = HashMap.with_capacity(32)
+    g_ml_var_tag         = HashMap.with_capacity(64)
+    g_ml_var_arity       = HashMap.with_capacity(64)
+    g_ml_var_fb_enum     = HashMap.with_capacity(64)
+    g_ml_sym_to_loc      = Vec[i64].with_capacity(sym_count() + 256)
+    g_ml_loc_sym         = Vec[i64].with_capacity(128)
+    g_ml_loc_prev        = Vec[i64].with_capacity(128)
+    g_ml_loc_slot        = Vec[i64].with_capacity(128)
+    g_ml_loc_kind        = Vec[i64].with_capacity(128)
+    g_ml_loc_mty         = Vec[i64].with_capacity(128)
+    g_ml_loc_vsub        = Vec[i64].with_capacity(128)
+    g_ml_loc_stype       = Vec[i64].with_capacity(128)
+    g_ml_loc_tkinds      = Vec[i64].with_capacity(128)
+    g_ml_loc_velem       = Vec[i64].with_capacity(128)
+    g_ml_loc_is_ptr      = Vec[i64].with_capacity(128)
+    g_ml_drop_sym        = Vec[i64].with_capacity(128)
+    g_ml_drop_kind       = Vec[i64].with_capacity(128)
+    g_ml_drop_slot       = Vec[i64].with_capacity(128)
+    g_ml_drop_sfn        = Vec[i64].with_capacity(128)
+    g_ml_drop_lu         = Vec[i64].with_capacity(128)
+    g_ml_drop_pin        = Vec[i64].with_capacity(128)
+    g_ml_defer_expr      = Vec[i64].with_capacity(32)
+    g_ml_defer_is_err    = Vec[i64].with_capacity(32)
+    g_ml_loop_cont       = Vec[i64].with_capacity(16)
+    g_ml_loop_exit       = Vec[i64].with_capacity(16)
+    g_ml_loop_rslot      = Vec[i64].with_capacity(16)
+    g_ml_loop_rmty       = Vec[i64].with_capacity(16)
+    g_ml_loop_broke      = Vec[i64].with_capacity(16)
+    g_ml_loop_cont_hit   = Vec[i64].with_capacity(16)
+    g_ml_loop_dmark      = Vec[i64].with_capacity(16)
+    g_ml_loop_defmark    = Vec[i64].with_capacity(16)
+    g_ml_catch_bb        = Vec[i64].with_capacity(16)
+    g_ml_catch_eslot     = Vec[i64].with_capacity(16)
+    g_ml_catch_dmark     = Vec[i64].with_capacity(16)
+    g_ml_catch_defmark   = Vec[i64].with_capacity(16)
+    g_ml_catch_type      = Vec[i64].with_capacity(16)
+    g_ml_ret_gen         = Vec[i64].with_capacity(sym_count() + 256)
+    g_nll_slot           = Vec[i64].with_capacity(sym_count() + 256)
+    g_nll_sym            = Vec[i64].with_capacity(128)
+    g_nll_lu             = Vec[i64].with_capacity(128)
+    g_nll_pin            = Vec[i64].with_capacity(128)
+    g_ml_coerced_args    = Vec[i64].with_capacity(16)
+    g_ml_tmp_args        = Vec[i64].with_capacity(16)
+    g_ml_call_args       = Vec[i64].with_capacity(16)
+    g_ml_arg_stk         = Vec[i64].with_capacity(64)
+    g_ml_phi_bbs         = Vec[i64].with_capacity(2)
+    g_ml_phi_vals        = Vec[i64].with_capacity(2)
+    g_ml_phi_bbs.push(0); g_ml_phi_bbs.push(0)
+    g_ml_phi_vals.push(0); g_ml_phi_vals.push(0)
+    g_ml_empty_args      = Vec[i64].new()
+    ml_ensure_sym_arrays()
+    g_ml_inited          = 1
 }
 
 // ===========================================================================
@@ -417,14 +1076,14 @@ fn ml_type_node_to_mty(ty: i64) -> i64 {
     if k == NK_TY_FN || k == NK_TY_TUPLE || k == NK_TY_SLICE { return MT_PTR }
     if k == NK_TY_REFINED { return ml_type_node_to_mty(g_n_i0[ty]) }
     if k == NK_TY_PATH {
-        let last = g_n_s1.get(ty)
-        if str.eq(last, "f64") { return MT_F64 }
-        if str.eq(last, "f32") { return MT_F32 }
-        if str.eq(last, "bool") { return MT_BOOL }
-        let lk = lk_from_type_name(last)
+        let lsym: i64 = g_n_sym1[ty]
+        if lsym == MS_F64 { return MT_F64 }
+        if lsym == MS_F32 { return MT_F32 }
+        if lsym == MS_BOOL { return MT_BOOL }
+        let lk = ml_lk_from_sym(lsym)
         if lk != LK_SCALAR { return ml_lk_to_mty(lk) }
         let st = ml_resolve_type_struct_in(ty, g_ml_cur_mod)
-        if str.len(st) > 0 { return MT_PTR }
+        if st > 0 { return MT_PTR }
     }
     MT_I64
 }
@@ -449,38 +1108,38 @@ fn ml_ftag_to_mw(ft: i64) -> i64 {
     MW_I64
 }
 
-fn ml_drop_sym(k: i64) -> str {
-    if k == LK_OWNED_STR        { return "grace_str_free" }
-    if k == LK_VEC              { return "grace_vec_free" }
-    if k == LK_STACK_VEC        { return "grace_vec_drop_buf" }
-    if k == LK_FLAT_VEC         { return "grace_bytes_free" }
-    if k == LK_STACK_FLAT_VEC   { return "grace_bytes_drop_buf" }
-    if k == LK_BYTES            { return "grace_bytes_free" }
-    if k == LK_STACK_BYTES      { return "grace_bytes_drop_buf" }
-    if k == LK_ARENA            { return "grace_arena_free" }
-    if k == LK_HASHMAP          { return "grace_map_free" }
-    if k == LK_HASHSET          { return "grace_set_free" }
-    if k == LK_STRMAP           { return "grace_strmap_free" }
-    if k == LK_BITSET           { return "grace_bitset_free" }
-    if k == LK_DEQUE            { return "grace_deque_free" }
-    if k == LK_HEAP             { return "grace_heap_free" }
-    if k == LK_SB               { return "grace_sb_free" }
-    if k == LK_STRVEC           { return "grace_strvec_free" }
-    if k == LK_HTML             { return "grace_html_free" }
-    if k == LK_UINODE           { return "grace_ui_free" }
-    if k == LK_HTTP             { return "grace_http_free" }
-    if k == LK_JSON             { return "grace_json_free" }
-    if k == LK_RNG              { return "grace_rng_free" }
-    if k == LK_ATOMIC           { return "grace_atomic_free" }
-    if k == LK_MUTEX            { return "grace_mutex_free" }
-    if k == LK_JSON_BUILDER     { return "grace_jb_free" }
-    if k == LK_DICT             { return "grace_dict_free" }
-    if k == LK_REGEX            { return "grace_regex_free" }
-    if k == LK_CLI              { return "grace_cli_free" }
-    if k == LK_HTTP_RESP        { return "grace_http_resp_free" }
-    if k == LK_HTTP_CLIENT_RESP { return "grace_http_cresp_free" }
-    if k == LK_EVENT_LOOP       { return "grace_evloop_free" }
-    ""
+fn ml_drop_sym_id(k: i64) -> i64 {
+    if k == LK_OWNED_STR        { return ML_RT_STR_FREE }
+    if k == LK_VEC              { return ML_RT_VEC_FREE }
+    if k == LK_STACK_VEC        { return ML_RT_VEC_DROP_BUF }
+    if k == LK_FLAT_VEC         { return ML_RT_BYTES_FREE }
+    if k == LK_STACK_FLAT_VEC   { return ML_RT_BYTES_DROP_BUF }
+    if k == LK_BYTES            { return ML_RT_BYTES_FREE }
+    if k == LK_STACK_BYTES      { return ML_RT_BYTES_DROP_BUF }
+    if k == LK_ARENA            { return ML_RT_ARENA_FREE }
+    if k == LK_HASHMAP          { return ML_RT_MAP_FREE }
+    if k == LK_HASHSET          { return ML_RT_SET_FREE }
+    if k == LK_STRMAP           { return ML_RT_STRMAP_FREE }
+    if k == LK_BITSET           { return ML_RT_BITSET_FREE }
+    if k == LK_DEQUE            { return ML_RT_DEQUE_FREE }
+    if k == LK_HEAP             { return ML_RT_HEAP_FREE }
+    if k == LK_SB               { return ML_RT_SB_FREE }
+    if k == LK_STRVEC           { return ML_RT_STRVEC_FREE }
+    if k == LK_HTML             { return ML_RT_HTML_FREE }
+    if k == LK_UINODE           { return ML_RT_UI_FREE }
+    if k == LK_HTTP             { return ML_RT_HTTP_FREE }
+    if k == LK_JSON             { return ML_RT_JSON_FREE }
+    if k == LK_RNG              { return ML_RT_RNG_FREE }
+    if k == LK_ATOMIC           { return ML_RT_ATOMIC_FREE }
+    if k == LK_MUTEX            { return ML_RT_MUTEX_FREE }
+    if k == LK_JSON_BUILDER     { return ML_RT_JB_FREE }
+    if k == LK_DICT             { return ML_RT_DICT_FREE }
+    if k == LK_REGEX            { return ML_RT_REGEX_FREE }
+    if k == LK_CLI              { return ML_RT_CLI_FREE }
+    if k == LK_HTTP_RESP        { return ML_RT_HTTP_RESP_FREE }
+    if k == LK_HTTP_CLIENT_RESP { return ML_RT_HTTP_CRESP_FREE }
+    if k == LK_EVENT_LOOP       { return ML_RT_EVLOOP_FREE }
+    0
 }
 
 // ===========================================================================
@@ -517,23 +1176,68 @@ pub fn ml_const_str(mut m: MirMod, s: str) -> i64 {
     v
 }
 
+fn ml_const_sym_str(mut m: MirMod, sid: i64) -> i64 {
+    var ro = g_ml_lit_ro.get_or(sid, -1)
+    if ro < 0 {
+        ro = mir_intern_str(mut m, ast_sym_or_lit(sid))
+        g_ml_lit_ro.insert(sid, ro)
+    }
+    let v = mir_new_vreg(mut m, MT_PTR)
+    let _ = mir_emit(mut m, g_ml_cur_bb, MOP_CONST_STR, MT_PTR, 0, v, -1, -1, -1, ro)
+    v
+}
+
+fn ml_const_ast_str0(mut m: MirMod, node: i64) -> i64 {
+    let sid: i64 = g_n_sym0[node]
+    var ro = g_ml_lit_ro.get_or(sid, -1)
+    if ro < 0 {
+        ro = mir_intern_str(mut m, ast_str0(node))
+        g_ml_lit_ro.insert(sid, ro)
+    }
+    let v = mir_new_vreg(mut m, MT_PTR)
+    let _ = mir_emit(mut m, g_ml_cur_bb, MOP_CONST_STR, MT_PTR, 0, v, -1, -1, -1, ro)
+    v
+}
+
+fn ml_const_ast_str1(mut m: MirMod, node: i64) -> i64 {
+    let sid: i64 = g_n_sym1[node]
+    var ro = g_ml_lit_ro.get_or(sid, -1)
+    if ro < 0 {
+        ro = mir_intern_str(mut m, ast_str1(node))
+        g_ml_lit_ro.insert(sid, ro)
+    }
+    let v = mir_new_vreg(mut m, MT_PTR)
+    let _ = mir_emit(mut m, g_ml_cur_bb, MOP_CONST_STR, MT_PTR, 0, v, -1, -1, -1, ro)
+    v
+}
+
 // Only materialize a static and its initializer when emitting a reference.
 // In particular a server-only global cannot put its bytes into a web image.
-fn ml_static_id(mut m: MirMod, sym: str) -> i64 {
+fn ml_static_id_sym(mut m: MirMod, sym: i64) -> i64 {
+    let cached = g_ml_static_gid.get_or(sym, -1)
+    if cached >= 0 { return cached }
     let decl = g_ml_static_decl.get_or(sym, -1)
     if decl < 0 { return -1 }
-    let gid = m.glob_name_map.get_or(sym, -1)
-    if gid >= 0 { return gid }
+    let sname = sym_str(sym)
     let init = g_n_i1[decl]
+    var gid: i64 = -1
     if init >= 0 && (g_n_kind[init] == NK_LIT_STR || g_n_kind[init] == NK_LIT_CSTR) {
-        let ro = mir_intern_str(mut m, g_n_s0.get(init))
-        return mir_add_global_ro(mut m, sym, 8, ro)
+        let sid: i64 = g_n_sym0[init]
+        var ro = g_ml_lit_ro.get_or(sid, -1)
+        if ro < 0 {
+            ro = mir_intern_str(mut m, ast_str0(init))
+            g_ml_lit_ro.insert(sid, ro)
+        }
+        gid = mir_add_global_ro(mut m, sname, 8, ro)
+    } else {
+        let saved = g_ml_cur_mod
+        g_ml_cur_mod = g_n_mod[decl]
+        let value = ml_eval_const_i64(init)
+        g_ml_cur_mod = saved
+        gid = mir_add_global(mut m, sname, 8, value)
     }
-    let saved = g_ml_cur_mod
-    g_ml_cur_mod = g_n_mod[decl]
-    let value = ml_eval_const_i64(init)
-    g_ml_cur_mod = saved
-    mir_add_global(mut m, sym, 8, value)
+    g_ml_static_gid.insert(sym, gid)
+    gid
 }
 
 fn ml_const_global(mut m: MirMod, gid: i64) -> i64 {
@@ -733,12 +1437,49 @@ fn ml_emit_br_icmp(mut m: MirMod, cc: i64, lhs: i64, rhs: i64, true_bb: i64, fal
     g_ml_terminated = 1
 }
 
+fn ml_emit_trap_ro(mut m: MirMod, kro: i64, mro: i64) {
+    if g_ml_terminated != 0 { return }
+    let kv = mir_new_vreg(mut m, MT_PTR)
+    let _ = mir_emit(mut m, g_ml_cur_bb, MOP_CONST_STR, MT_PTR, 0, kv, -1, -1, -1, kro)
+    let mv = mir_new_vreg(mut m, MT_PTR)
+    let _ = mir_emit(mut m, g_ml_cur_bb, MOP_CONST_STR, MT_PTR, 0, mv, -1, -1, -1, mro)
+    let _ = ml_emit_rt_call2(mut m, ML_RT_TRAP, MT_VOID, kv, mv)
+    let _ = mir_emit(mut m, g_ml_cur_bb, MOP_UNREACHABLE, MT_VOID, 0, -1, -1, -1, -1, 0)
+    g_ml_terminated = 1
+}
+
+fn ml_emit_trap_oob(mut m: MirMod) {
+    if g_ml_terminated != 0 { return }
+    if g_ml_ro_oob_k < 0 {
+        g_ml_ro_oob_k = mir_intern_str(mut m, "index_oob")
+        g_ml_ro_oob_m = mir_intern_str(mut m, "index out of bounds")
+    }
+    ml_emit_trap_ro(mut m, g_ml_ro_oob_k, g_ml_ro_oob_m)
+}
+
+fn ml_emit_trap_ovf(mut m: MirMod) {
+    if g_ml_terminated != 0 { return }
+    if g_ml_ro_ovf_k < 0 {
+        g_ml_ro_ovf_k = mir_intern_str(mut m, "overflow")
+        g_ml_ro_ovf_m = mir_intern_str(mut m, "signed integer overflow")
+    }
+    ml_emit_trap_ro(mut m, g_ml_ro_ovf_k, g_ml_ro_ovf_m)
+}
+
+fn ml_emit_trap_div0(mut m: MirMod) {
+    if g_ml_terminated != 0 { return }
+    if g_ml_ro_div_k < 0 {
+        g_ml_ro_div_k = mir_intern_str(mut m, "div_by_zero")
+        g_ml_ro_div_m = mir_intern_str(mut m, "division by zero")
+    }
+    ml_emit_trap_ro(mut m, g_ml_ro_div_k, g_ml_ro_div_m)
+}
+
 fn ml_emit_trap(mut m: MirMod, kind: str, msg: str) {
     if g_ml_terminated != 0 { return }
-    var args = Vec[i64].with_capacity(2)
-    args.push(ml_const_str(mut m, kind))
-    args.push(ml_const_str(mut m, msg))
-    let _ = ml_emit_rt_call(mut m, "grace_trap", MT_VOID, args)
+    let kv = ml_const_str(mut m, kind)
+    let mv = ml_const_str(mut m, msg)
+    let _ = ml_emit_rt_call2(mut m, ML_RT_TRAP, MT_VOID, kv, mv)
     let _ = mir_emit(mut m, g_ml_cur_bb, MOP_UNREACHABLE, MT_VOID, 0, -1, -1, -1, -1, 0)
     g_ml_terminated = 1
 }
@@ -758,41 +1499,112 @@ pub fn ml_error_flag(mut m: MirMod) -> i64 {
     addr
 }
 
-/// Resolve a runtime operation to a Grace function before emitting a call.
-pub fn ml_emit_rt_call(mut m: MirMod, sym: str, ret_ty: i64, args: Vec[i64]) -> i64 {
+fn ml_emit_rt_call_sym(mut m: MirMod, sym_id: i64, ret_ty: i64, args: Vec[i64]) -> i64 {
     g_ml_has_call = 1
-    var fid = ml_queue_fn(mut m, sym)
+    var packed = g_ml_rt_resolve_fid.get_or(sym_id, -1)
+    var fid: i64 = -1
     var release_struct = false
-    if fid < 0 {
-        let target = native_std_symbol(sym)
-        if str.len(target) > 0 {
-            fid = ml_queue_fn(mut m, target)
-            release_struct = str.ends_with(target, "___drop")
+    if packed >= 0 {
+        fid = packed >> 1
+        release_struct = (packed & 1) != 0
+    } else {
+        fid = ml_queue_fn_sym(mut m, sym_id)
+        if fid < 0 {
+            let target = native_std_symbol(sym_str(sym_id))
+            if str.len(target) > 0 {
+                fid = ml_queue_fn_sym(mut m, sym_intern_str(target))
+                release_struct = str.ends_with(target, "___drop")
+            }
+        }
+        if fid >= 0 {
+            g_ml_rt_resolve_fid.insert(sym_id, (fid << 1) | (if release_struct { 1 } else { 0 }))
         }
     }
     if fid >= 0 {
         let actual_ret = m.fn_ret_ty[fid]
         var dst: i64 = -1
         if actual_ret != MT_VOID { dst = mir_new_vreg(mut m, actual_ret) }
-        var coerced = Vec[i64].with_capacity(args.len())
+        let nargs = args.len()
+        let poff: i64 = if fid < g_ml_fid_pmty_off.len() { g_ml_fid_pmty_off[fid] } else { -1 }
+        let pcnt: i64 = if fid < g_ml_fid_pcount.len() { g_ml_fid_pcount[fid] } else { 0 }
+        var need_coerce = false
         var i: i64 = 0
-        while i < args.len() {
-            let pty = ml_fn_param_mty_at(m.fn_names.get(fid), i)
-            coerced.push(ml_ensure_ty(mut m, args[i], pty))
+        while i < nargs {
+            let pty = if poff >= 0 && i < pcnt { g_ml_pmty_pool[poff + i] } else { MT_I64 }
+            let av: i64 = args[i]
+            if av < 0 || m.vreg_ty[av] != pty { need_coerce = true; break }
             i += 1
         }
-        let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL, actual_ret, dst, -1, fid, coerced)
+        if !need_coerce {
+            let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL, actual_ret, dst, -1, fid, args)
+        } else {
+            g_ml_coerced_args.clear()
+            i = 0
+            while i < nargs {
+                let pty = if poff >= 0 && i < pcnt { g_ml_pmty_pool[poff + i] } else { MT_I64 }
+                g_ml_coerced_args.push(ml_ensure_ty(mut m, args[i], pty))
+                i += 1
+            }
+            let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL, actual_ret, dst, -1, fid, g_ml_coerced_args)
+        }
         // __drop releases fields. Release the handle with the same allocator
         // as ordinary struct drops after the destructor has returned.
-        if release_struct { let _ = ml_emit_rt_call(mut m, "grace_free", MT_VOID, args) }
+        if release_struct { let _ = ml_emit_rt_call_sym(mut m, ML_RT_FREE, MT_VOID, args) }
         if ret_ty == MT_VOID { return -1 }
         if dst < 0 { return ml_zero_val(mut m, ret_ty, VSUB_I64X2) }
         return ml_ensure_ty(mut m, dst, ret_ty)
     }
-    let f = g_ml_defined_fns.get_or(g_ml_fn_name, -1)
+    let f = g_ml_defined_fns.get_or(g_ml_fn_sym, -1)
     let at = if f < 0 { 0 } else { g_n_start[f] }
-    diag_error("native_runtime", str.concat("missing Grace runtime function ", sym), at, at, "")
+    diag_error("native_runtime", str.concat("missing Grace runtime function ", sym_str(sym_id)), at, at, "")
     ml_zero_val(mut m, ret_ty, VSUB_I64X2)
+}
+
+fn ml_emit_rt_call0(mut m: MirMod, sym_id: i64, ret_ty: i64) -> i64 {
+    ml_emit_rt_call_sym(mut m, sym_id, ret_ty, g_ml_empty_args)
+}
+
+fn ml_emit_rt_call1(mut m: MirMod, sym_id: i64, ret_ty: i64, a0: i64) -> i64 {
+    g_ml_tmp_args.clear()
+    g_ml_tmp_args.push(a0)
+    ml_emit_rt_call_sym(mut m, sym_id, ret_ty, g_ml_tmp_args)
+}
+
+fn ml_emit_rt_call2(mut m: MirMod, sym_id: i64, ret_ty: i64, a0: i64, a1: i64) -> i64 {
+    g_ml_tmp_args.clear()
+    g_ml_tmp_args.push(a0)
+    g_ml_tmp_args.push(a1)
+    ml_emit_rt_call_sym(mut m, sym_id, ret_ty, g_ml_tmp_args)
+}
+
+fn ml_emit_rt_call3(mut m: MirMod, sym_id: i64, ret_ty: i64, a0: i64, a1: i64, a2: i64) -> i64 {
+    g_ml_tmp_args.clear()
+    g_ml_tmp_args.push(a0)
+    g_ml_tmp_args.push(a1)
+    g_ml_tmp_args.push(a2)
+    ml_emit_rt_call_sym(mut m, sym_id, ret_ty, g_ml_tmp_args)
+}
+
+fn ml_emit_rt_call4(mut m: MirMod, sym_id: i64, ret_ty: i64, a0: i64, a1: i64, a2: i64, a3: i64) -> i64 {
+    g_ml_tmp_args.clear()
+    g_ml_tmp_args.push(a0)
+    g_ml_tmp_args.push(a1)
+    g_ml_tmp_args.push(a2)
+    g_ml_tmp_args.push(a3)
+    ml_emit_rt_call_sym(mut m, sym_id, ret_ty, g_ml_tmp_args)
+}
+
+/// Resolve a runtime operation to a Grace function before emitting a call.
+pub fn ml_emit_rt_call(mut m: MirMod, sym: str, ret_ty: i64, args: Vec[i64]) -> i64 {
+    ml_emit_rt_call_sym(mut m, sym_intern_str(sym), ret_ty, args)
+}
+
+fn ml_emit_phi2(mut m: MirMod, bb: i64, ty: i64, dst: i64, b0: i64, v0: i64, b1: i64, v1: i64) {
+    g_ml_phi_bbs[0] = b0
+    g_ml_phi_bbs[1] = b1
+    g_ml_phi_vals[0] = v0
+    g_ml_phi_vals[1] = v1
+    let _ = mir_emit_phi(mut m, bb, ty, dst, g_ml_phi_bbs, g_ml_phi_vals)
 }
 
 /// Inline 3-instruction Arena bump allocator fast-path with slow-path fallback.
@@ -819,29 +1631,24 @@ fn ml_emit_alloc_struct(mut m: MirMod, bytes: i64) -> i64 {
     ml_emit_jmp(mut m, done_bb)
 
     ml_switch_bb(slow_bb)
-    var sargs = Vec[i64].with_capacity(1)
-    sargs.push(ml_const_i64(mut m, sz))
-    let sp = ml_emit_rt_call(mut m, "grace_alloc_struct_slow", MT_PTR, sargs)
+    let sp = ml_emit_rt_call1(mut m, ML_RT_ALLOC_STRUCT_SLOW, MT_PTR, ml_const_i64(mut m, sz))
     ml_emit_jmp(mut m, done_bb)
 
     ml_switch_bb(done_bb)
-    var pbbs = Vec[i64].with_capacity(2)
-    pbbs.push(fast_bb)
-    pbbs.push(slow_bb)
-    var pvals = Vec[i64].with_capacity(2)
-    pvals.push(cur)
-    pvals.push(sp)
     let res = mir_new_vreg(mut m, MT_PTR)
-    let _ = mir_emit_phi(mut m, g_ml_cur_bb, MT_PTR, res, pbbs, pvals)
+    ml_emit_phi2(mut m, g_ml_cur_bb, MT_PTR, res, fast_bb, cur, slow_bb, sp)
     res
 }
 
 // ===========================================================================
-// 5. Lexical Local, Drop, Defer, Loop & Catch Stack Management
+// 5. Lexical Local, Drop, Defer, Loop & Catch Stack Management (O(1) Symbol-Driven)
 // ===========================================================================
 
-fn ml_loc_push_all(name: str, slot: i64, kind: i64, mty: i64, vsub: i64, stype: str, tkinds: str, velem: str, is_ptr: i64) {
-    g_ml_loc_name.push(name)
+fn ml_loc_push_all_sym(sym: i64, slot: i64, kind: i64, mty: i64, vsub: i64, stype: i64, tkinds: i64, velem: i64, is_ptr: i64) {
+    let idx = g_ml_loc_kind.len()
+    let prev = if sym > 0 && sym < g_ml_sym_to_loc.len() { g_ml_sym_to_loc[sym] } else { -1 }
+    g_ml_loc_sym.push(sym)
+    g_ml_loc_prev.push(prev)
     g_ml_loc_slot.push(slot)
     g_ml_loc_kind.push(kind)
     g_ml_loc_mty.push(mty)
@@ -850,35 +1657,48 @@ fn ml_loc_push_all(name: str, slot: i64, kind: i64, mty: i64, vsub: i64, stype: 
     g_ml_loc_tkinds.push(tkinds)
     g_ml_loc_velem.push(velem)
     g_ml_loc_is_ptr.push(is_ptr)
+    if sym > 0 {
+        if sym >= g_ml_sym_to_loc.len() { ml_ensure_sym_arrays() }
+        g_ml_sym_to_loc[sym] = idx
+    }
 }
 
-fn ml_loc_push(name: str, slot: i64, kind: i64, stype: str) {
+fn ml_loc_push_sym(sym: i64, slot: i64, kind: i64, stype: i64) {
     let mty = ml_lk_to_mty(kind)
     let vsub = ml_lk_to_vsub(kind)
-    ml_loc_push_all(name, slot, kind, mty, vsub, stype, "", "", 0)
+    ml_loc_push_all_sym(sym, slot, kind, mty, vsub, stype, 0, 0, 0)
 }
 
 fn ml_loc_truncate(mark: i64) {
-    while g_ml_loc_kind.len() > mark {
-        let _ = g_ml_loc_name.pop()
-        let _ = g_ml_loc_slot.pop()
-        let _ = g_ml_loc_kind.pop()
-        let _ = g_ml_loc_mty.pop()
-        let _ = g_ml_loc_vsub.pop()
-        let _ = g_ml_loc_stype.pop()
-        let _ = g_ml_loc_tkinds.pop()
-        let _ = g_ml_loc_velem.pop()
-        let _ = g_ml_loc_is_ptr.pop()
+    let cur = g_ml_loc_kind.len()
+    if cur <= mark { return }
+    var i: i64 = cur - 1
+    while i >= mark {
+        let sym: i64 = g_ml_loc_sym[i]
+        if sym > 0 { g_ml_sym_to_loc[sym] = g_ml_loc_prev[i] }
+        i -= 1
     }
+    g_ml_loc_sym.set_len(mark)
+    g_ml_loc_prev.set_len(mark)
+    g_ml_loc_slot.set_len(mark)
+    g_ml_loc_kind.set_len(mark)
+    g_ml_loc_mty.set_len(mark)
+    g_ml_loc_vsub.set_len(mark)
+    g_ml_loc_stype.set_len(mark)
+    g_ml_loc_tkinds.set_len(mark)
+    g_ml_loc_velem.set_len(mark)
+    g_ml_loc_is_ptr.set_len(mark)
+}
+
+fn ml_loc_find_sym(sym: i64) -> i64 {
+    if sym <= 0 || sym >= g_ml_sym_to_loc.len() { return -1 }
+    let idx: i64 = g_ml_sym_to_loc[sym]
+    if idx >= g_ml_loc_base { return idx }
+    -1
 }
 
 pub fn ml_loc_find(name: str) -> i64 {
-    var i: i64 = g_ml_loc_kind.len() - 1
-    while i >= g_ml_loc_base {
-        if str.eq(g_ml_loc_name.get(i), name) { return i }
-        i -= 1
-    }
-    -1
+    ml_loc_find_sym(sym_intern_str(name))
 }
 
 fn ml_defer_push(expr: i64, is_err: i64) {
@@ -887,9 +1707,9 @@ fn ml_defer_push(expr: i64, is_err: i64) {
 }
 
 fn ml_defer_truncate(mark: i64) {
-    while g_ml_defer_expr.len() > mark {
-        let _ = g_ml_defer_expr.pop()
-        let _ = g_ml_defer_is_err.pop()
+    if g_ml_defer_expr.len() > mark {
+        g_ml_defer_expr.set_len(mark)
+        g_ml_defer_is_err.set_len(mark)
     }
 }
 
@@ -913,34 +1733,32 @@ fn ml_emit_defers_from(mut m: MirMod, mark: i64, is_err: bool) {
     }
 }
 
-fn ml_struct_drop_sym(stype: str) -> str {
-    if str.len(stype) == 0 { return "" }
-    let ms = str.concat(stype, "___drop")
-    if g_ml_fn_ret_kind.contains(ms) { return ms }
-    ""
+fn ml_struct_drop_sym_id(st_sym: i64) -> i64 {
+    if st_sym <= 0 { return 0 }
+    g_ml_struct_drop_fn.get_or(st_sym, 0)
 }
 
-fn ml_drop_push_sfn(name: str, kind: i64, slot: i64, sfn: str) {
-    g_ml_drop_name.push(name)
+fn ml_drop_push_ex(sym: i64, kind: i64, slot: i64, sfn: i64, lu: i64, pin: i64) {
+    g_ml_drop_sym.push(sym)
     g_ml_drop_kind.push(kind)
     g_ml_drop_slot.push(slot)
     g_ml_drop_sfn.push(sfn)
-}
-
-fn ml_drop_push(name: str, kind: i64, slot: i64) {
-    ml_drop_push_sfn(name, kind, slot, "")
+    g_ml_drop_lu.push(lu)
+    g_ml_drop_pin.push(pin)
 }
 
 fn ml_drop_truncate(mark: i64) {
-    while g_ml_drop_kind.len() > mark {
-        let _ = g_ml_drop_name.pop()
-        let _ = g_ml_drop_kind.pop()
-        let _ = g_ml_drop_slot.pop()
-        let _ = g_ml_drop_sfn.pop()
+    if g_ml_drop_kind.len() > mark {
+        g_ml_drop_sym.set_len(mark)
+        g_ml_drop_kind.set_len(mark)
+        g_ml_drop_slot.set_len(mark)
+        g_ml_drop_sfn.set_len(mark)
+        g_ml_drop_lu.set_len(mark)
+        g_ml_drop_pin.set_len(mark)
     }
 }
 
-fn ml_emit_drop_ptr_val(mut m: MirMod, v: i64, dsym: str, sdrop_fn: str) {
+fn ml_emit_drop_ptr_val_sym(mut m: MirMod, v: i64, dsym: i64, sdrop_fn: i64) {
     if g_ml_terminated != 0 { return }
     let p = ml_ensure_ty(mut m, v, MT_PTR)
     let z = ml_const_i64(mut m, 0)
@@ -949,61 +1767,54 @@ fn ml_emit_drop_ptr_val(mut m: MirMod, v: i64, dsym: str, sdrop_fn: str) {
     ml_emit_br_icmp(mut m, CC_NE, p, z, do_bb, skip_bb)
 
     ml_switch_bb(do_bb)
-    var args = Vec[i64].with_capacity(1)
-    args.push(p)
-    if str.len(sdrop_fn) > 0 {
-        let _ = ml_emit_rt_call(mut m, sdrop_fn, MT_VOID, args)
-        let _ = ml_emit_rt_call(mut m, "grace_str_free", MT_VOID, args)
-    } else if str.len(dsym) > 0 {
-        let _ = ml_emit_rt_call(mut m, dsym, MT_VOID, args)
+    if sdrop_fn > 0 {
+        let _ = ml_emit_rt_call1(mut m, sdrop_fn, MT_VOID, p)
+        let _ = ml_emit_rt_call1(mut m, ML_RT_STR_FREE, MT_VOID, p)
+    } else if dsym > 0 {
+        let _ = ml_emit_rt_call1(mut m, dsym, MT_VOID, p)
     }
     ml_emit_jmp(mut m, skip_bb)
     ml_switch_bb(skip_bb)
 }
 
-fn ml_emit_drop_one(mut m: MirMod, kind: i64, slot: i64, sfn: str) {
+fn ml_emit_drop_one_sym(mut m: MirMod, kind: i64, slot: i64, sfn: i64) {
     if g_ml_terminated != 0 { return }
     if kind == LK_STRUCT_DROP {
-        if str.len(sfn) == 0 { return }
+        if sfn <= 0 { return }
         let v = ml_load_slot(mut m, slot, MT_PTR, 0)
         let z = ml_const_i64(mut m, 0)
         let do_bb = mir_add_bb(mut m, g_ml_fid)
         let skip_bb = mir_add_bb(mut m, g_ml_fid)
         ml_emit_br_icmp(mut m, CC_NE, v, z, do_bb, skip_bb)
         ml_switch_bb(do_bb)
-        var args = Vec[i64].with_capacity(1)
-        args.push(v)
-        let _ = ml_emit_rt_call(mut m, sfn, MT_VOID, args)
-        let _ = ml_emit_rt_call(mut m, "grace_str_free", MT_VOID, args)
+        let _ = ml_emit_rt_call1(mut m, sfn, MT_VOID, v)
+        let _ = ml_emit_rt_call1(mut m, ML_RT_STR_FREE, MT_VOID, v)
         ml_store_slot(mut m, slot, MT_PTR, 0, ml_zero_val(mut m, MT_PTR, 0))
         ml_emit_jmp(mut m, skip_bb)
         ml_switch_bb(skip_bb)
         return
     }
-    let dsym = ml_drop_sym(kind)
-    if str.len(dsym) == 0 { return }
+    let dsym = ml_drop_sym_id(kind)
+    if dsym <= 0 { return }
     let v = ml_load_slot(mut m, slot, MT_PTR, 0)
     let z = ml_const_i64(mut m, 0)
     let do_bb = mir_add_bb(mut m, g_ml_fid)
     let skip_bb = mir_add_bb(mut m, g_ml_fid)
     ml_emit_br_icmp(mut m, CC_NE, v, z, do_bb, skip_bb)
     ml_switch_bb(do_bb)
-    var args = Vec[i64].with_capacity(1)
-    args.push(v)
-    let _ = ml_emit_rt_call(mut m, dsym, MT_VOID, args)
+    let _ = ml_emit_rt_call1(mut m, dsym, MT_VOID, v)
     ml_store_slot(mut m, slot, MT_PTR, 0, ml_zero_val(mut m, MT_PTR, 0))
     ml_emit_jmp(mut m, skip_bb)
     ml_switch_bb(skip_bb)
 }
 
-fn ml_emit_drops_from(mut m: MirMod, mark: i64, skip_name: str) {
+fn ml_emit_drops_from_sym(mut m: MirMod, mark: i64, skip_sym: i64) {
     var i: i64 = g_ml_drop_kind.len() - 1
     while i >= mark {
         let dk: i64 = g_ml_drop_kind[i]
         if dk != 0 {
-            let nm = g_ml_drop_name.get(i)
-            if str.len(skip_name) == 0 || !str.eq(nm, skip_name) {
-                ml_emit_drop_one(mut m, dk, g_ml_drop_slot[i], g_ml_drop_sfn.get(i))
+            if skip_sym <= 0 || g_ml_drop_sym[i] != skip_sym {
+                ml_emit_drop_one_sym(mut m, dk, g_ml_drop_slot[i], g_ml_drop_sfn[i])
             }
         }
         i -= 1
@@ -1014,8 +1825,7 @@ fn ml_emit_arena_pops(mut m: MirMod, count: i64) {
     var ai: i64 = 0
     while ai < count {
         if g_ml_terminated != 0 { break }
-        let empty = Vec[i64].new()
-        let _ = ml_emit_rt_call(mut m, "grace_arena_pop", MT_VOID, empty)
+        let _ = ml_emit_rt_call0(mut m, ML_RT_ARENA_POP, MT_VOID)
         ai += 1
     }
 }
@@ -1053,7 +1863,7 @@ fn ml_emit_throw_val(mut m: MirMod, err_val: i64, err_type: i64) {
         let cdmark = g_ml_catch_dmark[top]
         let cdefmark = g_ml_catch_defmark[top]
         ml_emit_defers_from(mut m, cdefmark, true)
-        ml_emit_drops_from(mut m, cdmark, "")
+        ml_emit_drops_from_sym(mut m, cdmark, 0)
         let g_ef = ml_error_flag(mut m)
         let z = ml_const_i64(mut m, 0)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, MW_I64, -1, g_ef, z, -1, 0)
@@ -1065,7 +1875,7 @@ fn ml_emit_throw_val(mut m: MirMod, err_val: i64, err_type: i64) {
         return
     }
     ml_emit_defers_from(mut m, g_ml_defer_base, true)
-    ml_emit_drops_from(mut m, g_ml_drop_base, "")
+    ml_emit_drops_from_sym(mut m, g_ml_drop_base, 0)
     ml_emit_arena_pops(mut m, g_ml_arena_depth)
     if g_ml_fn_throws != 0 {
         let g_ef = ml_error_flag(mut m)
@@ -1090,20 +1900,6 @@ fn ml_emit_throw_val(mut m: MirMod, err_val: i64, err_type: i64) {
 // 6. Type, Struct Layout, Tuple, Vec[T], Enum & Const-Eval Helpers
 // ===========================================================================
 
-fn ml_parse_tuple_idx(s: str) -> i64 {
-    let n = str.len(s)
-    if n == 0 { return -1 }
-    var val: i64 = 0
-    var i: i64 = 0
-    while i < n {
-        let b = str.byte_at(s, i)
-        if b < 48 || b > 57 { return -1 }
-        val = val * 10 + (b - 48)
-        i += 1
-    }
-    val
-}
-
 fn ml_csv_i64_at(csv: str, idx: i64, def_val: i64) -> i64 {
     let n = str.len(csv)
     if n == 0 || idx < 0 { return def_val }
@@ -1123,22 +1919,12 @@ fn ml_csv_i64_at(csv: str, idx: i64, def_val: i64) -> i64 {
     def_val
 }
 
-fn ml_fn_param_mty_at(ms: str, idx: i64) -> i64 {
-    ml_csv_i64_at(g_ml_fn_param_mtys.get_or(ms, ""), idx, MT_I64)
-}
-
-fn ml_ftag_from_name(nm: str) -> i64 {
-    if str.eq(nm, "u8") { return FT_U8 }
-    if str.eq(nm, "i8") { return FT_I8 }
-    if str.eq(nm, "u16") { return FT_U16 }
-    if str.eq(nm, "i16") { return FT_I16 }
-    if str.eq(nm, "u32") || str.eq(nm, "char") { return FT_U32 }
-    if str.eq(nm, "i32") { return FT_I32 }
-    if str.eq(nm, "u64") || str.eq(nm, "usize") { return FT_U64 }
-    if str.eq(nm, "f32") { return FT_F32 }
-    if str.eq(nm, "f64") { return FT_F64 }
-    if str.eq(nm, "bool") { return FT_BOOL }
-    FT_I64
+fn ml_fn_param_mty_at_sym(fn_sym: i64, idx: i64) -> i64 {
+    let off = g_ml_fn_pmty_off.get_or(fn_sym, -1)
+    if off < 0 { return MT_I64 }
+    let np = g_ml_fn_param_count.get_or(fn_sym, 0)
+    if idx < 0 || idx >= np { return MT_I64 }
+    g_ml_pmty_pool[off + idx]
 }
 
 fn ml_ftag_size(ft: i64) -> i64 {
@@ -1152,105 +1938,111 @@ fn ml_ftag_from_type_node(ty: i64) -> i64 {
     if ty < 0 { return FT_I64 }
     let k: i64 = g_n_kind[ty]
     if k == NK_TY_REFINED { return ml_ftag_from_type_node(g_n_i0[ty]) }
-    if k == NK_TY_PATH { return ml_ftag_from_name(g_n_s1.get(ty)) }
+    if k == NK_TY_PATH { return ml_ftag_from_sym(g_n_sym1[ty]) }
     FT_I64
 }
 
-fn ml_velem_is_struct(ve: str) -> bool { str.starts_with(ve, "S:") }
+// Integer velem encoding: 0 = none (i64/non-flat), 1..10 = FT_*, <0 = -(st_sym)
+fn ml_velem_is_struct(ve: i64) -> bool { ve < 0 }
 
-fn ml_velem_struct_name(ve: str) -> str {
-    if !str.starts_with(ve, "S:") { return "" }
-    str.slice(ve, 2, str.len(ve))
+fn ml_velem_struct_sym(ve: i64) -> i64 {
+    if ve < 0 { return 0 - ve }
+    0
 }
 
-fn ml_velem_ftag(ve: str) -> i64 {
-    if str.len(ve) == 0 || str.starts_with(ve, "S:") { return FT_I64 }
-    ml_ftag_from_name(ve)
+fn ml_velem_ftag(ve: i64) -> i64 {
+    if ve > 0 { return ve }
+    FT_I64
 }
 
-fn ml_velem_size(ve: str) -> i64 {
-    if str.len(ve) == 0 { return 8 }
-    if str.starts_with(ve, "S:") {
-        let sn = str.slice(ve, 2, str.len(ve))
-        let sz = g_ml_struct_size.get_or(sn, 8)
+fn ml_velem_size(ve: i64) -> i64 {
+    if ve == 0 { return 8 }
+    if ve < 0 {
+        let sz = g_ml_struct_size.get_or(0 - ve, 8)
         if sz <= 0 { return 8 }
         return sz
     }
-    ml_ftag_size(ml_velem_ftag(ve))
+    ml_ftag_size(ve)
 }
 
-fn ml_velem_elem_lk(ve: str) -> i64 {
-    if str.eq(ve, "f32") || str.eq(ve, "f64") { return LK_FLOAT }
-    if str.eq(ve, "bool") { return LK_BOOL }
+fn ml_velem_elem_lk(ve: i64) -> i64 {
+    if ve == FT_F32 || ve == FT_F64 { return LK_FLOAT }
+    if ve == FT_BOOL { return LK_BOOL }
     LK_SCALAR
 }
 
-fn ml_velem_from_name_in(full: str, last: str, mid: i64) -> str {
-    if str.eq(last, "i64") || str.eq(last, "isize") { return "" }
-    if str.eq(last, "u8") || str.eq(last, "i8") || str.eq(last, "u16") || str.eq(last, "i16") ||
-        str.eq(last, "u32") || str.eq(last, "i32") || str.eq(last, "u64") || str.eq(last, "f32") ||
-        str.eq(last, "f64") || str.eq(last, "bool")
-    {
-        return last
-    }
-    if lk_from_type_name(last) != LK_SCALAR { return "" }
-    let dot = str.find(full, ".")
-    if dot > 0 {
-        let tmod = mod_resolve_alias(mid, str.slice(full, 0, dot))
-        if tmod >= 0 {
-            let nid = mod_resolve_member(tmod, last)
-            if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
-                return str.concat("S:", mod_mangle(tmod, last))
+fn ml_velem_from_name_in_sym(full_sym: i64, last_sym: i64, mid: i64) -> i64 {
+    if last_sym <= 0 || last_sym == MS_I64 || last_sym == MS_ISIZE { return 0 }
+    if last_sym == MS_U8 { return FT_U8 }
+    if last_sym == MS_I8 { return FT_I8 }
+    if last_sym == MS_U16 { return FT_U16 }
+    if last_sym == MS_I16 { return FT_I16 }
+    if last_sym == MS_U32 { return FT_U32 }
+    if last_sym == MS_I32 { return FT_I32 }
+    if last_sym == MS_U64 { return FT_U64 }
+    if last_sym == MS_F32 { return FT_F32 }
+    if last_sym == MS_F64 { return FT_F64 }
+    if last_sym == MS_BOOL { return FT_BOOL }
+    if ml_lk_from_sym(last_sym) != LK_SCALAR { return 0 }
+    if full_sym != last_sym {
+        let dot = sym_find_dot(full_sym)
+        if dot > 0 {
+            let tmod = mod_resolve_alias_sym(mid, sym_prefix_sym(full_sym, dot))
+            if tmod >= 0 {
+                let nid = mod_resolve_member_sym(tmod, last_sym)
+                if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+                    return 0 - mod_mangle_sym(tmod, last_sym)
+                }
             }
-        }
-    } else {
-        let nid = mod_resolve_local(mid, last)
-        if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
-            return str.concat("S:", mod_mangle(g_res_mod, g_res_name))
-        }
-        if g_ml_struct_flen.contains(last) {
-            return str.concat("S:", last)
+            return 0
         }
     }
-    ""
+    let nid = mod_resolve_local_sym(mid, last_sym)
+    if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+        return 0 - mod_mangle_sym(g_res_mod, g_res_sym)
+    }
+    if g_ml_struct_flen.contains(last_sym) {
+        return 0 - last_sym
+    }
+    0
 }
 
-fn ml_velem_from_type_in(ty: i64, mid: i64) -> str {
-    if ty < 0 { return "" }
+fn ml_velem_from_type_in(ty: i64, mid: i64) -> i64 {
+    if ty < 0 { return 0 }
     let k: i64 = g_n_kind[ty]
     if k == NK_TY_REF { return ml_velem_from_type_in(g_n_i1[ty], mid) }
-    if k == NK_TY_PATH && str.eq(g_n_s1.get(ty), "Vec") && ast_clen(ty) > 0 {
+    if k == NK_TY_PATH && g_n_sym1[ty] == SYM_VEC && ast_clen(ty) > 0 {
         let arg = ast_child(ty, 0)
         if arg >= 0 && g_n_kind[arg] == NK_TY_PATH {
-            return ml_velem_from_name_in(g_n_s0.get(arg), g_n_s1.get(arg), mid)
+            return ml_velem_from_name_in_sym(g_n_sym0[arg], g_n_sym1[arg], mid)
         }
     }
-    ""
+    0
 }
 
-fn ml_velem_from_ctor_recv(recv: i64) -> str {
-    if recv < 0 || g_n_kind[recv] != NK_INDEX { return "" }
+fn ml_velem_from_ctor_recv(recv: i64) -> i64 {
+    if recv < 0 || g_n_kind[recv] != NK_INDEX { return 0 }
     let b: i64 = g_n_i0[recv]
     let arg: i64 = g_n_i1[recv]
-    if b < 0 || g_n_kind[b] != NK_PATH || !str.eq(g_n_s0.get(b), "Vec") { return "" }
-    if arg < 0 { return "" }
+    if b < 0 || g_n_kind[b] != NK_PATH || g_n_sym0[b] != SYM_VEC { return 0 }
+    if arg < 0 { return 0 }
     let ak: i64 = g_n_kind[arg]
     if ak == NK_TY_PATH {
-        return ml_velem_from_name_in(g_n_s0.get(arg), g_n_s1.get(arg), g_ml_cur_mod)
+        return ml_velem_from_name_in_sym(g_n_sym0[arg], g_n_sym1[arg], g_ml_cur_mod)
     }
     if ak == NK_PATH {
-        let nm = g_n_s0.get(arg)
-        return ml_velem_from_name_in(nm, nm, g_ml_cur_mod)
+        let sym: i64 = g_n_sym0[arg]
+        return ml_velem_from_name_in_sym(sym, sym, g_ml_cur_mod)
     }
     if ak == NK_FIELD_ACCESS {
         let ab: i64 = g_n_i0[arg]
-        let af = g_n_s0.get(arg)
+        let af: i64 = g_n_sym0[arg]
         if ab >= 0 && g_n_kind[ab] == NK_PATH {
-            let full = str.concat(g_n_s0.get(ab), str.concat(".", af))
-            return ml_velem_from_name_in(full, af, g_ml_cur_mod)
+            let full = sym_concat_dot(g_n_sym0[ab], af)
+            return ml_velem_from_name_in_sym(full, af, g_ml_cur_mod)
         }
     }
-    ""
+    0
 }
 
 pub fn ml_infer_type_node_kind(ty: i64) -> i64 {
@@ -1262,41 +2054,41 @@ pub fn ml_infer_type_node_kind(ty: i64) -> i64 {
     if k == NK_TY_TUPLE { return LK_TUPLE }
     if k == NK_TY_SLICE {
         let el: i64 = g_n_i0[ty]
-        if el >= 0 && g_n_kind[el] == NK_TY_PATH && str.eq(g_n_s1.get(el), "u8") {
+        if el >= 0 && g_n_kind[el] == NK_TY_PATH && g_n_sym1[el] == MS_U8 {
             return LK_BYTES
         }
         return LK_VEC
     }
     if k == NK_TY_PATH {
-        let last = g_n_s1.get(ty)
-        if str.eq(last, "Vec") && ast_clen(ty) > 0 {
-            let ve = ml_velem_from_type_in(ty, g_ml_cur_mod)
-            if str.len(ve) > 0 { return LK_FLAT_VEC }
+        let lsym: i64 = g_n_sym1[ty]
+        if lsym == SYM_VEC && ast_clen(ty) > 0 {
+            if ml_velem_from_type_in(ty, g_ml_cur_mod) != 0 { return LK_FLAT_VEC }
+            return LK_VEC
         }
-        let lk = lk_from_type_name(last)
+        let lk = ml_lk_from_sym(lsym)
         if lk != LK_SCALAR { return lk }
-        let full = g_n_s0.get(ty)
-        if str.find(full, ".") < 0 {
-            let nid = mod_resolve_local(g_ml_cur_mod, last)
+        if g_n_sym0[ty] == lsym {
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, lsym)
             if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
-                return lk_from_type_name(g_res_name)
+                return ml_lk_from_sym(g_res_sym)
             }
         }
     }
     LK_SCALAR
 }
 
-fn ml_encode_tuple_type_kinds(ty: i64) -> str {
-    if ty < 0 { return "" }
+fn ml_encode_tuple_type_kinds(ty: i64) -> i64 {
+    if ty < 0 { return 0 }
     var t = ty
     if g_n_kind[t] == NK_TY_REF { t = g_n_i1[t] }
-    if t < 0 { return "" }
-    if g_n_kind[t] == NK_TY_FN {
-        return str.concat("fn:", str.from_i64(ast_clen(t)))
+    if t < 0 { return 0 }
+    let tk: i64 = g_n_kind[t]
+    if tk == NK_TY_FN {
+        return sym_intern_str(str.concat("fn:", str.from_i64(ast_clen(t))))
     }
-    if g_n_kind[t] != NK_TY_TUPLE { return "" }
+    if tk != NK_TY_TUPLE { return 0 }
     let n = ast_clen(t)
-    if n == 0 { return "" }
+    if n == 0 { return 0 }
     var sb = StringBuilder.with_capacity(n * 4)
     var i: i64 = 0
     while i < n {
@@ -1306,142 +2098,150 @@ fn ml_encode_tuple_type_kinds(ty: i64) -> str {
         sb.push_i64(ek)
         i += 1
     }
-    sb.finish()
+    sym_intern_str(sb.finish())
 }
 
-fn ml_resolve_type_struct_in(ty: i64, mid: i64) -> str {
-    if ty < 0 { return "" }
+fn ml_resolve_type_struct_in(ty: i64, mid: i64) -> i64 {
+    if ty < 0 { return 0 }
     let k: i64 = g_n_kind[ty]
     if k == NK_TY_REF { return ml_resolve_type_struct_in(g_n_i1[ty], mid) }
     if k == NK_TY_PATH {
-        let full = g_n_s0.get(ty)
-        let last = g_n_s1.get(ty)
-        if lk_from_type_name(last) != LK_SCALAR { return "" }
-        let dot = str.find(full, ".")
-        if dot > 0 {
-            let tmod = mod_resolve_alias(mid, str.slice(full, 0, dot))
-            if tmod >= 0 {
-                let nid = mod_resolve_member(tmod, last)
-                if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
-                    return mod_mangle(tmod, last)
+        let full_sym: i64 = g_n_sym0[ty]
+        let last_sym: i64 = g_n_sym1[ty]
+        if ml_lk_from_sym(last_sym) != LK_SCALAR { return 0 }
+        if (sym_flags(last_sym) & SYMF_PRIM_ANY) != 0 { return 0 }
+        if full_sym != last_sym {
+            let dot = sym_find_dot(full_sym)
+            if dot > 0 {
+                let tmod = mod_resolve_alias_sym(mid, sym_prefix_sym(full_sym, dot))
+                if tmod >= 0 {
+                    let nid = mod_resolve_member_sym(tmod, last_sym)
+                    if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+                        return mod_mangle_sym(tmod, last_sym)
+                    }
                 }
             }
         } else {
-            let nid = mod_resolve_local(mid, last)
+            let nid = mod_resolve_local_sym(mid, last_sym)
             if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
-                if lk_from_type_name(g_res_name) != LK_SCALAR { return "" }
-                return mod_mangle(g_res_mod, g_res_name)
+                if ml_lk_from_sym(g_res_sym) != LK_SCALAR { return 0 }
+                return mod_mangle_sym(g_res_mod, g_res_sym)
             }
         }
-        if g_ml_struct_flen.contains(last) { return last }
+        if g_ml_struct_flen.contains(last_sym) { return last_sym }
     }
-    ""
+    0
 }
 
-fn ml_resolve_struct_lit_name(e: i64) -> str {
-    let sname = g_n_s0.get(e)
-    let malias = g_n_s1.get(e)
-    if str.len(malias) > 0 {
-        let tmod = mod_resolve_alias(g_ml_cur_mod, malias)
+fn ml_resolve_struct_lit_sym(e: i64) -> i64 {
+    let ssym: i64 = g_n_sym0[e]
+    let ms: i64 = g_n_sym1[e]
+    if ms > 0 {
+        let tmod = mod_resolve_alias_sym(g_ml_cur_mod, ms)
         if tmod >= 0 {
-            let nid = mod_resolve_member(tmod, sname)
-            if nid >= 0 && g_n_kind[nid] == NK_STRUCT { return mod_mangle(tmod, sname) }
-            return mod_mangle(tmod, sname)
+            let _ = mod_resolve_member_sym(tmod, ssym)
+            return mod_mangle_sym(tmod, ssym)
         }
     }
-    let nid = mod_resolve_local(g_ml_cur_mod, sname)
+    let nid = mod_resolve_local_sym(g_ml_cur_mod, ssym)
     if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
-        return mod_mangle(g_res_mod, g_res_name)
+        return mod_mangle_sym(g_res_mod, g_res_sym)
     }
-    sname
+    ssym
 }
 
-fn ml_resolve_variant_key(vname: str, full: str) -> str {
-    let d1 = str.find(full, ".")
-    if d1 > 0 {
-        let seg0 = str.slice(full, 0, d1)
-        let rest = str.slice(full, d1 + 1, str.len(full))
-        let d2 = str.find(rest, ".")
-        if d2 > 0 {
-            let ename = str.slice(rest, 0, d2)
-            let tmod = mod_resolve_alias(g_ml_cur_mod, seg0)
-            if tmod >= 0 {
-                let k = str.concat(mod_mangle(tmod, ename), str.concat(".", vname))
-                if g_ml_var_tag.contains(k) { return k }
-            }
-        } else {
-            let en_nid = mod_resolve_local(g_ml_cur_mod, seg0)
-            if en_nid >= 0 && g_n_kind[en_nid] == NK_ENUM {
-                let k = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat(".", vname))
-                if g_ml_var_tag.contains(k) { return k }
+// Resolves enum variant to its mangled enum SymId (0 if not found).
+// Lookup key into g_ml_var_tag / g_ml_var_arity is ml_pack2(en_sym, v_sym).
+fn ml_resolve_variant_en_sym(v_sym: i64, full_sym: i64) -> i64 {
+    if full_sym != v_sym && full_sym > 0 {
+        let full = sym_str(full_sym)
+        let d1 = str.find(full, ".")
+        if d1 > 0 {
+            let seg0 = sym_intern_str(str.slice(full, 0, d1))
+            let rest = str.slice(full, d1 + 1, str.len(full))
+            let d2 = str.find(rest, ".")
+            if d2 > 0 {
+                let ename = sym_intern_str(str.slice(rest, 0, d2))
+                let tmod = mod_resolve_alias_sym(g_ml_cur_mod, seg0)
+                if tmod >= 0 {
+                    let en_sym = mod_mangle_sym(tmod, ename)
+                    if g_ml_var_tag.contains(ml_pack2(en_sym, v_sym)) { return en_sym }
+                }
+            } else {
+                let en_nid = mod_resolve_local_sym(g_ml_cur_mod, seg0)
+                if en_nid >= 0 && g_n_kind[en_nid] == NK_ENUM {
+                    let en_sym = mod_mangle_sym(g_res_mod, g_res_sym)
+                    if g_ml_var_tag.contains(ml_pack2(en_sym, v_sym)) { return en_sym }
+                }
             }
         }
     }
-    let en_nid = mod_resolve_variant_in_mod(g_ml_cur_mod, vname)
+    let en_nid = mod_resolve_variant_sym(g_ml_cur_mod, v_sym)
     if en_nid >= 0 {
-        let k = str.concat(mod_mangle(g_n_mod[en_nid], g_n_s0.get(en_nid)), str.concat(".", vname))
-        if g_ml_var_tag.contains(k) { return k }
+        let en_sym = mod_mangle_sym(g_n_mod[en_nid], g_n_sym0[en_nid])
+        if g_ml_var_tag.contains(ml_pack2(en_sym, v_sym)) { return en_sym }
     }
-    if g_ml_var_fb_enum.contains(vname) {
-        let eidx = g_ml_var_fb_enum.get_or(vname, 0)
-        let k = str.concat(g_ml_enum_names.get(eidx), str.concat(".", vname))
-        if g_ml_var_tag.contains(k) { return k }
-    }
-    ""
+    let fb = g_ml_var_fb_enum.get_or(v_sym, 0)
+    if fb > 0 && g_ml_var_tag.contains(ml_pack2(fb, v_sym)) { return fb }
+    0
 }
 
-fn ml_resolve_pat_const(full: str, vname: str) -> str {
+fn ml_resolve_pat_const_sym(full_sym: i64, v_sym: i64) -> i64 {
+    if full_sym <= 0 || full_sym == v_sym { return 0 }
+    let full = sym_str(full_sym)
     let d1 = str.find(full, ".")
-    if d1 <= 0 { return "" }
+    if d1 <= 0 { return 0 }
     let rest = str.slice(full, d1 + 1, str.len(full))
-    if str.find(rest, ".") >= 0 { return "" }
-    let tmod = mod_resolve_alias(g_ml_cur_mod, str.slice(full, 0, d1))
-    if tmod < 0 { return "" }
-    let nid = mod_resolve_member(tmod, vname)
-    if nid >= 0 && g_n_kind[nid] == NK_CONST { return mod_mangle(tmod, vname) }
-    ""
+    if str.find(rest, ".") >= 0 { return 0 }
+    let tmod = mod_resolve_alias_sym(g_ml_cur_mod, sym_intern_str(str.slice(full, 0, d1)))
+    if tmod < 0 { return 0 }
+    let nid = mod_resolve_member_sym(tmod, v_sym)
+    if nid >= 0 && g_n_kind[nid] == NK_CONST { return mod_mangle_sym(tmod, v_sym) }
+    0
 }
 
 fn ml_eval_sizeof_or_alignof(arg_e: i64, want_align: bool) -> i64 {
     if arg_e < 0 { return 8 }
     let k: i64 = g_n_kind[arg_e]
-    var full: str = ""
-    var last: str = ""
+    var full_sym: i64 = 0
+    var last_sym: i64 = 0
     if k == NK_PATH {
-        full = g_n_s0.get(arg_e)
-        last = full
+        full_sym = g_n_sym0[arg_e]
+        last_sym = full_sym
     } else if k == NK_FIELD_ACCESS {
         let ab: i64 = g_n_i0[arg_e]
-        last = g_n_s0.get(arg_e)
+        last_sym = g_n_sym0[arg_e]
         if ab >= 0 && g_n_kind[ab] == NK_PATH {
-            full = str.concat(g_n_s0.get(ab), str.concat(".", last))
+            full_sym = sym_concat_dot(g_n_sym0[ab], last_sym)
         }
     }
-    if str.len(last) == 0 { return 8 }
-    if str.eq(last, "u8") || str.eq(last, "i8") || str.eq(last, "bool") { return 1 }
-    if str.eq(last, "u16") || str.eq(last, "i16") { return 2 }
-    if str.eq(last, "u32") || str.eq(last, "i32") || str.eq(last, "f32") || str.eq(last, "char") { return 4 }
-    if str.eq(last, "u64") || str.eq(last, "i64") || str.eq(last, "f64") || str.eq(last, "usize") || str.eq(last, "isize") || str.eq(last, "str") { return 8 }
-    let sk = lk_simd_from_name(last)
+    if last_sym <= 0 { return 8 }
+    if last_sym == MS_U8 || last_sym == MS_I8 || last_sym == MS_BOOL { return 1 }
+    if last_sym == MS_U16 || last_sym == MS_I16 { return 2 }
+    if last_sym == MS_U32 || last_sym == MS_I32 || last_sym == MS_F32 || last_sym == MS_CHAR { return 4 }
+    if last_sym == MS_U64 || last_sym == MS_I64 || last_sym == MS_F64 || last_sym == MS_USIZE || last_sym == MS_ISIZE || last_sym == SYM_STR { return 8 }
+    let sk = ml_simd_lk_from_sym(last_sym)
     if lk_is_simd_vec(sk) { return lk_simd_byte_width(sk) }
-    if str.eq(last, "Vec") || str.eq(last, "Bytes") {
+    if last_sym == SYM_VEC || last_sym == SYM_BYTES {
         if want_align { return 8 }
         return 24
     }
-    let dot = str.find(full, ".")
-    var ms: str = ""
-    if dot > 0 {
-        let tmod = mod_resolve_alias(g_ml_cur_mod, str.slice(full, 0, dot))
-        if tmod >= 0 {
-            let nid = mod_resolve_member(tmod, last)
-            if nid >= 0 && g_n_kind[nid] == NK_STRUCT { ms = mod_mangle(tmod, last) }
+    var ms: i64 = 0
+    if full_sym != last_sym && full_sym > 0 {
+        let dot = sym_find_dot(full_sym)
+        if dot > 0 {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, sym_prefix_sym(full_sym, dot))
+            if tmod >= 0 {
+                let nid = mod_resolve_member_sym(tmod, last_sym)
+                if nid >= 0 && g_n_kind[nid] == NK_STRUCT { ms = mod_mangle_sym(tmod, last_sym) }
+            }
         }
     } else {
-        let nid = mod_resolve_local(g_ml_cur_mod, last)
-        if nid >= 0 && g_n_kind[nid] == NK_STRUCT { ms = mod_mangle(g_res_mod, g_res_name) }
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, last_sym)
+        if nid >= 0 && g_n_kind[nid] == NK_STRUCT { ms = mod_mangle_sym(g_res_mod, g_res_sym) }
     }
-    if str.len(ms) == 0 && g_ml_struct_size.contains(last) { ms = last }
-    if str.len(ms) > 0 {
+    if ms <= 0 && g_ml_struct_size.contains(last_sym) { ms = last_sym }
+    if ms > 0 {
         if want_align { return g_ml_struct_align.get_or(ms, 8) }
         return g_ml_struct_size.get_or(ms, 8)
     }
@@ -1453,8 +2253,8 @@ fn ml_is_const_int_expr(e: i64) -> bool {
     let k: i64 = g_n_kind[e]
     if k == NK_LIT_INT || k == NK_LIT_BOOL || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return true }
     if k == NK_PATH {
-        let nid = mod_resolve_local(g_ml_cur_mod, g_n_s0.get(e))
-        return nid >= 0 && g_n_kind[nid] == NK_CONST && !g_ml_const_str_idx.contains(mod_mangle(g_res_mod, g_res_name))
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, g_n_sym0[e])
+        return nid >= 0 && g_n_kind[nid] == NK_CONST && !g_ml_const_str_sym.contains(mod_mangle_sym(g_res_mod, g_res_sym))
     }
     if k == NK_UNARY {
         let op: i64 = g_n_i0[e]
@@ -1476,9 +2276,10 @@ fn ml_eval_const_i64(e: i64) -> i64 {
         return g_n_i0[e]
     }
     if k == NK_PATH {
-        let nid = mod_resolve_local(g_ml_cur_mod, g_n_s0.get(e))
+        let sym: i64 = g_n_sym0[e]
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
         if nid >= 0 && g_n_kind[nid] == NK_CONST {
-            let ms = mod_mangle(g_res_mod, g_res_name)
+            let ms = mod_mangle_sym(g_res_mod, g_res_sym)
             if g_ml_const_i64.contains(ms) { return g_ml_const_i64.get_or(ms, 0) }
             let saved = g_ml_cur_mod
             g_ml_cur_mod = g_res_mod
@@ -1487,17 +2288,17 @@ fn ml_eval_const_i64(e: i64) -> i64 {
             g_ml_const_i64.insert(ms, v)
             return v
         }
-        return g_ml_const_i64.get_or(g_n_s0.get(e), 0)
+        return g_ml_const_i64.get_or(sym, 0)
     }
     if k == NK_FIELD_ACCESS {
         let base: i64 = g_n_i0[e]
-        let fname = g_n_s0.get(e)
+        let fsym: i64 = g_n_sym0[e]
         if base >= 0 && g_n_kind[base] == NK_PATH {
-            let tmod = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(base))
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[base])
             if tmod >= 0 {
-                let nid = mod_resolve_member(tmod, fname)
+                let nid = mod_resolve_member_sym(tmod, fsym)
                 if nid >= 0 && g_n_kind[nid] == NK_CONST {
-                    let ms = mod_mangle(tmod, fname)
+                    let ms = mod_mangle_sym(tmod, fsym)
                     if g_ml_const_i64.contains(ms) { return g_ml_const_i64.get_or(ms, 0) }
                     let saved = g_ml_cur_mod
                     g_ml_cur_mod = tmod
@@ -1513,9 +2314,9 @@ fn ml_eval_const_i64(e: i64) -> i64 {
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
         if cal >= 0 && g_n_kind[cal] == NK_PATH && ast_clen(e) >= 1 {
-            let cn = g_n_s0.get(cal)
-            if str.eq(cn, "sizeof") { return ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], false) }
-            if str.eq(cn, "alignof") { return ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], true) }
+            let csym: i64 = g_n_sym0[cal]
+            if csym == SYM_SIZEOF { return ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], false) }
+            if csym == SYM_ALIGNOF { return ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], true) }
         }
         return 0
     }
@@ -1546,174 +2347,191 @@ fn ml_eval_const_i64(e: i64) -> i64 {
 }
 
 // ===========================================================================
-// 7. Expression Metadata Inference (Kind, Struct Type, Tuple Kinds, Vec[T])
+// 7. Expression Metadata Inference (100% Symbol-Driven & Integer-Keyed)
 // ===========================================================================
 
-fn ml_infer_expr_velem(e: i64) -> str {
-    if e < 0 { return "" }
+fn ml_ui_sym_id(rk: i64, mth_sym: i64) -> i64 {
+    let k = ml_pack2(rk, mth_sym)
+    let ex = g_ml_ui_sym_cache.get_or(k, -1)
+    if ex >= 0 { return ex }
+    let s = native_ui_symbol(rk, sym_str(mth_sym))
+    let id = if str.len(s) > 0 { sym_intern_str(s) } else { 0 }
+    g_ml_ui_sym_cache.insert(k, id)
+    id
+}
+
+fn ml_infer_expr_velem(e: i64) -> i64 {
+    if e < 0 { return 0 }
     let k: i64 = g_n_kind[e]
     if k == NK_PATH {
-        let nm = g_n_s0.get(e)
-        let lidx = ml_loc_find(nm)
-        if lidx >= 0 { return g_ml_loc_velem.get(lidx) }
-        let nid = mod_resolve_local(g_ml_cur_mod, nm)
+        let sym: i64 = g_n_sym0[e]
+        let lidx = ml_loc_find_sym(sym)
+        if lidx >= 0 { return g_ml_loc_velem[lidx] }
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
         if nid >= 0 && g_n_kind[nid] == NK_STATIC {
-            return g_ml_static_velem.get_or(mod_mangle(g_res_mod, g_res_name), "")
+            return g_ml_static_velem.get_or(mod_mangle_sym(g_res_mod, g_res_sym), 0)
         }
-        return ""
+        return 0
     }
     if k == NK_FIELD_ACCESS {
         let base: i64 = g_n_i0[e]
-        let fname = g_n_s0.get(e)
-        if base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find(g_n_s0.get(base)) < 0 {
-            let tmod = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(base))
+        let fsym: i64 = g_n_sym0[e]
+        if base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find_sym(g_n_sym0[base]) < 0 {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[base])
             if tmod >= 0 {
-                let nid = mod_resolve_member(tmod, fname)
+                let nid = mod_resolve_member_sym(tmod, fsym)
                 if nid >= 0 && g_n_kind[nid] == NK_STATIC {
-                    return g_ml_static_velem.get_or(mod_mangle(tmod, fname), "")
+                    return g_ml_static_velem.get_or(mod_mangle_sym(tmod, fsym), 0)
                 }
             }
         }
         let bst = ml_infer_expr_stype(base)
-        if str.len(bst) > 0 {
-            return g_ml_struct_fvelem.get_or(str.concat(bst, str.concat(".", fname)), "")
+        if bst > 0 {
+            return g_ml_struct_fvelem.get_or(ml_pack2(bst, fsym), 0)
         }
-        return ""
+        return 0
     }
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[e]
-        let mth = g_n_s0.get(e)
-        let ve = ml_velem_from_ctor_recv(r)
-        if str.len(ve) > 0 && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) {
-            return ve
+        let msym: i64 = g_n_sym0[e]
+        if r >= 0 && g_n_kind[r] == NK_INDEX {
+            let ve = ml_velem_from_ctor_recv(r)
+            if ve != 0 && (msym == SYM_NEW || msym == SYM_WITH_CAPACITY || msym == SYM_ZEROED) {
+                return ve
+            }
         }
-        if r >= 0 && g_n_kind[r] == NK_PATH && ml_loc_find(g_n_s0.get(r)) < 0 {
-            let tmod = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(r))
+        if r >= 0 && g_n_kind[r] == NK_PATH && ml_loc_find_sym(g_n_sym0[r]) < 0 {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[r])
             if tmod >= 0 {
-                let nid = mod_resolve_member(tmod, mth)
+                let nid = mod_resolve_member_sym(tmod, msym)
                 if nid >= 0 && g_n_kind[nid] == NK_FN {
-                    return g_ml_fn_ret_velem.get_or(mod_mangle(tmod, mth), "")
+                    return g_ml_fn_ret_velem.get_or(mod_mangle_sym(tmod, msym), 0)
                 }
             }
         }
         let rst = ml_infer_expr_stype(r)
-        if str.len(rst) > 0 {
-            return g_ml_fn_ret_velem.get_or(str.concat(rst, str.concat("_", mth)), "")
+        if rst > 0 {
+            let ms = g_ml_impl_mth.get_or(ml_pack2(rst, msym), 0)
+            if ms > 0 { return g_ml_fn_ret_velem.get_or(ms, 0) }
         }
-        return ""
+        return 0
     }
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
-            let nid = mod_resolve_local(g_ml_cur_mod, g_n_s0.get(cal))
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, g_n_sym0[cal])
             if nid >= 0 && g_n_kind[nid] == NK_FN {
-                return g_ml_fn_ret_velem.get_or(mod_mangle(g_res_mod, g_res_name), "")
+                return g_ml_fn_ret_velem.get_or(mod_mangle_sym(g_res_mod, g_res_sym), 0)
             }
         }
-        return ""
+        return 0
     }
     if k == NK_UNARY && (g_n_i0[e] == UOP_TAKE || g_n_i0[e] == UOP_MUT) {
         return ml_infer_expr_velem(g_n_i1[e])
     }
-    ""
+    0
 }
 
-fn ml_infer_expr_stype(e: i64) -> str {
-    if e < 0 { return "" }
+fn ml_infer_expr_stype(e: i64) -> i64 {
+    if e < 0 { return 0 }
     let k: i64 = g_n_kind[e]
-    if k == NK_STRUCT_LIT { return ml_resolve_struct_lit_name(e) }
+    if k == NK_PATH {
+        let sym: i64 = g_n_sym0[e]
+        let lidx = ml_loc_find_sym(sym)
+        if lidx >= 0 { return g_ml_loc_stype[lidx] }
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
+        if nid >= 0 && g_n_kind[nid] == NK_STATIC {
+            return g_ml_static_stype.get_or(mod_mangle_sym(g_res_mod, g_res_sym), 0)
+        }
+        return 0
+    }
+    if k == NK_STRUCT_LIT { return ml_resolve_struct_lit_sym(e) }
     if k == NK_CAST { return ml_resolve_type_struct_in(g_n_i1[e], g_ml_cur_mod) }
     if k == NK_INDEX {
         let ve = ml_infer_expr_velem(g_n_i0[e])
-        if ml_velem_is_struct(ve) { return ml_velem_struct_name(ve) }
-        return ""
-    }
-    if k == NK_PATH {
-        let nm = g_n_s0.get(e)
-        let lidx = ml_loc_find(nm)
-        if lidx >= 0 { return g_ml_loc_stype.get(lidx) }
-        let nid = mod_resolve_local(g_ml_cur_mod, nm)
-        if nid >= 0 && g_n_kind[nid] == NK_STATIC {
-            return g_ml_static_stype.get_or(mod_mangle(g_res_mod, g_res_name), "")
-        }
-        return ""
+        if ve < 0 { return 0 - ve }
+        return 0
     }
     if k == NK_FIELD_ACCESS {
         let base: i64 = g_n_i0[e]
-        let fname = g_n_s0.get(e)
+        let fsym: i64 = g_n_sym0[e]
         if base >= 0 && g_n_kind[base] == NK_PATH {
-            let bn = g_n_s0.get(base)
-            if ml_loc_find(bn) < 0 {
-                let tmod = mod_resolve_alias(g_ml_cur_mod, bn)
+            let bsym: i64 = g_n_sym0[base]
+            if ml_loc_find_sym(bsym) < 0 {
+                let tmod = mod_resolve_alias_sym(g_ml_cur_mod, bsym)
                 if tmod >= 0 {
-                    let nid = mod_resolve_member(tmod, fname)
+                    let nid = mod_resolve_member_sym(tmod, fsym)
                     if nid >= 0 && g_n_kind[nid] == NK_STATIC {
-                        return g_ml_static_stype.get_or(mod_mangle(tmod, fname), "")
+                        return g_ml_static_stype.get_or(mod_mangle_sym(tmod, fsym), 0)
                     }
-                    return ""
+                    return 0
                 }
             }
         }
         let bst = ml_infer_expr_stype(base)
-        if str.len(bst) > 0 {
-            return g_ml_struct_fstype.get_or(str.concat(bst, str.concat(".", fname)), "")
+        if bst > 0 {
+            return g_ml_struct_fstype.get_or(ml_pack2(bst, fsym), 0)
         }
-        return ""
+        return 0
     }
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
-            let cn = g_n_s0.get(cal)
-            if ml_loc_find(cn) < 0 {
-                let nid = mod_resolve_local(g_ml_cur_mod, cn)
+            let csym: i64 = g_n_sym0[cal]
+            if ml_loc_find_sym(csym) < 0 {
+                let nid = mod_resolve_local_sym(g_ml_cur_mod, csym)
                 if nid >= 0 && g_n_kind[nid] == NK_FN {
-                    return g_ml_fn_ret_stype.get_or(mod_mangle(g_res_mod, g_res_name), "")
+                    return g_ml_fn_ret_stype.get_or(mod_mangle_sym(g_res_mod, g_res_sym), 0)
                 }
             }
         }
-        return ""
+        return 0
     }
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[e]
-        let mth = g_n_s0.get(e)
+        let msym: i64 = g_n_sym0[e]
         if r >= 0 && g_n_kind[r] == NK_PATH {
-            let rn = g_n_s0.get(r)
-            if ml_loc_find(rn) < 0 {
-                let tmod = mod_resolve_alias(g_ml_cur_mod, rn)
+            let rsym: i64 = g_n_sym0[r]
+            if ml_loc_find_sym(rsym) < 0 {
+                let tmod = mod_resolve_alias_sym(g_ml_cur_mod, rsym)
                 if tmod >= 0 {
-                    let nid = mod_resolve_member(tmod, mth)
+                    let nid = mod_resolve_member_sym(tmod, msym)
                     if nid >= 0 && g_n_kind[nid] == NK_FN {
-                        return g_ml_fn_ret_stype.get_or(mod_mangle(tmod, mth), "")
+                        return g_ml_fn_ret_stype.get_or(mod_mangle_sym(tmod, msym), 0)
                     }
-                    return ""
+                    return 0
                 }
-                let nid = mod_resolve_local(g_ml_cur_mod, rn)
+                let nid = mod_resolve_local_sym(g_ml_cur_mod, rsym)
                 if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
-                    let ms = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat("_", mth))
-                    return g_ml_fn_ret_stype.get_or(ms, "")
+                    let st = mod_mangle_sym(g_res_mod, g_res_sym)
+                    let ms = g_ml_impl_mth.get_or(ml_pack2(st, msym), 0)
+                    if ms > 0 { return g_ml_fn_ret_stype.get_or(ms, 0) }
+                    return 0
                 }
             }
         }
         if r >= 0 && g_n_kind[r] == NK_FIELD_ACCESS {
             let b: i64 = g_n_i0[r]
-            if b >= 0 && g_n_kind[b] == NK_PATH && ml_loc_find(g_n_s0.get(b)) < 0 {
-                let tmod = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(b))
+            if b >= 0 && g_n_kind[b] == NK_PATH && ml_loc_find_sym(g_n_sym0[b]) < 0 {
+                let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[b])
                 if tmod >= 0 {
-                    let tname = g_n_s0.get(r)
-                    let tnid = mod_resolve_member(tmod, tname)
+                    let tsym: i64 = g_n_sym0[r]
+                    let tnid = mod_resolve_member_sym(tmod, tsym)
                     if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
-                        let ms = str.concat(mod_mangle(tmod, tname), str.concat("_", mth))
-                        return g_ml_fn_ret_stype.get_or(ms, "")
+                        let st = mod_mangle_sym(tmod, tsym)
+                        let ms = g_ml_impl_mth.get_or(ml_pack2(st, msym), 0)
+                        if ms > 0 { return g_ml_fn_ret_stype.get_or(ms, 0) }
+                        return 0
                     }
                 }
             }
         }
         let rst = ml_infer_expr_stype(r)
-        if str.len(rst) > 0 {
-            let ms = str.concat(rst, str.concat("_", mth))
-            return g_ml_fn_ret_stype.get_or(ms, "")
+        if rst > 0 {
+            let ms = g_ml_impl_mth.get_or(ml_pack2(rst, msym), 0)
+            if ms > 0 { return g_ml_fn_ret_stype.get_or(ms, 0) }
         }
-        return ""
+        return 0
     }
     if k == NK_BLOCK { return ml_infer_expr_stype(g_n_i0[e]) }
     if k == NK_IF && g_n_i1[e] >= 0 { return ml_infer_expr_stype(g_n_i0[g_n_i1[e]]) }
@@ -1722,16 +2540,27 @@ fn ml_infer_expr_stype(e: i64) -> str {
         return ml_infer_expr_stype(g_n_i0[e])
     }
     if k == NK_UNARY && g_n_i0[e] == UOP_TAKE { return ml_infer_expr_stype(g_n_i1[e]) }
-    ""
+    0
 }
 
-fn ml_infer_expr_tkinds(e: i64) -> str {
-    if e < 0 { return "" }
+fn ml_infer_expr_tkinds(e: i64) -> i64 {
+    if e < 0 { return 0 }
     let k: i64 = g_n_kind[e]
-    if k == NK_CLOSURE { return str.concat("fn:", str.from_i64(ast_clen(e))) }
+    if k == NK_PATH {
+        let sym: i64 = g_n_sym0[e]
+        let lidx = ml_loc_find_sym(sym)
+        if lidx >= 0 { return g_ml_loc_tkinds[lidx] }
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
+        if nid >= 0 && g_n_kind[nid] == NK_FN {
+            let np = g_ml_fn_param_count.get_or(mod_mangle_sym(g_res_mod, g_res_sym), 0)
+            return sym_intern_str(str.concat("fn:", str.from_i64(np)))
+        }
+        return 0
+    }
+    if k == NK_CLOSURE { return sym_intern_str(str.concat("fn:", str.from_i64(ast_clen(e)))) }
     if k == NK_TUPLE {
         let n = ast_clen(e)
-        if n == 0 { return "" }
+        if n == 0 { return 0 }
         var sb = StringBuilder.with_capacity(n * 4)
         var i: i64 = 0
         while i < n {
@@ -1741,49 +2570,41 @@ fn ml_infer_expr_tkinds(e: i64) -> str {
             sb.push_i64(ek)
             i += 1
         }
-        return sb.finish()
-    }
-    if k == NK_PATH {
-        let lidx = ml_loc_find(g_n_s0.get(e))
-        if lidx >= 0 { return g_ml_loc_tkinds.get(lidx) }
-        let nid = mod_resolve_local(g_ml_cur_mod, g_n_s0.get(e))
-        if nid >= 0 && g_n_kind[nid] == NK_FN {
-            return str.concat("fn:", str.from_i64(g_ml_fn_param_count.get_or(mod_mangle(g_res_mod, g_res_name), 0)))
-        }
-        return ""
+        return sym_intern_str(sb.finish())
     }
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
-            let nid = mod_resolve_local(g_ml_cur_mod, g_n_s0.get(cal))
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, g_n_sym0[cal])
             if nid >= 0 && g_n_kind[nid] == NK_FN {
-                return g_ml_fn_ret_tkinds.get_or(mod_mangle(g_res_mod, g_res_name), "")
+                return g_ml_fn_ret_tkinds.get_or(mod_mangle_sym(g_res_mod, g_res_sym), 0)
             }
         }
-        return ""
+        return 0
     }
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[e]
-        let mth = g_n_s0.get(e)
-        if r >= 0 && g_n_kind[r] == NK_PATH && ml_loc_find(g_n_s0.get(r)) < 0 {
-            let tmod = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(r))
+        let msym: i64 = g_n_sym0[e]
+        if r >= 0 && g_n_kind[r] == NK_PATH && ml_loc_find_sym(g_n_sym0[r]) < 0 {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[r])
             if tmod >= 0 {
-                let nid = mod_resolve_member(tmod, mth)
+                let nid = mod_resolve_member_sym(tmod, msym)
                 if nid >= 0 && g_n_kind[nid] == NK_FN {
-                    return g_ml_fn_ret_tkinds.get_or(mod_mangle(tmod, mth), "")
+                    return g_ml_fn_ret_tkinds.get_or(mod_mangle_sym(tmod, msym), 0)
                 }
             }
         }
         let rst = ml_infer_expr_stype(r)
-        if str.len(rst) > 0 {
-            return g_ml_fn_ret_tkinds.get_or(str.concat(rst, str.concat("_", mth)), "")
+        if rst > 0 {
+            let ms = g_ml_impl_mth.get_or(ml_pack2(rst, msym), 0)
+            if ms > 0 { return g_ml_fn_ret_tkinds.get_or(ms, 0) }
         }
-        return ""
+        return 0
     }
     if k == NK_BLOCK { return ml_infer_expr_tkinds(g_n_i0[e]) }
     if k == NK_IF && g_n_i1[e] >= 0 { return ml_infer_expr_tkinds(g_n_i0[g_n_i1[e]]) }
     if k == NK_MATCH && ast_clen(e) > 0 { return ml_infer_expr_tkinds(g_n_i2[ast_child(e, 0)]) }
-    ""
+    0
 }
 
 fn ml_array_lit_is_str(e: i64) -> bool {
@@ -1791,362 +2612,56 @@ fn ml_array_lit_is_str(e: i64) -> bool {
     lk_is_str(ml_infer_expr_kind(ast_child(e, 0)))
 }
 
-fn ml_call_owns_result(sym: str, kind: i64) -> bool {
-    if kind == LK_UINODE { return g_ml_ui_owned.contains(sym) }
-    str.len(ml_drop_sym(kind)) > 0
+fn ml_call_owns_result_sym(fn_sym: i64, kind: i64) -> bool {
+    if kind == LK_UINODE { return g_ml_ui_owned.contains(fn_sym) }
+    ml_drop_sym_id(kind) > 0
+}
+
+fn ml_fn_result_kind_and_owned(ms: i64) -> i64 {
+    let rk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
+    if ml_call_owns_result_sym(ms, rk) {
+        g_ml_infer_owned = 1
+    } else if !g_ml_fn_ret_is_ref.contains(ms) {
+        let rst = g_ml_fn_ret_stype.get_or(ms, 0)
+        if rst > 0 && ml_struct_drop_sym_id(rst) > 0 { g_ml_infer_owned = 1 }
+    }
+    rk
 }
 
 pub fn ml_infer_expr_kind(e: i64) -> i64 {
     g_ml_infer_owned = 0
     if e < 0 { return LK_SCALAR }
     let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return LK_SCALAR }
+    if k == NK_PATH {
+        let sym: i64 = g_n_sym0[e]
+        let lidx = ml_loc_find_sym(sym)
+        if lidx >= 0 { return g_ml_loc_kind[lidx] }
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
+        if nid >= 0 {
+            let ms = mod_mangle_sym(g_res_mod, g_res_sym)
+            let nk: i64 = g_n_kind[nid]
+            if nk == NK_STATIC { return g_ml_static_kind.get_or(ms, LK_SCALAR) }
+            if nk == NK_CONST {
+                if g_ml_const_str_sym.contains(ms) { return LK_STR }
+                return ml_infer_type_node_kind(g_n_i0[nid])
+            }
+            if nk == NK_FN { return LK_FN }
+        }
+        return LK_SCALAR
+    }
     if k == NK_LIT_BOOL { return LK_BOOL }
     if k == NK_LIT_FLOAT { return LK_FLOAT }
-    if k == NK_CLOSURE { return LK_FN }
-    if k == NK_TUPLE { return LK_TUPLE }
-    if k == NK_IS { return LK_BOOL }
-    if k == NK_CAST { return ml_infer_type_node_kind(g_n_i1[e]) }
     if k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_TAGSTR { return LK_STR }
-    if k == NK_INTERP_STR { g_ml_infer_owned = 1; return LK_OWNED_STR }
-    if k == NK_VIEW {
-        if g_n_i0[e] == VIEW_UI { g_ml_infer_owned = 1; return LK_UINODE }
-        lower_html_view(e)
-        if hop_is_pure_static() { return LK_STR }
-        g_ml_infer_owned = 1
-        return LK_OWNED_STR
-    }
-    if k == NK_LIT_BSTR { g_ml_infer_owned = 1; return LK_VEC }
-    if k == NK_ARRAY_LIT {
-        g_ml_infer_owned = 1
-        if ml_array_lit_is_str(e) { g_ml_infer_owned = 1; return LK_STRVEC }
-        g_ml_infer_owned = 1
-        return LK_VEC
-    }
-    if k == NK_INDEX {
-        let bk = ml_infer_expr_kind(g_n_i0[e])
-        if bk == LK_STRVEC || bk == LK_DICT { g_ml_infer_owned = 1; return LK_OWNED_STR }
-        if lk_is_flat_vec(bk) {
-            g_ml_infer_owned = 0
-            return ml_velem_elem_lk(ml_infer_expr_velem(g_n_i0[e]))
-        }
-        g_ml_infer_owned = 0
-        return LK_SCALAR
-    }
-    if k == NK_STRUCT_LIT {
-        let sn = ml_resolve_struct_lit_name(e)
-        if str.len(ml_struct_drop_sym(sn)) > 0 { g_ml_infer_owned = 1 }
-        return LK_SCALAR
-    }
-    if k == NK_CALL {
-        let cal: i64 = g_n_i0[e]
-        if cal >= 0 && g_n_kind[cal] == NK_PATH {
-            let cn = g_n_s0.get(cal)
-            if ml_loc_find(cn) < 0 {
-                if g_ml_ext_fn_ret_lk.contains(cn) {
-                    return g_ml_ext_fn_ret_lk.get_or(cn, LK_SCALAR)
-                }
-                let nid = mod_resolve_local(g_ml_cur_mod, cn)
-                if nid >= 0 && g_n_kind[nid] == NK_FN {
-                    let ms = mod_mangle(g_res_mod, g_res_name)
-                    let rk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
-                    if ml_call_owns_result(ms, rk) { g_ml_infer_owned = 1 }
-                    else if !g_ml_fn_ret_is_ref.contains(ms) && str.len(ml_struct_drop_sym(g_ml_fn_ret_stype.get_or(ms, ""))) > 0 {
-                        g_ml_infer_owned = 1
-                    }
-                    return rk
-                }
-            }
-        }
-        return LK_SCALAR
-    }
-    if k == NK_METHOD_CALL {
-        let r: i64 = g_n_i0[e]
-        let mth = g_n_s0.get(e)
-        if r >= 0 && g_n_kind[r] == NK_INDEX {
-            let ve = ml_velem_from_ctor_recv(r)
-            if str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed") {
-                if str.len(ve) > 0 { g_ml_infer_owned = 1; return LK_FLAT_VEC }
-                let b: i64 = g_n_i0[r]
-                if b >= 0 && g_n_kind[b] == NK_PATH && str.eq(g_n_s0.get(b), "Vec") {
-                    g_ml_infer_owned = 1
-                    return LK_VEC
-                }
-            }
-        }
-        if r >= 0 && g_n_kind[r] == NK_PATH {
-            let p = g_n_s0.get(r)
-            if ml_loc_find(p) < 0 {
-                if str.eq(p, "__mem") {
-                    if str.eq(mth, "load_f64") || str.eq(mth, "load_f32") || str.eq(mth, "foreign_f64") { return LK_FLOAT }
-                    if str.eq(mth, "load_u8x16") { return LK_U8X16 }
-                    if str.eq(mth, "load_u8x32") { return LK_U8X32 }
-                    if str.eq(mth, "load_i32x4") { return LK_I32X4 }
-                    if str.eq(mth, "load_i32x8") { return LK_I32X8 }
-                    if str.eq(mth, "str_from_ptr") { return LK_STR }
-                    return LK_SCALAR
-                }
-                if str.eq(p, "__cpu") {
-                    if str.eq(mth, "bits_to_f64") || str.eq(mth, "bits_to_f32") || str.eq(mth, "f16_to_f32") ||
-                        str.eq(mth, "sqrt") || str.eq(mth, "fabs") || str.eq(mth, "floor") ||
-                        str.eq(mth, "ceil") || str.eq(mth, "round") || str.eq(mth, "trunc") ||
-                        str.eq(mth, "fma") || str.eq(mth, "fmin") || str.eq(mth, "fmax")
-                    {
-                        return LK_FLOAT
-                    }
-                    if str.eq(mth, "aesenc") || str.eq(mth, "aesenclast") || str.eq(mth, "aeskeygen") ||
-                        str.eq(mth, "pclmul") || str.eq(mth, "sha256rnds2") || str.eq(mth, "sha256msg1") ||
-                        str.eq(mth, "sha256msg2") || str.eq(mth, "x64_lo128") || str.eq(mth, "x64_hi128")
-                    {
-                        return LK_U8X16
-                    }
-                    if str.eq(mth, "arm64_sha256h") || str.eq(mth, "arm64_sha256h2") ||
-                        str.eq(mth, "arm64_sha256su0") || str.eq(mth, "arm64_sha256su1") ||
-                        str.eq(mth, "x64_pshufd") || str.eq(mth, "x64_palignr")
-                    {
-                        return LK_I32X4
-                    }
-                    if str.eq(mth, "x64_mulhuw") || str.eq(mth, "x64_mullw") ||
-                        str.eq(mth, "x64_maddubsw") || str.eq(mth, "x64_maddwd")
-                    {
-                        return LK_U8X32
-                    }
-                    return LK_SCALAR
-                }
-                if str.eq(p, "__sys") || str.eq(p, "__atomic") { return LK_SCALAR }
-                if str.eq(p, "__rt") {
-                    let rtk = rt_return_kind(mth)
-                    if str.len(ml_drop_sym(rtk)) > 0 { g_ml_infer_owned = 1 }
-                    return rtk
-                }
-                let ssk = lk_simd_from_name(p)
-                if ssk != 0 {
-                    let rtk = rt_static_ctor_kind(p, mth)
-                    if rtk != LK_SCALAR { g_ml_infer_owned = 0; return rtk }
-                }
-                if str.eq(p, "Vec") || str.eq(p, "Bytes") || str.eq(p, "Arena") || str.eq(p, "StringBuilder") || str.eq(p, "StrVec") {
-                    let rtk = rt_static_ctor_kind(p, mth)
-                    if rtk != LK_SCALAR {
-                        if str.len(ml_drop_sym(rtk)) > 0 { g_ml_infer_owned = 1 }
-                        return rtk
-                    }
-                }
-                let tmod = mod_resolve_alias(g_ml_cur_mod, p)
-                if tmod >= 0 {
-                    let nid = mod_resolve_member(tmod, mth)
-                    if nid >= 0 && g_n_kind[nid] == NK_FN {
-                        let ms = mod_mangle(tmod, mth)
-                        let rk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
-                        if ml_call_owns_result(ms, rk) { g_ml_infer_owned = 1 }
-                        else if !g_ml_fn_ret_is_ref.contains(ms) && str.len(ml_struct_drop_sym(g_ml_fn_ret_stype.get_or(ms, ""))) > 0 {
-                            g_ml_infer_owned = 1
-                        }
-                        return rk
-                    }
-                }
-                let snid = mod_resolve_local(g_ml_cur_mod, p)
-                if snid >= 0 && g_n_kind[snid] == NK_STRUCT {
-                    let ms = str.concat(mod_mangle(g_res_mod, g_res_name), str.concat("_", mth))
-                    if g_ml_fn_ret_kind.contains(ms) {
-                        let rk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
-                        if ml_call_owns_result(ms, rk) { g_ml_infer_owned = 1 }
-                        else if !g_ml_fn_ret_is_ref.contains(ms) && str.len(ml_struct_drop_sym(g_ml_fn_ret_stype.get_or(ms, ""))) > 0 {
-                            g_ml_infer_owned = 1
-                        }
-                        return rk
-                    }
-                    let rtk = rt_static_ctor_kind(g_res_name, mth)
-                    if rtk != LK_SCALAR {
-                        if str.len(ml_drop_sym(rtk)) > 0 { g_ml_infer_owned = 1 }
-                        return rtk
-                    }
-                }
-                // Fallback for prelude/built-in static constructors (`HashMap`, `StrMap`, etc.)
-                let brtk = rt_static_ctor_kind(p, mth)
-                if brtk != LK_SCALAR {
-                    if str.len(ml_drop_sym(brtk)) > 0 { g_ml_infer_owned = 1 }
-                    return brtk
-                }
-            }
-        }
-        if r >= 0 && g_n_kind[r] == NK_FIELD_ACCESS {
-            let b: i64 = g_n_i0[r]
-            if b >= 0 && g_n_kind[b] == NK_PATH && ml_loc_find(g_n_s0.get(b)) < 0 {
-                let tmod = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(b))
-                if tmod >= 0 {
-                    let tname = g_n_s0.get(r)
-                    let tnid = mod_resolve_member(tmod, tname)
-                    if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
-                        let ms = str.concat(mod_mangle(tmod, tname), str.concat("_", mth))
-                        if g_ml_fn_ret_kind.contains(ms) {
-                            let rk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
-                            if ml_call_owns_result(ms, rk) { g_ml_infer_owned = 1 }
-                            else if !g_ml_fn_ret_is_ref.contains(ms) && str.len(ml_struct_drop_sym(g_ml_fn_ret_stype.get_or(ms, ""))) > 0 {
-                                g_ml_infer_owned = 1
-                            }
-                            return rk
-                        }
-                        let rtk = rt_static_ctor_kind(tname, mth)
-                        if rtk != LK_SCALAR {
-                            if str.len(ml_drop_sym(rtk)) > 0 { g_ml_infer_owned = 1 }
-                            return rtk
-                        }
-                    }
-                }
-            }
-        }
-        let rst = ml_infer_expr_stype(r)
-        if str.len(rst) > 0 {
-            let ms = str.concat(rst, str.concat("_", mth))
-            if g_ml_fn_ret_kind.contains(ms) {
-                let rk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
-                if ml_call_owns_result(ms, rk) { g_ml_infer_owned = 1 }
-                else if !g_ml_fn_ret_is_ref.contains(ms) && str.len(ml_struct_drop_sym(g_ml_fn_ret_stype.get_or(ms, ""))) > 0 {
-                    g_ml_infer_owned = 1
-                }
-                return rk
-            }
-        }
-        let rk = ml_infer_expr_kind(r)
-        if rk >= LK_UI_APP && rk <= LK_UI_ROUTE_CTX {
-            let decl = g_ml_ui_methods.get_or(native_ui_symbol(rk, mth), -1)
-            g_ml_infer_owned = 0
-            if decl >= 0 { return ml_infer_type_node_kind(g_n_i1[decl]) }
-        }
-        if rk == LK_UINODE && str.eq(mth, "prop_f64") {
-            g_ml_infer_owned = 0
-            return LK_FLOAT
-        }
-        if rk == LK_HTTP_REQ || rk == LK_HTTP_CLIENT_RESP {
-            if str.eq(mth, "json") { g_ml_infer_owned = 1; return LK_JSON }
-            g_ml_infer_owned = 0
-            if str.eq(mth, "query_i64") || str.eq(mth, "status") { return LK_SCALAR }
-            if str.eq(mth, "ok") { return LK_BOOL }
-            return LK_STR
-        }
-        if rk == LK_HTTP_RESP { g_ml_infer_owned = 0; return LK_HTTP_RESP }
-        if rk == LK_CLI && (str.eq(mth, "help_text") || str.eq(mth, "pos") || str.eq(mth, "subcommand")) {
-            g_ml_infer_owned = 1
-            return LK_OWNED_STR
-        }
-        if lk_is_simd(rk) {
-            var a0k: i64 = LK_SCALAR
-            if ast_clen(e) > 0 { a0k = ml_infer_expr_kind(g_n_i0[ast_child(e, 0)]) }
-            g_ml_infer_owned = 0
-            return simd_method_ret_kind(rk, mth, a0k)
-        }
-        if lk_is_flat_vec(rk) {
-            if str.eq(mth, "is_empty") { g_ml_infer_owned = 0; return LK_BOOL }
-            if str.eq(mth, "pop") { g_ml_infer_owned = 0; return ml_velem_elem_lk(ml_infer_expr_velem(r)) }
-            g_ml_infer_owned = 0
-            return LK_SCALAR
-        }
-        if lk_is_bytes(rk) {
-            if str.eq(mth, "slice_str") || str.eq(mth, "to_str") { g_ml_infer_owned = 1; return LK_OWNED_STR }
-            if str.eq(mth, "slice_copy") { g_ml_infer_owned = 1; return LK_BYTES }
-            if str.eq(mth, "read_f32_le") || str.eq(mth, "read_f64_le") { g_ml_infer_owned = 0; return LK_FLOAT }
-            if str.eq(mth, "slice_eq") || str.eq(mth, "slice_eq_str") || str.eq(mth, "eq") || str.eq(mth, "is_empty") {
-                g_ml_infer_owned = 0
-                return LK_BOOL
-            }
-        }
-        if (lk_is_str(rk) && (str.eq(mth, "split") || str.eq(mth, "lines"))) ||
-            (rk == LK_DICT && str.eq(mth, "keys")) ||
-            (rk == LK_REGEX && str.eq(mth, "find_all"))
-        {
-            g_ml_infer_owned = 1
-            return LK_STRVEC
-        }
-        if (lk_is_str(rk) && (str.eq(mth, "parse_f64") || str.eq(mth, "parse_f64_or"))) ||
-            (rk == LK_JSON && (str.eq(mth, "get_f64") || str.eq(mth, "at_f64")))
-        {
-            g_ml_infer_owned = 0
-            return LK_FLOAT
-        }
-        if (lk_is_str(rk) && str_owned_method(mth) != "") ||
-            str.eq(mth, "finish") || str.eq(mth, "get_str") || str.eq(mth, "at_str") ||
-            str.eq(mth, "get_path") || str.eq(mth, "to_str") ||
-            str.eq(mth, "tag") || str.eq(mth, "id") || str.eq(mth, "class") ||
-            str.eq(mth, "text") || str.eq(mth, "prop") || str.eq(mth, "to_json") ||
-            str.eq(mth, "to_html") || str.eq(mth, "join") ||
-            (rk == LK_REGEX && str.eq(mth, "replace_all"))
-        {
-            g_ml_infer_owned = 1
-            return LK_OWNED_STR
-        }
-        if (rk == LK_STRVEC && (str.eq(mth, "get") || str.eq(mth, "pop"))) ||
-            (rk == LK_DICT && (str.eq(mth, "get") || str.eq(mth, "get_or"))) ||
-            (rk == LK_CLI && str.eq(mth, "get")) ||
-            (rk == LK_REGEX && (str.eq(mth, "find") || str.eq(mth, "group")))
-        {
-            g_ml_infer_owned = 1
-            return LK_OWNED_STR
-        }
-        if rk == LK_UINODE && (str.eq(mth, "child") || str.eq(mth, "find_id")) {
-            g_ml_infer_owned = 1
-            return LK_UINODE
-        }
-        if str.eq(mth, "is_empty") || str.eq(mth, "contains") || str.eq(mth, "starts_with") ||
-            str.eq(mth, "ends_with") || str.eq(mth, "has_prop") || str.eq(mth, "is_valid") ||
-            str.eq(mth, "is_match") || str.eq(mth, "has_key") || str.eq(mth, "has") ||
-            str.eq(mth, "ok") || str.eq(mth, "get_bool") || str.eq(mth, "test")
-        {
-            g_ml_infer_owned = 0
-            return LK_BOOL
-        }
-        g_ml_infer_owned = 0
-        return LK_SCALAR
-    }
-    if k == NK_FIELD_ACCESS {
-        let base: i64 = g_n_i0[e]
-        let fname = g_n_s0.get(e)
-        let tidx = ml_parse_tuple_idx(fname)
-        if tidx >= 0 {
-            return ml_csv_i64_at(ml_infer_expr_tkinds(base), tidx, LK_SCALAR)
-        }
-        if base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find(g_n_s0.get(base)) < 0 {
-            let tmod = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(base))
-            if tmod >= 0 {
-                let nid = mod_resolve_member(tmod, fname)
-                if nid >= 0 {
-                    let ms = mod_mangle(tmod, fname)
-                    let nk: i64 = g_n_kind[nid]
-                    if nk == NK_STATIC { return g_ml_static_kind.get_or(ms, LK_SCALAR) }
-                    if nk == NK_CONST {
-                        if g_ml_const_str_idx.contains(ms) { return LK_STR }
-                        return ml_infer_type_node_kind(g_n_i0[nid])
-                    }
-                    if nk == NK_FN { return LK_FN }
-                }
-                return LK_SCALAR
-            }
-        }
-        let st = ml_infer_expr_stype(base)
-        if str.len(st) > 0 {
-            let key = str.concat(st, str.concat(".", fname))
-            if g_ml_struct_fkind.contains(key) {
-                return g_ml_struct_fkind.get_or(key, LK_SCALAR)
-            }
-        }
-        return LK_SCALAR
-    }
-    if k == NK_UNARY {
-        let op: i64 = g_n_i0[e]
-        let ik = ml_infer_expr_kind(g_n_i1[e])
-        if op == UOP_NOT { return LK_BOOL }
-        if op == UOP_BITNOT && lk_is_simd(ik) { g_ml_infer_owned = 0; return ik }
-        if op == UOP_NEG && ik == LK_FLOAT { g_ml_infer_owned = 0; return LK_FLOAT }
-        if op == UOP_TAKE { return ik }
-        return LK_SCALAR
-    }
     if k == NK_BINARY {
         let op: i64 = g_n_i0[e]
+        if op >= BOP_EQ && op <= BOP_OR { return LK_BOOL }
         if op == BOP_COALESCE {
             let lk = ml_infer_expr_kind(g_n_i1[e])
             g_ml_infer_owned = 0
             if lk == LK_OWNED_STR { return LK_STR }
             return lk
         }
-        if op >= BOP_EQ && op <= BOP_OR { return LK_BOOL }
         let lk = ml_infer_expr_kind(g_n_i1[e])
         let rk = ml_infer_expr_kind(g_n_i2[e])
         if lk_is_simd(lk) { g_ml_infer_owned = 0; return lk }
@@ -2164,21 +2679,310 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
         g_ml_infer_owned = 0
         return LK_SCALAR
     }
-    if k == NK_PATH {
-        let nm = g_n_s0.get(e)
-        let lidx = ml_loc_find(nm)
-        if lidx >= 0 { return g_ml_loc_kind[lidx] }
-        let nid = mod_resolve_local(g_ml_cur_mod, nm)
-        if nid >= 0 {
-            let ms = mod_mangle(g_res_mod, g_res_name)
-            let nk: i64 = g_n_kind[nid]
-            if nk == NK_STATIC { return g_ml_static_kind.get_or(ms, LK_SCALAR) }
-            if nk == NK_CONST {
-                if g_ml_const_str_idx.contains(ms) { return LK_STR }
-                return ml_infer_type_node_kind(g_n_i0[nid])
-            }
-            if nk == NK_FN { return LK_FN }
+    if k == NK_INDEX {
+        let bk = ml_infer_expr_kind(g_n_i0[e])
+        if bk == LK_STRVEC || bk == LK_DICT { g_ml_infer_owned = 1; return LK_OWNED_STR }
+        if lk_is_flat_vec(bk) {
+            g_ml_infer_owned = 0
+            return ml_velem_elem_lk(ml_infer_expr_velem(g_n_i0[e]))
         }
+        g_ml_infer_owned = 0
+        return LK_SCALAR
+    }
+    if k == NK_FIELD_ACCESS {
+        let base: i64 = g_n_i0[e]
+        let fsym: i64 = g_n_sym0[e]
+        let tidx = sym_parse_tuple_idx(fsym)
+        if tidx >= 0 {
+            let tks = ml_infer_expr_tkinds(base)
+            if tks > 0 { return ml_csv_i64_at(sym_str(tks), tidx, LK_SCALAR) }
+            return LK_SCALAR
+        }
+        if base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find_sym(g_n_sym0[base]) < 0 {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[base])
+            if tmod >= 0 {
+                let nid = mod_resolve_member_sym(tmod, fsym)
+                if nid >= 0 {
+                    let ms = mod_mangle_sym(tmod, fsym)
+                    let nk: i64 = g_n_kind[nid]
+                    if nk == NK_STATIC { return g_ml_static_kind.get_or(ms, LK_SCALAR) }
+                    if nk == NK_CONST {
+                        if g_ml_const_str_sym.contains(ms) { return LK_STR }
+                        return ml_infer_type_node_kind(g_n_i0[nid])
+                    }
+                    if nk == NK_FN { return LK_FN }
+                }
+                return LK_SCALAR
+            }
+        }
+        let st = ml_infer_expr_stype(base)
+        if st > 0 {
+            let fk = g_ml_struct_fkind.get_or(ml_pack2(st, fsym), -1)
+            if fk >= 0 { return fk }
+        }
+        return LK_SCALAR
+    }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[e]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let csym: i64 = g_n_sym0[cal]
+            if ml_loc_find_sym(csym) < 0 {
+                let ext = g_ml_ext_fn_ret_lk.get_or(csym, -1)
+                if ext >= 0 { return ext }
+                let nid = mod_resolve_local_sym(g_ml_cur_mod, csym)
+                if nid >= 0 && g_n_kind[nid] == NK_FN {
+                    return ml_fn_result_kind_and_owned(mod_mangle_sym(g_res_mod, g_res_sym))
+                }
+            }
+        }
+        return LK_SCALAR
+    }
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[e]
+        let msym: i64 = g_n_sym0[e]
+        if r >= 0 && g_n_kind[r] == NK_INDEX {
+            if msym == SYM_NEW || msym == SYM_WITH_CAPACITY || msym == SYM_ZEROED {
+                let ve = ml_velem_from_ctor_recv(r)
+                if ve != 0 { g_ml_infer_owned = 1; return LK_FLAT_VEC }
+                let b: i64 = g_n_i0[r]
+                if b >= 0 && g_n_kind[b] == NK_PATH && g_n_sym0[b] == SYM_VEC {
+                    g_ml_infer_owned = 1
+                    return LK_VEC
+                }
+            }
+        }
+        if r >= 0 && g_n_kind[r] == NK_PATH {
+            let psym: i64 = g_n_sym0[r]
+            if ml_loc_find_sym(psym) < 0 {
+                let pfl = sym_flags(psym)
+                if (pfl & SYMF_STD_INTRINSIC) != 0 {
+                    if psym == SYM_SYS || psym == SYM_ATOMIC { return LK_SCALAR }
+                    let mth = sym_str(msym)
+                    if psym == SYM_MEM {
+                        if str.eq(mth, "load_f64") || str.eq(mth, "load_f32") || str.eq(mth, "foreign_f64") { return LK_FLOAT }
+                        if str.eq(mth, "load_u8x16") { return LK_U8X16 }
+                        if str.eq(mth, "load_u8x32") { return LK_U8X32 }
+                        if str.eq(mth, "load_i32x4") { return LK_I32X4 }
+                        if str.eq(mth, "load_i32x8") { return LK_I32X8 }
+                        if str.eq(mth, "str_from_ptr") { return LK_STR }
+                        return LK_SCALAR
+                    }
+                    if psym == SYM_CPU {
+                        if str.eq(mth, "bits_to_f64") || str.eq(mth, "bits_to_f32") || str.eq(mth, "f16_to_f32") ||
+                            str.eq(mth, "sqrt") || str.eq(mth, "fabs") || str.eq(mth, "floor") ||
+                            str.eq(mth, "ceil") || str.eq(mth, "round") || str.eq(mth, "trunc") ||
+                            str.eq(mth, "fma") || str.eq(mth, "fmin") || str.eq(mth, "fmax")
+                        {
+                            return LK_FLOAT
+                        }
+                        if str.eq(mth, "aesenc") || str.eq(mth, "aesenclast") || str.eq(mth, "aeskeygen") ||
+                            str.eq(mth, "pclmul") || str.eq(mth, "sha256rnds2") || str.eq(mth, "sha256msg1") ||
+                            str.eq(mth, "sha256msg2") || str.eq(mth, "x64_lo128") || str.eq(mth, "x64_hi128")
+                        {
+                            return LK_U8X16
+                        }
+                        if str.eq(mth, "arm64_sha256h") || str.eq(mth, "arm64_sha256h2") ||
+                            str.eq(mth, "arm64_sha256su0") || str.eq(mth, "arm64_sha256su1") ||
+                            str.eq(mth, "x64_pshufd") || str.eq(mth, "x64_palignr")
+                        {
+                            return LK_I32X4
+                        }
+                        if str.eq(mth, "x64_mulhuw") || str.eq(mth, "x64_mullw") ||
+                            str.eq(mth, "x64_maddubsw") || str.eq(mth, "x64_maddwd")
+                        {
+                            return LK_U8X32
+                        }
+                        return LK_SCALAR
+                    }
+                    if psym == SYM_RT {
+                        let rtk = rt_return_kind(mth)
+                        if ml_drop_sym_id(rtk) > 0 { g_ml_infer_owned = 1 }
+                        return rtk
+                    }
+                }
+                let ssk = ml_simd_lk_from_sym(psym)
+                if ssk != 0 {
+                    let rtk = rt_static_ctor_kind(sym_str(psym), sym_str(msym))
+                    if rtk != LK_SCALAR { g_ml_infer_owned = 0; return rtk }
+                }
+                if psym == SYM_VEC || psym == SYM_BYTES || psym == SYM_ARENA || psym == SYM_SB || psym == SYM_STRVEC {
+                    let rtk = rt_static_ctor_kind(sym_str(psym), sym_str(msym))
+                    if rtk != LK_SCALAR {
+                        if ml_drop_sym_id(rtk) > 0 { g_ml_infer_owned = 1 }
+                        return rtk
+                    }
+                }
+                let tmod = mod_resolve_alias_sym(g_ml_cur_mod, psym)
+                if tmod >= 0 {
+                    let nid = mod_resolve_member_sym(tmod, msym)
+                    if nid >= 0 && g_n_kind[nid] == NK_FN {
+                        return ml_fn_result_kind_and_owned(mod_mangle_sym(tmod, msym))
+                    }
+                }
+                let snid = mod_resolve_local_sym(g_ml_cur_mod, psym)
+                if snid >= 0 && g_n_kind[snid] == NK_STRUCT {
+                    let st = mod_mangle_sym(g_res_mod, g_res_sym)
+                    let ms = g_ml_impl_mth.get_or(ml_pack2(st, msym), 0)
+                    if ms > 0 { return ml_fn_result_kind_and_owned(ms) }
+                    if ml_lk_from_sym(g_res_sym) != LK_SCALAR {
+                        let rtk = rt_static_ctor_kind(sym_str(g_res_sym), sym_str(msym))
+                        if rtk != LK_SCALAR {
+                            if ml_drop_sym_id(rtk) > 0 { g_ml_infer_owned = 1 }
+                            return rtk
+                        }
+                    }
+                }
+                if ml_lk_from_sym(psym) != LK_SCALAR {
+                    let brtk = rt_static_ctor_kind(sym_str(psym), sym_str(msym))
+                    if brtk != LK_SCALAR {
+                        if ml_drop_sym_id(brtk) > 0 { g_ml_infer_owned = 1 }
+                        return brtk
+                    }
+                }
+            }
+        }
+        if r >= 0 && g_n_kind[r] == NK_FIELD_ACCESS {
+            let b: i64 = g_n_i0[r]
+            if b >= 0 && g_n_kind[b] == NK_PATH && ml_loc_find_sym(g_n_sym0[b]) < 0 {
+                let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[b])
+                if tmod >= 0 {
+                    let tsym: i64 = g_n_sym0[r]
+                    let tnid = mod_resolve_member_sym(tmod, tsym)
+                    if tnid >= 0 && g_n_kind[tnid] == NK_STRUCT {
+                        let st = mod_mangle_sym(tmod, tsym)
+                        let ms = g_ml_impl_mth.get_or(ml_pack2(st, msym), 0)
+                        if ms > 0 { return ml_fn_result_kind_and_owned(ms) }
+                        if ml_lk_from_sym(tsym) != LK_SCALAR {
+                            let rtk = rt_static_ctor_kind(sym_str(tsym), sym_str(msym))
+                            if rtk != LK_SCALAR {
+                                if ml_drop_sym_id(rtk) > 0 { g_ml_infer_owned = 1 }
+                                return rtk
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let rst = ml_infer_expr_stype(r)
+        if rst > 0 {
+            let ms = g_ml_impl_mth.get_or(ml_pack2(rst, msym), 0)
+            if ms > 0 { return ml_fn_result_kind_and_owned(ms) }
+        }
+        let rk = ml_infer_expr_kind(r)
+        if rk >= LK_UI_APP && rk <= LK_UI_ROUTE_CTX {
+            let usym = ml_ui_sym_id(rk, msym)
+            let decl = if usym > 0 { g_ml_ui_methods.get_or(usym, -1) } else { -1 }
+            g_ml_infer_owned = 0
+            if decl >= 0 { return ml_infer_type_node_kind(g_n_i1[decl]) }
+        }
+        if rk == LK_UINODE && msym == SYM_PROP_F64 {
+            g_ml_infer_owned = 0
+            return LK_FLOAT
+        }
+        if rk == LK_HTTP_REQ || rk == LK_HTTP_CLIENT_RESP {
+            if msym == SYM_JSON { g_ml_infer_owned = 1; return LK_JSON }
+            g_ml_infer_owned = 0
+            if msym == SYM_QUERY_I64 || msym == SYM_STATUS { return LK_SCALAR }
+            if msym == SYM_OK { return LK_BOOL }
+            return LK_STR
+        }
+        if rk == LK_HTTP_RESP { g_ml_infer_owned = 0; return LK_HTTP_RESP }
+        if rk == LK_CLI && (msym == SYM_HELP_TEXT || msym == SYM_POS || msym == SYM_SUBCOMMAND) {
+            g_ml_infer_owned = 1
+            return LK_OWNED_STR
+        }
+        if lk_is_simd(rk) {
+            var a0k: i64 = LK_SCALAR
+            if ast_clen(e) > 0 { a0k = ml_infer_expr_kind(g_n_i0[ast_child(e, 0)]) }
+            g_ml_infer_owned = 0
+            return simd_method_ret_kind(rk, sym_str(msym), a0k)
+        }
+        if lk_is_flat_vec(rk) {
+            if msym == SYM_IS_EMPTY { g_ml_infer_owned = 0; return LK_BOOL }
+            if msym == SYM_POP { g_ml_infer_owned = 0; return ml_velem_elem_lk(ml_infer_expr_velem(r)) }
+            g_ml_infer_owned = 0
+            return LK_SCALAR
+        }
+        if lk_is_bytes(rk) {
+            if msym == SYM_SLICE_STR || msym == SYM_TO_STR { g_ml_infer_owned = 1; return LK_OWNED_STR }
+            if msym == SYM_SLICE_COPY { g_ml_infer_owned = 1; return LK_BYTES }
+            if msym == SYM_READ_F32_LE || msym == SYM_READ_F64_LE { g_ml_infer_owned = 0; return LK_FLOAT }
+            if msym == SYM_SLICE_EQ || msym == SYM_SLICE_EQ_STR || msym == SYM_EQ || msym == SYM_IS_EMPTY {
+                g_ml_infer_owned = 0
+                return LK_BOOL
+            }
+        }
+        if (lk_is_str(rk) && (msym == SYM_SPLIT || msym == SYM_LINES)) ||
+            (rk == LK_DICT && msym == SYM_KEYS) ||
+            (rk == LK_REGEX && msym == SYM_FIND_ALL)
+        {
+            g_ml_infer_owned = 1
+            return LK_STRVEC
+        }
+        if (lk_is_str(rk) && (msym == SYM_PARSE_F64 || msym == SYM_PARSE_F64_OR)) ||
+            (rk == LK_JSON && (msym == SYM_GET_F64 || msym == SYM_AT_F64))
+        {
+            g_ml_infer_owned = 0
+            return LK_FLOAT
+        }
+        let mfl = ml_mth_fl(msym)
+        if (mfl & MF_OWNED_STR_MTH) != 0 ||
+            (lk_is_str(rk) && (mfl & MF_STR_OWNED_MTH) != 0) ||
+            (rk == LK_REGEX && msym == SYM_REPLACE_ALL)
+        {
+            g_ml_infer_owned = 1
+            return LK_OWNED_STR
+        }
+        if (rk == LK_STRVEC && (msym == SYM_GET || msym == SYM_POP)) ||
+            (rk == LK_DICT && (msym == SYM_GET || msym == SYM_GET_OR)) ||
+            (rk == LK_CLI && msym == SYM_GET) ||
+            (rk == LK_REGEX && (msym == SYM_FIND || msym == SYM_GROUP))
+        {
+            g_ml_infer_owned = 1
+            return LK_OWNED_STR
+        }
+        if rk == LK_UINODE && (msym == SYM_CHILD || msym == SYM_FIND_ID) {
+            g_ml_infer_owned = 1
+            return LK_UINODE
+        }
+        if (mfl & MF_BOOL_MTH) != 0 {
+            g_ml_infer_owned = 0
+            return LK_BOOL
+        }
+        g_ml_infer_owned = 0
+        return LK_SCALAR
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[e]
+        let ik = ml_infer_expr_kind(g_n_i1[e])
+        if op == UOP_NOT { return LK_BOOL }
+        if op == UOP_BITNOT && lk_is_simd(ik) { g_ml_infer_owned = 0; return ik }
+        if op == UOP_NEG && ik == LK_FLOAT { g_ml_infer_owned = 0; return LK_FLOAT }
+        if op == UOP_TAKE { return ik }
+        return LK_SCALAR
+    }
+    if k == NK_CLOSURE { return LK_FN }
+    if k == NK_TUPLE { return LK_TUPLE }
+    if k == NK_IS { return LK_BOOL }
+    if k == NK_CAST { return ml_infer_type_node_kind(g_n_i1[e]) }
+    if k == NK_INTERP_STR { g_ml_infer_owned = 1; return LK_OWNED_STR }
+    if k == NK_VIEW {
+        if g_n_i0[e] == VIEW_UI { g_ml_infer_owned = 1; return LK_UINODE }
+        ml_lower_html_view(e)
+        if hop_is_pure_static() { return LK_STR }
+        g_ml_infer_owned = 1
+        return LK_OWNED_STR
+    }
+    if k == NK_LIT_BSTR { g_ml_infer_owned = 1; return LK_VEC }
+    if k == NK_ARRAY_LIT {
+        g_ml_infer_owned = 1
+        if ml_array_lit_is_str(e) { g_ml_infer_owned = 1; return LK_STRVEC }
+        g_ml_infer_owned = 1
+        return LK_VEC
+    }
+    if k == NK_STRUCT_LIT {
+        let sn = ml_resolve_struct_lit_sym(e)
+        if ml_struct_drop_sym_id(sn) > 0 { g_ml_infer_owned = 1 }
         return LK_SCALAR
     }
     if k == NK_IF {
@@ -2224,11 +3028,11 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
 // return a borrowed string, whereas Bytes.slice_str always allocates a copy.
 fn ml_bytes_param(f: i64, receiver: i64) -> bool {
     if receiver < 0 || g_n_kind[receiver] != NK_PATH { return false }
-    let name = g_n_s0.get(receiver)
+    let rsym: i64 = g_n_sym0[receiver]
     var i = 0
     while i < ast_clen(f) {
         let p = ast_child(f, i)
-        if g_n_kind[p] == NK_PARAM && str.eq(g_n_s0.get(p), name) {
+        if g_n_kind[p] == NK_PARAM && g_n_sym0[p] == rsym {
             return lk_is_bytes(ml_infer_type_node_kind(g_n_i1[p]))
         }
         i += 1
@@ -2243,21 +3047,21 @@ fn ml_owned_result(f: i64, kind: i64, e: i64) -> bool {
     if k == NK_INTERP_STR { return true }
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[e]
-        let mth = g_n_s0.get(e)
+        let msym: i64 = g_n_sym0[e]
         if r >= 0 && g_n_kind[r] == NK_PATH {
-            let rn = g_n_s0.get(r)
-            if str.eq(rn, "__rt") { return rt_return_kind(mth) == LK_OWNED_STR }
-            let tmod = mod_resolve_alias(g_ml_cur_mod, rn)
+            let rsym: i64 = g_n_sym0[r]
+            if rsym == SYM_RT { return rt_return_kind(sym_str(msym)) == LK_OWNED_STR }
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, rsym)
             if tmod >= 0 {
-                let nid = mod_resolve_member(tmod, mth)
+                let nid = mod_resolve_member_sym(tmod, msym)
                 if nid >= 0 && g_n_kind[nid] == NK_FN {
-                    return g_ml_fn_ret_kind.get_or(mod_mangle(tmod, mth), LK_SCALAR) == LK_OWNED_STR
+                    return g_ml_fn_ret_kind.get_or(mod_mangle_sym(tmod, msym), LK_SCALAR) == LK_OWNED_STR
                 }
             }
         }
-        if str.eq(mth, "slice_str") { return ml_bytes_param(f, r) }
-        if str.eq(mth, "finish") || str.eq(mth, "get_str") || str.eq(mth, "at_str") ||
-            str.eq(mth, "to_str") || str.eq(mth, "trim") || str.eq(mth, "join")
+        if msym == SYM_SLICE_STR { return ml_bytes_param(f, r) }
+        if msym == SYM_FINISH || msym == SYM_GET_STR || msym == SYM_AT_STR ||
+            msym == SYM_TO_STR || msym == SYM_TRIM || msym == SYM_JOIN
         {
             return true
         }
@@ -2265,9 +3069,9 @@ fn ml_owned_result(f: i64, kind: i64, e: i64) -> bool {
     if k == NK_CALL {
         let cal: i64 = g_n_i0[e]
         if cal >= 0 && g_n_kind[cal] == NK_PATH {
-            let nid = mod_resolve_local(g_ml_cur_mod, g_n_s0.get(cal))
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, g_n_sym0[cal])
             if nid >= 0 && g_n_kind[nid] == NK_FN {
-                return g_ml_fn_ret_kind.get_or(mod_mangle(g_res_mod, g_res_name), LK_SCALAR) == LK_OWNED_STR
+                return g_ml_fn_ret_kind.get_or(mod_mangle_sym(g_res_mod, g_res_sym), LK_SCALAR) == LK_OWNED_STR
             }
         }
     }
@@ -2334,55 +3138,40 @@ pub fn ml_fn_returns_owned_str(f: i64) -> bool {
     ml_fn_returns_owned(f, LK_STR)
 }
 
-fn ml_node_uses_become(id: i64) -> bool {
-    if id < 0 { return false }
-    let k: i64 = g_n_kind[id]
-    if k == NK_BECOME { return true }
-    if k == NK_BLOCK {
-        var i: i64 = 0
-        while i < ast_clen(id) {
-            if ml_node_uses_become(ast_child(id, i)) { return true }
-            i += 1
-        }
-        return ml_node_uses_become(g_n_i0[id])
+fn ml_ret_var_mark(sym: i64) {
+    if sym > 0 {
+        if sym >= g_ml_ret_gen.len() { ml_ensure_sym_arrays() }
+        g_ml_ret_gen[sym] = g_ml_cur_ret_gen
     }
-    if k == NK_STMT_EXPR { return ml_node_uses_become(g_n_i0[id]) }
-    if k == NK_IF { return ml_node_uses_become(g_n_i1[id]) || ml_node_uses_become(g_n_i2[id]) }
-    if k == NK_WHILE || k == NK_FOR { return ml_node_uses_become(g_n_i1[id]) }
-    if k == NK_LOOP || k == NK_WITH { return ml_node_uses_become(g_n_i0[id]) }
-    if k == NK_MATCH {
-        var i: i64 = 0
-        while i < ast_clen(id) {
-            if ml_node_uses_become(g_n_i2[ast_child(id, i)]) { return true }
-            i += 1
-        }
-    }
-    false
 }
 
-fn ml_scan_pat_bound_names(pat: i64, mut bound: StrMap) {
+fn ml_ret_var_has(sym: i64) -> bool {
+    sym > 0 && sym < g_ml_ret_gen.len() && g_ml_ret_gen[sym] == g_ml_cur_ret_gen
+}
+
+fn ml_scan_pat_bound_syms(pat: i64, mut bound: HashMap) {
     if pat < 0 { return }
     let pk: i64 = g_n_kind[pat]
     if pk == NK_PAT_IDENT {
-        let nm = g_n_s0.get(pat)
-        if str.len(nm) > 0 && !str.eq(nm, "_") { bound.insert(nm, 1) }
+        let sym: i64 = g_n_sym0[pat]
+        if sym > 0 && sym != SYM_UNDERSCORE { bound.insert(sym, 1) }
         return
     }
     if pk == NK_PAT_TUPLE || pk == NK_PAT_VARIANT || pk == NK_PAT_OR {
         var i: i64 = 0
         while i < ast_clen(pat) {
-            ml_scan_pat_bound_names(ast_child(pat, i), mut bound)
+            ml_scan_pat_bound_syms(ast_child(pat, i), mut bound)
             i += 1
         }
     }
 }
 
-fn ml_mark_closure_free_escaped(id: i64, mut cbound: StrMap) {
+fn ml_mark_closure_free_escaped(id: i64, mut cbound: HashMap) {
     if id < 0 { return }
     let k: i64 = g_n_kind[id]
     if k == NK_PATH {
-        let nm = g_n_s0.get(id)
-        if !cbound.contains(nm) { g_ml_ret_vars.insert(nm, 1) }
+        let sym: i64 = g_n_sym0[id]
+        if sym > 0 && !cbound.contains(sym) { ml_ret_var_mark(sym) }
         return
     }
     if k == NK_BLOCK {
@@ -2394,10 +3183,10 @@ fn ml_mark_closure_free_escaped(id: i64, mut cbound: StrMap) {
     if k == NK_STMT_LET || k == NK_STMT_VAR {
         ml_mark_closure_free_escaped(g_n_i1[id], mut cbound)
         let pat: i64 = g_n_i3[id]
-        if pat >= 0 { ml_scan_pat_bound_names(pat, mut cbound) }
+        if pat >= 0 { ml_scan_pat_bound_syms(pat, mut cbound) }
         else {
-            let bn = g_n_s0.get(id)
-            if str.len(bn) > 0 { cbound.insert(bn, 1) }
+            let bsym: i64 = g_n_sym0[id]
+            if bsym > 0 { cbound.insert(bsym, 1) }
         }
         return
     }
@@ -2416,14 +3205,14 @@ fn ml_mark_closure_free_escaped(id: i64, mut cbound: StrMap) {
     }
     if k == NK_FOR {
         ml_mark_closure_free_escaped(g_n_i0[id], mut cbound)
-        let vn = g_n_s0.get(id)
-        if str.len(vn) > 0 { cbound.insert(vn, 1) }
+        let vsym: i64 = g_n_sym0[id]
+        if vsym > 0 { cbound.insert(vsym, 1) }
         ml_mark_closure_free_escaped(g_n_i1[id], mut cbound)
         return
     }
     if k == NK_CLOSURE {
         var pi: i64 = 0
-        while pi < ast_clen(id) { cbound.insert(g_n_s0.get(ast_child(id, pi)), 1); pi += 1 }
+        while pi < ast_clen(id) { cbound.insert(g_n_sym0[ast_child(id, pi)], 1); pi += 1 }
         ml_mark_closure_free_escaped(g_n_i0[id], mut cbound)
         return
     }
@@ -2450,7 +3239,7 @@ fn ml_mark_closure_free_escaped(id: i64, mut cbound: StrMap) {
         var i: i64 = 0
         while i < ast_clen(id) {
             let arm = ast_child(id, i)
-            ml_scan_pat_bound_names(g_n_i0[arm], mut cbound)
+            ml_scan_pat_bound_syms(g_n_i0[arm], mut cbound)
             ml_mark_closure_free_escaped(g_n_i1[arm], mut cbound)
             ml_mark_closure_free_escaped(g_n_i2[arm], mut cbound)
             i += 1
@@ -2478,6 +3267,75 @@ fn ml_mark_closure_free_escaped(id: i64, mut cbound: StrMap) {
 fn ml_scan_returned_vars(id: i64) {
     if id < 0 { return }
     let k: i64 = g_n_kind[id]
+    if k == NK_LIT_INT || k == NK_PATH || k == NK_BINARY || k == NK_FIELD_ACCESS ||
+        k == NK_INDEX || k == NK_LIT_STR || k == NK_LIT_BOOL || k == NK_LIT_FLOAT ||
+        k == NK_LIT_CHAR || k == NK_LIT_BYTE || k == NK_LIT_CSTR || k == NK_LIT_BSTR ||
+        k == NK_LIT_TAGSTR || k == NK_CAST || k == NK_CONTINUE || k == NK_RANGE
+    {
+        return
+    }
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        let cl = ast_clen(id)
+        while i < cl { ml_scan_returned_vars(ast_child(id, i)); i += 1 }
+        let t: i64 = g_n_i0[id]
+        if t >= 0 {
+            if g_n_kind[t] == NK_PATH { ml_ret_var_mark(g_n_sym0[t]) }
+            ml_scan_returned_vars(t)
+        }
+        return
+    }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER { ml_scan_returned_vars(g_n_i0[id]); return }
+    if k == NK_STMT_LET || k == NK_STMT_VAR {
+        let init_e: i64 = g_n_i1[id]
+        if init_e >= 0 {
+            if g_n_kind[init_e] == NK_PATH { ml_ret_var_mark(g_n_sym0[init_e]) }
+            ml_scan_returned_vars(init_e)
+        }
+        return
+    }
+    if k == NK_METHOD_CALL || k == NK_CALL {
+        ml_scan_returned_vars(g_n_i0[id])
+        var i: i64 = 0
+        let cl = ast_clen(id)
+        while i < cl {
+            let arg = ast_child(id, i)
+            let aval: i64 = g_n_i0[arg]
+            if g_n_i1[arg] == PM_TAKE && aval >= 0 && g_n_kind[aval] == NK_PATH {
+                ml_ret_var_mark(g_n_sym0[aval])
+            }
+            ml_scan_returned_vars(aval)
+            i += 1
+        }
+        return
+    }
+    if k == NK_IF {
+        ml_scan_returned_vars(g_n_i0[id])
+        ml_scan_returned_vars(g_n_i1[id])
+        ml_scan_returned_vars(g_n_i2[id])
+        return
+    }
+    if k == NK_ASSIGN {
+        let val: i64 = g_n_i2[id]
+        if val >= 0 {
+            if g_n_kind[val] == NK_PATH { ml_ret_var_mark(g_n_sym0[val]) }
+            ml_scan_returned_vars(val)
+        }
+        return
+    }
+    if k == NK_RETURN || k == NK_THROW || k == NK_BREAK {
+        let rv: i64 = g_n_i0[id]
+        if rv >= 0 {
+            if g_n_kind[rv] == NK_PATH { ml_ret_var_mark(g_n_sym0[rv]) }
+            ml_scan_returned_vars(rv)
+        }
+        return
+    }
+    if k == NK_WHILE || k == NK_FOR {
+        ml_scan_returned_vars(g_n_i0[id])
+        ml_scan_returned_vars(g_n_i1[id])
+        return
+    }
     // Event handlers installed in a UI tree may outlive the render function.
     // Reach closures nested under elements and conditional/loop children.
     if k == NK_VIEW || k == NK_VNODE_ELEM || k == NK_VNODE_IF || k == NK_VNODE_FOR {
@@ -2490,68 +3348,18 @@ fn ml_scan_returned_vars(id: i64) {
         ml_scan_returned_vars(g_n_i0[id])
         return
     }
-    if k == NK_BLOCK {
-        var i: i64 = 0
-        while i < ast_clen(id) { ml_scan_returned_vars(ast_child(id, i)); i += 1 }
-        let t: i64 = g_n_i0[id]
-        if t >= 0 {
-            if g_n_kind[t] == NK_PATH { g_ml_ret_vars.insert(g_n_s0.get(t), 1) }
-            ml_scan_returned_vars(t)
-        }
-        return
-    }
-    if k == NK_STMT_LET || k == NK_STMT_VAR {
-        let init_e: i64 = g_n_i1[id]
-        if init_e >= 0 && g_n_kind[init_e] == NK_PATH { g_ml_ret_vars.insert(g_n_s0.get(init_e), 1) }
-        ml_scan_returned_vars(init_e)
-        return
-    }
-    if k == NK_STMT_EXPR || k == NK_STMT_DEFER { ml_scan_returned_vars(g_n_i0[id]); return }
     if k == NK_CLOSURE {
-        var cbound = StrMap.with_capacity(8)
+        var cbound = HashMap.with_capacity(8)
         var pi: i64 = 0
-        while pi < ast_clen(id) { cbound.insert(g_n_s0.get(ast_child(id, pi)), 1); pi += 1 }
+        while pi < ast_clen(id) { cbound.insert(g_n_sym0[ast_child(id, pi)], 1); pi += 1 }
         ml_mark_closure_free_escaped(g_n_i0[id], mut cbound)
         ml_scan_returned_vars(g_n_i0[id])
         return
     }
-    if k == NK_METHOD_CALL || k == NK_CALL {
-        ml_scan_returned_vars(g_n_i0[id])
-        var i: i64 = 0
-        while i < ast_clen(id) {
-            let arg = ast_child(id, i)
-            let aval: i64 = g_n_i0[arg]
-            if g_n_i1[arg] == PM_TAKE && aval >= 0 && g_n_kind[aval] == NK_PATH {
-                g_ml_ret_vars.insert(g_n_s0.get(aval), 1)
-            }
-            ml_scan_returned_vars(aval)
-            i += 1
-        }
-        return
-    }
     if k == NK_STMT_CHECK { ml_scan_returned_vars(g_n_i0[id]); ml_scan_returned_vars(g_n_i1[id]); return }
-    if k == NK_RETURN || k == NK_THROW || k == NK_BREAK {
-        let rv: i64 = g_n_i0[id]
-        if rv >= 0 {
-            if g_n_kind[rv] == NK_PATH { g_ml_ret_vars.insert(g_n_s0.get(rv), 1) }
-            ml_scan_returned_vars(rv)
-        }
-        return
-    }
     if k == NK_UNARY && g_n_i0[id] == UOP_TAKE {
         let inn: i64 = g_n_i1[id]
-        if inn >= 0 && g_n_kind[inn] == NK_PATH { g_ml_ret_vars.insert(g_n_s0.get(inn), 1) }
-        return
-    }
-    if k == NK_IF {
-        ml_scan_returned_vars(g_n_i0[id])
-        ml_scan_returned_vars(g_n_i1[id])
-        ml_scan_returned_vars(g_n_i2[id])
-        return
-    }
-    if k == NK_WHILE || k == NK_FOR {
-        ml_scan_returned_vars(g_n_i0[id])
-        ml_scan_returned_vars(g_n_i1[id])
+        if inn >= 0 && g_n_kind[inn] == NK_PATH { ml_ret_var_mark(g_n_sym0[inn]) }
         return
     }
     if k == NK_LOOP || k == NK_WITH { ml_scan_returned_vars(g_n_i0[id]); return }
@@ -2560,18 +3368,12 @@ fn ml_scan_returned_vars(id: i64) {
         while i < ast_clen(id) { ml_scan_returned_vars(g_n_i2[ast_child(id, i)]); i += 1 }
         return
     }
-    if k == NK_ASSIGN {
-        let val: i64 = g_n_i2[id]
-        if val >= 0 && g_n_kind[val] == NK_PATH { g_ml_ret_vars.insert(g_n_s0.get(val), 1) }
-        ml_scan_returned_vars(val)
-        return
-    }
     if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE {
         var i: i64 = 0
         while i < ast_clen(id) {
             var ch = ast_child(id, i)
             if g_n_kind[ch] == NK_ARG { ch = g_n_i0[ch] }
-            if ch >= 0 && g_n_kind[ch] == NK_PATH { g_ml_ret_vars.insert(g_n_s0.get(ch), 1) }
+            if ch >= 0 && g_n_kind[ch] == NK_PATH { ml_ret_var_mark(g_n_sym0[ch]) }
             ml_scan_returned_vars(ch)
             i += 1
         }
@@ -2631,14 +3433,14 @@ fn ml_emit_arith_op(mut m: MirMod, op: i64, l0: i64, r0: i64) -> i64 {
     if op == BOP_SUB { mop = MOP_SUB; ovf_op = MOP_SSUB_OVF }
     else if op == BOP_MUL { mop = MOP_MUL; ovf_op = MOP_SMUL_OVF }
 
-    if g_ml_checked_arith != 0 && !str.starts_with(g_mod_key.get(g_ml_cur_mod), "std.rt_") {
+    if g_ml_checked_arith != 0 && g_mod_is_rt[g_ml_cur_mod] == 0 {
         let ovf = mir_new_vreg(mut m, MT_BOOL)
         let _ = mir_emit(mut m, g_ml_cur_bb, ovf_op, MT_BOOL, 0, ovf, l, r, -1, 0)
         let trap_bb = mir_add_bb(mut m, g_ml_fid)
         let ok_bb = mir_add_bb(mut m, g_ml_fid)
         ml_emit_br(mut m, ovf, trap_bb, ok_bb)
         ml_switch_bb(trap_bb)
-        ml_emit_trap(mut m, "overflow", "signed integer overflow")
+        ml_emit_trap_ovf(mut m)
         ml_switch_bb(ok_bb)
     }
     let out = mir_new_vreg(mut m, MT_I64)
@@ -2657,7 +3459,7 @@ fn ml_emit_div_or_mod(mut m: MirMod, op: i64, l0: i64, r0: i64, span_key: i64) -
         let ok_bb = mir_add_bb(mut m, g_ml_fid)
         ml_emit_br_icmp(mut m, CC_EQ, r, z, trap_bb, ok_bb)
         ml_switch_bb(trap_bb)
-        ml_emit_trap(mut m, "div_by_zero", "division by zero")
+        ml_emit_trap_div0(mut m)
         ml_switch_bb(ok_bb)
     }
     let out = mir_new_vreg(mut m, MT_I64)
@@ -2790,10 +3592,10 @@ fn ml_emit_mem_intrinsic(mut m: MirMod, mth: str, call_e: i64) -> i64 {
     // `__mem.ptr_of(val)` -> identity i64 bitcast
     if str.eq(mth, "addr_of") && nargs == 1 {
         let arg = g_n_i0[ast_child(call_e, 0)]
-        if g_n_kind[arg] == NK_PATH && ml_loc_find(g_n_s0.get(arg)) < 0 {
-            let nid = mod_resolve_local(g_ml_cur_mod, g_n_s0.get(arg))
+        if g_n_kind[arg] == NK_PATH && ml_loc_find_sym(g_n_sym0[arg]) < 0 {
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, g_n_sym0[arg])
             if nid >= 0 && g_n_kind[nid] == NK_FN {
-                let fid = ml_queue_fn(mut m, mod_mangle(g_res_mod, g_res_name))
+                let fid = ml_queue_fn_sym(mut m, mod_mangle_sym(g_res_mod, g_res_sym))
                 if fid >= 0 { return ml_const_fn(mut m, fid) }
             }
         }
@@ -3966,7 +4768,7 @@ fn ml_emit_index_addr(mut m: MirMod, id: i64, base: i64, index: i64) -> i64 {
         let oob_bb = mir_add_bb(mut m, g_ml_fid)
         ml_emit_br_icmp(mut m, CC_ULT, iv, lv, ok_bb, oob_bb)
         ml_switch_bb(oob_bb)
-        ml_emit_trap(mut m, "index_oob", "index out of bounds")
+        ml_emit_trap_oob(mut m)
         ml_switch_bb(ok_bb)
     }
 
@@ -3994,7 +4796,7 @@ fn ml_emit_flat_vec_elem_ptr(mut m: MirMod, id: i64, base: i64, index: i64, elem
         let oob_bb = mir_add_bb(mut m, g_ml_fid)
         ml_emit_br_icmp(mut m, CC_ULT, iv, lv, ok_bb, oob_bb)
         ml_switch_bb(oob_bb)
-        ml_emit_trap(mut m, "index_oob", "index out of bounds")
+        ml_emit_trap_oob(mut m)
         ml_switch_bb(ok_bb)
     }
 
@@ -4022,10 +4824,7 @@ fn ml_emit_flat_vec_alloc_slot(mut m: MirMod, vp: i64, elem_sz: i64, out_len_slo
     ml_emit_br_icmp(mut m, CC_EQ, lv, cv, grow_bb, ready_bb)
 
     ml_switch_bb(grow_bb)
-    var gargs = Vec[i64].with_capacity(2)
-    gargs.push(vp)
-    gargs.push(ml_const_i64(mut m, elem_sz))
-    let _ = ml_emit_rt_call(mut m, "grace_buf_grow", MT_VOID, gargs)
+    let _ = ml_emit_rt_call2(mut m, ML_RT_BUF_GROW, MT_VOID, vp, ml_const_i64(mut m, elem_sz))
     ml_emit_jmp(mut m, ready_bb)
 
     ml_switch_bb(ready_bb)
@@ -4050,32 +4849,32 @@ fn ml_emit_flat_vec_alloc_slot(mut m: MirMod, vp: i64, elem_sz: i64, out_len_slo
     ep
 }
 
-fn ml_emit_flat_vec_method(mut m: MirMod, rv: i64, ve: str, method: str, call_e: i64) -> i64 {
+fn ml_emit_flat_vec_method(mut m: MirMod, rv: i64, ve: i64, msym: i64, call_e: i64) -> i64 {
     let vp = ml_ensure_ty(mut m, rv, MT_PTR)
     let esz = ml_velem_size(ve)
     let nargs = ast_clen(call_e)
-    if str.eq(method, "len") {
+    if msym == SYM_LEN {
         let r = mir_new_vreg(mut m, MT_I64)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, r, vp, -1, -1, 8)
         return r
     }
-    if str.eq(method, "cap") {
+    if msym == MS_CAP {
         let r = mir_new_vreg(mut m, MT_I64)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, r, vp, -1, -1, 16)
         return r
     }
-    if str.eq(method, "is_empty") {
+    if msym == SYM_IS_EMPTY {
         let lv = mir_new_vreg(mut m, MT_I64)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, lv, vp, -1, -1, 8)
         let r = mir_new_vreg(mut m, MT_BOOL)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_EQ, r, lv, ml_const_i64(mut m, 0), -1, 0)
         return r
     }
-    if str.eq(method, "clear") {
+    if msym == SYM_CLEAR {
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, MW_I64, -1, vp, ml_const_i64(mut m, 0), -1, 8)
         return ml_const_i64(mut m, 0)
     }
-    if str.eq(method, "set_len") && nargs >= 1 {
+    if msym == SYM_SET_LEN && nargs >= 1 {
         let nl = ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)]), MT_I64)
         if g_ml_terminated != 0 { return ml_const_i64(mut m, 0) }
         let cv = mir_new_vreg(mut m, MT_I64)
@@ -4089,33 +4888,29 @@ fn ml_emit_flat_vec_method(mut m: MirMod, rv: i64, ve: str, method: str, call_e:
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, MW_I64, -1, vp, nl, -1, 8)
         return ml_const_i64(mut m, 0)
     }
-    if str.eq(method, "reserve") && nargs >= 1 {
+    if msym == MS_RESERVE && nargs >= 1 {
         let ex = ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)]), MT_I64)
         if g_ml_terminated != 0 { return ml_const_i64(mut m, 0) }
-        var a = Vec[i64].with_capacity(3)
-        a.push(vp); a.push(ex); a.push(ml_const_i64(mut m, esz))
-        let _ = ml_emit_rt_call(mut m, "grace_buf_reserve", MT_VOID, a)
+        let _ = ml_emit_rt_call3(mut m, ML_RT_BUF_RESERVE, MT_VOID, vp, ex, ml_const_i64(mut m, esz))
         return ml_const_i64(mut m, 0)
     }
-    if str.eq(method, "resize_zeroed") && nargs >= 1 {
+    if msym == MS_RESIZE_ZEROED && nargs >= 1 {
         let nl = ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)]), MT_I64)
         if g_ml_terminated != 0 { return ml_const_i64(mut m, 0) }
-        var a = Vec[i64].with_capacity(3)
-        a.push(vp); a.push(nl); a.push(ml_const_i64(mut m, esz))
-        let _ = ml_emit_rt_call(mut m, "grace_buf_resize_zeroed", MT_VOID, a)
+        let _ = ml_emit_rt_call3(mut m, ML_RT_BUF_RESIZE_ZEROED, MT_VOID, vp, nl, ml_const_i64(mut m, esz))
         return ml_const_i64(mut m, 0)
     }
-    if str.eq(method, "push_zeroed") {
+    if msym == MS_PUSH_ZEROED {
         let idx_slot = ml_alloc_slot(mut m, 8, 8)
         let ep = ml_emit_flat_vec_alloc_slot(mut m, vp, esz, idx_slot)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_MEMSET, MT_VOID, 0, -1, ep, ml_const_i64(mut m, 0), ml_const_i64(mut m, esz), 0)
         return ml_load_slot(mut m, idx_slot, MT_I64, 0)
     }
-    if str.eq(method, "push") && nargs >= 1 {
+    if msym == SYM_PUSH && nargs >= 1 {
         let a0: i64 = g_n_i0[ast_child(call_e, 0)]
         if ml_velem_is_struct(ve) {
             if a0 >= 0 && g_n_kind[a0] == NK_STRUCT_LIT {
-                let sname = ml_resolve_struct_lit_name(a0)
+                let ssym = ml_resolve_struct_lit_sym(a0)
                 let nf = ast_clen(a0)
                 var vals = Vec[i64].with_capacity(nf)
                 var offs = Vec[i64].with_capacity(nf)
@@ -4123,7 +4918,7 @@ fn ml_emit_flat_vec_method(mut m: MirMod, rv: i64, ve: str, method: str, call_e:
                 var fi: i64 = 0
                 while fi < nf {
                     let f = ast_child(a0, fi)
-                    let key = str.concat(sname, str.concat(".", g_n_s0.get(f)))
+                    let key = ml_pack2(ssym, g_n_sym0[f])
                     let fidx = g_ml_struct_fidx.get_or(key, fi)
                     offs.push(g_ml_struct_foff.get_or(key, fidx * 8))
                     tags.push(g_ml_struct_ftag.get_or(key, FT_I64))
@@ -4151,7 +4946,7 @@ fn ml_emit_flat_vec_method(mut m: MirMod, rv: i64, ve: str, method: str, call_e:
         ml_emit_field_store(mut m, ep, 0, ml_velem_ftag(ve), xv)
         return ml_const_i64(mut m, 0)
     }
-    if str.eq(method, "pop") {
+    if msym == SYM_POP {
         let elk = ml_velem_elem_lk(ve)
         let emty = if ml_velem_is_struct(ve) { MT_PTR } else { ml_lk_to_mty(elk) }
         let lv = mir_new_vreg(mut m, MT_I64)
@@ -4189,15 +4984,11 @@ fn ml_emit_flat_vec_method(mut m: MirMod, rv: i64, ve: str, method: str, call_e:
         ml_emit_jmp(mut m, end_bb)
 
         ml_switch_bb(end_bb)
-        var pbbs = Vec[i64].with_capacity(2)
-        pbbs.push(emp_bb); pbbs.push(ok_bb)
-        var pvals = Vec[i64].with_capacity(2)
-        pvals.push(zv); pvals.push(pv)
         let res = mir_new_vreg(mut m, emty)
-        let _ = mir_emit_phi(mut m, g_ml_cur_bb, emty, res, pbbs, pvals)
+        ml_emit_phi2(mut m, g_ml_cur_bb, emty, res, emp_bb, zv, ok_bb, pv)
         return res
     }
-    ml_error(mut m, call_e, str.concat("unsupported vector ", method))
+    ml_error(mut m, call_e, str.concat("unsupported vector ", sym_str(msym)))
 }
 
 fn ml_emit_bytes_wide_load(mut m: MirMod, rv: i64, off0: i64, width: i64, big_endian: bool, signed_ext: bool, is_float: bool, proved: bool) -> i64 {
@@ -4268,34 +5059,33 @@ fn ml_emit_bytes_wide_store(mut m: MirMod, rv: i64, off0: i64, val0: i64, width:
     ml_const_i64(mut m, 0)
 }
 
-fn ml_try_stack_unbox(mut m: MirMod, var_name: str, init_e: i64, decl_velem: str) -> i64 {
-    g_ml_su_velem = ""
-    if g_ml_ret_vars.contains(var_name) || init_e < 0 || g_n_kind[init_e] != NK_METHOD_CALL { return -1 }
+fn ml_try_stack_unbox(mut m: MirMod, var_sym: i64, init_e: i64, decl_velem: i64) -> i64 {
+    g_ml_su_velem = 0
+    if ml_ret_var_has(var_sym) || init_e < 0 || g_n_kind[init_e] != NK_METHOD_CALL { return -1 }
     let r: i64 = g_n_i0[init_e]
-    let mth = g_n_s0.get(init_e)
+    let msym: i64 = g_n_sym0[init_e]
+    if msym != SYM_NEW && msym != SYM_WITH_CAPACITY && msym != SYM_ZEROED { return -1 }
 
     var ve = ml_velem_from_ctor_recv(r)
-    var is_vec_ctor = str.len(ve) > 0
+    var is_vec_ctor = ve != 0
     if !is_vec_ctor && r >= 0 && g_n_kind[r] == NK_INDEX {
         let b: i64 = g_n_i0[r]
-        if b >= 0 && g_n_kind[b] == NK_PATH && str.eq(g_n_s0.get(b), "Vec") { is_vec_ctor = true }
+        if b >= 0 && g_n_kind[b] == NK_PATH && g_n_sym0[b] == SYM_VEC { is_vec_ctor = true }
     }
-    if !is_vec_ctor && r >= 0 && g_n_kind[r] == NK_PATH && str.eq(g_n_s0.get(r), "Vec") {
+    if !is_vec_ctor && r >= 0 && g_n_kind[r] == NK_PATH && g_n_sym0[r] == SYM_VEC {
         is_vec_ctor = true
-        if str.len(decl_velem) > 0 { ve = decl_velem }
+        if decl_velem != 0 { ve = decl_velem }
     }
-    if is_vec_ctor && (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed")) {
+    if is_vec_ctor {
         let hdr = ml_alloc_slot(mut m, 24, 8)
-        if str.len(ve) > 0 {
+        if ve != 0 {
             let esz = ml_velem_size(ve)
-            if str.eq(mth, "new") {
-                var a = Vec[i64].with_capacity(1); a.push(hdr)
-                let _ = ml_emit_rt_call(mut m, "grace_bytes_init", MT_VOID, a)
+            if msym == SYM_NEW {
+                let _ = ml_emit_rt_call1(mut m, ML_RT_BYTES_INIT, MT_VOID, hdr)
             } else {
                 let nval = ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(init_e, 0)]), MT_I64)
-                var a = Vec[i64].with_capacity(3); a.push(hdr); a.push(nval); a.push(ml_const_i64(mut m, esz))
-                let sym = if str.eq(mth, "with_capacity") { "grace_buf_init_cap" } else { "grace_buf_init_zeroed" }
-                let _ = ml_emit_rt_call(mut m, sym, MT_VOID, a)
+                let sym = if msym == SYM_WITH_CAPACITY { ML_RT_BUF_INIT_CAP } else { ML_RT_BUF_INIT_ZEROED }
+                let _ = ml_emit_rt_call3(mut m, sym, MT_VOID, hdr, nval, ml_const_i64(mut m, esz))
             }
             let slot = ml_alloc_slot(mut m, 8, 8)
             ml_store_slot(mut m, slot, MT_PTR, 0, hdr)
@@ -4303,32 +5093,26 @@ fn ml_try_stack_unbox(mut m: MirMod, var_name: str, init_e: i64, decl_velem: str
             g_ml_su_velem = ve
             return slot
         }
-        if str.eq(mth, "new") {
-            var a = Vec[i64].with_capacity(1); a.push(hdr)
-            let _ = ml_emit_rt_call(mut m, "grace_vec_init", MT_VOID, a)
+        if msym == SYM_NEW {
+            let _ = ml_emit_rt_call1(mut m, ML_RT_VEC_INIT, MT_VOID, hdr)
         } else {
             let nval = ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(init_e, 0)]), MT_I64)
-            var a = Vec[i64].with_capacity(2); a.push(hdr); a.push(nval)
-            let sym = if str.eq(mth, "with_capacity") { "grace_vec_init_cap" } else { "grace_vec_init_zeroed" }
-            let _ = ml_emit_rt_call(mut m, sym, MT_VOID, a)
+            let sym = if msym == SYM_WITH_CAPACITY { ML_RT_VEC_INIT_CAP } else { ML_RT_VEC_INIT_ZEROED }
+            let _ = ml_emit_rt_call2(mut m, sym, MT_VOID, hdr, nval)
         }
         let slot = ml_alloc_slot(mut m, 8, 8)
         ml_store_slot(mut m, slot, MT_PTR, 0, hdr)
         g_ml_su_kind = LK_STACK_VEC
         return slot
     }
-    if r >= 0 && g_n_kind[r] == NK_PATH && str.eq(g_n_s0.get(r), "Bytes") &&
-        (str.eq(mth, "new") || str.eq(mth, "with_capacity") || str.eq(mth, "zeroed"))
-    {
+    if r >= 0 && g_n_kind[r] == NK_PATH && g_n_sym0[r] == SYM_BYTES {
         let hdr = ml_alloc_slot(mut m, 24, 8)
-        if str.eq(mth, "new") {
-            var a = Vec[i64].with_capacity(1); a.push(hdr)
-            let _ = ml_emit_rt_call(mut m, "grace_bytes_init", MT_VOID, a)
+        if msym == SYM_NEW {
+            let _ = ml_emit_rt_call1(mut m, ML_RT_BYTES_INIT, MT_VOID, hdr)
         } else {
             let nval = ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(init_e, 0)]), MT_I64)
-            var a = Vec[i64].with_capacity(2); a.push(hdr); a.push(nval)
-            let sym = if str.eq(mth, "with_capacity") { "grace_bytes_init_cap" } else { "grace_bytes_init_zeroed" }
-            let _ = ml_emit_rt_call(mut m, sym, MT_VOID, a)
+            let sym = if msym == SYM_WITH_CAPACITY { ML_RT_BYTES_INIT_CAP } else { ML_RT_BYTES_INIT_ZEROED }
+            let _ = ml_emit_rt_call2(mut m, sym, MT_VOID, hdr, nval)
         }
         let slot = ml_alloc_slot(mut m, 8, 8)
         ml_store_slot(mut m, slot, MT_PTR, 0, hdr)
@@ -4338,100 +5122,123 @@ fn ml_try_stack_unbox(mut m: MirMod, var_name: str, init_e: i64, decl_velem: str
     -1
 }
 
-fn ml_emit_static_stdlib(mut m: MirMod, typ: str, method: str, av: Vec[i64]) -> i64 {
-    if str.eq(typ, "__rt") { return ml_emit_rt_intrinsic(mut m, method, av) }
-    if str.eq(typ, "Vec") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_vec_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_vec_with_capacity", MT_PTR, av) }
-        if str.eq(method, "zeroed") { return ml_emit_rt_call(mut m, "grace_vec_zeroed", MT_PTR, av) }
-    } else if str.eq(typ, "Bytes") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_bytes_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_bytes_with_capacity", MT_PTR, av) }
-        if str.eq(method, "zeroed") { return ml_emit_rt_call(mut m, "grace_bytes_zeroed", MT_PTR, av) }
-        if str.eq(method, "from_str") { return ml_emit_rt_call(mut m, "grace_bytes_from_str", MT_PTR, av) }
-    } else if str.eq(typ, "Arena") {
-        if str.eq(method, "new") || str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_arena_new", MT_PTR, Vec[i64].new()) }
+fn ml_inst_rt_sym(rk: i64, pfx: str, msym: i64) -> i64 {
+    let k = ml_pack2(rk, msym)
+    let ex = g_ml_inst_rt_cache.get_or(k, 0)
+    if ex > 0 { return ex }
+    let sid = sym_intern_str(str.concat(pfx, sym_str(msym)))
+    g_ml_inst_rt_cache.insert(k, sid)
+    sid
+}
+
+fn ml_emit_static_stdlib_sym(mut m: MirMod, typ_sym: i64, msym: i64, av: Vec[i64]) -> i64 {
+    if typ_sym == SYM_RT { return ml_emit_rt_intrinsic(mut m, sym_str(msym), av) }
+    let ck = ml_pack2(typ_sym, msym)
+    let cached = g_ml_static_rt_cache.get_or(ck, 0)
+    if cached > 0 {
+        return ml_emit_rt_call_sym(mut m, cached, MT_PTR, av)
+    }
+    let typ = sym_str(typ_sym)
+    let method = sym_str(msym)
+    var rsym: i64 = 0
+    if typ_sym == SYM_VEC {
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_vec_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = ML_RT_VEC_WITH_CAP }
+        else if msym == SYM_ZEROED { rsym = sym_intern_str("grace_vec_zeroed") }
+    } else if typ_sym == SYM_BYTES {
+        if msym == SYM_NEW { rsym = ML_RT_BYTES_NEW }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_bytes_with_capacity") }
+        else if msym == SYM_ZEROED { rsym = sym_intern_str("grace_bytes_zeroed") }
+        else if msym == MS_FROM_STR { rsym = sym_intern_str("grace_bytes_from_str") }
+    } else if typ_sym == SYM_ARENA {
+        if msym == SYM_NEW || msym == SYM_WITH_CAPACITY { return ml_emit_rt_call0(mut m, sym_intern_str("grace_arena_new"), MT_PTR) }
     } else if str.eq(typ, "HashMap") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_map_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_map_with_capacity", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_map_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_map_with_capacity") }
     } else if str.eq(typ, "SecureMap") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_smap_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_smap_with_capacity", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_smap_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_smap_with_capacity") }
     } else if str.eq(typ, "HashSet") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_set_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_set_with_capacity", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_set_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_set_with_capacity") }
     } else if str.eq(typ, "StrMap") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_strmap_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_strmap_with_capacity", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_strmap_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_strmap_with_capacity") }
     } else if str.eq(typ, "BitSet") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_bitset_new", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_bitset_new") }
     } else if str.eq(typ, "Deque") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_deque_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_deque_with_capacity", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_deque_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_deque_with_capacity") }
     } else if str.eq(typ, "BinaryHeap") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_heap_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_heap_with_capacity", MT_PTR, av) }
-    } else if str.eq(typ, "StringBuilder") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_sb_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_sb_with_capacity", MT_PTR, av) }
-    } else if str.eq(typ, "StrVec") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_strvec_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_strvec_with_capacity", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_heap_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_heap_with_capacity") }
+    } else if typ_sym == SYM_SB {
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_sb_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = ML_RT_SB_WITH_CAP }
+    } else if typ_sym == SYM_STRVEC {
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_strvec_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = ML_RT_STRVEC_WITH_CAP }
     } else if str.eq(typ, "Html") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_html_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_html_with_capacity", MT_PTR, av) }
-    } else if str.eq(typ, "HttpServer") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_http_new", MT_PTR, av) }
-    } else if str.eq(typ, "JsonDoc") {
-        if str.eq(method, "parse") { return ml_emit_rt_call(mut m, "grace_json_parse", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_html_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = ML_RT_HTML_WITH_CAP }
+    } else if typ_sym == MS_HTTP_SERVER {
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_http_new") }
+    } else if typ_sym == SYM_JSONDOC {
+        if msym == SYM_PARSE { rsym = sym_intern_str("grace_json_parse") }
     } else if str.eq(typ, "JsonBuilder") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_jb_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_jb_with_capacity", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_jb_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_jb_with_capacity") }
     } else if str.eq(typ, "Dict") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_dict_new", MT_PTR, av) }
-        if str.eq(method, "with_capacity") { return ml_emit_rt_call(mut m, "grace_dict_with_capacity", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_dict_new") }
+        else if msym == SYM_WITH_CAPACITY { rsym = sym_intern_str("grace_dict_with_capacity") }
     } else if str.eq(typ, "Regex") {
-        if str.eq(method, "compile") { return ml_emit_rt_call(mut m, "grace_regex_compile", MT_PTR, av) }
+        if str.eq(method, "compile") { rsym = sym_intern_str("grace_regex_compile") }
     } else if str.eq(typ, "Cli") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_cli_new", MT_PTR, av) }
-    } else if str.eq(typ, "Response") {
-        let sym = str.concat("grace_http_resp_", method)
-        var args = Vec[i64].with_capacity(2)
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_cli_new") }
+    } else if typ_sym == SYM_RESPONSE {
+        let sym = sym_intern_str(str.concat("grace_http_resp_", method))
         if av.len() == 1 && (str.eq(method, "html") || str.eq(method, "text") || str.eq(method, "json")) {
-            args.push(ml_const_i64(mut m, 200)); args.push(av[0])
+            return ml_emit_rt_call2(mut m, sym, MT_PTR, ml_const_i64(mut m, 200), av[0])
         } else if av.len() == 1 && str.eq(method, "redirect") {
-            args.push(av[0]); args.push(ml_const_i64(mut m, 302))
+            return ml_emit_rt_call2(mut m, sym, MT_PTR, av[0], ml_const_i64(mut m, 302))
         } else if av.len() == 0 && str.eq(method, "empty") {
-            args.push(ml_const_i64(mut m, 204))
-        } else { return ml_emit_rt_call(mut m, sym, MT_PTR, av) }
-        return ml_emit_rt_call(mut m, sym, MT_PTR, args)
+            return ml_emit_rt_call1(mut m, sym, MT_PTR, ml_const_i64(mut m, 204))
+        } else { return ml_emit_rt_call_sym(mut m, sym, MT_PTR, av) }
     } else if str.eq(typ, "Rng") {
-        if str.eq(method, "seeded") { return ml_emit_rt_call(mut m, "grace_rng_seeded", MT_PTR, av) }
+        if str.eq(method, "seeded") { rsym = sym_intern_str("grace_rng_seeded") }
     } else if str.eq(typ, "AtomicI64") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_atomic_new", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_atomic_new") }
     } else if str.eq(typ, "Mutex") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_mutex_new", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_mutex_new") }
     } else if str.eq(typ, "EventLoop") {
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_evloop_new", MT_PTR, av) }
-        if str.eq(method, "with_backend") { return ml_emit_rt_call(mut m, "grace_evloop_with_backend", MT_PTR, av) }
+        if msym == SYM_NEW { rsym = sym_intern_str("grace_evloop_new") }
+        else if str.eq(method, "with_backend") { rsym = sym_intern_str("grace_evloop_with_backend") }
     } else if str.eq(typ, "Clock") {
-        if str.eq(method, "now") { return ml_emit_rt_call(mut m, "grace_clock_now_ns", MT_I64, Vec[i64].new()) }
-    } else if str.eq(typ, "task") {
-        if str.eq(method, "sleep") { let _ = ml_emit_rt_call(mut m, "grace_task_sleep_ns", MT_VOID, av); return ml_const_i64(mut m, 0) }
+        if str.eq(method, "now") { return ml_emit_rt_call0(mut m, sym_intern_str("grace_clock_now_ns"), MT_I64) }
+    } else if typ_sym == SYM_TASK {
+        if str.eq(method, "sleep") { let _ = ml_emit_rt_call_sym(mut m, sym_intern_str("grace_task_sleep_ns"), MT_VOID, av); return ml_const_i64(mut m, 0) }
+    }
+    if rsym > 0 {
+        g_ml_static_rt_cache.insert(ck, rsym)
+        return ml_emit_rt_call_sym(mut m, rsym, MT_PTR, av)
     }
     -1
 }
 
-fn ml_emit_instance_stdlib(mut m: MirMod, rk: i64, rv: i64, method: str, av: Vec[i64]) -> i64 {
-    let vp = ml_ensure_ty(mut m, rv, MT_PTR)
-    var all = Vec[i64].with_capacity(av.len() + 1)
-    all.push(vp)
+fn ml_prep_inst_args(vp: i64, av: Vec[i64]) {
+    g_ml_tmp_args.clear()
+    g_ml_tmp_args.push(vp)
     var i: i64 = 0
-    while i < av.len() { all.push(av[i]); i += 1 }
+    let n = av.len()
+    while i < n { g_ml_tmp_args.push(av[i]); i += 1 }
+}
 
-    // Inline fast paths for Vec
+fn ml_emit_instance_stdlib_sym(mut m: MirMod, rk: i64, rv: i64, msym: i64, av: Vec[i64]) -> i64 {
+    let vp = ml_ensure_ty(mut m, rv, MT_PTR)
+
+    // Inline fast paths for Vec (zero scratch alloc!)
     if lk_is_vec(rk) {
-        if str.eq(method, "push") && av.len() >= 1 {
+        if msym == SYM_PUSH && av.len() >= 1 {
             let val = ml_ensure_ty(mut m, av[0], MT_I64)
             let lv = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, lv, vp, -1, -1, 8)
@@ -4443,9 +5250,7 @@ fn ml_emit_instance_stdlib(mut m: MirMod, rk: i64, rv: i64, method: str, av: Vec
             ml_emit_br_icmp(mut m, CC_EQ, lv, cv, grow_bb, fast_bb)
 
             ml_switch_bb(grow_bb)
-            var gargs = Vec[i64].with_capacity(2)
-            gargs.push(vp); gargs.push(val)
-            let _ = ml_emit_rt_call(mut m, "grace_vec_grow", MT_VOID, gargs)
+            let _ = ml_emit_rt_call2(mut m, ML_RT_VEC_GROW, MT_VOID, vp, val)
             ml_emit_jmp(mut m, done_bb)
 
             ml_switch_bb(fast_bb)
@@ -4460,33 +5265,39 @@ fn ml_emit_instance_stdlib(mut m: MirMod, rk: i64, rv: i64, method: str, av: Vec
             ml_switch_bb(done_bb)
             return ml_const_i64(mut m, 0)
         }
-        if str.eq(method, "len") {
+        if msym == SYM_LEN {
             let r = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, r, vp, -1, -1, 8)
             return r
         }
-        if str.eq(method, "cap") {
+        if msym == MS_CAP {
             let r = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, r, vp, -1, -1, 16)
             return r
         }
-        if str.eq(method, "is_empty") {
+        if msym == SYM_IS_EMPTY {
             let lv = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, lv, vp, -1, -1, 8)
             let r = mir_new_vreg(mut m, MT_BOOL)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_EQ, r, lv, ml_const_i64(mut m, 0), -1, 0)
             return r
         }
-        if str.eq(method, "reserve") && av.len() >= 1 {
-            var a = Vec[i64].with_capacity(3)
-            a.push(vp); a.push(ml_ensure_ty(mut m, av[0], MT_I64)); a.push(ml_const_i64(mut m, 8))
-            let _ = ml_emit_rt_call(mut m, "grace_buf_reserve", MT_VOID, a)
+        if msym == MS_RESERVE && av.len() >= 1 {
+            let _ = ml_emit_rt_call3(mut m, ML_RT_BUF_RESERVE, MT_VOID, vp, ml_ensure_ty(mut m, av[0], MT_I64), ml_const_i64(mut m, 8))
             return ml_const_i64(mut m, 0)
         }
-        if str.eq(method, "pop") { return ml_emit_rt_call(mut m, "grace_vec_pop", MT_I64, all) }
-        if str.eq(method, "clear") { let _ = ml_emit_rt_call(mut m, "grace_vec_clear", MT_VOID, all); return ml_const_i64(mut m, 0) }
+        if msym == SYM_POP {
+            ml_prep_inst_args(vp, av)
+            return ml_emit_rt_call_sym(mut m, ML_RT_VEC_POP, MT_I64, g_ml_tmp_args)
+        }
+        if msym == SYM_CLEAR {
+            ml_prep_inst_args(vp, av)
+            let _ = ml_emit_rt_call_sym(mut m, ML_RT_VEC_CLEAR, MT_VOID, g_ml_tmp_args)
+            return ml_const_i64(mut m, 0)
+        }
+        return -1
     } else if lk_is_bytes(rk) {
-        if (str.eq(method, "push") || str.eq(method, "push_byte")) && av.len() >= 1 {
+        if (msym == SYM_PUSH || msym == MS_PUSH_BYTE) && av.len() >= 1 {
             let val = ml_ensure_ty(mut m, av[0], MT_I64)
             let lv = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, lv, vp, -1, -1, 8)
@@ -4498,9 +5309,7 @@ fn ml_emit_instance_stdlib(mut m: MirMod, rk: i64, rv: i64, method: str, av: Vec
             ml_emit_br_icmp(mut m, CC_EQ, lv, cv, grow_bb, fast_bb)
 
             ml_switch_bb(grow_bb)
-            var gargs = Vec[i64].with_capacity(2)
-            gargs.push(vp); gargs.push(val)
-            let _ = ml_emit_rt_call(mut m, "grace_bytes_grow", MT_VOID, gargs)
+            let _ = ml_emit_rt_call2(mut m, ML_RT_BYTES_GROW, MT_VOID, vp, val)
             ml_emit_jmp(mut m, done_bb)
 
             ml_switch_bb(fast_bb)
@@ -4515,205 +5324,234 @@ fn ml_emit_instance_stdlib(mut m: MirMod, rk: i64, rv: i64, method: str, av: Vec
             ml_switch_bb(done_bb)
             return ml_const_i64(mut m, 0)
         }
-        if str.eq(method, "len") {
+        if msym == SYM_LEN {
             let r = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, r, vp, -1, -1, 8)
             return r
         }
-        if str.eq(method, "cap") {
+        if msym == MS_CAP {
             let r = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, r, vp, -1, -1, 16)
             return r
         }
-        if str.eq(method, "is_empty") {
+        if msym == SYM_IS_EMPTY {
             let lv = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, lv, vp, -1, -1, 8)
             let r = mir_new_vreg(mut m, MT_BOOL)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_EQ, r, lv, ml_const_i64(mut m, 0), -1, 0)
             return r
         }
-        if str.eq(method, "slice_str") || str.eq(method, "to_str") || str.eq(method, "slice_copy") {
-            return ml_emit_rt_call(mut m, str.concat("grace_bytes_", method), MT_PTR, all)
+        ml_prep_inst_args(vp, av)
+        let rsym = ml_inst_rt_sym(LK_BYTES, "grace_bytes_", msym)
+        if msym == SYM_SLICE_STR || msym == SYM_TO_STR || msym == SYM_SLICE_COPY {
+            return ml_emit_rt_call_sym(mut m, rsym, MT_PTR, g_ml_tmp_args)
         }
-        if str.eq(method, "slice_eq") || str.eq(method, "slice_eq_str") || str.eq(method, "eq") ||
-            str.eq(method, "slice_hash") || str.eq(method, "slice_parse_i64") ||
-            str.eq(method, "find_byte") || str.eq(method, "count_byte")
-        {
-            return ml_emit_rt_call(mut m, str.concat("grace_bytes_", method), MT_I64, all)
+        if (ml_mth_fl(msym) & MF_BYTES_I64_MTH) != 0 {
+            return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
         }
-        let _ = ml_emit_rt_call(mut m, str.concat("grace_bytes_", method), MT_VOID, all)
+        let _ = ml_emit_rt_call_sym(mut m, rsym, MT_VOID, g_ml_tmp_args)
         return ml_const_i64(mut m, 0)
-    } else if rk == LK_HASHMAP {
-        if str.eq(method, "insert") || str.eq(method, "clear") {
-            let _ = ml_emit_rt_call(mut m, str.concat("grace_map_", method), MT_VOID, all)
+    }
+
+    ml_prep_inst_args(vp, av)
+
+    if rk == LK_HASHMAP {
+        if msym == MS_INSERT || msym == SYM_CLEAR {
+            let _ = ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_map_", msym), MT_VOID, g_ml_tmp_args)
             return ml_const_i64(mut m, 0)
         }
-        if str.eq(method, "is_empty") {
-            let l = ml_emit_rt_call(mut m, "grace_map_len", MT_I64, all)
+        if msym == SYM_IS_EMPTY {
+            let l = ml_emit_rt_call_sym(mut m, ML_RT_MAP_LEN, MT_I64, g_ml_tmp_args)
             let r = mir_new_vreg(mut m, MT_BOOL)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_EQ, r, l, ml_const_i64(mut m, 0), -1, 0)
             return r
         }
-        return ml_emit_rt_call(mut m, str.concat("grace_map_", method), MT_I64, all)
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_map_", msym), MT_I64, g_ml_tmp_args)
     } else if rk == LK_HASHSET {
-        if str.eq(method, "clear") { let _ = ml_emit_rt_call(mut m, "grace_set_clear", MT_VOID, all); return ml_const_i64(mut m, 0) }
-        return ml_emit_rt_call(mut m, str.concat("grace_set_", method), MT_I64, all)
-    } else if rk == LK_STRMAP {
-        if str.eq(method, "insert") || str.eq(method, "clear") {
-            let _ = ml_emit_rt_call(mut m, str.concat("grace_strmap_", method), MT_VOID, all)
+        if msym == SYM_CLEAR {
+            let _ = ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_set_", msym), MT_VOID, g_ml_tmp_args)
             return ml_const_i64(mut m, 0)
         }
-        return ml_emit_rt_call(mut m, str.concat("grace_strmap_", method), MT_I64, all)
-    } else if rk == LK_BITSET {
-        if str.eq(method, "test") || str.eq(method, "count") || str.eq(method, "next_set") {
-            return ml_emit_rt_call(mut m, str.concat("grace_bitset_", method), MT_I64, all)
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_set_", msym), MT_I64, g_ml_tmp_args)
+    } else if rk == LK_STRMAP {
+        if msym == MS_INSERT || msym == SYM_CLEAR {
+            let _ = ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_strmap_", msym), MT_VOID, g_ml_tmp_args)
+            return ml_const_i64(mut m, 0)
         }
-        let _ = ml_emit_rt_call(mut m, str.concat("grace_bitset_", method), MT_VOID, all)
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_strmap_", msym), MT_I64, g_ml_tmp_args)
+    } else if rk == LK_BITSET {
+        let method = sym_str(msym)
+        let rsym = ml_inst_rt_sym(rk, "grace_bitset_", msym)
+        if str.eq(method, "test") || str.eq(method, "count") || str.eq(method, "next_set") {
+            return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
+        }
+        let _ = ml_emit_rt_call_sym(mut m, rsym, MT_VOID, g_ml_tmp_args)
         return ml_const_i64(mut m, 0)
     } else if rk == LK_DEQUE {
-        if str.eq(method, "push_back") || str.eq(method, "push_front") || str.eq(method, "clear") {
-            let _ = ml_emit_rt_call(mut m, str.concat("grace_deque_", method), MT_VOID, all)
+        let method = sym_str(msym)
+        let rsym = ml_inst_rt_sym(rk, "grace_deque_", msym)
+        if str.eq(method, "push_back") || str.eq(method, "push_front") || msym == SYM_CLEAR {
+            let _ = ml_emit_rt_call_sym(mut m, rsym, MT_VOID, g_ml_tmp_args)
             return ml_const_i64(mut m, 0)
         }
-        return ml_emit_rt_call(mut m, str.concat("grace_deque_", method), MT_I64, all)
+        return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
     } else if rk == LK_HEAP {
-        if str.eq(method, "push") || str.eq(method, "clear") {
-            let _ = ml_emit_rt_call(mut m, str.concat("grace_heap_", method), MT_VOID, all)
+        let rsym = ml_inst_rt_sym(rk, "grace_heap_", msym)
+        if msym == SYM_PUSH || msym == SYM_CLEAR {
+            let _ = ml_emit_rt_call_sym(mut m, rsym, MT_VOID, g_ml_tmp_args)
             return ml_const_i64(mut m, 0)
         }
-        return ml_emit_rt_call(mut m, str.concat("grace_heap_", method), MT_I64, all)
+        return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
     } else if rk == LK_SB {
-        if str.eq(method, "finish") { return ml_emit_rt_call(mut m, "grace_sb_finish", MT_PTR, all) }
-        if str.eq(method, "len") { return ml_emit_rt_call(mut m, "grace_sb_len", MT_I64, all) }
-        if str.eq(method, "capacity") { return ml_emit_rt_call(mut m, "grace_sb_capacity", MT_I64, all) }
-        if str.eq(method, "push_f64") && all.len() >= 2 {
-            all[1] = ml_ensure_ty(mut m, all[1], MT_I64)
+        if msym == SYM_FINISH { return ml_emit_rt_call_sym(mut m, ML_RT_SB_FINISH, MT_PTR, g_ml_tmp_args) }
+        if msym == SYM_LEN { return ml_emit_rt_call_sym(mut m, ML_RT_SB_LEN, MT_I64, g_ml_tmp_args) }
+        let rsym = ml_inst_rt_sym(rk, "grace_sb_", msym)
+        if rsym == ML_RT_SB_CAP { return ml_emit_rt_call_sym(mut m, ML_RT_SB_CAP, MT_I64, g_ml_tmp_args) }
+        if rsym == ML_RT_SB_PUSH_F64 && g_ml_tmp_args.len() >= 2 {
+            g_ml_tmp_args[1] = ml_ensure_ty(mut m, g_ml_tmp_args[1], MT_I64)
         }
-        let _ = ml_emit_rt_call(mut m, str.concat("grace_sb_", method), MT_VOID, all)
+        let _ = ml_emit_rt_call_sym(mut m, rsym, MT_VOID, g_ml_tmp_args)
         return ml_const_i64(mut m, 0)
     } else if rk == LK_STRVEC {
-        if str.eq(method, "get") || str.eq(method, "pop") || str.eq(method, "join") {
-            return ml_emit_rt_call(mut m, str.concat("grace_strvec_", method), MT_PTR, all)
-        }
-        if str.eq(method, "len") { return ml_emit_rt_call(mut m, "grace_strvec_len", MT_I64, all) }
-        if str.eq(method, "is_empty") {
-            let l = ml_emit_rt_call(mut m, "grace_strvec_len", MT_I64, all)
-            let r = mir_new_vreg(mut m, MT_BOOL)
-            let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_EQ, r, l, ml_const_i64(mut m, 0), -1, 0)
-            return r
-        }
-        let _ = ml_emit_rt_call(mut m, str.concat("grace_strvec_", method), MT_VOID, all)
-        return ml_const_i64(mut m, 0)
-    } else if rk == LK_DICT {
-        if str.eq(method, "get") || str.eq(method, "get_or") || str.eq(method, "keys") {
-            return ml_emit_rt_call(mut m, str.concat("grace_dict_", method), MT_PTR, all)
-        }
-        if str.eq(method, "set") || str.eq(method, "clear") {
-            let _ = ml_emit_rt_call(mut m, str.concat("grace_dict_", method), MT_VOID, all)
+        if msym == SYM_GET { return ml_emit_rt_call_sym(mut m, ML_RT_STRVEC_GET, MT_PTR, g_ml_tmp_args) }
+        if msym == SYM_PUSH {
+            let _ = ml_emit_rt_call_sym(mut m, ML_RT_STRVEC_PUSH, MT_VOID, g_ml_tmp_args)
             return ml_const_i64(mut m, 0)
         }
-        return ml_emit_rt_call(mut m, str.concat("grace_dict_", method), MT_I64, all)
-    } else if rk == LK_CLI {
-        let is_str = str.eq(method, "get") || str.eq(method, "pos") || str.eq(method, "subcommand") || str.eq(method, "help_text")
-        return ml_emit_rt_call(mut m, str.concat("grace_cli_", method), if is_str { MT_PTR } else { MT_I64 }, all)
-    } else if rk == LK_HTTP {
-        if av.len() == 2 && (str.eq(method, "get") || str.eq(method, "post") || str.eq(method, "put") ||
-            str.eq(method, "patch") || str.eq(method, "delete") || str.eq(method, "any")) {
-            var route = Vec[i64].with_capacity(4)
-            route.push(vp)
-            route.push(ml_const_str(mut m, if str.eq(method, "any") { "*" } else { method.to_upper() }))
-            route.push(av[0]); route.push(av[1])
-            return ml_emit_rt_call(mut m, "grace_http_route", MT_I64, route)
+        if msym == SYM_LEN { return ml_emit_rt_call_sym(mut m, ML_RT_STRVEC_LEN, MT_I64, g_ml_tmp_args) }
+        if msym == SYM_POP || msym == SYM_JOIN {
+            return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_strvec_", msym), MT_PTR, g_ml_tmp_args)
         }
-        return ml_emit_rt_call(mut m, str.concat("grace_http_", method), MT_I64, all)
-    } else if rk == LK_HTTP_REQ {
-        let ty = if str.eq(method, "query_i64") { MT_I64 } else { MT_PTR }
-        return ml_emit_rt_call(mut m, str.concat("grace_http_req_", method), ty, all)
-    } else if rk == LK_HTTP_RESP {
-        let n = if str.eq(method, "status") { "set_status" } else { method }
-        return ml_emit_rt_call(mut m, str.concat("grace_http_resp_", n), MT_PTR, all)
-    } else if rk == LK_HTTP_CLIENT_RESP {
-        let ty = if str.eq(method, "status") || str.eq(method, "ok") { MT_I64 } else { MT_PTR }
-        return ml_emit_rt_call(mut m, str.concat("grace_http_cresp_", method), ty, all)
-    } else if rk == LK_HTML {
-        if str.eq(method, "finish") { return ml_emit_rt_call(mut m, "grace_html_finish", MT_PTR, all) }
-        if str.eq(method, "len") { return ml_emit_rt_call(mut m, "grace_html_len", MT_I64, all) }
-        let _ = ml_emit_rt_call(mut m, str.concat("grace_html_", method), MT_VOID, all)
-        return ml_const_i64(mut m, 0)
-    } else if rk == LK_UINODE {
-        if str.eq(method, "prop_f64") && av.len() == 2 {
-            all[2] = ml_to_f64_numeric(mut m, av[1], LK_SCALAR)
-            return ml_emit_rt_call(mut m, "grace_ui_prop_f64", MT_F64, all)
-        }
-        if str.eq(method, "has_prop") || str.eq(method, "child_count") || str.eq(method, "diff_count") {
-            return ml_emit_rt_call(mut m, str.concat("grace_ui_", method), MT_I64, all)
-        }
-        return ml_emit_rt_call(mut m, str.concat("grace_ui_", method), MT_PTR, all)
-    } else if rk == LK_JSON {
-        if str.eq(method, "get_str") || str.eq(method, "get_path") || str.eq(method, "at_str") {
-            return ml_emit_rt_call(mut m, str.concat("grace_json_", method), MT_PTR, all)
-        }
-        return ml_emit_rt_call(mut m, str.concat("grace_json_", method), MT_I64, all)
-    } else if rk == LK_JSON_BUILDER {
-        if str.eq(method, "finish") { return ml_emit_rt_call(mut m, "grace_jb_finish", MT_PTR, all) }
-        let _ = ml_emit_rt_call(mut m, str.concat("grace_jb_", method), MT_VOID, all)
-        return ml_const_i64(mut m, 0)
-    } else if rk == LK_REGEX {
-        if str.eq(method, "find") || str.eq(method, "group") || str.eq(method, "find_all") || str.eq(method, "replace_all") {
-            return ml_emit_rt_call(mut m, str.concat("grace_regex_", method), MT_PTR, all)
-        }
-        return ml_emit_rt_call(mut m, str.concat("grace_regex_", method), MT_I64, all)
-    } else if rk == LK_ATOMIC {
-        if str.eq(method, "store") { let _ = ml_emit_rt_call(mut m, "grace_atomic_store", MT_VOID, all); return ml_const_i64(mut m, 0) }
-        return ml_emit_rt_call(mut m, str.concat("grace_atomic_", method), MT_I64, all)
-    } else if rk == LK_MUTEX {
-        if str.eq(method, "try_lock") { return ml_emit_rt_call(mut m, "grace_mutex_try_lock", MT_BOOL, all) }
-        let _ = ml_emit_rt_call(mut m, str.concat("grace_mutex_", method), MT_VOID, all)
-        return ml_const_i64(mut m, 0)
-    } else if rk == LK_RNG {
-        if str.eq(method, "fill_bytes") { let _ = ml_emit_rt_call(mut m, "grace_rng_fill_bytes", MT_VOID, all); return ml_const_i64(mut m, 0) }
-        return ml_emit_rt_call(mut m, str.concat("grace_rng_", method), MT_I64, all)
-    } else if rk == LK_ARENA {
-        if str.eq(method, "alloc") { return ml_emit_rt_call(mut m, "grace_arena_alloc", MT_PTR, all) }
-    } else if rk == LK_EVENT_LOOP {
-        if str.eq(method, "backend") { return ml_emit_rt_call(mut m, "grace_evloop_backend", MT_PTR, all) }
-        if str.eq(method, "wake") { let _ = ml_emit_rt_call(mut m, "grace_evloop_wake", MT_VOID, all); return ml_const_i64(mut m, 0) }
-        let sym = if str.eq(method, "mod_fd") { "grace_evloop_mod" } else { str.concat("grace_evloop_", method) }
-        return ml_emit_rt_call(mut m, sym, MT_I64, all)
-    } else if lk_is_str(rk) {
-        if str.eq(method, "parse_i64") || str.eq(method, "parse_i64_or") {
-            if av.len() == 0 { all.push(ml_const_i64(mut m, 0)) }
-            return ml_emit_rt_call(mut m, "grace_str_parse_i64_or", MT_I64, all)
-        }
-        if str.eq(method, "parse_f64") || str.eq(method, "parse_f64_or") {
-            if av.len() == 0 { all.push(ml_const_i64(mut m, 0)) }
-            return ml_emit_rt_call(mut m, "grace_str_parse_f64_or", MT_F64, all)
-        }
-        if str.eq(method, "len") { return ml_emit_rt_call(mut m, "grace_str_len", MT_I64, all) }
-        if str.eq(method, "is_empty") {
-            let l = ml_emit_rt_call(mut m, "grace_str_len", MT_I64, all)
+        if msym == SYM_IS_EMPTY {
+            let l = ml_emit_rt_call_sym(mut m, ML_RT_STRVEC_LEN, MT_I64, g_ml_tmp_args)
             let r = mir_new_vreg(mut m, MT_BOOL)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_EQ, r, l, ml_const_i64(mut m, 0), -1, 0)
             return r
         }
-        if str.eq(method, "byte_at") { return ml_emit_rt_call(mut m, "grace_str_byte_at", MT_I64, all) }
-        if str.eq(method, "eq") || str.eq(method, "cmp") || str.eq(method, "find") || str.eq(method, "rfind") ||
-            str.eq(method, "find_from") || str.eq(method, "starts_with") || str.eq(method, "ends_with") ||
-            str.eq(method, "count_byte") || str.eq(method, "is_valid_utf8") || str.eq(method, "parse_i64_or")
-        {
-            return ml_emit_rt_call(mut m, str.concat("grace_str_", method), MT_I64, all)
+        let _ = ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_strvec_", msym), MT_VOID, g_ml_tmp_args)
+        return ml_const_i64(mut m, 0)
+    } else if rk == LK_DICT {
+        let rsym = ml_inst_rt_sym(rk, "grace_dict_", msym)
+        if msym == SYM_GET || msym == SYM_GET_OR || msym == SYM_KEYS {
+            return ml_emit_rt_call_sym(mut m, rsym, MT_PTR, g_ml_tmp_args)
         }
-        if str.eq(method, "contains") {
-            let idx = ml_emit_rt_call(mut m, "grace_str_find", MT_I64, all)
+        if msym == SYM_SET || msym == SYM_CLEAR {
+            let _ = ml_emit_rt_call_sym(mut m, rsym, MT_VOID, g_ml_tmp_args)
+            return ml_const_i64(mut m, 0)
+        }
+        return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
+    } else if rk == LK_CLI {
+        let is_str = msym == SYM_GET || msym == SYM_POS || msym == SYM_SUBCOMMAND || msym == SYM_HELP_TEXT
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_cli_", msym), if is_str { MT_PTR } else { MT_I64 }, g_ml_tmp_args)
+    } else if rk == LK_HTTP {
+        let method = sym_str(msym)
+        if av.len() == 2 && (str.eq(method, "get") || str.eq(method, "post") || str.eq(method, "put") ||
+            str.eq(method, "patch") || str.eq(method, "delete") || str.eq(method, "any")) {
+            let mstr = ml_const_str(mut m, if str.eq(method, "any") { "*" } else { method.to_upper() })
+            return ml_emit_rt_call4(mut m, sym_intern_str("grace_http_route"), MT_I64, vp, mstr, av[0], av[1])
+        }
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_http_", msym), MT_I64, g_ml_tmp_args)
+    } else if rk == LK_HTTP_REQ {
+        let ty = if msym == SYM_QUERY_I64 { MT_I64 } else { MT_PTR }
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_http_req_", msym), ty, g_ml_tmp_args)
+    } else if rk == LK_HTTP_RESP {
+        let rsym = if msym == SYM_STATUS { sym_intern_str("grace_http_resp_set_status") } else { ml_inst_rt_sym(rk, "grace_http_resp_", msym) }
+        return ml_emit_rt_call_sym(mut m, rsym, MT_PTR, g_ml_tmp_args)
+    } else if rk == LK_HTTP_CLIENT_RESP {
+        let ty = if msym == SYM_STATUS || msym == SYM_OK { MT_I64 } else { MT_PTR }
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_http_cresp_", msym), ty, g_ml_tmp_args)
+    } else if rk == LK_HTML {
+        if msym == SYM_FINISH { return ml_emit_rt_call_sym(mut m, ML_RT_HTML_FINISH, MT_PTR, g_ml_tmp_args) }
+        if msym == SYM_LEN { return ml_emit_rt_call_sym(mut m, sym_intern_str("grace_html_len"), MT_I64, g_ml_tmp_args) }
+        let _ = ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_html_", msym), MT_VOID, g_ml_tmp_args)
+        return ml_const_i64(mut m, 0)
+    } else if rk == LK_UINODE {
+        if msym == SYM_PROP_F64 && av.len() == 2 {
+            g_ml_tmp_args[2] = ml_to_f64_numeric(mut m, av[1], LK_SCALAR)
+            return ml_emit_rt_call_sym(mut m, ML_RT_UI_PROP_F64, MT_F64, g_ml_tmp_args)
+        }
+        let method = sym_str(msym)
+        let rsym = ml_inst_rt_sym(rk, "grace_ui_", msym)
+        if msym == SYM_HAS_PROP || str.eq(method, "child_count") || str.eq(method, "diff_count") {
+            return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
+        }
+        return ml_emit_rt_call_sym(mut m, rsym, MT_PTR, g_ml_tmp_args)
+    } else if rk == LK_JSON {
+        let rsym = ml_inst_rt_sym(rk, "grace_json_", msym)
+        if msym == SYM_GET_STR || msym == SYM_GET_PATH || msym == SYM_AT_STR {
+            return ml_emit_rt_call_sym(mut m, rsym, MT_PTR, g_ml_tmp_args)
+        }
+        return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
+    } else if rk == LK_JSON_BUILDER {
+        if msym == SYM_FINISH { return ml_emit_rt_call_sym(mut m, sym_intern_str("grace_jb_finish"), MT_PTR, g_ml_tmp_args) }
+        let _ = ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_jb_", msym), MT_VOID, g_ml_tmp_args)
+        return ml_const_i64(mut m, 0)
+    } else if rk == LK_REGEX {
+        let rsym = ml_inst_rt_sym(rk, "grace_regex_", msym)
+        if msym == SYM_FIND || msym == SYM_GROUP || msym == SYM_FIND_ALL || msym == SYM_REPLACE_ALL {
+            return ml_emit_rt_call_sym(mut m, rsym, MT_PTR, g_ml_tmp_args)
+        }
+        return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
+    } else if rk == LK_ATOMIC {
+        if msym == SYM_STORE {
+            let _ = ml_emit_rt_call_sym(mut m, sym_intern_str("grace_atomic_store"), MT_VOID, g_ml_tmp_args)
+            return ml_const_i64(mut m, 0)
+        }
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_atomic_", msym), MT_I64, g_ml_tmp_args)
+    } else if rk == LK_MUTEX {
+        if str.eq(sym_str(msym), "try_lock") { return ml_emit_rt_call_sym(mut m, sym_intern_str("grace_mutex_try_lock"), MT_BOOL, g_ml_tmp_args) }
+        let _ = ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_mutex_", msym), MT_VOID, g_ml_tmp_args)
+        return ml_const_i64(mut m, 0)
+    } else if rk == LK_RNG {
+        if str.eq(sym_str(msym), "fill_bytes") {
+            let _ = ml_emit_rt_call_sym(mut m, sym_intern_str("grace_rng_fill_bytes"), MT_VOID, g_ml_tmp_args)
+            return ml_const_i64(mut m, 0)
+        }
+        return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(rk, "grace_rng_", msym), MT_I64, g_ml_tmp_args)
+    } else if rk == LK_ARENA {
+        if str.eq(sym_str(msym), "alloc") { return ml_emit_rt_call_sym(mut m, sym_intern_str("grace_arena_alloc"), MT_PTR, g_ml_tmp_args) }
+    } else if rk == LK_EVENT_LOOP {
+        let method = sym_str(msym)
+        if str.eq(method, "backend") { return ml_emit_rt_call_sym(mut m, sym_intern_str("grace_evloop_backend"), MT_PTR, g_ml_tmp_args) }
+        if str.eq(method, "wake") {
+            let _ = ml_emit_rt_call_sym(mut m, sym_intern_str("grace_evloop_wake"), MT_VOID, g_ml_tmp_args)
+            return ml_const_i64(mut m, 0)
+        }
+        let rsym = if str.eq(method, "mod_fd") { sym_intern_str("grace_evloop_mod") } else { ml_inst_rt_sym(rk, "grace_evloop_", msym) }
+        return ml_emit_rt_call_sym(mut m, rsym, MT_I64, g_ml_tmp_args)
+    } else if lk_is_str(rk) {
+        if msym == MS_PARSE_I64 || msym == MS_PARSE_I64_OR {
+            if av.len() == 0 { g_ml_tmp_args.push(ml_const_i64(mut m, 0)) }
+            return ml_emit_rt_call_sym(mut m, ML_RT_STR_PARSE_I64_OR, MT_I64, g_ml_tmp_args)
+        }
+        if msym == SYM_PARSE_F64 || msym == SYM_PARSE_F64_OR {
+            if av.len() == 0 { g_ml_tmp_args.push(ml_const_i64(mut m, 0)) }
+            return ml_emit_rt_call_sym(mut m, ML_RT_STR_PARSE_F64_OR, MT_F64, g_ml_tmp_args)
+        }
+        if msym == SYM_LEN { return ml_emit_rt_call_sym(mut m, ML_RT_STR_LEN, MT_I64, g_ml_tmp_args) }
+        if msym == SYM_IS_EMPTY {
+            let l = ml_emit_rt_call_sym(mut m, ML_RT_STR_LEN, MT_I64, g_ml_tmp_args)
+            let r = mir_new_vreg(mut m, MT_BOOL)
+            let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_EQ, r, l, ml_const_i64(mut m, 0), -1, 0)
+            return r
+        }
+        if msym == SYM_BYTE_AT { return ml_emit_rt_call_sym(mut m, ML_RT_STR_BYTE_AT, MT_I64, g_ml_tmp_args) }
+        if (ml_mth_fl(msym) & MF_STR_CMP_MTH) != 0 {
+            return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(LK_STR, "grace_str_", msym), MT_I64, g_ml_tmp_args)
+        }
+        if msym == SYM_CONTAINS {
+            let idx = ml_emit_rt_call_sym(mut m, ML_RT_STR_FIND, MT_I64, g_ml_tmp_args)
             let r = mir_new_vreg(mut m, MT_BOOL)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ICMP, MT_BOOL, CC_SGE, r, idx, ml_const_i64(mut m, 0), -1, 0)
             return r
         }
-        if str.eq(method, "split") || str.eq(method, "lines") {
-            return ml_emit_rt_call(mut m, str.concat("grace_str_", method), MT_PTR, all)
+        if msym == SYM_SPLIT || msym == SYM_LINES {
+            return ml_emit_rt_call_sym(mut m, ml_inst_rt_sym(LK_STR, "grace_str_", msym), MT_PTR, g_ml_tmp_args)
         }
-        let text_method = str_owned_method(method)
-        if text_method != "" { return ml_emit_rt_call(mut m, str.concat("grace_str_", text_method), MT_PTR, all) }
+        if (ml_mth_fl(msym) & MF_STR_OWNED_MTH) != 0 {
+            let text_method = str_owned_method(sym_str(msym))
+            if text_method != "" { return ml_emit_rt_call_sym(mut m, sym_intern_str(str.concat("grace_str_", text_method)), MT_PTR, g_ml_tmp_args) }
+        }
     }
     -1
 }
@@ -4722,73 +5560,111 @@ fn ml_emit_instance_stdlib(mut m: MirMod, rk: i64, rv: i64, method: str, av: Vec
 // 12. Enums, Direct/Indirect Calls, Closures, Thunks & References
 // ===========================================================================
 
-fn ml_emit_enum_construct(mut m: MirMod, ename: str, vidx: i64, args_node: i64) -> i64 {
+fn ml_emit_enum_construct_sym(mut m: MirMod, en_sym: i64, vidx: i64, args_node: i64) -> i64 {
     var nargs: i64 = 0
     if args_node >= 0 { nargs = ast_clen(args_node) }
-    let is_niche = g_ml_enum_niche.get_or(ename, 0) == 1
+    let is_niche = g_ml_enum_niche.get_or(en_sym, 0) == 1
     if is_niche {
         if vidx == 0 { return ml_const_i64(mut m, 0) }
-        var vals = Vec[i64].with_capacity(nargs)
+        let mark = g_ml_arg_stk.len()
         var i: i64 = 0
         while i < nargs {
-            vals.push(ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(args_node, i)]), MT_I64))
-            if g_ml_terminated != 0 { return ml_const_i64(mut m, 0) }
+            g_ml_arg_stk.push(ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(args_node, i)]), MT_I64))
+            if g_ml_terminated != 0 { g_ml_arg_stk.set_len(mark); return ml_const_i64(mut m, 0) }
             i += 1
         }
         let mem = ml_emit_alloc_struct(mut m, nargs * 8)
         i = 0
         while i < nargs {
-            let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, MW_I64, -1, mem, vals[i], -1, i * 8)
+            let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, MW_I64, -1, mem, g_ml_arg_stk[mark + i], -1, i * 8)
             i += 1
         }
+        g_ml_arg_stk.set_len(mark)
         return ml_ensure_ty(mut m, mem, MT_I64)
     }
     if nargs == 0 {
         return ml_const_i64(mut m, (vidx << 1) | 1)
     }
-    var vals = Vec[i64].with_capacity(nargs)
+    let mark = g_ml_arg_stk.len()
     var i: i64 = 0
     while i < nargs {
-        vals.push(ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(args_node, i)]), MT_I64))
-        if g_ml_terminated != 0 { return ml_const_i64(mut m, 0) }
+        g_ml_arg_stk.push(ml_ensure_ty(mut m, ml_emit_expr(mut m, g_n_i0[ast_child(args_node, i)]), MT_I64))
+        if g_ml_terminated != 0 { g_ml_arg_stk.set_len(mark); return ml_const_i64(mut m, 0) }
         i += 1
     }
     let mem = ml_emit_alloc_struct(mut m, (nargs + 1) * 8)
     let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, MW_I64, -1, mem, ml_const_i64(mut m, vidx), -1, 0)
     i = 0
     while i < nargs {
-        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, MW_I64, -1, mem, vals[i], -1, (i + 1) * 8)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_STORE, MT_VOID, MW_I64, -1, mem, g_ml_arg_stk[mark + i], -1, (i + 1) * 8)
         i += 1
     }
+    g_ml_arg_stk.set_len(mark)
     ml_ensure_ty(mut m, mem, MT_I64)
 }
 
-fn ml_emit_direct_fn_call(mut m: MirMod, ms: str, vals: Vec[i64]) -> i64 {
+fn ml_emit_direct_fn_call_sym(mut m: MirMod, ms: i64, vals: Vec[i64]) -> i64 {
     g_ml_has_call = 1
-    let fid = ml_queue_fn(mut m, ms)
+    let fid = ml_queue_fn_sym(mut m, ms)
     let nargs = vals.len()
-    var coerced = Vec[i64].with_capacity(nargs)
-    var i: i64 = 0
-    while i < nargs {
-        let pty = ml_fn_param_mty_at(ms, i)
-        coerced.push(ml_ensure_ty(mut m, vals[i], pty))
-        i += 1
+    var poff: i64 = -1
+    var pcnt: i64 = 0
+    var fflags: i64 = 0
+    var ret_mty: i64 = MT_I64
+    if fid >= 0 && fid < g_ml_fid_pmty_off.len() {
+        poff = g_ml_fid_pmty_off[fid]
+        pcnt = g_ml_fid_pcount[fid]
+        fflags = g_ml_fid_flags[fid]
+        ret_mty = m.fn_ret_ty[fid]
+    } else {
+        poff = g_ml_fn_pmty_off.get_or(ms, -1)
+        pcnt = g_ml_fn_param_count.get_or(ms, 0)
+        if g_ml_throwing_fns.contains(ms) { fflags |= 1 }
+        if g_ml_fn_ret_is_ref.contains(ms) { fflags |= 2 }
+        if ml_is_pair(g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)) { fflags |= 4 }
+        ret_mty = g_ml_fn_ret_mtys.get_or(ms, MT_I64)
     }
-    if ml_is_pair(g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)) {
-        coerced.push(ml_alloc_slot(mut m, 64, 32))
+    let need_sret = (fflags & 4) != 0
+    var need_coerce = need_sret
+    if !need_coerce {
+        var i: i64 = 0
+        while i < nargs {
+            let pty = if poff >= 0 && i < pcnt { g_ml_pmty_pool[poff + i] } else { MT_I64 }
+            let av: i64 = vals[i]
+            if av < 0 || m.vreg_ty[av] != pty { need_coerce = true; break }
+            i += 1
+        }
     }
-    let ret_mty = g_ml_fn_ret_mtys.get_or(ms, if fid >= 0 { m.fn_ret_ty[fid] } else { MT_I64 })
     var dst: i64 = -1
     if ret_mty != MT_VOID { dst = mir_new_vreg(mut m, ret_mty) }
-    if fid >= 0 {
-        let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL, ret_mty, dst, -1, fid, coerced)
+    if !need_coerce {
+        if fid >= 0 {
+            let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL, ret_mty, dst, -1, fid, vals)
+        } else {
+            let eid = mir_add_ext_sym(mut m, sym_str(ms))
+            let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL_EXT, ret_mty, dst, -1, eid, vals)
+        }
     } else {
-        let eid = mir_add_ext_sym(mut m, ms)
-        let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL_EXT, ret_mty, dst, -1, eid, coerced)
+        g_ml_coerced_args.clear()
+        var i: i64 = 0
+        while i < nargs {
+            let pty = if poff >= 0 && i < pcnt { g_ml_pmty_pool[poff + i] } else { MT_I64 }
+            g_ml_coerced_args.push(ml_ensure_ty(mut m, vals[i], pty))
+            i += 1
+        }
+        if need_sret {
+            g_ml_coerced_args.push(ml_alloc_slot(mut m, 64, 32))
+        }
+        if fid >= 0 {
+            let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL, ret_mty, dst, -1, fid, g_ml_coerced_args)
+        } else {
+            let eid = mir_add_ext_sym(mut m, sym_str(ms))
+            let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL_EXT, ret_mty, dst, -1, eid, g_ml_coerced_args)
+        }
     }
 
     // Check `grace_err_flag` if callee can throw!
-    if g_ml_throwing_fns.contains(ms) {
+    if (fflags & 1) != 0 {
         let g_ef = ml_error_flag(mut m)
         let ef = mir_new_vreg(mut m, MT_I64)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, ef, g_ef, -1, -1, 0)
@@ -4797,7 +5673,7 @@ fn ml_emit_direct_fn_call(mut m: MirMod, ms: str, vals: Vec[i64]) -> i64 {
         ml_emit_br_icmp(mut m, CC_NE, ef, ml_const_i64(mut m, 0), err_bb, ok_bb)
 
         ml_switch_bb(err_bb)
-        let callee = g_ml_defined_fns.get_or(ms, -1)
+        let callee = if fid >= 0 { g_ml_fid_ast[fid] } else { g_ml_defined_fns.get_or(ms, -1) }
         let err_type = if callee >= 0 { g_n_i3[callee] } else { -1 }
         ml_emit_throw_val(mut m, if dst >= 0 { dst } else { ml_const_i64(mut m, 1) }, err_type)
 
@@ -4805,7 +5681,7 @@ fn ml_emit_direct_fn_call(mut m: MirMod, ms: str, vals: Vec[i64]) -> i64 {
     }
 
     if dst < 0 { return ml_const_i64(mut m, 0) }
-    if g_ml_want_raw_ref == 0 && g_ml_fn_ret_is_ref.contains(ms) {
+    if g_ml_want_raw_ref == 0 && (fflags & 2) != 0 {
         let rp = ml_ensure_ty(mut m, dst, MT_PTR)
         let dv = mir_new_vreg(mut m, MT_I64)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, dv, rp, -1, -1, 0)
@@ -4833,14 +5709,26 @@ fn ml_emit_indirect_call(mut m: MirMod, fn_v: i64, vals: Vec[i64]) -> i64 {
     dst
 }
 
-fn ml_emit_fn_ref_closure(mut m: MirMod, ms: str) -> i64 {
+fn ml_sync_fid_vecs(fid: i64) {
+    while g_ml_fid_sym.len() <= fid {
+        g_ml_fid_sym.push(0)
+        g_ml_fid_ast.push(-1)
+        g_ml_fid_pmty_off.push(-1)
+        g_ml_fid_pcount.push(0)
+        g_ml_fid_flags.push(0)
+    }
+}
+
+fn ml_emit_fn_ref_closure_sym(mut m: MirMod, ms: i64) -> i64 {
     var gid: i64 = g_ml_fn_thunk_gid.get_or(ms, -1)
     var tfid: i64 = g_ml_fn_thunk_fid.get_or(ms, -1)
     if tfid < 0 {
         let np = g_ml_fn_param_count.get_or(ms, 0)
-        let tname = str.concat("grace_thunk_", ms)
+        let ms_str = sym_str(ms)
+        let tname = str.concat("grace_thunk_", ms_str)
         tfid = mir_add_fn(mut m, tname, np + 1, MT_I64, 0)
-        gid = mir_add_global(mut m, str.concat("gcl_", ms), 16, 0)
+        ml_sync_fid_vecs(tfid)
+        gid = mir_add_global(mut m, str.concat("gcl_", ms_str), 16, 0)
         g_ml_fn_thunk_fid.insert(ms, tfid)
         g_ml_fn_thunk_gid.insert(ms, gid)
 
@@ -4866,11 +5754,11 @@ fn ml_emit_fn_ref_closure(mut m: MirMod, ms: str) -> i64 {
         while i < np {
             let av = mir_new_vreg(mut m, MT_I64)
             let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ARG, MT_I64, 0, av, -1, -1, -1, i + 1)
-            let pty = ml_fn_param_mty_at(ms, i)
+            let pty = ml_fn_param_mty_at_sym(ms, i)
             cargs.push(ml_ensure_ty(mut m, av, pty))
             i += 1
         }
-        let target_fid = ml_queue_fn(mut m, ms)
+        let target_fid = ml_queue_fn_sym(mut m, ms)
         let ret_mty = g_ml_fn_ret_mtys.get_or(ms, MT_I64)
         var rval: i64 = -1
         if target_fid >= 0 {
@@ -4893,15 +5781,15 @@ fn ml_emit_fn_ref_closure(mut m: MirMod, ms: str) -> i64 {
     gp
 }
 
-fn ml_scan_closure_free_vars(id: i64, mut bound: StrMap, mut seen: StrMap, mut cap_idx: Vec[i64]) {
+fn ml_scan_closure_free_vars(id: i64, mut bound: HashMap, mut seen: HashMap, mut cap_idx: Vec[i64]) {
     if id < 0 { return }
     let k: i64 = g_n_kind[id]
     if k == NK_PATH {
-        let nm = g_n_s0.get(id)
-        if !bound.contains(nm) && !seen.contains(nm) {
-            let lidx = ml_loc_find(nm)
+        let sym: i64 = g_n_sym0[id]
+        if sym > 0 && !bound.contains(sym) && !seen.contains(sym) {
+            let lidx = ml_loc_find_sym(sym)
             if lidx >= 0 {
-                seen.insert(nm, 1)
+                seen.insert(sym, 1)
                 cap_idx.push(lidx)
             }
         }
@@ -4916,10 +5804,10 @@ fn ml_scan_closure_free_vars(id: i64, mut bound: StrMap, mut seen: StrMap, mut c
     if k == NK_STMT_LET || k == NK_STMT_VAR {
         ml_scan_closure_free_vars(g_n_i1[id], mut bound, mut seen, mut cap_idx)
         let pat: i64 = g_n_i3[id]
-        if pat >= 0 { ml_scan_pat_bound_names(pat, mut bound) }
+        if pat >= 0 { ml_scan_pat_bound_syms(pat, mut bound) }
         else {
-            let bn = g_n_s0.get(id)
-            if str.len(bn) > 0 { bound.insert(bn, 1) }
+            let bsym: i64 = g_n_sym0[id]
+            if bsym > 0 { bound.insert(bsym, 1) }
         }
         return
     }
@@ -4938,11 +5826,11 @@ fn ml_scan_closure_free_vars(id: i64, mut bound: StrMap, mut seen: StrMap, mut c
     }
     if k == NK_FOR {
         ml_scan_closure_free_vars(g_n_i0[id], mut bound, mut seen, mut cap_idx)
-        let vn = g_n_s0.get(id)
-        let had = bound.contains(vn)
-        if str.len(vn) > 0 { bound.insert(vn, 1) }
+        let vsym: i64 = g_n_sym0[id]
+        let had = vsym > 0 && bound.contains(vsym)
+        if vsym > 0 { bound.insert(vsym, 1) }
         ml_scan_closure_free_vars(g_n_i1[id], mut bound, mut seen, mut cap_idx)
-        if !had && str.len(vn) > 0 { let _ = bound.remove(vn) }
+        if !had && vsym > 0 { let _ = bound.remove(vsym) }
         return
     }
     if k == NK_UNARY { ml_scan_closure_free_vars(g_n_i1[id], mut bound, mut seen, mut cap_idx); return }
@@ -4968,7 +5856,7 @@ fn ml_scan_closure_free_vars(id: i64, mut bound: StrMap, mut seen: StrMap, mut c
         var i: i64 = 0
         while i < ast_clen(id) {
             let arm = ast_child(id, i)
-            ml_scan_pat_bound_names(g_n_i0[arm], mut bound)
+            ml_scan_pat_bound_syms(g_n_i0[arm], mut bound)
             ml_scan_closure_free_vars(g_n_i1[arm], mut bound, mut seen, mut cap_idx)
             ml_scan_closure_free_vars(g_n_i2[arm], mut bound, mut seen, mut cap_idx)
             i += 1
@@ -4977,7 +5865,7 @@ fn ml_scan_closure_free_vars(id: i64, mut bound: StrMap, mut seen: StrMap, mut c
     }
     if k == NK_CLOSURE {
         var pi: i64 = 0
-        while pi < ast_clen(id) { bound.insert(g_n_s0.get(ast_child(id, pi)), 1); pi += 1 }
+        while pi < ast_clen(id) { bound.insert(g_n_sym0[ast_child(id, pi)], 1); pi += 1 }
         ml_scan_closure_free_vars(g_n_i0[id], mut bound, mut seen, mut cap_idx)
         return
     }
@@ -4985,7 +5873,7 @@ fn ml_scan_closure_free_vars(id: i64, mut bound: StrMap, mut seen: StrMap, mut c
         k == NK_VNODE_ELEM || k == NK_VNODE_IF || k == NK_VNODE_FOR
     {
         if k == NK_VNODE_IF || k == NK_VNODE_FOR { ml_scan_closure_free_vars(g_n_i0[id], mut bound, mut seen, mut cap_idx) }
-        if k == NK_VNODE_FOR && str.len(g_n_s0.get(id)) > 0 { bound.insert(g_n_s0.get(id), 1) }
+        if k == NK_VNODE_FOR && g_n_sym0[id] > 0 { bound.insert(g_n_sym0[id], 1) }
         var i: i64 = 0
         while i < ast_clen(id) {
             let ch = ast_child(id, i)
@@ -5008,32 +5896,32 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     let nparams = if g_n_kind[expr] == NK_CLOSURE { ast_clen(expr) } else { 0 }
 
     // 1. Scan free outer variables BEFORE switching function context
-    var bound = StrMap.with_capacity(16)
-    var seen = StrMap.with_capacity(16)
+    var bound = HashMap.with_capacity(16)
+    var seen = HashMap.with_capacity(16)
     var cap_idx = Vec[i64].with_capacity(8)
     var pi: i64 = 0
     while pi < nparams {
-        bound.insert(g_n_s0.get(ast_child(expr, pi)), 1)
+        bound.insert(g_n_sym0[ast_child(expr, pi)], 1)
         pi += 1
     }
     ml_scan_closure_free_vars(body, mut bound, mut seen, mut cap_idx)
 
     let ncap = cap_idx.len()
-    var cap_names = StrVec.with_capacity(ncap)
+    var cap_syms = Vec[i64].with_capacity(ncap)
     var cap_slots = Vec[i64].with_capacity(ncap)
     var cap_kinds = Vec[i64].with_capacity(ncap)
     var cap_mtys = Vec[i64].with_capacity(ncap)
     var cap_vsubs = Vec[i64].with_capacity(ncap)
-    var cap_stypes = StrVec.with_capacity(ncap)
-    var cap_tkinds = StrVec.with_capacity(ncap)
+    var cap_stypes = Vec[i64].with_capacity(ncap)
+    var cap_tkinds = Vec[i64].with_capacity(ncap)
     var cap_is_ptrs = Vec[i64].with_capacity(ncap)
-    var cap_velems = StrVec.with_capacity(ncap)
+    var cap_velems = Vec[i64].with_capacity(ncap)
     var cap_offsets = Vec[i64].with_capacity(ncap)
     var payload_size = 0
     var ci: i64 = 0
     while ci < ncap {
         let li: i64 = cap_idx[ci]
-        cap_names.push(g_ml_loc_name.get(li))
+        cap_syms.push(g_ml_loc_sym[li])
         cap_slots.push(g_ml_loc_slot[li])
         cap_kinds.push(g_ml_loc_kind[li])
         let mt = if g_ml_loc_is_ptr[li] != 0 { ml_lk_to_mty(g_ml_loc_kind[li]) } else { g_ml_loc_mty[li] }
@@ -5041,19 +5929,20 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
         cap_mtys.push(mt)
         cap_vsubs.push(sub)
         cap_offsets.push(payload_size)
-        cap_velems.push(g_ml_loc_velem.get(li))
+        cap_velems.push(g_ml_loc_velem[li])
         if sub == ML_PAIR { payload_size += 64 }
         else if mt == MT_V256 { payload_size += 32 }
         else if mt == MT_V128 { payload_size += 16 }
         else { payload_size += 8 }
-        cap_stypes.push(g_ml_loc_stype.get(li))
-        cap_tkinds.push(g_ml_loc_tkinds.get(li))
+        cap_stypes.push(g_ml_loc_stype[li])
+        cap_tkinds.push(g_ml_loc_tkinds[li])
         cap_is_ptrs.push(g_ml_loc_is_ptr[li])
         ci += 1
     }
 
     // 2. Declare & emit `grace_closure_N(env: ptr, a0: i64, ...) -> i64`
     let cfid = mir_add_fn(mut m, fname, nparams + 1, MT_I64, 0)
+    ml_sync_fid_vecs(cfid)
 
     let s_fid = g_ml_fid
     let s_entry = g_ml_entry_bb
@@ -5071,7 +5960,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     let s_dfbase = g_ml_defer_base
     let s_h0 = g_ml_hint_p0
     let s_h1 = g_ml_hint_p1
-    let s_s1 = g_ml_hint_s1
+    let s_s1 = g_ml_hint_s1_sym
     let lmark = g_ml_loc_kind.len()
     let dmark = g_ml_drop_kind.len()
     let dfmark = g_ml_defer_expr.len()
@@ -5094,7 +5983,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     g_ml_defer_base = dfmark
     g_ml_hint_p0 = 0
     g_ml_hint_p1 = 0
-    g_ml_hint_s1 = ""
+    g_ml_hint_s1_sym = 0
 
     // Emit MOP_ARG instructions first in entry block
     let env_arg = mir_new_vreg(mut m, MT_PTR)
@@ -5120,7 +6009,7 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LEA, MT_PTR, 0, src, env_arg, -1, 1, cap_offsets[ci])
         let value = ml_load_slot(mut m, src, cmty, cvsub)
         ml_store_slot(mut m, cslot, cmty, cvsub, value)
-        ml_loc_push_all(cap_names.get(ci), cslot, ck, cmty, cvsub, cap_stypes.get(ci), cap_tkinds.get(ci), cap_velems.get(ci), 0)
+        ml_loc_push_all_sym(cap_syms[ci], cslot, ck, cmty, cvsub, cap_stypes[ci], cap_tkinds[ci], cap_velems[ci], 0)
         ci += 1
     }
 
@@ -5128,26 +6017,26 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     i = 0
     while i < nparams {
         let p = ast_child(expr, i)
-        let pname = g_n_s0.get(p)
+        let psym: i64 = g_n_sym0[p]
         let pty: i64 = g_n_i1[p]
         var pkind = ml_infer_type_node_kind(pty)
         if i == 0 && pty < 0 && hint_p0 != 0 { pkind = hint_p0 }
         if i == 1 && pty < 0 && hint_p1 != 0 { pkind = hint_p1 }
         var pstype = ml_resolve_type_struct_in(pty, g_ml_cur_mod)
-        if i == 1 && pty < 0 && str.len(s_s1) > 0 { pstype = s_s1 }
+        if i == 1 && pty < 0 && s_s1 > 0 { pstype = s_s1 }
         let ptk = ml_encode_tuple_type_kinds(pty)
         let pmty = ml_lk_to_mty(pkind)
         let pvsub = ml_lk_to_vsub(pkind)
         let pslot = ml_value_slot(mut m, pmty, pvsub)
         ml_store_slot(mut m, pslot, pmty, pvsub, ml_ensure_ty(mut m, param_vregs[i], pmty))
-        ml_loc_push_all(pname, pslot, pkind, pmty, pvsub, pstype, ptk, "", 0)
+        ml_loc_push_all_sym(psym, pslot, pkind, pmty, pvsub, pstype, ptk, 0, 0)
         i += 1
     }
 
     let rv = ml_emit_expr(mut m, body)
     if g_ml_terminated == 0 {
         ml_emit_defers_from(mut m, dfmark, false)
-        ml_emit_drops_from(mut m, dmark, "")
+        ml_emit_drops_from_sym(mut m, dmark, 0)
         ml_emit_ret_ok(mut m, ml_ensure_ty(mut m, rv, MT_I64))
     }
     if g_ml_has_call == 0 {
@@ -5172,26 +6061,26 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
     g_ml_defer_base = s_dfbase
     g_ml_hint_p0 = s_h0
     g_ml_hint_p1 = s_h1
-    g_ml_hint_s1 = s_s1
+    g_ml_hint_s1_sym = s_s1
     ml_loc_truncate(lmark)
     ml_drop_truncate(dmark)
     ml_defer_truncate(dfmark)
-    while g_ml_loop_cont.len() > loop_mark {
-        let _ = g_ml_loop_cont.pop()
-        let _ = g_ml_loop_exit.pop()
-        let _ = g_ml_loop_rslot.pop()
-        let _ = g_ml_loop_rmty.pop()
-        let _ = g_ml_loop_broke.pop()
-        let _ = g_ml_loop_cont_hit.pop()
-        let _ = g_ml_loop_dmark.pop()
-        let _ = g_ml_loop_defmark.pop()
+    if g_ml_loop_cont.len() > loop_mark {
+        g_ml_loop_cont.set_len(loop_mark)
+        g_ml_loop_exit.set_len(loop_mark)
+        g_ml_loop_rslot.set_len(loop_mark)
+        g_ml_loop_rmty.set_len(loop_mark)
+        g_ml_loop_broke.set_len(loop_mark)
+        g_ml_loop_cont_hit.set_len(loop_mark)
+        g_ml_loop_dmark.set_len(loop_mark)
+        g_ml_loop_defmark.set_len(loop_mark)
     }
-    while g_ml_catch_bb.len() > catch_mark {
-        let _ = g_ml_catch_bb.pop()
-        let _ = g_ml_catch_eslot.pop()
-        let _ = g_ml_catch_dmark.pop()
-        let _ = g_ml_catch_defmark.pop()
-        let _ = g_ml_catch_type.pop()
+    if g_ml_catch_bb.len() > catch_mark {
+        g_ml_catch_bb.set_len(catch_mark)
+        g_ml_catch_eslot.set_len(catch_mark)
+        g_ml_catch_dmark.set_len(catch_mark)
+        g_ml_catch_defmark.set_len(catch_mark)
+        g_ml_catch_type.set_len(catch_mark)
     }
 
     // 3. Materialize `{ fn_ptr, env_ptr }` closure struct in the outer function
@@ -5229,31 +6118,31 @@ fn ml_emit_place_addr(mut m: MirMod, e: i64) -> i64 {
         return ml_emit_place_addr(mut m, g_n_i1[e])
     }
     if k == NK_PATH {
-        let nm = g_n_s0.get(e)
-        let lidx = ml_loc_find(nm)
+        let sym: i64 = g_n_sym0[e]
+        let lidx = ml_loc_find_sym(sym)
         if lidx >= 0 {
             if g_ml_loc_is_ptr[lidx] != 0 {
                 return ml_load_slot(mut m, g_ml_loc_slot[lidx], MT_PTR, 0)
             }
             return g_ml_loc_slot[lidx]
         }
-        let nid = mod_resolve_local(g_ml_cur_mod, nm)
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
         if nid >= 0 && g_n_kind[nid] == NK_STATIC {
-            let ms = mod_mangle(g_res_mod, g_res_name)
-            let gid = ml_static_id(mut m, ms)
+            let ms = mod_mangle_sym(g_res_mod, g_res_sym)
+            let gid = ml_static_id_sym(mut m, ms)
             if gid >= 0 { return ml_const_global(mut m, gid) }
         }
         return -1
     }
     if k == NK_FIELD_ACCESS {
         let base: i64 = g_n_i0[e]
-        let fname = g_n_s0.get(e)
-        if base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find(g_n_s0.get(base)) < 0 {
-            let tmod = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(base))
+        let fsym: i64 = g_n_sym0[e]
+        if base >= 0 && g_n_kind[base] == NK_PATH && ml_loc_find_sym(g_n_sym0[base]) < 0 {
+            let tmod = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[base])
             if tmod >= 0 {
-                let nid = mod_resolve_member(tmod, fname)
+                let nid = mod_resolve_member_sym(tmod, fsym)
                 if nid >= 0 && g_n_kind[nid] == NK_STATIC {
-                    let gid = ml_static_id(mut m, mod_mangle(tmod, fname))
+                    let gid = ml_static_id_sym(mut m, mod_mangle_sym(tmod, fsym))
                     if gid >= 0 { return ml_const_global(mut m, gid) }
                 }
             }
@@ -5263,9 +6152,9 @@ fn ml_emit_place_addr(mut m: MirMod, e: i64) -> i64 {
         if g_ml_terminated != 0 { return -1 }
         // A name alone is never enough to select an offset. Two layouts
         // may both contain "width", with completely different positions.
-        var foff = g_ml_struct_foff.get_or(str.concat(st, str.concat(".", fname)), -1)
+        var foff = if st > 0 { g_ml_struct_foff.get_or(ml_pack2(st, fsym), -1) } else { -1 }
         if foff < 0 {
-            let idx = ml_parse_tuple_idx(fname)
+            let idx = sym_parse_tuple_idx(fsym)
             if idx < 0 { return -1 }
             foff = idx * 8
         }
@@ -5310,28 +6199,28 @@ fn ml_emit_ref_expr(mut m: MirMod, e: i64) -> i64 {
 
 // These standard APIs finish the call or copy its environment before
 // returning. The source closure is therefore a caller-owned stack value.
-fn ml_scoped_callback(ms: str) -> bool {
+fn ml_scoped_callback_sym(ms: i64) -> bool {
+    if ms <= 0 { return false }
     let f = g_ml_defined_fns.get_or(ms, -1)
     if f < 0 { return false }
     let mid = g_n_mod[f]
-    let key = g_mod_key.get(mid)
-    if str.eq(key, "std.ui") { return str.eq(ms, mod_mangle(mid, "batch")) }
-    if str.eq(key, "std.thread") {
-        return str.eq(ms, mod_mangle(mid, "spawn")) ||
-            str.eq(ms, mod_mangle(mid, "ThreadPool_submit")) ||
-            str.eq(ms, mod_mangle(mid, "ThreadPool_try_submit"))
+    let ksym: i64 = g_mod_key_sym[mid]
+    if ksym == SYM_MOD_STD_UI { return ms == mod_mangle_sym(mid, MS_BATCH) }
+    if ksym == MS_MOD_THREAD {
+        return ms == mod_mangle_sym(mid, MS_SPAWN) ||
+            ms == mod_mangle_sym(mid, MS_TP_SUBMIT) ||
+            ms == mod_mangle_sym(mid, MS_TP_TRY_SUBMIT)
     }
-    str.eq(key, "std.sync_ext") && str.eq(ms, mod_mangle(mid, "Once_call_once"))
+    ksym == MS_MOD_SYNC_EXT && ms == mod_mangle_sym(mid, MS_ONCE_CALL)
 }
 
-fn ml_emit_call_arg(mut m: MirMod, ms: str, arg_idx: i64, arg_expr: i64) -> i64 {
-    let rmask = g_ml_fn_ref_mask.get_or(ms, 0)
+fn ml_emit_call_arg_sym(mut m: MirMod, ms: i64, rmask: i64, arg_idx: i64, arg_expr: i64) -> i64 {
     let saved = g_ml_want_raw_ref
     g_ml_want_raw_ref = 0
     var res: i64 = -1
     if arg_idx < 62 && ((rmask >> arg_idx) & 1) != 0 {
         res = ml_emit_ref_expr(mut m, arg_expr)
-    } else if g_n_kind[arg_expr] == NK_CLOSURE && ml_scoped_callback(ms) {
+    } else if g_n_kind[arg_expr] == NK_CLOSURE && ml_scoped_callback_sym(ms) {
         res = ml_emit_closure_val(mut m, arg_expr, g_ml_hint_p0, g_ml_hint_p1, true)
     } else {
         res = ml_emit_expr(mut m, arg_expr)
@@ -5347,37 +6236,280 @@ fn ml_param_is_ref_slot(ch: i64) -> bool {
     if g_n_i0[ch] == PM_MUT && pty >= 0 {
         let pk = ml_infer_type_node_kind(pty)
         let pst = ml_resolve_type_struct_in(pty, g_ml_cur_mod)
-        if str.len(pst) == 0 && (pk == LK_SCALAR || pk == LK_BOOL || pk == LK_FLOAT || lk_is_str(pk)) {
-            if g_n_kind[pty] == NK_TY_PATH && str.eq(g_n_s1.get(pty), "__named") { return false }
+        if pst <= 0 && (pk == LK_SCALAR || pk == LK_BOOL || pk == LK_FLOAT || lk_is_str(pk)) {
+            if g_n_kind[pty] == NK_TY_PATH && g_n_sym1[pty] == MS_NAMED { return false }
             return true
         }
     }
     false
 }
 
-fn ml_compute_fn_ref_mask(f: i64) -> i64 {
-    var mask: i64 = 0
-    var pidx: i64 = 0
-    var i: i64 = 0
-    while i < ast_clen(f) {
-        let ch = ast_child(f, i)
-        if g_n_kind[ch] == NK_PARAM {
-            if pidx < 62 && ml_param_is_ref_slot(ch) {
-                mask = mask | (1 << pidx)
-            }
-            pidx += 1
-        }
-        i += 1
-    }
-    mask
-}
-
 // ===========================================================================
 // 13. Unified View DSL Lowering (`html { ... }` & `ui { ... }`)
 // ===========================================================================
 
+fn ml_html_map_island_attr(name: str) -> str {
+    if str.eq(name, "name") { return "data-island" }
+    if str.eq(name, "wasm") { return "data-wasm" }
+    if str.eq(name, "trigger") { return "data-trigger" }
+    if str.eq(name, "props") { return "data-props" }
+    name
+}
+
+fn ml_hop_flush(mut sb: StringBuilder) {
+    if sb.len() > 0 {
+        let chunk = sb.finish()
+        sb.clear()
+        g_hop_kind.push(HOP_STATIC)
+        g_hop_expr.push(-1)
+        g_hop_s0.push(chunk)
+        g_hop_s1.push("")
+    }
+}
+
+fn ml_hop_emit(kind: i64, expr_id: i64, s0: str, s1: str) {
+    g_hop_kind.push(kind)
+    g_hop_expr.push(expr_id)
+    g_hop_s0.push(s0)
+    g_hop_s1.push(s1)
+}
+
+fn ml_html_try_static_lit(e: i64, mut sb: StringBuilder, is_attr: bool) -> bool {
+    let ek: i64 = g_n_kind[e]
+    if ek == NK_LIT_STR || ek == NK_LIT_CSTR {
+        html_escape_into(sb, ast_str0(e))
+        return true
+    }
+    if ek == NK_LIT_INT {
+        sb.push_i64(g_n_i0[e])
+        return true
+    }
+    if ek == NK_LIT_FLOAT {
+        sb.push_str(ast_str0(e))
+        return true
+    }
+    if ek == NK_LIT_BOOL && !is_attr {
+        if g_n_i0[e] != 0 { sb.push_str("true") } else { sb.push_str("false") }
+        return true
+    }
+    if ek == NK_UNARY && g_n_i0[e] == UOP_NEG {
+        let inner: i64 = g_n_i1[e]
+        if g_n_kind[inner] == NK_LIT_INT {
+            sb.push_i64(0 - g_n_i0[inner])
+            return true
+        }
+    }
+    false
+}
+
+fn ml_lower_vnode(vn: i64, mut sb: StringBuilder) {
+    let k: i64 = g_n_kind[vn]
+    if k == NK_VNODE_ELEM {
+        let raw_tag = ast_str0(vn)
+        let is_island = str.eq(raw_tag, "island")
+        var tag: str = raw_tag
+        if is_island { tag = "grace-island" }
+        let elem_id = ast_str1(vn)
+        let nattr: i64 = g_n_i0[vn]
+        let cls_node: i64 = g_n_i1[vn]
+        let total_kids = ast_clen(vn)
+
+        sb.push_byte(60)
+        sb.push_str(tag)
+
+        if str.len(elem_id) > 0 {
+            sb.push_str(" id=\"")
+            html_escape_into(sb, elem_id)
+            sb.push_byte(34)
+        }
+
+        var cls_sb = StringBuilder.with_capacity(64)
+        if cls_node >= 0 {
+            let cs = ast_str0(cls_node)
+            if str.len(cs) > 0 { cls_sb.push_str(cs) }
+        }
+        var dyn_class_expr: i64 = -1
+        var has_trigger = false
+        var ai: i64 = 0
+        while ai < nattr {
+            let attr = ast_child(vn, ai)
+            let raw_an = ast_str0(attr)
+            var an: str = raw_an
+            if is_island { an = ml_html_map_island_attr(raw_an) }
+            if str.eq(an, "data-trigger") { has_trigger = true }
+            if str.eq(an, "class") {
+                let av: i64 = g_n_i0[attr]
+                if av >= 0 {
+                    if g_n_kind[av] == NK_LIT_STR {
+                        let s = ast_str0(av)
+                        if str.len(s) > 0 {
+                            if cls_sb.len() > 0 { cls_sb.push_byte(32) }
+                            cls_sb.push_str(s)
+                        }
+                    } else {
+                        dyn_class_expr = av
+                    }
+                }
+            }
+            ai += 1
+        }
+
+        let static_cls = cls_sb.finish()
+        if dyn_class_expr >= 0 {
+            ml_hop_flush(sb)
+            ml_hop_emit(HOP_DYN_ATTR, dyn_class_expr, "class", static_cls)
+        } else if str.len(static_cls) > 0 {
+            sb.push_str(" class=\"")
+            html_escape_into(sb, static_cls)
+            sb.push_byte(34)
+        }
+
+        ai = 0
+        while ai < nattr {
+            let attr = ast_child(vn, ai)
+            let raw_an = ast_str0(attr)
+            var an: str = raw_an
+            if is_island { an = ml_html_map_island_attr(raw_an) }
+            if str.eq(an, "class") {
+                ai += 1
+                continue
+            }
+            let av: i64 = g_n_i0[attr]
+            if av < 0 {
+                sb.push_byte(32)
+                sb.push_str(an)
+            } else if g_n_kind[av] == NK_LIT_BOOL {
+                if g_n_i0[av] != 0 {
+                    sb.push_byte(32)
+                    sb.push_str(an)
+                }
+            } else if g_n_kind[av] == NK_LIT_STR || g_n_kind[av] == NK_LIT_CSTR {
+                let s = ast_str0(av)
+                if !(is_island && str.eq(an, "data-props") && str.len(s) == 0) {
+                    sb.push_byte(32)
+                    sb.push_str(an)
+                    sb.push_str("=\"")
+                    html_escape_into(sb, s)
+                    sb.push_byte(34)
+                }
+            } else if g_n_kind[av] == NK_LIT_INT {
+                sb.push_byte(32)
+                sb.push_str(an)
+                sb.push_str("=\"")
+                sb.push_i64(g_n_i0[av])
+                sb.push_byte(34)
+            } else {
+                ml_hop_flush(sb)
+                ml_hop_emit(HOP_DYN_ATTR, av, an, "")
+            }
+            ai += 1
+        }
+
+        if is_island && !has_trigger {
+            sb.push_str(" data-trigger=\"visible\"")
+        }
+
+        sb.push_byte(62)
+        if !is_void_html_tag(tag) {
+            var ci: i64 = nattr
+            while ci < total_kids {
+                ml_lower_vnode(ast_child(vn, ci), sb)
+                ci += 1
+            }
+            sb.push_str("</")
+            sb.push_str(tag)
+            sb.push_byte(62)
+        }
+        return
+    }
+
+    if k == NK_VNODE_TEXT {
+        let e: i64 = g_n_i0[vn]
+        if !ml_html_try_static_lit(e, sb, false) {
+            ml_hop_flush(sb)
+            ml_hop_emit(HOP_DYN_TEXT, e, "", "")
+        }
+        return
+    }
+
+    if k == NK_VNODE_RAW || k == NK_VNODE_COMP {
+        let e: i64 = g_n_i0[vn]
+        if g_n_kind[e] == NK_LIT_STR || g_n_kind[e] == NK_LIT_CSTR {
+            sb.push_str(ast_str0(e))
+        } else {
+            ml_hop_flush(sb)
+            ml_hop_emit(HOP_RAW, e, "", "")
+        }
+        return
+    }
+
+    if k == NK_VNODE_CODE {
+        ml_hop_flush(sb)
+        ml_hop_emit(HOP_CODE_GRACE, g_n_i0[vn], "", "")
+        return
+    }
+
+    if k == NK_VNODE_IF {
+        let cond: i64 = g_n_i0[vn]
+        let then_n: i64 = g_n_i1[vn]
+        let total = ast_clen(vn)
+        ml_hop_flush(sb)
+        ml_hop_emit(HOP_IF_BEGIN, cond, "", "")
+        var i: i64 = 0
+        while i < then_n {
+            ml_lower_vnode(ast_child(vn, i), sb)
+            i += 1
+        }
+        ml_hop_flush(sb)
+        if then_n < total {
+            ml_hop_emit(HOP_IF_ELSE, -1, "", "")
+            while i < total {
+                ml_lower_vnode(ast_child(vn, i), sb)
+                i += 1
+            }
+            ml_hop_flush(sb)
+        }
+        ml_hop_emit(HOP_IF_END, -1, "", "")
+        return
+    }
+
+    if k == NK_VNODE_FOR {
+        let vname = ast_str0(vn)
+        let iter_e: i64 = g_n_i0[vn]
+        let total = ast_clen(vn)
+        ml_hop_flush(sb)
+        ml_hop_emit(HOP_FOR_BEGIN, iter_e, vname, "")
+        var i: i64 = 0
+        while i < total {
+            ml_lower_vnode(ast_child(vn, i), sb)
+            i += 1
+        }
+        ml_hop_flush(sb)
+        ml_hop_emit(HOP_FOR_END, -1, "", "")
+        return
+    }
+
+    if k == NK_VNODE_STMT {
+        ml_hop_flush(sb)
+        ml_hop_emit(HOP_STMT, g_n_i0[vn], "", "")
+        return
+    }
+}
+
+fn ml_lower_html_view(view_node: i64) {
+    hop_init()
+    var sb = StringBuilder.with_capacity(256)
+    let n = ast_clen(view_node)
+    var i: i64 = 0
+    while i < n {
+        ml_lower_vnode(ast_child(view_node, i), sb)
+        i += 1
+    }
+    ml_hop_flush(sb)
+}
+
 fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
-    lower_html_view(view_node)
+    ml_lower_html_view(view_node)
     if hop_is_pure_static() {
         return ml_const_str(mut m, hop_pure_static_str())
     }
@@ -5397,9 +6529,7 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
         i += 1
     }
 
-    var cargs = Vec[i64].with_capacity(1)
-    cargs.push(ml_const_i64(mut m, cap))
-    let hptr = ml_emit_rt_call(mut m, "grace_html_with_capacity", MT_PTR, cargs)
+    let hptr = ml_emit_rt_call1(mut m, ML_RT_HTML_WITH_CAP, MT_PTR, ml_const_i64(mut m, cap))
 
     var if_else_bbs = Vec[i64].with_capacity(8)
     var if_end_bbs = Vec[i64].with_capacity(8)
@@ -5419,33 +6549,23 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
         let ex: i64 = op_e[i]
         if k == HOP_STATIC {
             let chunk = op_s0.get(i)
-            var a = Vec[i64].with_capacity(3)
-            a.push(hptr); a.push(ml_const_str(mut m, chunk)); a.push(ml_const_i64(mut m, str.len(chunk)))
-            let _ = ml_emit_rt_call(mut m, "grace_html_raw_len", MT_VOID, a)
+            let _ = ml_emit_rt_call3(mut m, ML_RT_HTML_RAW_LEN, MT_VOID, hptr, ml_const_str(mut m, chunk), ml_const_i64(mut m, str.len(chunk)))
         } else if k == HOP_DYN_TEXT {
             let ek = ml_infer_expr_kind(ex)
             let owned = g_ml_infer_owned
             let v = ml_emit_expr(mut m, ex)
-            var a = Vec[i64].with_capacity(2)
-            a.push(hptr)
             if lk_is_str(ek) {
                 let vp = ml_ensure_ty(mut m, v, MT_PTR)
-                a.push(vp)
-                let _ = ml_emit_rt_call(mut m, "grace_html_text", MT_VOID, a)
-                if owned != 0 && ek == LK_OWNED_STR { ml_emit_drop_ptr_val(mut m, vp, "grace_str_free", "") }
+                let _ = ml_emit_rt_call2(mut m, ML_RT_HTML_TEXT, MT_VOID, hptr, vp)
+                if owned != 0 && ek == LK_OWNED_STR { ml_emit_drop_ptr_val_sym(mut m, vp, ML_RT_STR_FREE, 0) }
             } else if ek == LK_FLOAT {
-                var fmt = Vec[i64].with_capacity(2)
-                fmt.push(v); fmt.push(ml_const_i64(mut m, -1))
-                let text = ml_emit_rt_call(mut m, "grace_str_from_f64", MT_PTR, fmt)
-                a.push(text)
-                let _ = ml_emit_rt_call(mut m, "grace_html_raw", MT_VOID, a)
-                ml_emit_drop_ptr_val(mut m, text, "grace_str_free", "")
+                let text = ml_emit_rt_call2(mut m, ML_RT_STR_FROM_F64, MT_PTR, v, ml_const_i64(mut m, -1))
+                let _ = ml_emit_rt_call2(mut m, ML_RT_HTML_RAW, MT_VOID, hptr, text)
+                ml_emit_drop_ptr_val_sym(mut m, text, ML_RT_STR_FREE, 0)
             } else if ek == LK_BOOL {
-                a.push(ml_ensure_ty(mut m, v, MT_I64))
-                let _ = ml_emit_rt_call(mut m, "grace_html_bool", MT_VOID, a)
+                let _ = ml_emit_rt_call2(mut m, ML_RT_HTML_BOOL, MT_VOID, hptr, ml_ensure_ty(mut m, v, MT_I64))
             } else {
-                a.push(ml_ensure_ty(mut m, v, MT_I64))
-                let _ = ml_emit_rt_call(mut m, "grace_html_i64", MT_VOID, a)
+                let _ = ml_emit_rt_call2(mut m, ML_RT_HTML_I64, MT_VOID, hptr, ml_ensure_ty(mut m, v, MT_I64))
             }
         } else if k == HOP_DYN_ATTR {
             let aname = op_s0.get(i)
@@ -5459,9 +6579,7 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
                 ml_emit_br(mut m, v, on_bb, off_bb)
                 ml_switch_bb(on_bb)
                 let sp_an = str.concat(" ", aname)
-                var a = Vec[i64].with_capacity(3)
-                a.push(hptr); a.push(ml_const_str(mut m, sp_an)); a.push(ml_const_i64(mut m, str.len(sp_an)))
-                let _ = ml_emit_rt_call(mut m, "grace_html_raw_len", MT_VOID, a)
+                let _ = ml_emit_rt_call3(mut m, ML_RT_HTML_RAW_LEN, MT_VOID, hptr, ml_const_str(mut m, sp_an), ml_const_i64(mut m, str.len(sp_an)))
                 ml_emit_jmp(mut m, off_bb)
                 ml_switch_bb(off_bb)
             } else {
@@ -5471,47 +6589,33 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
                 open_sb.push_str("=\"")
                 if str.len(pfx) > 0 { html_escape_into(mut open_sb, pfx) }
                 let open_s = open_sb.finish()
-                var oa = Vec[i64].with_capacity(3)
-                oa.push(hptr); oa.push(ml_const_str(mut m, open_s)); oa.push(ml_const_i64(mut m, str.len(open_s)))
-                let _ = ml_emit_rt_call(mut m, "grace_html_raw_len", MT_VOID, oa)
+                let _ = ml_emit_rt_call3(mut m, ML_RT_HTML_RAW_LEN, MT_VOID, hptr, ml_const_str(mut m, open_s), ml_const_i64(mut m, str.len(open_s)))
                 if lk_is_str(ek) {
                     let vp = ml_ensure_ty(mut m, v, MT_PTR)
                     if str.len(pfx) > 0 {
                         let space = mir_add_bb(mut m, g_ml_fid)
                         let ready = mir_add_bb(mut m, g_ml_fid)
-                        var check_args = Vec[i64].with_capacity(1)
-                        check_args.push(vp)
-                        let n = ml_emit_rt_call(mut m, "grace_str_len", MT_I64, check_args)
+                        let n = ml_emit_rt_call1(mut m, ML_RT_STR_LEN, MT_I64, vp)
                         ml_emit_br(mut m, n, space, ready)
                         ml_switch_bb(space)
-                        var spa = Vec[i64].with_capacity(3)
-                        spa.push(hptr); spa.push(ml_const_str(mut m, " ")); spa.push(ml_const_i64(mut m, 1))
-                        let _ = ml_emit_rt_call(mut m, "grace_html_raw_len", MT_VOID, spa)
+                        let _ = ml_emit_rt_call3(mut m, ML_RT_HTML_RAW_LEN, MT_VOID, hptr, ml_const_str(mut m, " "), ml_const_i64(mut m, 1))
                         ml_emit_jmp(mut m, ready)
                         ml_switch_bb(ready)
                     }
-                    var ta = Vec[i64].with_capacity(2)
-                    ta.push(hptr); ta.push(vp)
-                    let _ = ml_emit_rt_call(mut m, "grace_html_text", MT_VOID, ta)
-                    if owned != 0 && ek == LK_OWNED_STR { ml_emit_drop_ptr_val(mut m, vp, "grace_str_free", "") }
+                    let _ = ml_emit_rt_call2(mut m, ML_RT_HTML_TEXT, MT_VOID, hptr, vp)
+                    if owned != 0 && ek == LK_OWNED_STR { ml_emit_drop_ptr_val_sym(mut m, vp, ML_RT_STR_FREE, 0) }
                 } else {
-                    var ia = Vec[i64].with_capacity(2)
-                    ia.push(hptr); ia.push(ml_ensure_ty(mut m, v, MT_I64))
-                    let _ = ml_emit_rt_call(mut m, "grace_html_i64", MT_VOID, ia)
+                    let _ = ml_emit_rt_call2(mut m, ML_RT_HTML_I64, MT_VOID, hptr, ml_ensure_ty(mut m, v, MT_I64))
                 }
-                var qa = Vec[i64].with_capacity(3)
-                qa.push(hptr); qa.push(ml_const_str(mut m, "\"")); qa.push(ml_const_i64(mut m, 1))
-                let _ = ml_emit_rt_call(mut m, "grace_html_raw_len", MT_VOID, qa)
+                let _ = ml_emit_rt_call3(mut m, ML_RT_HTML_RAW_LEN, MT_VOID, hptr, ml_const_str(mut m, "\""), ml_const_i64(mut m, 1))
             }
         } else if k == HOP_RAW || k == HOP_CODE_GRACE {
             let ek = ml_infer_expr_kind(ex)
             let owned = g_ml_infer_owned
             let vp = ml_ensure_ty(mut m, ml_emit_expr(mut m, ex), MT_PTR)
-            var a = Vec[i64].with_capacity(2)
-            a.push(hptr); a.push(vp)
-            let sym = if k == HOP_CODE_GRACE { "grace_html_code_grace" } else { "grace_html_raw" }
-            let _ = ml_emit_rt_call(mut m, sym, MT_VOID, a)
-            if owned != 0 && ek == LK_OWNED_STR { ml_emit_drop_ptr_val(mut m, vp, "grace_str_free", "") }
+            let sym = if k == HOP_CODE_GRACE { ML_RT_HTML_CODE_GRACE } else { ML_RT_HTML_RAW }
+            let _ = ml_emit_rt_call2(mut m, sym, MT_VOID, hptr, vp)
+            if owned != 0 && ek == LK_OWNED_STR { ml_emit_drop_ptr_val_sym(mut m, vp, ML_RT_STR_FREE, 0) }
         } else if k == HOP_IF_BEGIN {
             let cv = ml_emit_expr(mut m, ex)
             let tbb = mir_add_bb(mut m, g_ml_fid)
@@ -5528,7 +6632,7 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
             let top = if_else_bbs.len() - 1
             let ebb = if_else_bbs[top]
             let dbb = if_end_bbs[top]
-            ml_emit_drops_from(mut m, if_dmarks[top], "")
+            ml_emit_drops_from_sym(mut m, if_dmarks[top], 0)
             ml_drop_truncate(if_dmarks[top])
             ml_loc_truncate(if_lmarks[top])
             if_has_else[top] = 1
@@ -5540,7 +6644,7 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
             let he = if_has_else.pop()
             let lm = if_lmarks.pop()
             let dm = if_dmarks.pop()
-            ml_emit_drops_from(mut m, dm, "")
+            ml_emit_drops_from_sym(mut m, dm, 0)
             ml_drop_truncate(dm)
             ml_loc_truncate(lm)
             ml_emit_jmp(mut m, dbb)
@@ -5550,7 +6654,7 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
             }
             ml_switch_bb(dbb)
         } else if k == HOP_FOR_BEGIN {
-            let vname = op_s0.get(i)
+            let vsym = sym_intern_str(op_s0.get(i))
             let lm = g_ml_loc_kind.len()
             let dm = g_ml_drop_kind.len()
             let slot = ml_alloc_slot(mut m, 8, 8)
@@ -5567,7 +6671,7 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
                 let cur = ml_load_slot(mut m, slot, MT_I64, 0)
                 ml_emit_br_icmp(mut m, cc, cur, hi, bod_bb, don_bb)
                 ml_switch_bb(bod_bb)
-                ml_loc_push(vname, slot, LK_SCALAR, "")
+                ml_loc_push_sym(vsym, slot, LK_SCALAR, 0)
             } else {
                 let col_v = ml_ensure_ty(mut m, ml_emit_expr(mut m, ex), MT_PTR)
                 let ck = ml_infer_expr_kind(ex)
@@ -5578,7 +6682,7 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
                 let cur = ml_load_slot(mut m, slot, MT_I64, 0)
                 ml_emit_br_icmp(mut m, CC_SLT, cur, lv, bod_bb, don_bb)
                 ml_switch_bb(bod_bb)
-                ml_bind_element(mut m, ex, col_v, ck, cur, vname)
+                ml_bind_element(mut m, ex, col_v, ck, cur, vsym)
             }
             for_hdr_bbs.push(hdr_bb)
             for_done_bbs.push(don_bb)
@@ -5591,7 +6695,7 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
             let slot = for_slots.pop()
             let lm = for_lmarks.pop()
             let dm = for_dmarks.pop()
-            ml_emit_drops_from(mut m, dm, "")
+            ml_emit_drops_from_sym(mut m, dm, 0)
             ml_drop_truncate(dm)
             let cur = ml_load_slot(mut m, slot, MT_I64, 0)
             let nxt = mir_new_vreg(mut m, MT_I64)
@@ -5606,10 +6710,8 @@ fn ml_emit_html_view(mut m: MirMod, view_node: i64) -> i64 {
         i += 1
     }
 
-    var fa = Vec[i64].with_capacity(1)
-    fa.push(hptr)
-    let result = ml_emit_rt_call(mut m, "grace_html_finish", MT_PTR, fa)
-    let _ = ml_emit_rt_call(mut m, "grace_html_free", MT_VOID, fa)
+    let result = ml_emit_rt_call1(mut m, ML_RT_HTML_FINISH, MT_PTR, hptr)
+    let _ = ml_emit_rt_call1(mut m, ML_RT_HTML_FREE, MT_VOID, hptr)
     result
 }
 
@@ -5625,8 +6727,11 @@ fn ml_ui_event_kind(name: str) -> i64 {
 
 fn ml_ui_callback_arity(expr: i64, name: str) -> i64 {
     if g_n_kind[expr] == NK_CLOSURE { return ast_clen(expr) }
-    let kinds = ml_infer_expr_tkinds(expr)
-    if str.starts_with(kinds, "fn:") { return str.parse_i64_or(str.slice(kinds, 3, str.len(kinds)), 0) }
+    let tks = ml_infer_expr_tkinds(expr)
+    if tks > 0 {
+        let kinds = sym_str(tks)
+        if str.starts_with(kinds, "fn:") { return str.parse_i64_or(str.slice(kinds, 3, str.len(kinds)), 0) }
+    }
     if ml_ui_event_kind(name) == LK_UI_EVENT { return 0 }
     1
 }
@@ -5634,7 +6739,8 @@ fn ml_ui_callback_arity(expr: i64, name: str) -> i64 {
 fn ml_ui_style_id(mut m: MirMod, style: i64, expr: i64) -> i64 {
     let mid = g_mod_by_key.get_or("std.ui_pure", -1)
     if mid < 0 { return ml_error(mut m, expr, "UI styles require std.ui_pure") }
-    let offset = g_ml_struct_foff.get_or(str.concat(mod_mangle(mid, "PureStyle"), ".id"), -1)
+    let ps = mod_mangle_sym(mid, MS_PURE_STYLE)
+    let offset = g_ml_struct_foff.get_or(ml_pack2(ps, SYM_ID), -1)
     if offset < 0 { return ml_error(mut m, expr, "missing PureStyle.id") }
     let id = mir_new_vreg(mut m, MT_I64)
     let _ = mir_emit(mut m, g_ml_cur_bb, MOP_LOAD, MT_I64, MW_I64, id, style, -1, -1, offset)
@@ -5644,75 +6750,59 @@ fn ml_ui_style_id(mut m: MirMod, style: i64, expr: i64) -> i64 {
 // Build nested elements in preorder in the same PureUiNode. A saved cursor
 // identifies the parent even if the children resize the backing vectors.
 fn ml_emit_ui_element(mut m: MirMod, vn: i64, parent: i64) -> i64 {
-    let tag = g_n_s0.get(vn)
-    let eid = g_n_s1.get(vn)
     let nattr: i64 = g_n_i0[vn]
     let cls_node: i64 = g_n_i1[vn]
-    let cls = if cls_node >= 0 { g_n_s0.get(cls_node) } else { "" }
-    var ea = Vec[i64].with_capacity(4)
-    if parent >= 0 { ea.push(parent) }
-    ea.push(ml_const_str(mut m, tag))
-    ea.push(ml_const_str(mut m, eid))
-    ea.push(ml_const_str(mut m, cls))
+    let tag_v = ml_const_ast_str0(mut m, vn)
+    let eid_v = ml_const_ast_str1(mut m, vn)
+    let cls_v = if cls_node >= 0 { ml_const_ast_str0(mut m, cls_node) } else { ml_const_sym_str(mut m, 0) }
     var el = parent
     var cursor = -1
-    if parent < 0 { el = ml_emit_rt_call(mut m, "grace_ui_elem", MT_PTR, ea) }
-    else { cursor = ml_emit_rt_call(mut m, "grace_ui_begin_child", MT_I64, ea) }
+    if parent < 0 {
+        el = ml_emit_rt_call3(mut m, ML_RT_UI_ELEM, MT_PTR, tag_v, eid_v, cls_v)
+    } else {
+        cursor = ml_emit_rt_call4(mut m, ML_RT_UI_BEGIN_CHILD, MT_I64, parent, tag_v, eid_v, cls_v)
+    }
 
     var ai: i64 = 0
     while ai < nattr {
         let attr = ast_child(vn, ai)
-        let an = g_n_s0.get(attr)
         let av: i64 = g_n_i0[attr]
-        let an_v = ml_const_str(mut m, an)
+        let an_v = ml_const_ast_str0(mut m, attr)
         if av < 0 {
-            var pa = Vec[i64].with_capacity(3)
-            pa.push(el); pa.push(an_v); pa.push(ml_const_i64(mut m, 1))
-            let _ = ml_emit_rt_call(mut m, "grace_ui_set_prop_bool", MT_VOID, pa)
+            let _ = ml_emit_rt_call3(mut m, ML_RT_UI_SET_PROP_BOOL, MT_VOID, el, an_v, ml_const_i64(mut m, 1))
         } else {
             let ak = ml_infer_expr_kind(av)
             let val = if g_n_kind[av] == NK_CLOSURE {
-                ml_emit_closure_val(mut m, av, ml_ui_event_kind(an), LK_SCALAR, false)
+                ml_emit_closure_val(mut m, av, ml_ui_event_kind(ast_str0(attr)), LK_SCALAR, false)
             } else { ml_emit_expr(mut m, av) }
             if g_ml_terminated != 0 { return -1 }
-            var pa = Vec[i64].with_capacity(4)
-            pa.push(el); pa.push(an_v)
             if lk_is_str(ak) {
-                pa.push(ml_ensure_ty(mut m, val, MT_PTR))
-                let _ = ml_emit_rt_call(mut m, "grace_ui_set_prop_str", MT_VOID, pa)
+                let _ = ml_emit_rt_call3(mut m, ML_RT_UI_SET_PROP_STR, MT_VOID, el, an_v, ml_ensure_ty(mut m, val, MT_PTR))
                 ml_release_text_temp(mut m, av, val)
             } else if ak == LK_BOOL {
-                pa.push(ml_ensure_ty(mut m, val, MT_I64))
-                let _ = ml_emit_rt_call(mut m, "grace_ui_set_prop_bool", MT_VOID, pa)
+                let _ = ml_emit_rt_call3(mut m, ML_RT_UI_SET_PROP_BOOL, MT_VOID, el, an_v, ml_ensure_ty(mut m, val, MT_I64))
             } else if ak == LK_FLOAT {
-                pa.push(ml_ensure_ty(mut m, val, MT_F64))
-                let _ = ml_emit_rt_call(mut m, "grace_ui_set_prop_f64", MT_VOID, pa)
+                let _ = ml_emit_rt_call3(mut m, ML_RT_UI_SET_PROP_F64, MT_VOID, el, an_v, ml_ensure_ty(mut m, val, MT_F64))
             } else if ak == LK_UI_STYLE {
-                var sa = Vec[i64].with_capacity(2)
-                sa.push(el); sa.push(ml_ui_style_id(mut m, val, av))
-                let _ = ml_emit_rt_call(mut m, "grace_ui_set_style", MT_VOID, sa)
+                let sid = ml_ui_style_id(mut m, val, av)
+                let _ = ml_emit_rt_call2(mut m, ML_RT_UI_SET_STYLE, MT_VOID, el, sid)
             } else if ak == LK_FN {
-                let arity = ml_ui_callback_arity(av, an)
-                pa.push(ml_ensure_ty(mut m, val, MT_I64))
-                pa.push(ml_const_i64(mut m, arity))
-                let _ = ml_emit_rt_call(mut m, "grace_ui_set_prop_fn", MT_VOID, pa)
+                let arity = ml_ui_callback_arity(av, ast_str0(attr))
+                let _ = ml_emit_rt_call4(mut m, ML_RT_UI_SET_PROP_FN, MT_VOID, el, an_v, ml_ensure_ty(mut m, val, MT_I64), ml_const_i64(mut m, arity))
             } else {
-                pa.push(ml_ensure_ty(mut m, val, MT_I64))
-                let _ = ml_emit_rt_call(mut m, "grace_ui_set_prop_i64", MT_VOID, pa)
+                let _ = ml_emit_rt_call3(mut m, ML_RT_UI_SET_PROP_I64, MT_VOID, el, an_v, ml_ensure_ty(mut m, val, MT_I64))
             }
         }
         ai += 1
     }
     var ci: i64 = nattr
-    while ci < ast_clen(vn) && g_ml_terminated == 0 {
+    let nch = ast_clen(vn)
+    while ci < nch && g_ml_terminated == 0 {
         ml_emit_ui_node_into(mut m, el, ast_child(vn, ci))
         ci += 1
     }
     if parent >= 0 && g_ml_terminated == 0 {
-        ea.clear()
-        ea.push(el)
-        ea.push(cursor)
-        let _ = ml_emit_rt_call(mut m, "grace_ui_end_child", MT_VOID, ea)
+        let _ = ml_emit_rt_call2(mut m, ML_RT_UI_END_CHILD, MT_VOID, el, cursor)
     }
     el
 }
@@ -5729,34 +6819,24 @@ fn ml_emit_ui_node_into(mut m: MirMod, parent: i64, vn: i64) {
         let owned = g_ml_infer_owned != 0
         let val = ml_emit_expr(mut m, ex)
         if g_ml_terminated != 0 { return }
-        var a = Vec[i64].with_capacity(2)
-        a.push(parent)
         if ek == LK_UINODE {
-            a.push(val)
-            let _ = ml_emit_rt_call(mut m, "grace_ui_append_child", MT_VOID, a)
+            let _ = ml_emit_rt_call2(mut m, ML_RT_UI_APPEND_CHILD, MT_VOID, parent, val)
             // append_child has copied the component tree. Never consume a
             // caller's named node or a component returning a borrowed alias.
             if owned && (g_n_kind[ex] == NK_CALL || g_n_kind[ex] == NK_METHOD_CALL || g_n_kind[ex] == NK_VIEW) {
-                ml_emit_drop_ptr_val(mut m, val, "grace_ui_free", "")
+                ml_emit_drop_ptr_val_sym(mut m, val, ML_RT_UI_FREE, 0)
             }
         } else if lk_is_str(ek) {
-            a.push(ml_ensure_ty(mut m, val, MT_PTR))
-            let _ = ml_emit_rt_call(mut m, "grace_ui_append_text", MT_VOID, a)
+            let _ = ml_emit_rt_call2(mut m, ML_RT_UI_APPEND_TEXT, MT_VOID, parent, ml_ensure_ty(mut m, val, MT_PTR))
             ml_release_text_temp(mut m, ex, val)
         } else if ek == LK_FLOAT {
-            var fmt = Vec[i64].with_capacity(2)
-            fmt.push(val)
-            fmt.push(ml_const_i64(mut m, -1))
-            let text = ml_emit_rt_call(mut m, "grace_str_from_f64", MT_PTR, fmt)
-            a.push(text)
-            let _ = ml_emit_rt_call(mut m, "grace_ui_append_text", MT_VOID, a)
-            ml_emit_drop_ptr_val(mut m, text, "grace_str_free", "")
+            let text = ml_emit_rt_call2(mut m, ML_RT_STR_FROM_F64, MT_PTR, val, ml_const_i64(mut m, -1))
+            let _ = ml_emit_rt_call2(mut m, ML_RT_UI_APPEND_TEXT, MT_VOID, parent, text)
+            ml_emit_drop_ptr_val_sym(mut m, text, ML_RT_STR_FREE, 0)
         } else if ek == LK_BOOL {
-            a.push(val)
-            let _ = ml_emit_rt_call(mut m, "grace_ui_append_bool", MT_VOID, a)
+            let _ = ml_emit_rt_call2(mut m, ML_RT_UI_APPEND_BOOL, MT_VOID, parent, val)
         } else {
-            a.push(ml_ensure_ty(mut m, val, MT_I64))
-            let _ = ml_emit_rt_call(mut m, "grace_ui_append_i64", MT_VOID, a)
+            let _ = ml_emit_rt_call2(mut m, ML_RT_UI_APPEND_I64, MT_VOID, parent, ml_ensure_ty(mut m, val, MT_I64))
         }
         return
     }
@@ -5773,13 +6853,13 @@ fn ml_emit_ui_node_into(mut m: MirMod, parent: i64, vn: i64) {
         let dm = g_ml_drop_kind.len()
         var i: i64 = 0
         while i < then_n { ml_emit_ui_node_into(mut m, parent, ast_child(vn, i)); i += 1 }
-        ml_emit_drops_from(mut m, dm, "")
+        ml_emit_drops_from_sym(mut m, dm, 0)
         ml_drop_truncate(dm)
         ml_loc_truncate(lm)
         ml_emit_jmp(mut m, dbb)
         ml_switch_bb(ebb)
         while i < total { ml_emit_ui_node_into(mut m, parent, ast_child(vn, i)); i += 1 }
-        ml_emit_drops_from(mut m, dm, "")
+        ml_emit_drops_from_sym(mut m, dm, 0)
         ml_drop_truncate(dm)
         ml_loc_truncate(lm)
         ml_emit_jmp(mut m, dbb)
@@ -5788,7 +6868,7 @@ fn ml_emit_ui_node_into(mut m: MirMod, parent: i64, vn: i64) {
     }
     if k == NK_VNODE_FOR {
         let iter: i64 = g_n_i0[vn]
-        let vname = g_n_s0.get(vn)
+        let vsym: i64 = g_n_sym0[vn]
         let lm = g_ml_loc_kind.len()
         let slot = ml_alloc_slot(mut m, 8, 8)
         let hdr_bb = mir_add_bb(mut m, g_ml_fid)
@@ -5816,11 +6896,11 @@ fn ml_emit_ui_node_into(mut m: MirMod, parent: i64, vn: i64) {
         let cur = ml_load_slot(mut m, slot, MT_I64, 0)
         ml_emit_br_icmp(mut m, cc, cur, hi, bod_bb, don_bb)
         ml_switch_bb(bod_bb)
-        if range { ml_loc_push(vname, slot, LK_SCALAR, "") }
-        else { ml_bind_element(mut m, iter, collection, ck, cur, vname) }
+        if range { ml_loc_push_sym(vsym, slot, LK_SCALAR, 0) }
+        else { ml_bind_element(mut m, iter, collection, ck, cur, vsym) }
         var i = 0
         while i < ast_clen(vn) { ml_emit_ui_node_into(mut m, parent, ast_child(vn, i)); i += 1 }
-        ml_emit_drops_from(mut m, dm, "")
+        ml_emit_drops_from_sym(mut m, dm, 0)
         ml_drop_truncate(dm)
         let nx = mir_new_vreg(mut m, MT_I64)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_ADD, MT_I64, 0, nx, cur, ml_const_i64(mut m, 1), -1, 0)
@@ -5838,7 +6918,7 @@ fn ml_emit_ui_view(mut m: MirMod, view_node: i64) -> i64 {
     if n == 1 && g_n_kind[ast_child(view_node, 0)] == NK_VNODE_ELEM {
         return ml_emit_ui_element(mut m, ast_child(view_node, 0), -1)
     }
-    let frag = ml_emit_rt_call(mut m, "grace_ui_fragment", MT_PTR, Vec[i64].new())
+    let frag = ml_emit_rt_call0(mut m, ML_RT_UI_FRAGMENT, MT_PTR)
     var i: i64 = 0
     while i < n { ml_emit_ui_node_into(mut m, frag, ast_child(view_node, i)); i += 1 }
     frag
@@ -5846,9 +6926,6 @@ fn ml_emit_ui_view(mut m: MirMod, view_node: i64) -> i64 {
 
 // Module declarations are indexed before lowering. Only calls and function-address
 // uses enqueue a body. This keeps unrelated runtime facilities out of the image.
-static mut g_ml_runtime: Dict = 0
-static mut g_ml_str_fns: StrVec = 0
-static mut g_ml_owner: Dict = 0
 
 fn ml_error(mut m: MirMod, e: i64, why: str) -> i64 {
     diag_error("native_lowering", why, g_n_start[e], g_n_end[e], "")
@@ -5856,12 +6933,17 @@ fn ml_error(mut m: MirMod, e: i64, why: str) -> i64 {
     ml_const_i64(mut m, 0)
 }
 
-pub fn ml_queue_fn(mut m: MirMod, name: str) -> i64 {
-    let existing = mir_find_fn(m, name)
+fn ml_queue_fn_sym(mut m: MirMod, name_sym: i64) -> i64 {
+    let existing = g_ml_sym_to_fid.get_or(name_sym, -1)
     if existing >= 0 { return existing }
-    let sym = g_ml_runtime.get_or(name, name)
-    let prior = mir_find_fn(m, sym)
-    if prior >= 0 { return prior }
+    let sym = g_ml_runtime.get_or(name_sym, name_sym)
+    if sym != name_sym {
+        let prior = g_ml_sym_to_fid.get_or(sym, -1)
+        if prior >= 0 {
+            g_ml_sym_to_fid.insert(name_sym, prior)
+            return prior
+        }
+    }
     let f = g_ml_defined_fns.get_or(sym, -1)
     if f < 0 { return -1 }
     let flags = g_n_i0[f]
@@ -5871,34 +6953,64 @@ pub fn ml_queue_fn(mut m: MirMod, name: str) -> i64 {
     if (flags & FN_HOT) != 0 { mf |= MF_HOT }
     if (flags & FN_COLD) != 0 { mf |= MF_COLD }
     if (flags & FN_EXPORT) != 0 { mf |= MF_EXPORT }
-    if g_ml_tail_fns.contains(sym) { mf |= MF_TAIL_CALLER }
-    let sret = if ml_is_pair(g_ml_fn_ret_kind.get_or(sym, LK_SCALAR)) { 1 } else { 0 }
-    let fid = mir_add_fn(mut m, sym, g_ml_fn_param_count.get_or(sym, 0) + sret, g_ml_fn_ret_mtys.get_or(sym, MT_VOID), mf)
-    if str.starts_with(g_mod_key.get(g_n_mod[f]), "std.rt_") && str.starts_with(g_n_s0.get(f), "grace_") {
-        m.fn_name_map.insert(g_n_s0.get(f), fid)
+    if g_ast_tail_fns.contains(f) { mf |= MF_TAIL_CALLER }
+    let ret_lk = g_ml_fn_ret_kind.get_or(sym, LK_SCALAR)
+    let is_pair = ml_is_pair(ret_lk)
+    let sret = if is_pair { 1 } else { 0 }
+    let pcnt = g_ml_fn_param_count.get_or(sym, 0)
+    let fid = mir_add_fn(mut m, sym_str(sym), pcnt + sret, g_ml_fn_ret_mtys.get_or(sym, MT_VOID), mf)
+    ml_sync_fid_vecs(fid)
+    g_ml_fid_sym[fid] = sym
+    g_ml_fid_ast[fid] = f
+    g_ml_fid_pmty_off[fid] = g_ml_fn_pmty_off.get_or(sym, -1)
+    g_ml_fid_pcount[fid] = pcnt
+    var ff: i64 = 0
+    if g_ml_throwing_fns.contains(sym) { ff |= 1 }
+    if g_ml_fn_ret_is_ref.contains(sym) { ff |= 2 }
+    if is_pair { ff |= 4 }
+    g_ml_fid_flags[fid] = ff
+    g_ml_sym_to_fid.insert(sym, fid)
+    if sym != name_sym { g_ml_sym_to_fid.insert(name_sym, fid) }
+    let raw_sym: i64 = g_n_sym0[f]
+    if g_mod_is_rt[g_n_mod[f]] != 0 && sym_starts_with_grace(raw_sym) {
+        m.fn_name_map.insert(sym_str(raw_sym), fid)
+        g_ml_sym_to_fid.insert(raw_sym, fid)
     }
     fid
 }
 
-fn ml_declare_fn(f: i64, owner: str) {
+pub fn ml_queue_fn(mut m: MirMod, name: str) -> i64 {
+    ml_queue_fn_sym(mut m, sym_intern_str(name))
+}
+
+fn ml_declare_fn(f: i64, owner_sym: i64) {
     let mid = g_n_mod[f]
-    let raw = g_n_s0.get(f)
-    let external = (g_n_i0[f] & FN_EXTERN) != 0
+    let raw_sym: i64 = g_n_sym0[f]
+    let fflags: i64 = g_n_i0[f]
+    let external = (fflags & FN_EXTERN) != 0
     if !external && g_n_i2[f] < 0 { return }
-    var sym = mod_mangle(mid, raw)
-    if str.len(owner) > 0 { sym = str.concat(owner, str.concat("_", raw)); g_ml_owner.set(sym, owner) }
-    if external { sym = raw }
+    var sym: i64 = 0
+    if external {
+        sym = raw_sym
+    } else if owner_sym > 0 {
+        sym = sym_concat_und(owner_sym, raw_sym)
+        g_ml_owner.insert(sym, owner_sym)
+        g_ml_impl_mth.insert(ml_pack2(owner_sym, raw_sym), sym)
+        if raw_sym == SYM_DROP { g_ml_struct_drop_fn.insert(owner_sym, sym) }
+    } else {
+        sym = mod_mangle_sym(mid, raw_sym)
+    }
     if !external {
         g_ml_defined_fns.insert(sym, f)
-        if (g_n_i0[f] & FN_EXPORT) != 0 {
-            if g_link_platform == NATIVE_WEB && (g_n_i0[f] & FN_SERVER) != 0 {
+        if (fflags & FN_SERVER) != 0 { g_ml_has_server_fn = 1 }
+        if (fflags & FN_EXPORT) != 0 {
+            if g_link_platform == NATIVE_WEB && (fflags & FN_SERVER) != 0 {
                 diag_error("server_export", "cannot export a server function to the browser", g_n_start[f], g_n_end[f], "")
             } else { g_ml_exports.push(sym) }
         }
-        if str.starts_with(g_mod_key.get(mid), "std.rt_") && str.starts_with(raw, "grace_") {
-            g_ml_runtime.set(raw, sym)
+        if g_mod_is_rt[mid] != 0 && sym_starts_with_grace(raw_sym) {
+            g_ml_runtime.insert(raw_sym, sym)
         }
-        if ml_node_uses_become(g_n_i2[f]) { g_ml_tail_fns.insert(sym, 1) }
     }
     let rty = g_n_i1[f]
     var rk = ml_infer_type_node_kind(rty)
@@ -5911,48 +7023,51 @@ fn ml_declare_fn(f: i64, owner: str) {
     let rst = ml_resolve_type_struct_in(rty, mid)
     let rtup = ml_encode_tuple_type_kinds(rty)
     let ve = ml_velem_from_type_in(rty, mid)
-    if str.len(rst) > 0 { g_ml_fn_ret_stype.set(sym, rst) }
-    if str.len(rtup) > 0 { g_ml_fn_ret_tkinds.set(sym, rtup) }
-    if str.len(ve) > 0 { g_ml_fn_ret_velem.set(sym, ve); rk = LK_FLAT_VEC }
+    if rst > 0 { g_ml_fn_ret_stype.insert(sym, rst) }
+    if rtup > 0 { g_ml_fn_ret_tkinds.insert(sym, rtup) }
+    if ve != 0 { g_ml_fn_ret_velem.insert(sym, ve); rk = LK_FLAT_VEC }
     if rty >= 0 && g_n_kind[rty] == NK_TY_REF { g_ml_fn_ret_is_ref.insert(sym, 1) }
-    if str.eq(sym, "main") && rmt == MT_VOID { rmt = MT_I64 }
+    if sym == SYM_MAIN && rmt == MT_VOID { rmt = MT_I64 }
     if external { g_ml_ext_fn_ret_lk.insert(sym, rk) }
     else if rk == LK_STR { g_ml_str_fns.push(sym) }
     else if rk == LK_UINODE && ml_fn_returns_owned(f, LK_UINODE) { g_ml_ui_owned.insert(sym, 1) }
     g_ml_fn_ret_kind.insert(sym, rk)
     g_ml_fn_ret_mtys.insert(sym, rmt)
-    let mask = ml_compute_fn_ref_mask(f)
-    if mask != 0 { g_ml_fn_ref_mask.insert(sym, mask) }
-    var mtys = StringBuilder.with_capacity(32)
-    var np = 0
-    var i = 0
-    while i < ast_clen(f) {
+
+    let cl = ast_clen(f)
+    let pmty_start = g_ml_pmty_pool.len()
+    var mask: i64 = 0
+    var np: i64 = 0
+    var i: i64 = 0
+    while i < cl {
         let p = ast_child(f, i)
         if g_n_kind[p] == NK_PARAM {
             let ty = g_n_i1[p]
-            if np > 0 { mtys.push_byte(44) }
             var mt = ml_type_node_to_mty(ty)
             if mt == MT_VOID { mt = MT_I64 }
-            if g_n_i2[p] != 0 || ml_param_is_ref_slot(p) { mt = MT_PTR }
-            mtys.push_i64(mt)
+            let is_ref = ml_param_is_ref_slot(p)
+            if is_ref && np < 62 { mask = mask | (1 << np) }
+            if g_n_i2[p] != 0 || is_ref { mt = MT_PTR }
+            g_ml_pmty_pool.push(mt)
             np += 1
         }
         i += 1
     }
+    if mask != 0 { g_ml_fn_ref_mask.insert(sym, mask) }
     g_ml_fn_param_count.insert(sym, np)
-    if np > 0 { g_ml_fn_param_mtys.set(sym, mtys.finish()) }
+    if np > 0 { g_ml_fn_pmty_off.insert(sym, pmty_start) }
 }
 
-fn ml_layout_struct(it: i64, name: str) {
+fn ml_layout_struct(it: i64, st_sym: i64) {
     let packed = (g_n_i0[it] & STRUCT_PACKED) != 0
     var off = 0
     var align = 1
+    let nf = ast_clen(it)
+    g_ml_struct_flen.insert(st_sym, nf)
     var i = 0
-    g_ml_struct_flen.insert(name, ast_clen(it))
-    while i < ast_clen(it) {
+    while i < nf {
         let f = ast_child(it, i)
-        let field = g_n_s0.get(f)
-        let key = str.concat(name, str.concat(".", field))
+        let key = ml_pack2(st_sym, g_n_sym0[f])
         let ty = g_n_i0[f]
         let tag = ml_ftag_from_type_node(ty)
         let size = ml_ftag_size(tag)
@@ -5966,50 +7081,34 @@ fn ml_layout_struct(it: i64, name: str) {
         g_ml_struct_fkind.insert(key, ml_infer_type_node_kind(ty))
         let st = ml_resolve_type_struct_in(ty, g_ml_cur_mod)
         let ve = ml_velem_from_type_in(ty, g_ml_cur_mod)
-        if str.len(st) > 0 { g_ml_struct_fstype.set(key, st) }
-        if str.len(ve) > 0 { g_ml_struct_fvelem.set(key, ve); g_ml_struct_fkind.insert(key, LK_FLAT_VEC) }
+        if st > 0 { g_ml_struct_fstype.insert(key, st) }
+        if ve != 0 { g_ml_struct_fvelem.insert(key, ve); g_ml_struct_fkind.insert(key, LK_FLAT_VEC) }
         off += size
         i += 1
     }
-    g_ml_struct_size.insert(name, (off + align - 1) & -align)
-    g_ml_struct_align.insert(name, align)
+    g_ml_struct_size.insert(st_sym, (off + align - 1) & -align)
+    g_ml_struct_align.insert(st_sym, align)
 }
 
 fn ml_prescan(root: i64) {
+    let nitems = ast_clen(root)
     var i = 0
-    while i < ast_clen(root) {
+    while i < nitems {
         let it = ast_child(root, i)
         let mid = g_n_mod[it]
         g_ml_cur_mod = mid
         let k = g_n_kind[it]
-        let raw = g_n_s0.get(it)
-        let sym = mod_mangle(mid, raw)
-        if k == NK_STRUCT {
-            ml_layout_struct(it, sym)
-        } else if k == NK_ENUM {
-            let idx = g_ml_enum_names.len()
-            g_ml_enum_names.push(sym)
-            var j = 0
-            while j < ast_clen(it) {
-                let v = ast_child(it, j)
-                let vn = g_n_s0.get(v)
-                let key = str.concat(sym, str.concat(".", vn))
-                g_ml_var_enum.insert(key, idx)
-                g_ml_var_tag.insert(key, j)
-                g_ml_var_arity.insert(key, g_n_i0[v])
-                if !g_ml_var_fb_enum.contains(vn) { g_ml_var_fb_enum.insert(vn, idx) }
-                j += 1
-            }
-            if j == 2 && g_n_i0[ast_child(it, 0)] == 0 && g_n_i0[ast_child(it, 1)] > 0 {
-                g_ml_enum_niche.insert(sym, 1)
-            }
+        let raw_sym: i64 = g_n_sym0[it]
+        if k == NK_FN {
+            ml_declare_fn(it, 0)
         } else if k == NK_CONST {
+            let sym = mod_mangle_sym(mid, raw_sym)
             let e = g_n_i1[it]
             if e >= 0 && (g_n_kind[e] == NK_LIT_STR || g_n_kind[e] == NK_LIT_CSTR) {
-                g_ml_const_str_idx.insert(sym, g_ml_const_str_val.len())
-                g_ml_const_str_val.push(g_n_s0.get(e))
+                g_ml_const_str_sym.insert(sym, e)
             } else { g_ml_const_i64.insert(sym, ml_eval_const_i64(e)) }
         } else if k == NK_STATIC {
+            let sym = mod_mangle_sym(mid, raw_sym)
             let ty = g_n_i0[it]
             g_ml_static_decl.insert(sym, it)
             let lk = ml_infer_type_node_kind(ty)
@@ -6017,28 +7116,45 @@ fn ml_prescan(root: i64) {
             g_ml_static_mty.insert(sym, ml_lk_to_mty(lk))
             let st = ml_resolve_type_struct_in(ty, mid)
             let ve = ml_velem_from_type_in(ty, mid)
-            if str.len(st) > 0 { g_ml_static_stype.set(sym, st) }
-            if str.len(ve) > 0 { g_ml_static_velem.set(sym, ve); g_ml_static_kind.insert(sym, LK_FLAT_VEC) }
-        } else if k == NK_FN {
-            ml_declare_fn(it, "")
+            if st > 0 { g_ml_static_stype.insert(sym, st) }
+            if ve != 0 { g_ml_static_velem.insert(sym, ve); g_ml_static_kind.insert(sym, LK_FLAT_VEC) }
+        } else if k == NK_STRUCT {
+            ml_layout_struct(it, mod_mangle_sym(mid, raw_sym))
+        } else if k == NK_ENUM {
+            let sym = mod_mangle_sym(mid, raw_sym)
+            let nv = ast_clen(it)
+            var j = 0
+            while j < nv {
+                let v = ast_child(it, j)
+                let vsym: i64 = g_n_sym0[v]
+                let key = ml_pack2(sym, vsym)
+                g_ml_var_tag.insert(key, j)
+                g_ml_var_arity.insert(key, g_n_i0[v])
+                if !g_ml_var_fb_enum.contains(vsym) { g_ml_var_fb_enum.insert(vsym, sym) }
+                j += 1
+            }
+            if j == 2 && g_n_i0[ast_child(it, 0)] == 0 && g_n_i0[ast_child(it, 1)] > 0 {
+                g_ml_enum_niche.insert(sym, 1)
+            }
         } else if k == NK_IMPL || k == NK_EXTERN {
-            var target = ""
+            var target: i64 = 0
             var ui_kind = LK_SCALAR
             if k == NK_IMPL {
-                target = sym
-                let nid = mod_resolve_local(mid, raw)
-                if nid >= 0 && g_n_kind[nid] == NK_STRUCT { target = mod_mangle(g_res_mod, g_res_name) }
-                if str.eq(g_mod_key.get(mid), "std.ui") ||
-                    (str.eq(g_mod_key.get(mid), "std.web") && str.eq(raw, "UiNode")) {
-                    ui_kind = lk_from_type_name(raw)
+                target = mod_mangle_sym(mid, raw_sym)
+                let nid = mod_resolve_local_sym(mid, raw_sym)
+                if nid >= 0 && g_n_kind[nid] == NK_STRUCT { target = mod_mangle_sym(g_res_mod, g_res_sym) }
+                let mks: i64 = g_mod_key_sym[mid]
+                if mks == SYM_MOD_STD_UI || (mks == SYM_MOD_STD_WEB && raw_sym == SYM_UINODE) {
+                    ui_kind = ml_lk_from_sym(raw_sym)
                 }
             }
             var j = 0
-            while j < ast_clen(it) {
+            let nm = ast_clen(it)
+            while j < nm {
                 let member = ast_child(it, j)
                 if ui_kind != LK_SCALAR && g_n_i2[member] < 0 {
-                    let key = native_ui_symbol(ui_kind, g_n_s0.get(member))
-                    if str.len(key) > 0 { g_ml_ui_methods.insert(key, member) }
+                    let usym = ml_ui_sym_id(ui_kind, g_n_sym0[member])
+                    if usym > 0 { g_ml_ui_methods.insert(usym, member) }
                 } else { ml_declare_fn(member, target) }
                 j += 1
             }
@@ -6053,7 +7169,7 @@ fn ml_prescan(root: i64) {
         i = g_ml_str_fns.len()
         while i > 0 {
             i -= 1
-            let sym = g_ml_str_fns.get(i)
+            let sym: i64 = g_ml_str_fns[i]
             if g_ml_fn_ret_kind.get_or(sym, LK_SCALAR) == LK_STR {
                 let f = g_ml_defined_fns.get_or(sym, -1)
                 g_ml_cur_mod = g_n_mod[f]
@@ -6072,17 +7188,19 @@ fn ml_begin_fn(mut m: MirMod, fid: i64) {
     ml_switch_bb(g_ml_entry_bb)
     g_ml_alloca_anchor = -1
     g_ml_has_call = 0
-    g_ml_fn_name = m.fn_names.get(fid)
+    let fsym = if fid < g_ml_fid_sym.len() { g_ml_fid_sym[fid] } else { sym_intern_str(m.fn_names.get(fid)) }
+    g_ml_fn_sym = fsym
     g_ml_fn_ret_mty = m.fn_ret_ty[fid]
-    g_ml_fn_ret_lk = g_ml_fn_ret_kind.get_or(g_ml_fn_name, LK_SCALAR)
-    g_ml_fn_ret_is_ref_cur = g_ml_fn_ret_is_ref.get_or(g_ml_fn_name, 0)
-    g_ml_fn_throws = g_ml_throwing_fns.get_or(g_ml_fn_name, 0)
+    g_ml_fn_ret_lk = g_ml_fn_ret_kind.get_or(fsym, LK_SCALAR)
+    let ff = if fid < g_ml_fid_flags.len() { g_ml_fid_flags[fid] } else { 0 }
+    g_ml_fn_ret_is_ref_cur = if (ff & 2) != 0 { 1 } else { 0 }
+    g_ml_fn_throws = if (ff & 1) != 0 { 1 } else { 0 }
     g_ml_arena_depth = 0
     g_ml_want_raw_ref = 0
     ml_loc_truncate(0)
     ml_drop_truncate(0)
     ml_defer_truncate(0)
-    g_ml_ret_vars.clear()
+    g_ml_cur_ret_gen += 1
 }
 
 fn ml_finalize_fn_blocks(mut m: MirMod, fid: i64) {
@@ -6107,35 +7225,43 @@ fn ml_lower_body(mut m: MirMod, fid: i64, f: i64, root: i64) {
     }
     let body = if test_body { g_n_i0[f] } else { g_n_i2[f] }
     ml_scan_returned_vars(body)
-    let owner = g_ml_owner.get_or(g_ml_fn_name, "")
-    var args = Vec[i64].with_capacity(m.fn_nparams[fid])
+    let owner = g_ml_owner.get_or(g_ml_fn_sym, 0)
+    let np = m.fn_nparams[fid]
+    let poff = if fid < g_ml_fid_pmty_off.len() { g_ml_fid_pmty_off[fid] } else { -1 }
+    let pcnt = if fid < g_ml_fid_pcount.len() { g_ml_fid_pcount[fid] } else { 0 }
+    g_ml_call_args.clear()
     var i = 0
-    while i < m.fn_nparams[fid] {
-        let mt = ml_fn_param_mty_at(g_ml_fn_name, i)
+    while i < np {
+        let mt = if poff >= 0 && i < pcnt { g_ml_pmty_pool[poff + i] } else { MT_I64 }
         let v = mir_new_vreg(mut m, mt)
         g_ml_alloca_anchor = mir_emit(mut m, g_ml_cur_bb, MOP_ARG, mt, 0, v, -1, -1, -1, i)
-        args.push(v)
+        g_ml_call_args.push(v)
         i += 1
     }
     var j = 0
     i = 0
-    while i < ast_clen(f) && j < args.len() {
+    let fcl = ast_clen(f)
+    while i < fcl && j < np {
         let p = ast_child(f, i)
         if g_n_kind[p] == NK_PARAM {
             let ty = g_n_i1[p]
             let kind = ml_infer_type_node_kind(ty)
             let st = if g_n_i2[p] != 0 { owner } else { ml_resolve_type_struct_in(ty, g_ml_cur_mod) }
             let refslot = if ml_param_is_ref_slot(p) { 1 } else { 0 }
-            let mt = m.vreg_ty[args[j]]
+            let pv: i64 = g_ml_call_args[j]
+            let mt = m.vreg_ty[pv]
             let sub = ml_lk_to_vsub(kind)
             let slot = ml_value_slot(mut m, mt, sub)
-            ml_store_slot(mut m, slot, mt, sub, args[j])
-            ml_loc_push_all(g_n_s0.get(p), slot, kind, mt, sub, st, ml_encode_tuple_type_kinds(ty), ml_velem_from_type_in(ty, g_ml_cur_mod), refslot)
+            ml_store_slot(mut m, slot, mt, sub, pv)
+            ml_loc_push_all_sym(g_n_sym0[p], slot, kind, mt, sub, st, ml_encode_tuple_type_kinds(ty), ml_velem_from_type_in(ty, g_ml_cur_mod), refslot)
             j += 1
         }
         i += 1
     }
-    if g_link_platform != NATIVE_WEB && str.eq(g_ml_fn_name, "main") { mir_rpc_register(mut m, root) }
+    if g_ml_has_server_fn != 0 && g_link_platform != NATIVE_WEB && g_ml_fn_sym == SYM_MAIN {
+        ast_ensure_strs()
+        mir_rpc_register(mut m, root)
+    }
     let result = if g_ml_fn_ret_is_ref_cur != 0 { ml_emit_ref_expr(mut m, body) } else { ml_emit_expr(mut m, body) }
     if g_ml_terminated == 0 { ml_emit_ret_ok(mut m, result) }
     ml_finalize_fn_blocks(mut m, fid)
@@ -6143,50 +7269,101 @@ fn ml_lower_body(mut m: MirMod, fid: i64, f: i64, root: i64) {
 
 fn ml_test_main(mut m: MirMod, root: i64) {
     let fid = mir_add_fn(mut m, "main", 0, MT_I64, MF_EXPORT)
+    ml_sync_fid_vecs(fid)
+    g_ml_fid_sym[fid] = SYM_MAIN
+    g_ml_sym_to_fid.insert(SYM_MAIN, fid)
     ml_begin_fn(mut m, fid)
-    if g_link_platform != NATIVE_WEB { mir_rpc_register(mut m, root) }
+    if g_ml_has_server_fn != 0 && g_link_platform != NATIVE_WEB {
+        ast_ensure_strs()
+        mir_rpc_register(mut m, root)
+    }
     var i = 0
     var count = 0
     while i < ast_clen(root) {
         let it = ast_child(root, i)
         if g_n_kind[it] == NK_TEST {
-            let sym = str.concat("__grace_test_", str.from_i64(count))
+            let sym_s = str.concat("__grace_test_", str.from_i64(count))
+            let sym = sym_intern_str(sym_s)
             g_ml_defined_fns.insert(sym, it)
-            let tfid = mir_add_fn(mut m, sym, 0, MT_VOID, 0)
-            let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL, MT_VOID, -1, -1, tfid, Vec[i64].new())
-            var a = Vec[i64].with_capacity(1)
-            a.push(ml_const_str(mut m, str.concat("  ok: ", g_n_s0.get(it))))
-            let _ = ml_emit_rt_call(mut m, "grace_println_str", MT_VOID, a)
+            let tfid = mir_add_fn(mut m, sym_s, 0, MT_VOID, 0)
+            ml_sync_fid_vecs(tfid)
+            g_ml_fid_sym[tfid] = sym
+            g_ml_fid_ast[tfid] = it
+            g_ml_sym_to_fid.insert(sym, tfid)
+            let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_CALL, MT_VOID, -1, -1, tfid, g_ml_empty_args)
+            let _ = ml_emit_rt_call1(mut m, ML_RT_PRINTLN_STR, MT_VOID, ml_const_str(mut m, str.concat("  ok: ", ast_str0(it))))
             count += 1
         }
         i += 1
     }
-    var args = Vec[i64].with_capacity(1)
-    args.push(ml_const_str(mut m, str.concat("test result: ok. ", str.concat(str.from_i64(count), " passed; 0 failed"))))
-    let _ = ml_emit_rt_call(mut m, "grace_println_str", MT_VOID, args)
+    let _ = ml_emit_rt_call1(mut m, ML_RT_PRINTLN_STR, MT_VOID, ml_const_str(mut m, str.concat("test result: ok. ", str.concat(str.from_i64(count), " passed; 0 failed"))))
     ml_emit_ret_ok(mut m, ml_const_i64(mut m, 0))
     ml_finalize_fn_blocks(mut m, fid)
 }
 
+fn ml_reserve_mir_mod(mut m: MirMod, ast_nodes: i64) {
+    if ast_nodes <= 60000 { return }
+    let est_in = if ast_nodes > 400000 { ast_nodes } else { ast_nodes / 2 }
+    let est_bb = est_in / 6
+    let est_aux = est_in / 4
+    let est_fn = est_in / 256 + 64
+    m.fn_flags.reserve(est_fn)
+    m.fn_nparams.reserve(est_fn)
+    m.fn_ret_ty.reserve(est_fn)
+    m.fn_entry_bb.reserve(est_fn)
+    m.fn_bb_first.reserve(est_fn)
+    m.fn_bb_last.reserve(est_fn)
+    m.fn_bb_count.reserve(est_fn)
+    m.fn_vreg_count.reserve(est_fn)
+    m.fn_frame_size.reserve(est_fn)
+    m.fn_param_vregs_start.reserve(est_fn)
+    m.fn_param_vregs.reserve(est_fn * 3)
+    m.bb_first.reserve(est_bb)
+    m.bb_last.reserve(est_bb)
+    m.bb_fn.reserve(est_bb)
+    m.bb_fn_prev.reserve(est_bb)
+    m.bb_fn_next.reserve(est_bb)
+    m.bb_dead.reserve(est_bb)
+    m.bb_loop_depth.reserve(est_bb)
+    m.in_op.reserve(est_in)
+    m.in_ty.reserve(est_in)
+    m.in_sub.reserve(est_in)
+    m.in_dst.reserve(est_in)
+    m.in_a.reserve(est_in)
+    m.in_b.reserve(est_in)
+    m.in_c.reserve(est_in)
+    m.in_imm.reserve(est_in)
+    m.in_bb.reserve(est_in)
+    m.in_prev.reserve(est_in)
+    m.in_next.reserve(est_in)
+    m.in_dead.reserve(est_in)
+    m.in_aux_start.reserve(est_in)
+    m.in_aux_len.reserve(est_in)
+    m.aux_a.reserve(est_aux)
+    m.aux_b.reserve(est_aux)
+    m.vreg_ty.reserve(est_in)
+    m.vreg_def.reserve(est_in)
+}
+
 pub fn mir_lower_module(mod_node: i64, checked_arith: bool, is_test_runner: bool) -> MirMod {
     ml_init()
-    g_ml_str_fns = StrVec.with_capacity(128)
-    g_ml_runtime = Dict.with_capacity(512)
-    g_ml_owner = Dict.with_capacity(128)
     g_ml_checked_arith = if checked_arith { 1 } else { 0 }
     var m = mir_new()
+    ml_reserve_mir_mod(mut m, g_n_kind.len())
     ml_prescan(mod_node)
     if is_test_runner { ml_test_main(mut m, mod_node) }
-    else { let _ = ml_queue_fn(mut m, "main") }
-    let _ = ml_queue_fn(mut m, "grace_rt_init")
+    else { let _ = ml_queue_fn_sym(mut m, SYM_MAIN) }
+    let _ = ml_queue_fn_sym(mut m, ML_RT_RT_INIT)
     var i = 0
     while i < g_ml_exports.len() {
-        let _ = ml_queue_fn(mut m, g_ml_exports.get(i))
+        let _ = ml_queue_fn_sym(mut m, g_ml_exports[i])
         i += 1
     }
     var fid = 0
     while fid < m.fn_names.len() {
-        let f = g_ml_defined_fns.get_or(m.fn_names.get(fid), -1)
+        var f: i64 = -1
+        if fid < g_ml_fid_ast.len() { f = g_ml_fid_ast[fid] }
+        else { f = g_ml_defined_fns.get_or(sym_intern_str(m.fn_names.get(fid)), -1) }
         if f >= 0 && m.fn_entry_bb[fid] < 0 { ml_lower_body(mut m, fid, f, mod_node) }
         fid += 1
     }
@@ -6194,14 +7371,14 @@ pub fn mir_lower_module(mod_node: i64, checked_arith: bool, is_test_runner: bool
     // MIR IDs, publish exactly the declared names at the export boundary.
     i = 0
     while i < g_ml_exports.len() {
-        let sym = g_ml_exports.get(i)
+        let sym: i64 = g_ml_exports[i]
         let f = g_ml_defined_fns.get_or(sym, -1)
-        let name = g_n_s0.get(f)
-        let id = mir_find_fn(m, sym)
+        let name = ast_str0(f)
+        let id = g_ml_sym_to_fid.get_or(sym, -1)
         let prior = mir_find_fn(m, name)
         if prior >= 0 && prior != id {
             diag_error("duplicate_export", str.concat("duplicate exported function ", name), g_n_start[f], g_n_end[f], "")
-        } else {
+        } else if id >= 0 {
             m.fn_names.set(id, name)
             m.fn_name_map.insert(name, id)
         }
@@ -6213,6 +7390,7 @@ pub fn mir_lower_module(mod_node: i64, checked_arith: bool, is_test_runner: bool
 // Non-lexical last-use scan for early RAII drops of pure memory containers
 // (e.g. drops 32 MiB `Bytes` buffer right after Base64 encode, before decode)
 // plus safe last-use ownership transfer of owned `str` locals into `json.parse`.
+// Uses a zero-allocation flat-stack + O(1) direct-indexed `g_nll_slot[sym]`.
 
 fn ml_nll_can_early_drop(dk: i64) -> bool {
     dk == LK_OWNED_STR || dk == LK_VEC || dk == LK_STACK_VEC ||
@@ -6224,131 +7402,217 @@ fn ml_nll_can_early_drop(dk: i64) -> bool {
         dk == LK_JSON || dk == LK_JSON_BUILDER || dk == LK_REGEX
 }
 
+fn ml_nll_expr_may_drop(e: i64) -> bool {
+    if e < 0 { return false }
+    let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT || k == NK_LIT_BOOL || k == NK_LIT_FLOAT ||
+        k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_CHAR ||
+        k == NK_LIT_BYTE || k == NK_LIT_TAGSTR ||
+        k == NK_PATH || k == NK_FIELD_ACCESS || k == NK_CAST ||
+        k == NK_CLOSURE || k == NK_TUPLE || k == NK_IS ||
+        k == NK_IF || k == NK_MATCH
+    {
+        return false
+    }
+    if k == NK_BINARY { return g_n_i0[e] == BOP_ADD }
+    if k == NK_UNARY { return g_n_i0[e] == UOP_TAKE }
+    if k == NK_INDEX {
+        let bk = ml_infer_expr_kind(g_n_i0[e])
+        return bk == LK_STRVEC || bk == LK_DICT
+    }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[e]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let csym: i64 = g_n_sym0[cal]
+            if ml_loc_find_sym(csym) < 0 {
+                let ext = g_ml_ext_fn_ret_lk.get_or(csym, -1)
+                if ext >= 0 { return ml_drop_sym_id(ext) > 0 }
+                let nid = mod_resolve_local_sym(g_ml_cur_mod, csym)
+                if nid >= 0 && g_n_kind[nid] == NK_FN {
+                    let ms = mod_mangle_sym(g_res_mod, g_res_sym)
+                    let rk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
+                    if ml_drop_sym_id(rk) > 0 { return true }
+                    if g_ml_struct_drop_fn.len() > 0 {
+                        let rst = g_ml_fn_ret_stype.get_or(ms, 0)
+                        if rst > 0 && ml_struct_drop_sym_id(rst) > 0 { return true }
+                    }
+                    return false
+                }
+            }
+        }
+        return false
+    }
+    if k == NK_METHOD_CALL {
+        let msym: i64 = g_n_sym0[e]
+        if (sym_flags(msym) & (SYMF_MTH_RET_INT | SYMF_MTH_RET_BOOL)) != 0 { return false }
+        let r: i64 = g_n_i0[e]
+        if r >= 0 && g_n_kind[r] == NK_PATH {
+            let rsym: i64 = g_n_sym0[r]
+            if (sym_flags(rsym) & SYMF_STD_INTRINSIC) != 0 && rsym != SYM_RT { return false }
+            let li = ml_loc_find_sym(rsym)
+            if li >= 0 {
+                let lk = g_ml_loc_kind[li]
+                if lk_is_vec(lk) || lk == LK_HASHMAP || lk == LK_HASHSET || lk == LK_STRMAP || lk == LK_BITSET || lk == LK_DEQUE || lk == LK_HEAP {
+                    return false
+                }
+            } else {
+                let tmod = mod_resolve_alias_sym(g_ml_cur_mod, rsym)
+                if tmod >= 0 {
+                    let nid = mod_resolve_member_sym(tmod, msym)
+                    if nid >= 0 && g_n_kind[nid] == NK_FN {
+                        let ms = mod_mangle_sym(tmod, msym)
+                        let rk = g_ml_fn_ret_kind.get_or(ms, LK_SCALAR)
+                        if ml_drop_sym_id(rk) > 0 { return true }
+                        if g_ml_struct_drop_fn.len() > 0 {
+                            let rst = g_ml_fn_ret_stype.get_or(ms, 0)
+                            if rst > 0 && ml_struct_drop_sym_id(rst) > 0 { return true }
+                        }
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    }
+    if k == NK_STRUCT_LIT { return g_ml_struct_drop_fn.len() > 0 }
+    true
+}
+
 fn ml_is_json_parse_call(e: i64) -> bool {
     if e < 0 || g_n_kind[e] != NK_METHOD_CALL || ast_clen(e) != 1 { return false }
-    if !str.eq(g_n_s0.get(e), "parse") { return false }
+    if g_n_sym0[e] != SYM_PARSE { return false }
     let target = native_std_symbol("grace_json___parse_owned")
-    if str.len(target) == 0 || !g_ml_defined_fns.contains(target) { return false }
+    if str.len(target) == 0 || !g_ml_defined_fns.contains(sym_intern_str(target)) { return false }
     let r = g_n_i0[e]
     if r < 0 { return false }
     if g_n_kind[r] == NK_PATH {
-        let name = g_n_s0.get(r)
-        if ml_loc_find(name) >= 0 { return false }
-        let mid = mod_resolve_alias(g_ml_cur_mod, name)
+        let rsym: i64 = g_n_sym0[r]
+        if ml_loc_find_sym(rsym) >= 0 { return false }
+        let mid = mod_resolve_alias_sym(g_ml_cur_mod, rsym)
         if mid >= 0 {
-            let mk = g_mod_key.get(mid)
-            return str.eq(mk, "std.json") || str.eq(mk, "std.json_pure")
+            let mks: i64 = g_mod_key_sym[mid]
+            return mks == SYM_MOD_STD_JSON || mks == SYM_MOD_STD_JSON_PURE
         }
-        let nid = mod_resolve_local(g_ml_cur_mod, name)
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, rsym)
         if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
-            let mk = g_mod_key.get(g_res_mod)
-            return (str.eq(mk, "std.json") && str.eq(g_res_name, "JsonDoc")) ||
-                (str.eq(mk, "std.json_pure") && str.eq(g_res_name, "PureJsonDoc"))
+            let mks: i64 = g_mod_key_sym[g_res_mod]
+            return (mks == SYM_MOD_STD_JSON && g_res_sym == SYM_JSONDOC) ||
+                (mks == SYM_MOD_STD_JSON_PURE && g_res_sym == SYM_PURE_JSONDOC)
         }
-        return str.eq(name, "JsonDoc")
+        return rsym == SYM_JSONDOC
     }
     if g_n_kind[r] == NK_FIELD_ACCESS && g_n_kind[g_n_i0[r]] == NK_PATH {
-        let mid = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(g_n_i0[r]))
+        let mid = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[g_n_i0[r]])
         if mid >= 0 {
-            let mk = g_mod_key.get(mid)
-            let fld = g_n_s0.get(r)
-            return (str.eq(mk, "std.json") && str.eq(fld, "JsonDoc")) ||
-                (str.eq(mk, "std.json_pure") && str.eq(fld, "PureJsonDoc"))
+            let mks: i64 = g_mod_key_sym[mid]
+            let fsym: i64 = g_n_sym0[r]
+            return (mks == SYM_MOD_STD_JSON && fsym == SYM_JSONDOC) ||
+                (mks == SYM_MOD_STD_JSON_PURE && fsym == SYM_PURE_JSONDOC)
         }
     }
     false
 }
 
-fn ml_nll_pin_returned_paths(e: i64, mut pinned: StrMap) {
+fn ml_nll_mark(sym: i64, stmt_idx: i64) {
+    if sym <= 0 || sym >= g_nll_slot.len() { return }
+    let slot: i64 = g_nll_slot[sym]
+    if slot < 0 { return }
+    if stmt_idx < 0 { g_nll_pin[slot] = 1 }
+    else { g_nll_lu[slot] = stmt_idx }
+}
+
+fn ml_nll_pin_returned_paths(e: i64) {
     if e < 0 { return }
     let k: i64 = g_n_kind[e]
     if k == NK_PATH {
-        pinned.insert(g_n_s0.get(e), 1)
+        ml_nll_mark(g_n_sym0[e], -1)
     } else if k == NK_FIELD_ACCESS || k == NK_INDEX {
-        ml_nll_pin_returned_paths(g_n_i0[e], mut pinned)
+        ml_nll_pin_returned_paths(g_n_i0[e])
     } else if k == NK_BLOCK {
-        ml_nll_pin_returned_paths(g_n_i0[e], mut pinned)
+        ml_nll_pin_returned_paths(g_n_i0[e])
     } else if k == NK_IF {
-        ml_nll_pin_returned_paths(g_n_i1[e], mut pinned)
-        ml_nll_pin_returned_paths(g_n_i2[e], mut pinned)
+        ml_nll_pin_returned_paths(g_n_i1[e])
+        ml_nll_pin_returned_paths(g_n_i2[e])
     } else if k == NK_MATCH {
         var ai: i64 = 0
         while ai < ast_clen(e) {
-            ml_nll_pin_returned_paths(g_n_i2[ast_child(e, ai)], mut pinned)
+            ml_nll_pin_returned_paths(g_n_i2[ast_child(e, ai)])
             ai += 1
         }
     } else if k == NK_BINARY && g_n_i0[e] == BOP_COALESCE {
-        ml_nll_pin_returned_paths(g_n_i1[e], mut pinned)
-        ml_nll_pin_returned_paths(g_n_i2[e], mut pinned)
+        ml_nll_pin_returned_paths(g_n_i1[e])
+        ml_nll_pin_returned_paths(g_n_i2[e])
     }
 }
 
 fn ml_nll_safe_mod_call(r: i64) -> bool {
     if r < 0 || g_n_kind[r] != NK_PATH { return false }
-    let nm = g_n_s0.get(r)
-    if ml_loc_find(nm) >= 0 { return false }
-    let mid = mod_resolve_alias(g_ml_cur_mod, nm)
+    let rsym: i64 = g_n_sym0[r]
+    if ml_loc_find_sym(rsym) >= 0 { return false }
+    let mid = mod_resolve_alias_sym(g_ml_cur_mod, rsym)
     if mid < 0 { return false }
-    let mk = g_mod_key.get(mid)
-    str.eq(mk, "std.enc") || str.eq(mk, "std.crypto") || str.eq(mk, "std.crypto_pure") ||
-        str.eq(mk, "std.hash") || str.eq(mk, "std.fs") || str.eq(mk, "std.str") ||
-        str.eq(mk, "std.json") || str.eq(mk, "std.json_pure") || str.eq(mk, "std.bits") ||
-        str.eq(mk, "std.io") || str.eq(mk, "std.sort")
+    (ml_mth_fl(g_mod_key_sym[mid]) & MF_NLL_SAFE_MOD) != 0
 }
 
-fn ml_nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMap) {
+fn ml_nll_scan_node(id: i64, stmt_idx: i64) {
     if id < 0 { return }
     let k: i64 = g_n_kind[id]
     if k == NK_PATH {
-        let nm = g_n_s0.get(id)
-        if stmt_idx < 0 { pinned.insert(nm, 1) }
-        else { last_use.insert(nm, stmt_idx) }
+        ml_nll_mark(g_n_sym0[id], stmt_idx)
         return
     }
-    if k == NK_UNARY {
-        let op: i64 = g_n_i0[id]
-        if op == UOP_TAKE || op == UOP_MUT {
-            ml_nll_pin_returned_paths(g_n_i1[id], mut pinned)
-        }
-        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+    if k == NK_LIT_INT || k == NK_LIT_STR || k == NK_LIT_BOOL || k == NK_LIT_FLOAT ||
+        k == NK_LIT_CHAR || k == NK_LIT_BYTE || k == NK_LIT_CSTR || k == NK_LIT_BSTR ||
+        k == NK_LIT_TAGSTR || k == NK_CONTINUE
+    {
         return
     }
     if k == NK_BINARY {
-        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
-        ml_nll_scan_node(g_n_i2[id], stmt_idx, mut last_use, mut pinned)
-        return
-    }
-    if k == NK_ASSIGN {
-        let t: i64 = g_n_i1[id]
-        let v: i64 = g_n_i2[id]
-        if t >= 0 && g_n_kind[t] == NK_PATH { pinned.insert(g_n_s0.get(t), 1) }
-        if v >= 0 && g_n_kind[v] == NK_PATH { pinned.insert(g_n_s0.get(v), 1) }
-        ml_nll_pin_returned_paths(v, mut pinned)
-        ml_nll_scan_node(t, stmt_idx, mut last_use, mut pinned)
-        ml_nll_scan_node(v, stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx)
+        ml_nll_scan_node(g_n_i2[id], stmt_idx)
         return
     }
     if k == NK_INDEX || k == NK_RANGE || k == NK_CATCH {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
-        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx)
         return
     }
     if k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS || k == NK_TRY ||
-        k == NK_BECOME || k == NK_COMPTIME
+        k == NK_BECOME || k == NK_COMPTIME || k == NK_STMT_EXPR || k == NK_LOOP
     {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
         return
     }
-    if k == NK_RETURN || k == NK_THROW || k == NK_BREAK {
-        ml_nll_pin_returned_paths(g_n_i0[id], mut pinned)
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
-        return
-    }
-    if k == NK_HANDLE || k == NK_WITH {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[id]
+        let msym: i64 = g_n_sym0[id]
+        let is_raw_mem = r >= 0 && g_n_kind[r] == NK_PATH &&
+            (g_n_sym0[r] == SYM_MEM || g_n_sym0[r] == SYM_SYS || g_n_sym0[r] == SYM_ATOMIC)
+        let is_json_p = msym == SYM_PARSE && ml_is_json_parse_call(id)
+        let is_safe_mod = ml_nll_safe_mod_call(r)
+        var has_mut_arg = false
+        let cl = ast_clen(id)
+        var ai: i64 = 0
+        while ai < cl {
+            if g_n_i1[ast_child(id, ai)] != 0 { has_mut_arg = true; break }
+            ai += 1
+        }
+        let is_borrow_arg = is_raw_mem || has_mut_arg || !is_safe_mod ||
+            (!is_json_p && msym == SYM_PARSE)
+        if (ml_mth_fl(msym) & MF_NLL_BORROW_RECV) != 0 {
+            ml_nll_scan_node(r, -1)
+        } else {
+            ml_nll_scan_node(r, stmt_idx)
+        }
         var i: i64 = 0
-        while i < ast_clen(id) {
-            ml_nll_scan_node(ast_child(id, i), -1, mut last_use, mut pinned)
+        while i < cl {
+            let ch = ast_child(id, i)
+            let av: i64 = g_n_i0[ch]
+            if is_borrow_arg || g_n_i1[ch] != 0 {
+                ml_nll_scan_node(av, -1)
+            } else {
+                ml_nll_scan_node(av, stmt_idx)
+            }
             i += 1
         }
         return
@@ -6358,133 +7622,113 @@ fn ml_nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: St
         // Any arbitrary user function call may stash a shallow container header
         // into a `mut` parameter, a global, or its returned struct. Only known
         // non-aliasing print builtins leave arguments unpinned.
-        var non_aliasing = false
-        if cal >= 0 && g_n_kind[cal] == NK_PATH {
-            let cn = g_n_s0.get(cal)
-            if str.eq(cn, "println") || str.eq(cn, "print") || str.eq(cn, "eprintln") ||
-                str.eq(cn, "eprint") || str.eq(cn, "assert")
-            {
-                non_aliasing = true
-            }
-        }
-        ml_nll_scan_node(cal, stmt_idx, mut last_use, mut pinned)
+        let non_aliasing = cal >= 0 && g_n_kind[cal] == NK_PATH && (ml_mth_fl(g_n_sym0[cal]) & MF_NLL_PRINT_FN) != 0
+        ml_nll_scan_node(cal, stmt_idx)
         var i: i64 = 0
-        while i < ast_clen(id) {
+        let cl = ast_clen(id)
+        while i < cl {
             let ch = ast_child(id, i)
             let av: i64 = g_n_i0[ch]
             if !non_aliasing || g_n_i1[ch] != 0 {
-                ml_nll_scan_node(av, -1, mut last_use, mut pinned)
+                ml_nll_scan_node(av, -1)
             } else {
-                ml_nll_scan_node(av, stmt_idx, mut last_use, mut pinned)
+                ml_nll_scan_node(av, stmt_idx)
             }
             i += 1
         }
         return
     }
-    if k == NK_METHOD_CALL {
-        let r: i64 = g_n_i0[id]
-        let mth = g_n_s0.get(id)
-        let is_raw_mem = r >= 0 && g_n_kind[r] == NK_PATH &&
-            (str.eq(g_n_s0.get(r), "__mem") || str.eq(g_n_s0.get(r), "__sys") || str.eq(g_n_s0.get(r), "__atomic"))
-        let is_json_p = ml_is_json_parse_call(id)
-        let is_safe_mod = ml_nll_safe_mod_call(r)
-        var has_mut_arg = false
-        var ai: i64 = 0
-        while ai < ast_clen(id) {
-            let ch = ast_child(id, ai)
-            if g_n_i1[ch] != 0 { has_mut_arg = true; break }
-            ai += 1
-        }
-        let is_borrow_arg = is_raw_mem || has_mut_arg || !is_safe_mod ||
-            (!is_json_p && str.eq(mth, "parse"))
-        let is_borrow_recv = str.eq(mth, "json") || str.eq(mth, "data_ptr") ||
-            str.eq(mth, "as_ptr") || str.eq(mth, "ptr") || str.eq(mth, "raw_ptr") ||
-            str.eq(mth, "as_bytes") || str.eq(mth, "as_str") || str.eq(mth, "view") ||
-            str.eq(mth, "iter")
-        if is_borrow_recv {
-            ml_nll_scan_node(r, -1, mut last_use, mut pinned)
-        } else {
-            ml_nll_scan_node(r, stmt_idx, mut last_use, mut pinned)
-        }
-        var i: i64 = 0
-        while i < ast_clen(id) {
-            let ch = ast_child(id, i)
-            let av: i64 = g_n_i0[ch]
-            if is_borrow_arg || g_n_i1[ch] != 0 {
-                ml_nll_scan_node(av, -1, mut last_use, mut pinned)
-            } else {
-                ml_nll_scan_node(av, stmt_idx, mut last_use, mut pinned)
-            }
-            i += 1
-        }
-        return
-    }
-    if k == NK_BLOCK {
-        var i: i64 = 0
-        while i < ast_clen(id) { ml_nll_scan_node(ast_child(id, i), stmt_idx, mut last_use, mut pinned); i += 1 }
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+    if k == NK_ASSIGN {
+        let t: i64 = g_n_i1[id]
+        let v: i64 = g_n_i2[id]
+        if t >= 0 && g_n_kind[t] == NK_PATH { ml_nll_mark(g_n_sym0[t], -1) }
+        if v >= 0 && g_n_kind[v] == NK_PATH { ml_nll_mark(g_n_sym0[v], -1) }
+        ml_nll_pin_returned_paths(v)
+        ml_nll_scan_node(t, stmt_idx)
+        ml_nll_scan_node(v, stmt_idx)
         return
     }
     if k == NK_STMT_LET || k == NK_STMT_VAR {
         let by_ref = g_n_i2[id] != 0 || (g_n_i0[id] >= 0 && g_n_kind[g_n_i0[id]] == NK_TY_REF)
         if by_ref {
-            ml_nll_scan_node(g_n_i1[id], -1, mut last_use, mut pinned)
+            ml_nll_scan_node(g_n_i1[id], -1)
         } else {
-            ml_nll_pin_returned_paths(g_n_i1[id], mut pinned)
-            ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+            ml_nll_pin_returned_paths(g_n_i1[id])
+            ml_nll_scan_node(g_n_i1[id], stmt_idx)
         }
         return
     }
-    if k == NK_STMT_EXPR {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        let cl = ast_clen(id)
+        while i < cl { ml_nll_scan_node(ast_child(id, i), stmt_idx); i += 1 }
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
+        return
+    }
+    if k == NK_IF {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx)
+        ml_nll_scan_node(g_n_i2[id], stmt_idx)
+        return
+    }
+    if k == NK_WHILE || k == NK_FOR {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx)
+        return
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[id]
+        if op == UOP_TAKE || op == UOP_MUT {
+            ml_nll_pin_returned_paths(g_n_i1[id])
+        }
+        ml_nll_scan_node(g_n_i1[id], stmt_idx)
+        return
+    }
+    if k == NK_RETURN || k == NK_THROW || k == NK_BREAK {
+        ml_nll_pin_returned_paths(g_n_i0[id])
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
         return
     }
     if k == NK_STMT_ASSERT || k == NK_STMT_CHECK {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
-        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx)
         return
     }
     if k == NK_STMT_DEFER {
         // Pin all locals referenced inside `defer`/`errdefer` until block exit!
-        ml_nll_scan_node(g_n_i0[id], -1, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i0[id], -1)
         return
     }
-    if k == NK_IF {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
-        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
-        ml_nll_scan_node(g_n_i2[id], stmt_idx, mut last_use, mut pinned)
-        return
-    }
-    if k == NK_WHILE || k == NK_FOR {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
-        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
-        return
-    }
-    if k == NK_LOOP {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+    if k == NK_HANDLE || k == NK_WITH {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            ml_nll_scan_node(ast_child(id, i), -1)
+            i += 1
+        }
         return
     }
     if k == NK_MATCH {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
         var i: i64 = 0
         while i < ast_clen(id) {
             let arm = ast_child(id, i)
-            ml_nll_scan_node(g_n_i1[arm], stmt_idx, mut last_use, mut pinned)
-            ml_nll_scan_node(g_n_i2[arm], stmt_idx, mut last_use, mut pinned)
+            ml_nll_scan_node(g_n_i1[arm], stmt_idx)
+            ml_nll_scan_node(g_n_i2[arm], stmt_idx)
             i += 1
         }
         return
     }
     if k == NK_VNODE_ELEM || k == NK_VNODE_IF || k == NK_VNODE_FOR {
         if k == NK_VNODE_IF || k == NK_VNODE_FOR {
-            ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+            ml_nll_scan_node(g_n_i0[id], stmt_idx)
         }
         var j: i64 = 0
-        while j < ast_clen(id) { ml_nll_scan_node(ast_child(id, j), stmt_idx, mut last_use, mut pinned); j += 1 }
+        while j < ast_clen(id) { ml_nll_scan_node(ast_child(id, j), stmt_idx); j += 1 }
         return
     }
     if k == NK_VATTR || k == NK_VNODE_TEXT || k == NK_VNODE_RAW || k == NK_VNODE_COMP || k == NK_VNODE_CODE || k == NK_VNODE_STMT {
-        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i0[id], stmt_idx)
         return
     }
     if k == NK_INTERP_STR || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_STRUCT_LIT || k == NK_VIEW {
@@ -6493,48 +7737,44 @@ fn ml_nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: St
         while i < ast_clen(id) {
             let ch = ast_child(id, i)
             let ev = if g_n_kind[ch] == NK_ARG { g_n_i0[ch] } else { ch }
-            if pin_elems { ml_nll_pin_returned_paths(ev, mut pinned) }
-            ml_nll_scan_node(ev, stmt_idx, mut last_use, mut pinned)
+            if pin_elems { ml_nll_pin_returned_paths(ev) }
+            ml_nll_scan_node(ev, stmt_idx)
             i += 1
         }
         return
     }
     if k == NK_CLOSURE || k == NK_HANDLER || k == NK_FN {
         if k == NK_CLOSURE {
-            ml_nll_scan_node(g_n_i0[id], -1, mut last_use, mut pinned)
+            ml_nll_scan_node(g_n_i0[id], -1)
         } else if k == NK_FN {
-            ml_nll_scan_node(g_n_i2[id], -1, mut last_use, mut pinned)
+            ml_nll_scan_node(g_n_i2[id], -1)
         } else {
             var i: i64 = 0
-            while i < ast_clen(id) { ml_nll_scan_node(ast_child(id, i), -1, mut last_use, mut pinned); i += 1 }
+            while i < ast_clen(id) { ml_nll_scan_node(ast_child(id, i), -1); i += 1 }
         }
-        return
     }
 }
 
 // Safely transfers ownership of a last-use, non-pinned local `LK_OWNED_STR`
 // (which this block was already scheduled to `grace_str_free`) directly into
 // `PureJsonDoc.__parse_owned`, eliminating a full input copy and halving peak RSS.
-fn ml_try_emit_json_parse_owned(
-    mut m: MirMod, e: i64, dm: i64, stmt_idx: i64, is_tail: bool,
-    last_use: StrMap, pinned: StrMap,
-) -> i64 {
+fn ml_try_emit_json_parse_owned(mut m: MirMod, e: i64, dm: i64, stmt_idx: i64, is_tail: bool) -> i64 {
+    if g_ml_drop_kind.len() <= dm { return -1 }
     if !ml_is_json_parse_call(e) { return -1 }
     let arg = g_n_i0[ast_child(e, 0)]
     if arg < 0 || g_n_kind[arg] != NK_PATH { return -1 }
-    let aname = g_n_s0.get(arg)
-    if pinned.contains(aname) || g_ml_ret_vars.contains(aname) { return -1 }
-    if !is_tail && last_use.get_or(aname, -1) != stmt_idx { return -1 }
+    let asym: i64 = g_n_sym0[arg]
+    if ml_ret_var_has(asym) { return -1 }
     var di: i64 = g_ml_drop_kind.len() - 1
     while di >= dm {
-        if g_ml_drop_kind[di] == LK_OWNED_STR && str.eq(g_ml_drop_name.get(di), aname) {
+        if g_ml_drop_kind[di] == LK_OWNED_STR && g_ml_drop_sym[di] == asym {
+            if g_ml_drop_pin[di] != 0 { return -1 }
+            if !is_tail && g_ml_drop_lu[di] != stmt_idx { return -1 }
             let v = ml_emit_expr(mut m, arg)
             if g_ml_terminated != 0 { return -1 }
             ml_store_slot(mut m, g_ml_drop_slot[di], MT_PTR, 0, ml_zero_val(mut m, MT_PTR, 0))
             g_ml_drop_kind[di] = 0
-            var args = Vec[i64].with_capacity(1)
-            args.push(v)
-            return ml_emit_rt_call(mut m, "grace_json___parse_owned", MT_PTR, args)
+            return ml_emit_rt_call1(mut m, ML_RT_JSON_PARSE_OWNED, MT_PTR, v)
         }
         di -= 1
     }
@@ -6549,55 +7789,94 @@ fn ml_emit_block(mut m: MirMod, blk: i64, want_ref: bool) -> i64 {
     let df = g_ml_defer_expr.len()
     let n = ast_clen(blk)
 
-    var last_use = StrMap.with_capacity(16)
-    var pinned = StrMap.with_capacity(8)
-    var declared = StrMap.with_capacity(16)
+    let nll_base = g_nll_sym.len()
+    var has_droppable: i64 = 0
     var i: i64 = 0
     while i < n {
         let st = ast_child(blk, i)
         let sk: i64 = g_n_kind[st]
         if sk == NK_STMT_LET || sk == NK_STMT_VAR {
-            let bn = g_n_s0.get(st)
-            if str.len(bn) > 0 {
-                if declared.contains(bn) { pinned.insert(bn, 1) }
-                else { declared.insert(bn, 1) }
+            let bsym: i64 = g_n_sym0[st]
+            if bsym > 0 && bsym != SYM_UNDERSCORE {
+                if bsym >= g_nll_slot.len() { ml_ensure_sym_arrays() }
+                let ex: i64 = g_nll_slot[bsym]
+                if ex >= nll_base {
+                    g_nll_pin[ex] = 1
+                } else {
+                    let slot = g_nll_sym.len()
+                    g_nll_sym.push(bsym)
+                    g_nll_lu.push(-1)
+                    g_nll_pin.push(0)
+                    g_nll_slot[bsym] = slot
+                }
+                if has_droppable == 0 && !ml_ret_var_has(bsym) && g_n_i2[st] == 0 {
+                    let ty_a: i64 = g_n_i0[st]
+                    if (ty_a < 0 || g_n_kind[ty_a] != NK_TY_REF) && ml_nll_expr_may_drop(g_n_i1[st]) {
+                        has_droppable = 1
+                    }
+                }
             }
-            let by_ref = g_n_i2[st] != 0 || (g_n_i0[st] >= 0 && g_n_kind[g_n_i0[st]] == NK_TY_REF)
-            if by_ref { ml_nll_scan_node(g_n_i1[st], -1, mut last_use, mut pinned) }
-            else { ml_nll_pin_returned_paths(g_n_i1[st], mut pinned) }
         }
-        ml_nll_scan_node(st, i, mut last_use, mut pinned)
         i += 1
     }
     let tail = g_n_i0[blk]
-    let tail_json_owned = !want_ref && tail >= 0 && ml_is_json_parse_call(tail)
-    if tail >= 0 {
-        if tail_json_owned {
-            let jarg = g_n_i0[ast_child(tail, 0)]
-            if jarg >= 0 && g_n_kind[jarg] == NK_PATH {
-                last_use.insert(g_n_s0.get(jarg), n)
-            } else {
-                ml_nll_scan_node(tail, -1, mut last_use, mut pinned)
+    var tail_json_owned = false
+    var nll_end = g_nll_sym.len()
+    if has_droppable != 0 {
+        i = 0
+        while i < n {
+            let st = ast_child(blk, i)
+            let sk: i64 = g_n_kind[st]
+            if sk == NK_STMT_LET || sk == NK_STMT_VAR {
+                let by_ref = g_n_i2[st] != 0 || (g_n_i0[st] >= 0 && g_n_kind[g_n_i0[st]] == NK_TY_REF)
+                if by_ref { ml_nll_scan_node(g_n_i1[st], -1) }
+                else { ml_nll_pin_returned_paths(g_n_i1[st]) }
             }
-        } else {
-            ml_nll_scan_node(tail, -1, mut last_use, mut pinned)
+            ml_nll_scan_node(st, i)
+            i += 1
         }
+        if tail >= 0 {
+            tail_json_owned = !want_ref && ml_is_json_parse_call(tail)
+            if tail_json_owned {
+                let jarg = g_n_i0[ast_child(tail, 0)]
+                if jarg >= 0 && g_n_kind[jarg] == NK_PATH {
+                    ml_nll_mark(g_n_sym0[jarg], n)
+                } else {
+                    ml_nll_scan_node(tail, -1)
+                }
+            } else {
+                ml_nll_scan_node(tail, -1)
+            }
+        }
+        // Clear g_nll_slot before lowering statements so nested blocks reuse it!
+        var si = nll_base
+        while si < nll_end {
+            g_nll_slot[g_nll_sym[si]] = -1
+            si += 1
+        }
+    } else if nll_end > nll_base {
+        var si = nll_base
+        while si < nll_end {
+            g_nll_slot[g_nll_sym[si]] = -1
+            si += 1
+        }
+        g_nll_sym.set_len(nll_base)
+        g_nll_lu.set_len(nll_base)
+        g_nll_pin.set_len(nll_base)
+        nll_end = nll_base
     }
 
     i = 0
     while i < n && g_ml_terminated == 0 {
-        ml_emit_stmt_nll(mut m, ast_child(blk, i), dm, i, last_use, pinned)
-        if g_ml_terminated == 0 {
+        ml_emit_stmt_nll(mut m, ast_child(blk, i), dm, i, nll_base, nll_end)
+        if g_ml_terminated == 0 && g_ml_drop_kind.len() > dm {
             // Early non-lexical drop of any pure container owned by this block whose last use was `i`!
             var di: i64 = g_ml_drop_kind.len() - 1
             while di >= dm {
                 let dk: i64 = g_ml_drop_kind[di]
-                if dk != 0 && ml_nll_can_early_drop(dk) {
-                    let dnm = g_ml_drop_name.get(di)
-                    if !pinned.contains(dnm) && last_use.get_or(dnm, -1) == i {
-                        ml_emit_drop_one(mut m, dk, g_ml_drop_slot[di], g_ml_drop_sfn.get(di))
-                        g_ml_drop_kind[di] = 0
-                    }
+                if dk != 0 && g_ml_drop_pin[di] == 0 && g_ml_drop_lu[di] == i && ml_nll_can_early_drop(dk) {
+                    ml_emit_drop_one_sym(mut m, dk, g_ml_drop_slot[di], g_ml_drop_sfn[di])
+                    g_ml_drop_kind[di] = 0
                 }
                 di -= 1
             }
@@ -6610,7 +7889,7 @@ fn ml_emit_block(mut m: MirMod, blk: i64, want_ref: bool) -> i64 {
             v = ml_emit_ref_expr(mut m, tail)
         } else {
             if tail_json_owned {
-                v = ml_try_emit_json_parse_owned(mut m, tail, dm, n, true, last_use, pinned)
+                v = ml_try_emit_json_parse_owned(mut m, tail, dm, n, true)
             }
             if v < 0 && g_ml_terminated == 0 {
                 v = ml_emit_expr(mut m, tail)
@@ -6618,9 +7897,14 @@ fn ml_emit_block(mut m: MirMod, blk: i64, want_ref: bool) -> i64 {
         }
     }
     if g_ml_terminated == 0 {
-        let skip = if tail >= 0 && g_n_kind[tail] == NK_PATH { g_n_s0.get(tail) } else { "" }
+        let skip = if tail >= 0 && g_n_kind[tail] == NK_PATH { g_n_sym0[tail] } else { 0 }
         ml_emit_defers_from(mut m, df, false)
-        ml_emit_drops_from(mut m, dm, skip)
+        ml_emit_drops_from_sym(mut m, dm, skip)
+    }
+    if nll_end > nll_base {
+        g_nll_sym.set_len(nll_base)
+        g_nll_lu.set_len(nll_base)
+        g_nll_pin.set_len(nll_base)
     }
     ml_loc_truncate(lm)
     ml_drop_truncate(dm)
@@ -6628,7 +7912,16 @@ fn ml_emit_block(mut m: MirMod, blk: i64, want_ref: bool) -> i64 {
     v
 }
 
-fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, last_use: StrMap, pinned: StrMap) {
+fn ml_nll_lookup_slot(sym: i64, nll_base: i64, nll_end: i64) -> i64 {
+    var i: i64 = nll_base
+    while i < nll_end {
+        if g_nll_sym[i] == sym { return i }
+        i += 1
+    }
+    -1
+}
+
+fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, nll_base: i64, nll_end: i64) {
     if s < 0 || g_ml_terminated != 0 { return }
     let k = g_n_kind[s]
     let a = g_n_i0[s]
@@ -6646,7 +7939,7 @@ fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, last_use: Str
             let _ = ml_emit_expr(mut m, b)
             ml_emit_jmp(mut m, ok)
         } else {
-            let msg = if b >= 0 && g_n_kind[b] == NK_LIT_STR { g_n_s0.get(b) } else {
+            let msg = if b >= 0 && g_n_kind[b] == NK_LIT_STR { ast_str0(b) } else {
                 str.concat("assertion failed at ", ast_format_loc(g_n_start[s]))
             }
             ml_emit_trap(mut m, "assertion_failed", msg)
@@ -6655,41 +7948,47 @@ fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, last_use: Str
         return
     }
     if k != NK_STMT_VAR && k != NK_STMT_LET { let _ = ml_error(mut m, s, "unknown statement"); return }
-    let name = g_n_s0.get(s)
+    let nsym: i64 = g_n_sym0[s]
     let pat = g_n_i3[s]
     var tk = ml_encode_tuple_type_kinds(a)
-    if str.len(tk) == 0 { tk = ml_infer_expr_tkinds(b) }
     if pat >= 0 && g_n_kind[pat] == NK_PAT_TUPLE {
+        if tk == 0 { tk = ml_infer_expr_tkinds(b) }
         let v = ml_emit_expr(mut m, b)
         if g_ml_terminated == 0 { ml_bind_pat(mut m, pat, v, tk) }
         return
     }
-    if str.len(name) == 0 || str.eq(name, "_") { let _ = ml_emit_expr(mut m, b); return }
+    if nsym <= 0 || nsym == SYM_UNDERSCORE { let _ = ml_emit_expr(mut m, b); return }
     let by_ref = g_n_i2[s] != 0 || (a >= 0 && g_n_kind[a] == NK_TY_REF)
     var ve = ml_velem_from_type_in(a, g_ml_cur_mod)
     if !by_ref {
-        let su = ml_try_stack_unbox(mut m, name, b, ve)
+        let su = ml_try_stack_unbox(mut m, nsym, b, ve)
         if su >= 0 {
-            ml_loc_push_all(name, su, g_ml_su_kind, MT_PTR, 0, "", "", g_ml_su_velem, 0)
-            ml_drop_push(name, g_ml_su_kind, su)
+            ml_loc_push_all_sym(nsym, su, g_ml_su_kind, MT_PTR, 0, 0, 0, g_ml_su_velem, 0)
+            let ns = ml_nll_lookup_slot(nsym, nll_base, nll_end)
+            let lu = if ns >= 0 { g_nll_lu[ns] } else { -1 }
+            let pin = if ns >= 0 { g_nll_pin[ns] } else { 1 }
+            ml_drop_push_ex(nsym, g_ml_su_kind, su, 0, lu, pin)
             return
         }
     }
-    if str.len(ve) == 0 { ve = ml_infer_expr_velem(b) }
     var kind = ml_infer_expr_kind(b)
     let owned = g_ml_infer_owned
     let declared = ml_infer_type_node_kind(a)
     if declared != LK_SCALAR { kind = declared }
+    if ve == 0 && (kind == LK_FLAT_VEC || kind == LK_VEC) { ve = ml_infer_expr_velem(b) }
+    if tk == 0 && (kind == LK_TUPLE || kind == LK_FN) { tk = ml_infer_expr_tkinds(b) }
     var st = ml_resolve_type_struct_in(a, g_ml_cur_mod)
-    if str.len(st) == 0 { st = ml_infer_expr_stype(b) }
-    if str.len(ve) > 0 && lk_is_vec(kind) { kind = LK_FLAT_VEC }
+    if st == 0 && (kind == LK_SCALAR || (b >= 0 && g_n_kind[b] == NK_STRUCT_LIT)) {
+        st = ml_infer_expr_stype(b)
+    }
+    if ve != 0 && lk_is_vec(kind) { kind = LK_FLAT_VEC }
     if (k == NK_STMT_VAR || by_ref) && kind == LK_OWNED_STR { kind = LK_STR }
     var v = -1
     if by_ref {
         v = ml_emit_ref_expr(mut m, b)
     } else {
-        if stmt_idx >= 0 {
-            v = ml_try_emit_json_parse_owned(mut m, b, dm, stmt_idx, false, last_use, pinned)
+        if stmt_idx >= 0 && nll_end > nll_base {
+            v = ml_try_emit_json_parse_owned(mut m, b, dm, stmt_idx, false)
         }
         if v < 0 && g_ml_terminated == 0 {
             v = ml_emit_expr(mut m, b)
@@ -6697,21 +7996,29 @@ fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, last_use: Str
     }
     if g_ml_terminated != 0 { return }
     var mt = ml_lk_to_mty(kind)
-    if by_ref || str.len(st) > 0 { mt = MT_PTR }
+    if by_ref || st > 0 { mt = MT_PTR }
     let sub = ml_lk_to_vsub(kind)
     let slot = ml_value_slot(mut m, mt, sub)
     ml_store_slot(mut m, slot, mt, sub, v)
-    ml_loc_push_all(name, slot, kind, mt, sub, st, tk, ve, if by_ref { 1 } else { 0 })
-    if !by_ref && owned != 0 && !g_ml_ret_vars.contains(name) {
-        let drop = ml_struct_drop_sym(st)
-        if str.len(drop) > 0 { ml_drop_push_sfn(name, LK_STRUCT_DROP, slot, drop) }
-        else if str.len(ml_drop_sym(kind)) > 0 { ml_drop_push(name, kind, slot) }
+    ml_loc_push_all_sym(nsym, slot, kind, mt, sub, st, tk, ve, if by_ref { 1 } else { 0 })
+    if !by_ref && owned != 0 && !ml_ret_var_has(nsym) {
+        let drop_fn = ml_struct_drop_sym_id(st)
+        if drop_fn > 0 {
+            let ns = ml_nll_lookup_slot(nsym, nll_base, nll_end)
+            let lu = if ns >= 0 { g_nll_lu[ns] } else { -1 }
+            let pin = if ns >= 0 { g_nll_pin[ns] } else { 1 }
+            ml_drop_push_ex(nsym, LK_STRUCT_DROP, slot, drop_fn, lu, pin)
+        } else if ml_drop_sym_id(kind) > 0 {
+            let ns = ml_nll_lookup_slot(nsym, nll_base, nll_end)
+            let lu = if ns >= 0 { g_nll_lu[ns] } else { -1 }
+            let pin = if ns >= 0 { g_nll_pin[ns] } else { 1 }
+            ml_drop_push_ex(nsym, kind, slot, 0, lu, pin)
+        }
     }
 }
 
 fn ml_emit_stmt(mut m: MirMod, s: i64) {
-    let empty = StrMap.new()
-    ml_emit_stmt_nll(mut m, s, 0, -1, empty, empty)
+    ml_emit_stmt_nll(mut m, s, 0, -1, 0, 0)
 }
 
 fn ml_emit_if(mut m: MirMod, e: i64, want_ref: bool) -> i64 {
@@ -6742,18 +8049,16 @@ fn ml_emit_if(mut m: MirMod, e: i64, want_ref: bool) -> i64 {
 
 fn ml_collection_len(mut m: MirMod, collection: i64, ck: i64) -> i64 {
     if lk_is_str(ck) {
-        var args = Vec[i64].with_capacity(1)
-        args.push(collection)
-        return ml_emit_rt_call(mut m, "grace_str_len", MT_I64, args)
+        return ml_emit_rt_call1(mut m, ML_RT_STR_LEN, MT_I64, collection)
     }
     ml_emit_field_load(mut m, collection, 8, FT_I64, LK_SCALAR)
 }
 
-fn ml_bind_element(mut m: MirMod, it: i64, collection: i64, ck: i64, v: i64, name: str) {
+fn ml_bind_element(mut m: MirMod, it: i64, collection: i64, ck: i64, v: i64, name_sym: i64) {
     let ve = ml_infer_expr_velem(it)
     var tag = FT_I64
     var kind = LK_SCALAR
-    var st = ""
+    var st: i64 = 0
     var size = 8
     if lk_is_bytes(ck) || lk_is_str(ck) { tag = FT_U8; size = 1 }
     if ck == LK_STRVEC { kind = LK_STR }
@@ -6761,15 +8066,15 @@ fn ml_bind_element(mut m: MirMod, it: i64, collection: i64, ck: i64, v: i64, nam
         tag = ml_velem_ftag(ve)
         size = ml_velem_size(ve)
         kind = ml_velem_elem_lk(ve)
-        if ml_velem_is_struct(ve) { st = ml_velem_struct_name(ve) }
+        if ml_velem_is_struct(ve) { st = ml_velem_struct_sym(ve) }
     }
     let dp = if lk_is_str(ck) { collection } else { ml_load_slot(mut m, collection, MT_PTR, 0) }
     let off = ml_emit_arith_op(mut m, BOP_MUL, v, ml_const_i64(mut m, size))
     let ptr = ml_emit_arith_op(mut m, BOP_ADD, dp, off)
-    let val = if str.len(st) > 0 { ptr } else { ml_emit_field_load(mut m, ptr, 0, tag, kind) }
+    let val = if st > 0 { ptr } else { ml_emit_field_load(mut m, ptr, 0, tag, kind) }
     let elem = ml_alloc_slot(mut m, 8, 8)
     ml_store_slot(mut m, elem, ml_lk_to_mty(kind), 0, val)
-    ml_loc_push(name, elem, kind, st)
+    ml_loc_push_sym(name_sym, elem, kind, st)
 }
 
 fn ml_emit_loop(mut m: MirMod, e: i64) -> i64 {
@@ -6807,9 +8112,9 @@ fn ml_emit_loop(mut m: MirMod, e: i64) -> i64 {
         let v = ml_load_slot(mut m, ctr, MT_I64, 0)
         ml_emit_br_icmp(mut m, if incl { CC_SLE } else { CC_SLT }, v, limit, body, exit)
         ml_switch_bb(body)
-        if collection < 0 { ml_loc_push(g_n_s0.get(e), ctr, LK_SCALAR, "") }
+        if collection < 0 { ml_loc_push_sym(g_n_sym0[e], ctr, LK_SCALAR, 0) }
         else {
-            ml_bind_element(mut m, it, collection, ck, v, g_n_s0.get(e))
+            ml_bind_element(mut m, it, collection, ck, v, g_n_sym0[e])
         }
     } else {
         if k == NK_WHILE { ml_emit_condition(mut m, it, body, exit) }
@@ -6855,8 +8160,8 @@ fn ml_emit_loop(mut m: MirMod, e: i64) -> i64 {
 
 fn ml_bool_str(mut m: MirMod, v: i64) -> i64 {
     let dst = mir_new_vreg(mut m, MT_PTR)
-    let a = ml_const_str(mut m, "true")
-    let b = ml_const_str(mut m, "false")
+    let a = ml_const_sym_str(mut m, MS_TRUE_STR)
+    let b = ml_const_sym_str(mut m, MS_FALSE_STR)
     let _ = mir_emit(mut m, g_ml_cur_bb, MOP_SELECT, MT_PTR, 0, dst, ml_to_bool(mut m, v), a, b, 0)
     dst
 }
@@ -6865,7 +8170,7 @@ fn ml_print(mut m: MirMod, e: i64, name: str) -> i64 {
     let arg = if ast_clen(e) > 0 { g_n_i0[ast_child(e, 0)] } else { -1 }
     let lk = if arg >= 0 { ml_infer_expr_kind(arg) } else { LK_STR }
     let release = lk == LK_OWNED_STR && g_ml_infer_owned != 0
-    var v = if arg >= 0 { ml_emit_expr(mut m, arg) } else { ml_const_str(mut m, "") }
+    var v = if arg >= 0 { ml_emit_expr(mut m, arg) } else { ml_const_sym_str(mut m, 0) }
     if g_ml_terminated != 0 { return -1 }
     var sym = str.concat("grace_", name)
     if lk_is_str(lk) || lk == LK_BOOL {
@@ -6874,23 +8179,49 @@ fn ml_print(mut m: MirMod, e: i64, name: str) -> i64 {
         else { sym = str.concat(sym, "_str") }
     } else if lk == LK_FLOAT { sym = str.concat(sym, "_f64") }
     else { sym = str.concat(sym, "_i64") }
-    var args = Vec[i64].with_capacity(1)
-    args.push(v)
-    let _ = ml_emit_rt_call(mut m, sym, MT_VOID, args)
-    if release { let _ = ml_emit_rt_call(mut m, "grace_str_free", MT_VOID, args) }
+    let _ = ml_emit_rt_call1(mut m, sym_intern_str(sym), MT_VOID, v)
+    if release { let _ = ml_emit_rt_call1(mut m, ML_RT_STR_FREE, MT_VOID, v) }
     ml_const_i64(mut m, 0)
 }
 
-fn ml_emit_args(mut m: MirMod, e: i64, sym: str, recv: i64) -> Vec[i64] {
-    var args = Vec[i64].with_capacity(ast_clen(e) + 1)
-    if recv >= 0 { args.push(recv) }
+fn ml_push_args_sym(mut m: MirMod, e: i64, sym: i64, recv: i64) -> i64 {
+    let mark = g_ml_arg_stk.len()
+    let cl = ast_clen(e)
+    let rmask = if sym > 0 { g_ml_fn_ref_mask.get_or(sym, 0) } else { 0 }
+    if recv >= 0 { g_ml_arg_stk.push(recv) }
     var i = 0
-    while i < ast_clen(e) && g_ml_terminated == 0 {
+    while i < cl && g_ml_terminated == 0 {
         let arg = g_n_i0[ast_child(e, i)]
-        args.push(ml_emit_call_arg(mut m, sym, args.len(), arg))
+        let idx = g_ml_arg_stk.len() - mark
+        g_ml_arg_stk.push(ml_emit_call_arg_sym(mut m, sym, rmask, idx, arg))
         i += 1
     }
-    args
+    mark
+}
+
+fn ml_load_call_args(mark: i64, end: i64) {
+    g_ml_call_args.clear()
+    var i: i64 = mark
+    while i < end {
+        g_ml_call_args.push(g_ml_arg_stk[i])
+        i += 1
+    }
+}
+
+fn ml_vreg_fast_kind(m: MirMod, v: i64, e: i64) -> i64 {
+    if v >= 0 {
+        let mt: i64 = m.vreg_ty[v]
+        if mt == MT_I64 {
+            if e < 0 || g_n_kind[e] != NK_FIELD_ACCESS || sym_first(g_n_sym0[e]) >= 58 {
+                return LK_SCALAR
+            }
+        } else if mt == MT_BOOL {
+            return LK_BOOL
+        } else if mt == MT_F64 || mt == MT_F32 {
+            return LK_FLOAT
+        }
+    }
+    ml_infer_expr_kind(e)
 }
 
 // Only call after a consuming operation whose result cannot alias its input.
@@ -6900,107 +8231,125 @@ pub fn ml_release_text_temp(mut m: MirMod, e: i64, value: i64) {
     let k = g_n_kind[e]
     if k != NK_CALL && k != NK_METHOD_CALL && k != NK_INTERP_STR && k != NK_INDEX && k != NK_BINARY { return }
     if ml_infer_expr_kind(e) != LK_OWNED_STR || g_ml_infer_owned == 0 { return }
-    var args = Vec[i64].with_capacity(1)
-    args.push(value)
-    let _ = ml_emit_rt_call(mut m, "grace_str_free", MT_VOID, args)
+    let _ = ml_emit_rt_call1(mut m, ML_RT_STR_FREE, MT_VOID, value)
 }
 
-fn ml_release_text_args(mut m: MirMod, e: i64, args: Vec[i64]) {
+fn ml_release_text_args_stk(mut m: MirMod, e: i64, mark: i64) {
     var i = ast_clen(e)
     while i > 0 {
         i -= 1
-        ml_release_text_temp(mut m, g_n_i0[ast_child(e, i)], args[i])
+        ml_release_text_temp(mut m, g_n_i0[ast_child(e, i)], g_ml_arg_stk[mark + i])
     }
 }
 
-fn ml_direct(mut m: MirMod, e: i64, sym: str, recv: i64, tail: bool) -> i64 {
-    var args = ml_emit_args(mut m, e, sym, recv)
-    if g_ml_terminated != 0 { return -1 }
-    if args.len() != g_ml_fn_param_count.get_or(sym, -1) {
-        return ml_error(mut m, e, str.concat("argument count mismatch in call to ", sym))
+fn ml_direct_sym(mut m: MirMod, e: i64, sym: i64, recv: i64, tail: bool) -> i64 {
+    let mark = ml_push_args_sym(mut m, e, sym, recv)
+    if g_ml_terminated != 0 { g_ml_arg_stk.set_len(mark); return -1 }
+    let end = g_ml_arg_stk.len()
+    if end - mark != g_ml_fn_param_count.get_or(sym, -1) {
+        g_ml_arg_stk.set_len(mark)
+        return ml_error(mut m, e, str.concat("argument count mismatch in call to ", sym_str(sym)))
     }
     if !tail {
         let f = g_ml_defined_fns.get_or(sym, -1)
         // Emit the hint at its use, even in dev and when called via an
         // import alias. Only the standard module has intrinsic semantics.
-        if recv < 0 && f >= 0 && str.eq(g_mod_key.get(g_n_mod[f]), "std.hint") {
-            return ml_emit_rt_intrinsic(mut m, str.concat("hint_", g_n_s0.get(f)), args)
+        if recv < 0 && f >= 0 {
+            let mks: i64 = g_mod_key_sym[g_n_mod[f]]
+            if mks == SYM_MOD_STD_HINT {
+                ml_load_call_args(mark, end)
+                g_ml_arg_stk.set_len(mark)
+                return ml_emit_rt_intrinsic(mut m, str.concat("hint_", ast_str0(f)), g_ml_call_args)
+            }
+            ml_load_call_args(mark, end)
+            let result = ml_emit_direct_fn_call_sym(mut m, sym, g_ml_call_args)
+            if mks == SYM_MOD_STD_STR {
+                ml_release_text_args_stk(mut m, e, mark)
+            }
+            g_ml_arg_stk.set_len(mark)
+            return result
         }
-        let result = ml_emit_direct_fn_call(mut m, sym, args)
-        if recv < 0 && f >= 0 && str.eq(g_mod_key.get(g_n_mod[f]), "std.str") {
-            ml_release_text_args(mut m, e, args)
-        }
-        return result
+        ml_load_call_args(mark, end)
+        g_ml_arg_stk.set_len(mark)
+        return ml_emit_direct_fn_call_sym(mut m, sym, g_ml_call_args)
     }
-    let fid = ml_queue_fn(mut m, sym)
-    if fid < 0 { return ml_error(mut m, e, "tail call requires a Grace function") }
+    let fid = ml_queue_fn_sym(mut m, sym)
+    if fid < 0 { g_ml_arg_stk.set_len(mark); return ml_error(mut m, e, "tail call requires a Grace function") }
+    let nargs = end - mark
     var i = 0
-    while i < args.len() {
-        args[i] = ml_ensure_ty(mut m, args[i], ml_fn_param_mty_at(sym, i))
+    while i < nargs {
+        g_ml_arg_stk[mark + i] = ml_ensure_ty(mut m, g_ml_arg_stk[mark + i], ml_fn_param_mty_at_sym(sym, i))
         i += 1
     }
     ml_emit_defers_from(mut m, g_ml_defer_base, false)
-    ml_emit_drops_from(mut m, g_ml_drop_base, "")
+    ml_emit_drops_from_sym(mut m, g_ml_drop_base, 0)
     ml_emit_arena_pops(mut m, g_ml_arena_depth)
+    ml_load_call_args(mark, end)
+    g_ml_arg_stk.set_len(mark)
     if ml_is_pair(g_ml_fn_ret_lk) {
-        args.push(m.fn_param_vregs[m.fn_param_vregs_start[g_ml_fid] + m.fn_nparams[g_ml_fid] - 1])
+        g_ml_call_args.push(m.fn_param_vregs[m.fn_param_vregs_start[g_ml_fid] + m.fn_nparams[g_ml_fid] - 1])
     }
-    let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_TAILCALL, MT_VOID, -1, -1, fid, args)
+    let _ = mir_emit_call(mut m, g_ml_cur_bb, MOP_TAILCALL, MT_VOID, -1, -1, fid, g_ml_call_args)
     g_ml_terminated = 1
     -1
 }
 
 fn ml_call(mut m: MirMod, e: i64, tail: bool) -> i64 {
     let cal = g_n_i0[e]
-    if g_n_kind[cal] == NK_PATH && ml_loc_find(g_n_s0.get(cal)) < 0 {
-        let name = g_n_s0.get(cal)
-        if str.eq(name, "sizeof") || str.eq(name, "alignof") {
-            return ml_const_i64(mut m, ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], str.eq(name, "alignof")))
+    if g_n_kind[cal] == NK_PATH {
+        let csym: i64 = g_n_sym0[cal]
+        if ml_loc_find_sym(csym) < 0 {
+            if csym == SYM_SIZEOF || csym == SYM_ALIGNOF {
+                return ml_const_i64(mut m, ml_eval_sizeof_or_alignof(g_n_i0[ast_child(e, 0)], csym == SYM_ALIGNOF))
+            }
+            if csym == SYM_PRINT || csym == SYM_PRINTLN || csym == SYM_EPRINT || csym == SYM_EPRINTLN {
+                return ml_print(mut m, e, sym_str(csym))
+            }
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, csym)
+            if nid >= 0 && g_n_kind[nid] == NK_FN {
+                let sym = mod_mangle_sym(g_res_mod, g_res_sym)
+                if g_ml_defined_fns.contains(sym) { return ml_direct_sym(mut m, e, sym, -1, tail) }
+            }
+            if g_ml_ext_fn_ret_lk.contains(csym) { return ml_direct_sym(mut m, e, csym, -1, tail) }
+            let en_sym = ml_resolve_variant_en_sym(csym, csym)
+            if en_sym > 0 { return ml_variant_sym(mut m, en_sym, csym, e) }
+            return ml_error(mut m, e, str.concat("unknown function ", sym_str(csym)))
         }
-        if str.eq(name, "print") || str.eq(name, "println") || str.eq(name, "eprint") || str.eq(name, "eprintln") {
-            return ml_print(mut m, e, name)
-        }
-        let nid = mod_resolve_local(g_ml_cur_mod, name)
-        if nid >= 0 && g_n_kind[nid] == NK_FN {
-            let sym = mod_mangle(g_res_mod, g_res_name)
-            if g_ml_defined_fns.contains(sym) { return ml_direct(mut m, e, sym, -1, tail) }
-        }
-        if g_ml_ext_fn_ret_lk.contains(name) { return ml_direct(mut m, e, name, -1, tail) }
-        let key = ml_resolve_variant_key(name, name)
-        if str.len(key) > 0 { return ml_variant(mut m, key, e) }
-        return ml_error(mut m, e, str.concat("unknown function ", name))
     }
     let fnval = if g_n_kind[cal] == NK_CLOSURE {
         ml_emit_closure_val(mut m, cal, 0, 0, true)
     } else { ml_emit_expr(mut m, cal) }
-    let args = ml_emit_args(mut m, e, "", -1)
-    ml_emit_indirect_call(mut m, fnval, args)
+    let mark = ml_push_args_sym(mut m, e, 0, -1)
+    let end = g_ml_arg_stk.len()
+    ml_load_call_args(mark, end)
+    g_ml_arg_stk.set_len(mark)
+    ml_emit_indirect_call(mut m, fnval, g_ml_call_args)
 }
 
-fn ml_variant(mut m: MirMod, key: str, args: i64) -> i64 {
-    let name = g_ml_enum_names.get(g_ml_var_enum.get_or(key, 0))
-    ml_emit_enum_construct(mut m, name, g_ml_var_tag.get_or(key, 0), args)
+fn ml_variant_sym(mut m: MirMod, en_sym: i64, v_sym: i64, args: i64) -> i64 {
+    ml_emit_enum_construct_sym(mut m, en_sym, g_ml_var_tag.get_or(ml_pack2(en_sym, v_sym), 0), args)
 }
 
 // Use the public declaration for callback types and numeric coercions. The
 // implementation may receive an opaque handle or a raw closure pointer, which
 // cannot supply these types on its own.
 fn ml_ui_method(mut m: MirMod, e: i64, rk: i64, rv: i64) -> i64 {
-    if g_link_platform == NATIVE_WEB && rk == LK_UI_APP && str.eq(g_n_s0.get(e), "on_ssr") {
+    let msym: i64 = g_n_sym0[e]
+    if g_link_platform == NATIVE_WEB && rk == LK_UI_APP && msym == SYM_ON_SSR {
         // Do not construct the callback, including its closure or captures.
         return ml_const_i64(mut m, 0)
     }
-    let sym = native_ui_symbol(rk, g_n_s0.get(e))
-    let decl = g_ml_ui_methods.get_or(sym, -1)
-    if decl < 0 { return ml_error(mut m, e, str.concat("unknown UI method ", g_n_s0.get(e))) }
+    let usym = ml_ui_sym_id(rk, msym)
+    let decl = if usym > 0 { g_ml_ui_methods.get_or(usym, -1) } else { -1 }
+    if decl < 0 { return ml_error(mut m, e, str.concat("unknown UI method ", sym_str(msym))) }
     let np = ast_clen(decl)
     let instance = np > 0 && g_n_i2[ast_child(decl, 0)] != 0
     let first = if rv < 0 { 0 } else { 1 }
     if instance != (rv >= 0) || np != ast_clen(e) + first {
-        return ml_error(mut m, e, str.concat("invalid receiver or argument count for UI method ", g_n_s0.get(e)))
+        return ml_error(mut m, e, str.concat("invalid receiver or argument count for UI method ", sym_str(msym)))
     }
-    var args = Vec[i64].with_capacity(np)
-    if rv >= 0 { args.push(rv) }
+    let mark = g_ml_arg_stk.len()
+    if rv >= 0 { g_ml_arg_stk.push(rv) }
     var i = first
     while i < np {
         let arg = g_n_i0[ast_child(e, i - first)]
@@ -7012,248 +8361,315 @@ fn ml_ui_method(mut m: MirMod, e: i64, rk: i64, rv: i64) -> i64 {
             value = ml_emit_closure_val(mut m, arg, p0, p1, false)
         } else {
             value = ml_emit_expr(mut m, arg)
-            if g_ml_terminated != 0 { return -1 }
+            if g_ml_terminated != 0 { g_ml_arg_stk.set_len(mark); return -1 }
             let expected = ml_infer_type_node_kind(ty)
             if expected == LK_FLOAT {
-                value = ml_to_f64_numeric(mut m, value, ml_infer_expr_kind(arg))
-            } else if expected == LK_SCALAR && ml_infer_expr_kind(arg) == LK_FLOAT {
+                value = ml_to_f64_numeric(mut m, value, ml_vreg_fast_kind(m, value, arg))
+            } else if expected == LK_SCALAR && ml_vreg_fast_kind(m, value, arg) == LK_FLOAT {
                 let fp = ml_ensure_ty(mut m, value, MT_F64)
                 value = mir_new_vreg(mut m, MT_I64)
                 let _ = mir_emit(mut m, g_ml_cur_bb, MOP_F64_TO_I64, MT_I64, 0, value, fp, -1, -1, 0)
             }
         }
-        args.push(value)
+        g_ml_arg_stk.push(value)
         i += 1
     }
+    let end = g_ml_arg_stk.len()
+    ml_load_call_args(mark, end)
+    g_ml_arg_stk.set_len(mark)
     let result_ty = ml_type_node_to_mty(g_n_i1[decl])
-    let result = ml_emit_rt_call(mut m, sym, result_ty, args)
+    let result = ml_emit_rt_call_sym(mut m, usym, result_ty, g_ml_call_args)
     if result_ty == MT_VOID { return ml_const_i64(mut m, 0) }
     result
 }
 
 fn ml_method(mut m: MirMod, e: i64, tail: bool) -> i64 {
     let r = g_n_i0[e]
-    let method = g_n_s0.get(e)
-    let name = g_n_s0.get(r)
-    if str.eq(method, "rpc") || str.eq(method, "rpc_with_status") {
-        let rpc = mir_rpc_call(mut m, e, str.eq(method, "rpc_with_status"))
+    let msym: i64 = g_n_sym0[e]
+    let rsym: i64 = g_n_sym0[r]
+    if g_ml_has_server_fn != 0 && (msym == SYM_RPC || msym == SYM_RPC_WITH_STATUS) {
+        ast_ensure_strs()
+        let rpc = mir_rpc_call(mut m, e, msym == SYM_RPC_WITH_STATUS)
         if rpc >= 0 { return rpc }
     }
-    if str.eq(method, "byte_at") && g_proved_bounds.contains(ast_span_key(e)) {
+    if msym == SYM_BYTE_AT && g_proved_bounds.contains(ast_span_key(e)) {
         if ast_clen(e) == 1 && lk_is_str(ml_infer_expr_kind(r)) {
             return ml_emit_proved_byte(mut m, r, g_n_i0[ast_child(e, 0)])
         }
         if ast_clen(e) == 2 && g_n_kind[r] == NK_PATH {
-            let mid = mod_resolve_alias(g_ml_cur_mod, name)
-            if mid >= 0 && str.eq(g_mod_key.get(mid), "std.str") {
+            let mid = mod_resolve_alias_sym(g_ml_cur_mod, rsym)
+            if mid >= 0 && g_mod_key_sym[mid] == SYM_MOD_STD_STR {
                 return ml_emit_proved_byte(mut m, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)])
             }
         }
     }
-    if g_n_kind[r] == NK_INDEX && g_n_kind[g_n_i0[r]] == NK_PATH && str.eq(g_n_s0.get(g_n_i0[r]), "Vec") {
+    let rkind: i64 = g_n_kind[r]
+    if rkind == NK_INDEX && g_n_kind[g_n_i0[r]] == NK_PATH && g_n_sym0[g_n_i0[r]] == SYM_VEC {
         let ve = ml_velem_from_ctor_recv(r)
-        var args = ml_emit_args(mut m, e, "", -1)
-        if str.len(ve) == 0 { return ml_emit_static_stdlib(mut m, "Vec", method, args) }
-        if str.eq(method, "new") { return ml_emit_rt_call(mut m, "grace_bytes_new", MT_PTR, args) }
-        args.push(ml_const_i64(mut m, ml_velem_size(ve)))
-        return ml_emit_rt_call(mut m, str.concat("grace_buf_", method), MT_PTR, args)
+        let mark = ml_push_args_sym(mut m, e, 0, -1)
+        let end = g_ml_arg_stk.len()
+        ml_load_call_args(mark, end)
+        g_ml_arg_stk.set_len(mark)
+        if ve == 0 { return ml_emit_static_stdlib_sym(mut m, SYM_VEC, msym, g_ml_call_args) }
+        if msym == SYM_NEW { return ml_emit_rt_call_sym(mut m, ML_RT_BYTES_NEW, MT_PTR, g_ml_call_args) }
+        g_ml_call_args.push(ml_const_i64(mut m, ml_velem_size(ve)))
+        return ml_emit_rt_call_sym(mut m, sym_intern_str(str.concat("grace_buf_", sym_str(msym))), MT_PTR, g_ml_call_args)
     }
-    if g_n_kind[r] == NK_PATH && ml_loc_find(name) < 0 {
-        if str.eq(name, "task") && str.eq(method, "race") && ast_clen(e) == 2 {
+    if rkind == NK_PATH && ml_loc_find_sym(rsym) < 0 {
+        if rsym == SYM_TASK && msym == SYM_RACE && ast_clen(e) == 2 {
             // The scheduler joins both fibers synchronously. Their captures can
             // therefore live in the caller's frame until the race returns.
-            var args = Vec[i64].with_capacity(2)
-            var i = 0
-            while i < 2 {
-                let body = g_n_i0[ast_child(e, i)]
-                args.push(ml_emit_closure_val(mut m, body, 0, 0, true))
-                i += 1
-            }
-            return ml_emit_rt_call(mut m, "grace_sim_race2", MT_I64, args)
+            let c0 = ml_emit_closure_val(mut m, g_n_i0[ast_child(e, 0)], 0, 0, true)
+            let c1 = ml_emit_closure_val(mut m, g_n_i0[ast_child(e, 1)], 0, 0, true)
+            return ml_emit_rt_call2(mut m, ML_RT_SIM_RACE2, MT_I64, c0, c1)
         }
-        if str.eq(name, "__mem") { return ml_emit_mem_intrinsic(mut m, method, e) }
-        if str.eq(name, "__sys") { return ml_emit_sys_intrinsic(mut m, method, e) }
-        if str.eq(name, "__cpu") { return ml_emit_cpu_intrinsic(mut m, method, e) }
-        if str.eq(name, "__atomic") { return ml_emit_atomic_intrinsic(mut m, method, e) }
-        let sk = lk_simd_from_name(name)
+        if (sym_flags(rsym) & SYMF_STD_INTRINSIC) != 0 {
+            if rsym == SYM_MEM { return ml_emit_mem_intrinsic(mut m, sym_str(msym), e) }
+            if rsym == SYM_SYS { return ml_emit_sys_intrinsic(mut m, sym_str(msym), e) }
+            if rsym == SYM_CPU { return ml_emit_cpu_intrinsic(mut m, sym_str(msym), e) }
+            if rsym == SYM_ATOMIC { return ml_emit_atomic_intrinsic(mut m, sym_str(msym), e) }
+        }
+        let sk = ml_simd_lk_from_sym(rsym)
         if lk_is_simd(sk) {
-            if ml_is_pair(sk) { return ml_pair_static(mut m, sk, method, e) }
-            return ml_emit_simd_static(mut m, sk, method, e)
+            if ml_is_pair(sk) { return ml_pair_static(mut m, sk, sym_str(msym), e) }
+            return ml_emit_simd_static(mut m, sk, sym_str(msym), e)
         }
-        let mid = mod_resolve_alias(g_ml_cur_mod, name)
+        let mid = mod_resolve_alias_sym(g_ml_cur_mod, rsym)
         if mid >= 0 {
-            let sym = mod_mangle(mid, method)
-            if g_ml_defined_fns.contains(sym) { return ml_direct(mut m, e, sym, -1, tail) }
+            let sym = mod_mangle_sym(mid, msym)
+            if g_ml_defined_fns.contains(sym) { return ml_direct_sym(mut m, e, sym, -1, tail) }
         }
-        let nid = mod_resolve_local(g_ml_cur_mod, name)
+        let nid = mod_resolve_local_sym(g_ml_cur_mod, rsym)
         if nid < 0 || g_n_kind[nid] == NK_STRUCT || g_n_kind[nid] == NK_ENUM {
-            var typ = name
+            var typ_sym = rsym
             if nid >= 0 {
-                typ = g_res_name
-                let sym = str.concat(mod_mangle(g_res_mod, typ), str.concat("_", method))
-                if g_ml_defined_fns.contains(sym) { return ml_direct(mut m, e, sym, -1, tail) }
-                if str.eq(g_mod_key.get(g_res_mod), "std.ui") {
-                    return ml_ui_method(mut m, e, lk_from_type_name(typ), -1)
+                typ_sym = g_res_sym
+                let st = mod_mangle_sym(g_res_mod, typ_sym)
+                let sym = g_ml_impl_mth.get_or(ml_pack2(st, msym), 0)
+                if sym > 0 && g_ml_defined_fns.contains(sym) { return ml_direct_sym(mut m, e, sym, -1, tail) }
+                if g_mod_key_sym[g_res_mod] == SYM_MOD_STD_UI {
+                    return ml_ui_method(mut m, e, ml_lk_from_sym(typ_sym), -1)
                 }
                 if g_n_kind[nid] == NK_ENUM {
-                    let key = ml_resolve_variant_key(method, str.concat(name, str.concat(".", method)))
-                    if str.len(key) > 0 { return ml_variant(mut m, key, e) }
+                    if g_ml_var_tag.contains(ml_pack2(st, msym)) { return ml_variant_sym(mut m, st, msym, e) }
+                    let en_sym = ml_resolve_variant_en_sym(msym, sym_concat_dot(rsym, msym))
+                    if en_sym > 0 { return ml_variant_sym(mut m, en_sym, msym, e) }
                 }
             }
-            let args = ml_emit_args(mut m, e, "", -1)
-            let result = ml_emit_static_stdlib(mut m, typ, method, args)
+            let mark = ml_push_args_sym(mut m, e, 0, -1)
+            let end = g_ml_arg_stk.len()
+            ml_load_call_args(mark, end)
+            g_ml_arg_stk.set_len(mark)
+            let result = ml_emit_static_stdlib_sym(mut m, typ_sym, msym, g_ml_call_args)
             if result >= 0 { return result }
-            return ml_error(mut m, e, str.concat("unresolved static method ", str.concat(name, str.concat(".", method))))
+            return ml_error(mut m, e, str.concat("unresolved static method ", str.concat(sym_str(rsym), str.concat(".", sym_str(msym)))))
         }
     }
-    if g_n_kind[r] == NK_FIELD_ACCESS && g_n_kind[g_n_i0[r]] == NK_PATH {
-        let mid = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(g_n_i0[r]))
+    if rkind == NK_FIELD_ACCESS && g_n_kind[g_n_i0[r]] == NK_PATH {
+        let mid = mod_resolve_alias_sym(g_ml_cur_mod, g_n_sym0[g_n_i0[r]])
         if mid >= 0 {
-            let typ = mod_mangle(mid, name)
-            let sym = str.concat(typ, str.concat("_", method))
-            if g_ml_defined_fns.contains(sym) { return ml_direct(mut m, e, sym, -1, tail) }
-            let key = str.concat(typ, str.concat(".", method))
-            if g_ml_var_tag.contains(key) { return ml_variant(mut m, key, e) }
-            let member = mod_resolve_member(mid, name)
+            let typ = mod_mangle_sym(mid, rsym)
+            let sym = g_ml_impl_mth.get_or(ml_pack2(typ, msym), 0)
+            if sym > 0 && g_ml_defined_fns.contains(sym) { return ml_direct_sym(mut m, e, sym, -1, tail) }
+            if g_ml_var_tag.contains(ml_pack2(typ, msym)) { return ml_variant_sym(mut m, typ, msym, e) }
+            let member = mod_resolve_member_sym(mid, rsym)
             if member >= 0 && g_n_kind[member] == NK_STRUCT {
-                if str.eq(g_mod_key.get(mid), "std.ui") {
-                    return ml_ui_method(mut m, e, lk_from_type_name(name), -1)
+                if g_mod_key_sym[mid] == SYM_MOD_STD_UI {
+                    return ml_ui_method(mut m, e, ml_lk_from_sym(rsym), -1)
                 }
-                let args = ml_emit_args(mut m, e, "", -1)
-                let v = ml_emit_static_stdlib(mut m, name, method, args)
+                let mark = ml_push_args_sym(mut m, e, 0, -1)
+                let end = g_ml_arg_stk.len()
+                ml_load_call_args(mark, end)
+                g_ml_arg_stk.set_len(mark)
+                let v = ml_emit_static_stdlib_sym(mut m, rsym, msym, g_ml_call_args)
                 if v >= 0 { return v }
             }
         }
     }
-    let st = ml_infer_expr_stype(r)
-    let rk = ml_infer_expr_kind(r)
-    let rv = ml_emit_expr(mut m, r)
+    // Single-lookup fast path for local receivers (`v.push(x)`, `m.in_op.push(x)`)
+    var st: i64 = 0
+    var rk: i64 = LK_SCALAR
+    var rv: i64 = -1
+    var r_done = false
+    if rkind == NK_PATH {
+        let li = ml_loc_find_sym(rsym)
+        if li >= 0 {
+            st = g_ml_loc_stype[li]
+            rk = g_ml_loc_kind[li]
+            rv = ml_load_slot(mut m, g_ml_loc_slot[li], g_ml_loc_mty[li], g_ml_loc_vsub[li])
+            if g_ml_loc_is_ptr[li] != 0 { rv = ml_load_slot(mut m, rv, ml_lk_to_mty(rk), g_ml_loc_vsub[li]) }
+            r_done = true
+        }
+    } else if rkind == NK_FIELD_ACCESS && g_n_kind[g_n_i0[r]] == NK_PATH {
+        let bi = ml_loc_find_sym(g_n_sym0[g_n_i0[r]])
+        if bi >= 0 {
+            let bst: i64 = g_ml_loc_stype[bi]
+            if bst > 0 {
+                let fkey = ml_pack2(bst, rsym)
+                let foff = g_ml_struct_foff.get_or(fkey, -1)
+                if foff >= 0 {
+                    st = g_ml_struct_fstype.get_or(fkey, 0)
+                    rk = g_ml_struct_fkind.get_or(fkey, LK_SCALAR)
+                    var bp = ml_load_slot(mut m, g_ml_loc_slot[bi], g_ml_loc_mty[bi], g_ml_loc_vsub[bi])
+                    if g_ml_loc_is_ptr[bi] != 0 { bp = ml_load_slot(mut m, bp, MT_PTR, 0) }
+                    rv = ml_emit_field_load(mut m, bp, foff, g_ml_struct_ftag.get_or(fkey, FT_I64), rk)
+                    r_done = true
+                }
+            }
+        }
+    }
+    if !r_done {
+        rk = ml_infer_expr_kind(r)
+        if rk == LK_SCALAR || rkind == NK_STRUCT_LIT { st = ml_infer_expr_stype(r) }
+        rv = ml_emit_expr(mut m, r)
+    }
     if g_ml_terminated != 0 { return -1 }
-    if str.len(st) > 0 {
-        let sym = str.concat(st, str.concat("_", method))
-        if g_ml_defined_fns.contains(sym) { return ml_direct(mut m, e, sym, rv, tail) }
+    if st > 0 {
+        let sym = g_ml_impl_mth.get_or(ml_pack2(st, msym), 0)
+        if sym > 0 && g_ml_defined_fns.contains(sym) { return ml_direct_sym(mut m, e, sym, rv, tail) }
     }
     if (rk >= LK_UI_APP && rk <= LK_UI_ROUTE_CTX) ||
-        (rk == LK_UINODE && g_ml_ui_methods.contains(native_ui_symbol(rk, method))) {
+        (rk == LK_UINODE && g_ml_ui_methods.contains(ml_ui_sym_id(rk, msym))) {
         return ml_ui_method(mut m, e, rk, rv)
     }
-    if lk_is_flat_vec(rk) || (lk_is_vec(rk) && str.eq(method, "set_len")) {
-        return ml_emit_flat_vec_method(mut m, rv, ml_infer_expr_velem(r), method, e)
+    if lk_is_flat_vec(rk) || (lk_is_vec(rk) && msym == SYM_SET_LEN) {
+        return ml_emit_flat_vec_method(mut m, rv, ml_infer_expr_velem(r), msym, e)
     }
     let saved_hint = g_ml_hint_p0
-    let saved_st = g_ml_hint_s1
+    let saved_st = g_ml_hint_s1_sym
     if rk == LK_HTTP {
         g_ml_hint_p0 = LK_HTTP_REQ
-        if str.eq(method, "ws") { g_ml_hint_s1 = mod_mangle(g_mod_by_key.get_or("std.ws", -1), "WsConn") }
-        if str.eq(method, "sse") { g_ml_hint_s1 = mod_mangle(g_mod_by_key.get_or("std.sse", -1), "SseWriter") }
+        if msym == SYM_WS { g_ml_hint_s1_sym = mod_mangle_sym(g_mod_by_key.get_or("std.ws", -1), SYM_WSCONN) }
+        if msym == SYM_SSE { g_ml_hint_s1_sym = mod_mangle_sym(g_mod_by_key.get_or("std.sse", -1), SYM_SSEWRITER) }
         let http = g_mod_by_key.get_or("std.http", -1)
-        let sym = mod_mangle(http, str.concat("HttpServer_", method))
-        if http >= 0 && g_ml_defined_fns.contains(sym) {
-            let value = ml_direct(mut m, e, sym, rv, tail)
-            g_ml_hint_p0 = saved_hint
-            g_ml_hint_s1 = saved_st
-            return value
+        if http >= 0 {
+            let sym = mod_mangle_sym(http, sym_concat_und(MS_HTTP_SERVER, msym))
+            if g_ml_defined_fns.contains(sym) {
+                let value = ml_direct_sym(mut m, e, sym, rv, tail)
+                g_ml_hint_p0 = saved_hint
+                g_ml_hint_s1_sym = saved_st
+                return value
+            }
         }
     }
-    let args = ml_emit_args(mut m, e, "", -1)
+    let mark = ml_push_args_sym(mut m, e, 0, -1)
     g_ml_hint_p0 = saved_hint
-    g_ml_hint_s1 = saved_st
-    if g_ml_terminated != 0 { return -1 }
-    if lk_is_bytes(rk) && (str.starts_with(method, "read_") || str.starts_with(method, "write_")) &&
-        (str.ends_with(method, "_le") || str.ends_with(method, "_be")) {
-        let width = if str.find(method, "16") >= 0 { 2 } else if str.find(method, "32") >= 0 { 4 } else { 8 }
-        let be = str.ends_with(method, "_be")
-        let fp = str.find(method, "_f") >= 0
-        let proved = g_proved_bounds.contains(ast_span_key(e))
-        if proved { g_ml_elided_bounds += 1 }
-        if str.starts_with(method, "read_") && args.len() == 1 {
-            return ml_emit_bytes_wide_load(mut m, rv, args[0], width, be, str.find(method, "_i") >= 0, fp, proved)
-        }
-        if str.starts_with(method, "write_") && args.len() == 2 {
-            return ml_emit_bytes_wide_store(mut m, rv, args[0], args[1], width, be, fp, proved)
+    g_ml_hint_s1_sym = saved_st
+    if g_ml_terminated != 0 { g_ml_arg_stk.set_len(mark); return -1 }
+    let end = g_ml_arg_stk.len()
+    let nargs = end - mark
+    if lk_is_bytes(rk) {
+        let fc = sym_first(msym)
+        if fc == 114 || fc == 119 {
+            let method = sym_str(msym)
+            if (str.starts_with(method, "read_") || str.starts_with(method, "write_")) &&
+                (str.ends_with(method, "_le") || str.ends_with(method, "_be")) {
+                let width = if str.find(method, "16") >= 0 { 2 } else if str.find(method, "32") >= 0 { 4 } else { 8 }
+                let be = str.ends_with(method, "_be")
+                let fp = str.find(method, "_f") >= 0
+                let proved = g_proved_bounds.contains(ast_span_key(e))
+                if proved { g_ml_elided_bounds += 1 }
+                if str.starts_with(method, "read_") && nargs == 1 {
+                    let a0: i64 = g_ml_arg_stk[mark]
+                    g_ml_arg_stk.set_len(mark)
+                    return ml_emit_bytes_wide_load(mut m, rv, a0, width, be, str.find(method, "_i") >= 0, fp, proved)
+                }
+                if str.starts_with(method, "write_") && nargs == 2 {
+                    let a0: i64 = g_ml_arg_stk[mark]
+                    let a1: i64 = g_ml_arg_stk[mark + 1]
+                    g_ml_arg_stk.set_len(mark)
+                    return ml_emit_bytes_wide_store(mut m, rv, a0, a1, width, be, fp, proved)
+                }
+            }
         }
     }
     if lk_is_simd(rk) {
-        var kinds = Vec[i64].with_capacity(args.len())
+        ml_load_call_args(mark, end)
+        g_ml_arg_stk.set_len(mark)
+        var kinds = Vec[i64].with_capacity(nargs)
         var i = 0
-        while i < args.len() { kinds.push(ml_infer_expr_kind(g_n_i0[ast_child(e, i)])); i += 1 }
-        if ml_is_pair(rk) { return ml_pair_method(mut m, rk, rv, method, args, kinds, e) }
-        return ml_emit_simd_instance(mut m, rk, rv, method, args, kinds, e)
+        while i < nargs { kinds.push(ml_infer_expr_kind(g_n_i0[ast_child(e, i)])); i += 1 }
+        if ml_is_pair(rk) { return ml_pair_method(mut m, rk, rv, sym_str(msym), g_ml_call_args, kinds, e) }
+        return ml_emit_simd_instance(mut m, rk, rv, sym_str(msym), g_ml_call_args, kinds, e)
     }
-    let v = ml_emit_instance_stdlib(mut m, rk, rv, method, args)
+    ml_load_call_args(mark, end)
+    let v = ml_emit_instance_stdlib_sym(mut m, rk, rv, msym, g_ml_call_args)
     if lk_is_str(rk) || rk == LK_SB || rk == LK_STRVEC || lk_is_bytes(rk) {
-        ml_release_text_args(mut m, e, args)
+        ml_release_text_args_stk(mut m, e, mark)
     }
+    g_ml_arg_stk.set_len(mark)
     if lk_is_str(rk) { ml_release_text_temp(mut m, r, rv) }
-    if v < 0 { return ml_error(mut m, e, str.concat("unresolved method ", str.concat(st, str.concat(".", method)))) }
+    if v < 0 { return ml_error(mut m, e, str.concat("unresolved method ", str.concat(sym_str(st), str.concat(".", sym_str(msym))))) }
     v
 }
 
-fn ml_emit_symbol(mut m: MirMod, e: i64, sym: str) -> i64 {
-    let gid = ml_static_id(mut m, sym)
+fn ml_emit_symbol_sym(mut m: MirMod, e: i64, sym: i64) -> i64 {
+    let gid = ml_static_id_sym(mut m, sym)
     if gid >= 0 { return ml_load_slot(mut m, ml_const_global(mut m, gid), g_ml_static_mty.get_or(sym, MT_I64), 0) }
-    let si = g_ml_const_str_idx.get_or(sym, -1)
-    if si >= 0 { return ml_const_str(mut m, g_ml_const_str_val.get(si)) }
+    let cnode = g_ml_const_str_sym.get_or(sym, -1)
+    if cnode >= 0 { return ml_const_ast_str0(mut m, cnode) }
     if g_ml_const_i64.contains(sym) {
         let v = g_ml_const_i64.get_or(sym, 0)
         if ml_infer_expr_kind(e) == LK_FLOAT { return ml_const_f64_bits(mut m, v) }
         return ml_const_i64(mut m, v)
     }
-    if g_ml_defined_fns.contains(sym) { return ml_emit_fn_ref_closure(mut m, sym) }
-    ml_error(mut m, e, str.concat("unresolved symbol ", sym))
+    if g_ml_defined_fns.contains(sym) { return ml_emit_fn_ref_closure_sym(mut m, sym) }
+    ml_error(mut m, e, str.concat("unresolved symbol ", sym_str(sym)))
 }
 
 fn ml_emit_path(mut m: MirMod, e: i64) -> i64 {
-    let name = g_n_s0.get(e)
-    let li = ml_loc_find(name)
+    let sym: i64 = g_n_sym0[e]
+    let li = ml_loc_find_sym(sym)
     if li >= 0 {
         let v = ml_load_slot(mut m, g_ml_loc_slot[li], g_ml_loc_mty[li], g_ml_loc_vsub[li])
         if g_ml_loc_is_ptr[li] != 0 { return ml_load_slot(mut m, v, ml_lk_to_mty(g_ml_loc_kind[li]), g_ml_loc_vsub[li]) }
         return v
     }
-    let nid = mod_resolve_local(g_ml_cur_mod, name)
-    if nid >= 0 { return ml_emit_symbol(mut m, e, mod_mangle(g_res_mod, g_res_name)) }
-    let key = ml_resolve_variant_key(name, name)
-    if str.len(key) > 0 { return ml_variant(mut m, key, -1) }
-    ml_error(mut m, e, str.concat("unresolved variable ", name))
+    let nid = mod_resolve_local_sym(g_ml_cur_mod, sym)
+    if nid >= 0 { return ml_emit_symbol_sym(mut m, e, mod_mangle_sym(g_res_mod, g_res_sym)) }
+    let en_sym = ml_resolve_variant_en_sym(sym, sym)
+    if en_sym > 0 { return ml_variant_sym(mut m, en_sym, sym, -1) }
+    ml_error(mut m, e, str.concat("unresolved variable ", sym_str(sym)))
 }
 
 fn ml_read_field(mut m: MirMod, e: i64) -> i64 {
     let b = g_n_i0[e]
-    let field = g_n_s0.get(e)
-    if g_n_kind[b] == NK_PATH && ml_loc_find(g_n_s0.get(b)) < 0 {
-        let name = g_n_s0.get(b)
-        let mid = mod_resolve_alias(g_ml_cur_mod, name)
-        if mid >= 0 { return ml_emit_symbol(mut m, e, mod_mangle(mid, field)) }
-        let nid = mod_resolve_local(g_ml_cur_mod, name)
-        if nid >= 0 && g_n_kind[nid] == NK_ENUM {
-            let key = ml_resolve_variant_key(field, str.concat(name, str.concat(".", field)))
-            if str.len(key) > 0 { return ml_variant(mut m, key, -1) }
+    let fsym: i64 = g_n_sym0[e]
+    if g_n_kind[b] == NK_PATH {
+        let bsym: i64 = g_n_sym0[b]
+        if ml_loc_find_sym(bsym) < 0 {
+            let mid = mod_resolve_alias_sym(g_ml_cur_mod, bsym)
+            if mid >= 0 { return ml_emit_symbol_sym(mut m, e, mod_mangle_sym(mid, fsym)) }
+            let nid = mod_resolve_local_sym(g_ml_cur_mod, bsym)
+            if nid >= 0 && g_n_kind[nid] == NK_ENUM {
+                let en_sym = ml_resolve_variant_en_sym(fsym, sym_concat_dot(bsym, fsym))
+                if en_sym > 0 { return ml_variant_sym(mut m, en_sym, fsym, -1) }
+            }
         }
     }
     let st = ml_infer_expr_stype(b)
     let ptr = ml_emit_expr(mut m, b)
-    if str.len(st) == 0 {
-        if str.eq(field, "ns") { return ptr }
-        if str.eq(field, "us") { return ml_emit_arith_op(mut m, BOP_MUL, ptr, ml_const_i64(mut m, 1000)) }
-        if str.eq(field, "ms") { return ml_emit_arith_op(mut m, BOP_MUL, ptr, ml_const_i64(mut m, 1000000)) }
-        if str.eq(field, "s") { return ml_emit_arith_op(mut m, BOP_MUL, ptr, ml_const_i64(mut m, 1000000000)) }
+    if st == 0 {
+        if fsym == SYM_NS { return ptr }
+        if fsym == SYM_US { return ml_emit_arith_op(mut m, BOP_MUL, ptr, ml_const_i64(mut m, 1000)) }
+        if fsym == SYM_MS { return ml_emit_arith_op(mut m, BOP_MUL, ptr, ml_const_i64(mut m, 1000000)) }
+        if fsym == SYM_SEC { return ml_emit_arith_op(mut m, BOP_MUL, ptr, ml_const_i64(mut m, 1000000000)) }
     }
-    let key = str.concat(st, str.concat(".", field))
-    var off = g_ml_struct_foff.get_or(key, -1)
+    let key = ml_pack2(st, fsym)
+    var off = if st > 0 { g_ml_struct_foff.get_or(key, -1) } else { -1 }
     if off < 0 {
-        let idx = ml_parse_tuple_idx(field)
+        let idx = sym_parse_tuple_idx(fsym)
         if idx >= 0 { off = idx * 8 }
-        else { return ml_error(mut m, e, str.concat("unknown field ", key)) }
+        else { return ml_error(mut m, e, str.concat("unknown field ", str.concat(sym_str(st), str.concat(".", sym_str(fsym))))) }
     }
     ml_emit_field_load(mut m, ptr, off, g_ml_struct_ftag.get_or(key, FT_I64), g_ml_struct_fkind.get_or(key, LK_SCALAR))
 }
 
 // Pattern bindings are borrowed locals. Alternatives of one pattern write the
 // same slots, but a binding must never overwrite a shadowed outer local.
-fn ml_pat_bind_name(mut m: MirMod, name: str, v: i64, lk: i64, tk: str, mark: i64) {
-    if mark < 0 || str.len(name) == 0 || str.eq(name, "_") { return }
-    let prev = ml_loc_find(name)
+fn ml_pat_bind_sym(mut m: MirMod, sym: i64, v: i64, lk: i64, tk: i64, mark: i64) {
+    if mark < 0 || sym <= 0 || sym == SYM_UNDERSCORE { return }
+    let prev = ml_loc_find_sym(sym)
     if prev >= mark {
         ml_store_slot(mut m, g_ml_loc_slot[prev], g_ml_loc_mty[prev], g_ml_loc_vsub[prev], v)
         return
@@ -7263,29 +8679,30 @@ fn ml_pat_bind_name(mut m: MirMod, name: str, v: i64, lk: i64, tk: str, mark: i6
     let sub = ml_lk_to_vsub(kind)
     let slot = ml_value_slot(mut m, mt, sub)
     ml_store_slot(mut m, slot, mt, sub, v)
-    ml_loc_push_all(name, slot, kind, mt, sub, "", tk, "", 0)
+    ml_loc_push_all_sym(sym, slot, kind, mt, sub, 0, tk, 0, 0)
 }
 
 // A tuple declaration is irrefutable. Even an identifier which happens to
 // name a module constant declares a fresh local here.
-fn ml_bind_pat(mut m: MirMod, pat: i64, v: i64, tk: str) {
+fn ml_bind_pat(mut m: MirMod, pat: i64, v: i64, tk: i64) {
     if pat < 0 || g_ml_terminated != 0 { return }
     if g_n_kind[pat] == NK_PAT_IDENT {
-        ml_pat_bind_name(mut m, g_n_s0.get(pat), v, LK_SCALAR, tk, g_ml_loc_kind.len())
+        ml_pat_bind_sym(mut m, g_n_sym0[pat], v, LK_SCALAR, tk, g_ml_loc_kind.len())
         return
     }
     if g_n_kind[pat] != NK_PAT_TUPLE { return }
+    let tk_s = if tk > 0 { sym_str(tk) } else { "" }
     var i = 0
     while i < ast_clen(pat) {
         let sub = ast_child(pat, i)
         let kind = g_n_kind[sub]
         if kind == NK_PAT_IDENT || kind == NK_PAT_TUPLE {
-            let lk = ml_csv_i64_at(tk, i, LK_SCALAR)
+            let lk = if tk > 0 { ml_csv_i64_at(tk_s, i, LK_SCALAR) } else { LK_SCALAR }
             let field = ml_emit_field_load(mut m, v, i * 8, FT_I64, lk)
             if kind == NK_PAT_TUPLE {
-                ml_bind_pat(mut m, sub, field, "")
+                ml_bind_pat(mut m, sub, field, 0)
             } else {
-                ml_pat_bind_name(mut m, g_n_s0.get(sub), field, lk, "", g_ml_loc_kind.len())
+                ml_pat_bind_sym(mut m, g_n_sym0[sub], field, lk, 0, g_ml_loc_kind.len())
             }
         }
         i += 1
@@ -7294,10 +8711,7 @@ fn ml_bind_pat(mut m: MirMod, pat: i64, v: i64, tk: str) {
 
 fn ml_pat_eq(mut m: MirMod, v: i64, lk: i64, rhs: i64, rk: i64, yes: i64, no: i64) {
     if lk_is_str(lk) || lk_is_str(rk) {
-        var args = Vec[i64].with_capacity(2)
-        args.push(ml_ensure_ty(mut m, v, MT_PTR))
-        args.push(ml_ensure_ty(mut m, rhs, MT_PTR))
-        let eq = ml_emit_rt_call(mut m, "grace_str_eq", MT_I64, args)
+        let eq = ml_emit_rt_call2(mut m, ML_RT_STR_EQ, MT_I64, ml_ensure_ty(mut m, v, MT_PTR), ml_ensure_ty(mut m, rhs, MT_PTR))
         ml_emit_br(mut m, eq, yes, no)
     } else if lk == LK_FLOAT || rk == LK_FLOAT {
         let eq = ml_emit_float_cmp(mut m, BOP_EQ, v, lk, rhs, rk)
@@ -7311,11 +8725,11 @@ fn ml_pat_eq(mut m: MirMod, v: i64, lk: i64, rhs: i64, rk: i64, yes: i64, no: i6
 
 // The variant check dominates all payload loads. Niche enums use zero for
 // the empty variant. Other nullary variants have an odd immediate tag.
-fn ml_pat_variant(mut m: MirMod, key: str, v: i64, yes: i64, no: i64) -> i64 {
+fn ml_pat_variant_sym(mut m: MirMod, en_sym: i64, v_sym: i64, v: i64, yes: i64, no: i64) -> i64 {
+    let key = ml_pack2(en_sym, v_sym)
     let tag = g_ml_var_tag.get_or(key, 0)
-    let en = g_ml_enum_names.get(g_ml_var_enum.get_or(key, 0))
     let word = ml_ensure_ty(mut m, v, MT_I64)
-    if g_ml_enum_niche.get_or(en, 0) != 0 {
+    if g_ml_enum_niche.get_or(en_sym, 0) != 0 {
         let cc = if tag == 0 { CC_EQ } else { CC_NE }
         ml_emit_br_icmp(mut m, cc, word, ml_const_i64(mut m, 0), yes, no)
         return 0
@@ -7336,7 +8750,7 @@ fn ml_pat_variant(mut m: MirMod, key: str, v: i64, yes: i64, no: i64) -> i64 {
 
 // A negative mark requests a pure boolean test without introducing locals.
 // Tuple and enum fields are word-sized, including the bit pattern of a float.
-fn ml_pat_test(mut m: MirMod, pat: i64, v: i64, lk: i64, tk: str, yes: i64, no: i64, mark: i64) {
+fn ml_pat_test(mut m: MirMod, pat: i64, v: i64, lk: i64, tk: i64, yes: i64, no: i64, mark: i64) {
     let pk = g_n_kind[pat]
     let n = ast_clen(pat)
     if pk == NK_PAT_WILD {
@@ -7374,57 +8788,61 @@ fn ml_pat_test(mut m: MirMod, pat: i64, v: i64, lk: i64, tk: str, yes: i64, no: 
     var off = 0
     var variant = -1
     if pk == NK_PAT_IDENT || pk == NK_PAT_VARIANT {
-        let name = g_n_s0.get(pat)
-        let full = if pk == NK_PAT_IDENT { name } else { g_n_s1.get(pat) }
-        var sym = ""
+        let vsym: i64 = g_n_sym0[pat]
+        let full_sym: i64 = if pk == NK_PAT_IDENT { vsym } else { g_n_sym1[pat] }
+        var sym: i64 = 0
         if pk == NK_PAT_IDENT {
-            let id = mod_resolve_local(g_ml_cur_mod, name)
-            if id >= 0 && g_n_kind[id] == NK_CONST { sym = mod_mangle(g_res_mod, g_res_name) }
+            let id = mod_resolve_local_sym(g_ml_cur_mod, vsym)
+            if id >= 0 && g_n_kind[id] == NK_CONST { sym = mod_mangle_sym(g_res_mod, g_res_sym) }
         } else {
-            sym = ml_resolve_pat_const(full, name)
+            sym = ml_resolve_pat_const_sym(full_sym, vsym)
         }
-        if g_ml_const_str_idx.contains(sym) {
-            let idx = g_ml_const_str_idx.get_or(sym, 0)
-            let rhs = ml_const_str(mut m, g_ml_const_str_val.get(idx))
-            ml_pat_eq(mut m, v, lk, rhs, LK_STR, yes, no)
-            return
+        if sym > 0 {
+            let cnode = g_ml_const_str_sym.get_or(sym, -1)
+            if cnode >= 0 {
+                let rhs = ml_const_ast_str0(mut m, cnode)
+                ml_pat_eq(mut m, v, lk, rhs, LK_STR, yes, no)
+                return
+            }
+            if g_ml_const_i64.contains(sym) {
+                let rhs = ml_const_i64(mut m, g_ml_const_i64.get_or(sym, 0))
+                ml_pat_eq(mut m, v, lk, rhs, LK_SCALAR, yes, no)
+                return
+            }
         }
-        if g_ml_const_i64.contains(sym) {
-            let rhs = ml_const_i64(mut m, g_ml_const_i64.get_or(sym, 0))
-            ml_pat_eq(mut m, v, lk, rhs, LK_SCALAR, yes, no)
-            return
-        }
-        let key = ml_resolve_variant_key(name, full)
-        if str.len(key) == 0 {
+        let en_sym = ml_resolve_variant_en_sym(vsym, full_sym)
+        if en_sym <= 0 {
             if pk == NK_PAT_IDENT {
-                ml_pat_bind_name(mut m, name, v, lk, tk, mark)
+                ml_pat_bind_sym(mut m, vsym, v, lk, tk, mark)
                 ml_emit_jmp(mut m, yes)
             } else {
-                let _ = ml_error(mut m, pat, str.concat("unknown pattern ", full))
+                let _ = ml_error(mut m, pat, str.concat("unknown pattern ", sym_str(full_sym)))
                 ml_emit_jmp(mut m, no)
             }
             return
         }
-        if n > g_ml_var_arity.get_or(key, 0) {
+        let vkey = ml_pack2(en_sym, vsym)
+        if n > g_ml_var_arity.get_or(vkey, 0) {
             let _ = ml_error(mut m, pat, "too many fields in variant pattern")
             ml_emit_jmp(mut m, no)
             return
         }
         let hit = if n == 0 { yes } else { mir_add_bb(mut m, g_ml_fid) }
-        off = ml_pat_variant(mut m, key, v, hit, no)
+        off = ml_pat_variant_sym(mut m, en_sym, vsym, v, hit, no)
         if n == 0 { return }
         ml_switch_bb(hit)
-        let en = mod_resolve_variant_in_mod(g_ml_cur_mod, name)
-        if en >= 0 && str.eq(mod_mangle(g_n_mod[en], g_n_s0.get(en)), g_ml_enum_names.get(g_ml_var_enum.get_or(key, 0))) {
-            variant = ast_child(en, g_ml_var_tag.get_or(key, 0))
+        let en = mod_resolve_variant_sym(g_ml_cur_mod, vsym)
+        if en >= 0 && mod_mangle_sym(g_n_mod[en], g_n_sym0[en]) == en_sym {
+            variant = ast_child(en, g_ml_var_tag.get_or(vkey, 0))
         }
     }
+    let tk_s = if tk > 0 { sym_str(tk) } else { "" }
     var i = 0
     while i < n {
         let sub = ast_child(pat, i)
         if g_n_kind[sub] != NK_PAT_WILD {
-            var kind = ml_csv_i64_at(tk, i, LK_SCALAR)
-            var nested = ""
+            var kind = if tk > 0 { ml_csv_i64_at(tk_s, i, LK_SCALAR) } else { LK_SCALAR }
+            var nested: i64 = 0
             if variant >= 0 {
                 let ty = g_n_i0[ast_child(variant, i)]
                 kind = ml_infer_type_node_kind(ty)
@@ -7505,9 +8923,7 @@ fn ml_emit_match(mut m: MirMod, e: i64) -> i64 {
     ml_emit_jmp(mut m, done)
     ml_switch_bb(done)
     if owned {
-        var args = Vec[i64].with_capacity(1)
-        args.push(v)
-        let _ = ml_emit_rt_call(mut m, "grace_str_free", MT_VOID, args)
+        let _ = ml_emit_rt_call1(mut m, ML_RT_STR_FREE, MT_VOID, v)
     }
     ml_load_slot(mut m, slot, mt, sub)
 }
@@ -7545,12 +8961,12 @@ fn ml_emit_catch(mut m: MirMod, e: i64) -> i64 {
     }
     ml_switch_bb(handler_bb)
     let mark = g_ml_loc_kind.len()
-    let name = g_n_s0.get(e)
-    if str.len(name) > 0 && !str.eq(name, "_") {
+    let nsym: i64 = g_n_sym0[e]
+    if nsym > 0 && nsym != SYM_UNDERSCORE {
         let mid = if err_type >= 0 { g_n_mod[err_type] } else { g_ml_cur_mod }
         let kind = ml_infer_type_node_kind(err_type)
         let st = ml_resolve_type_struct_in(err_type, mid)
-        ml_loc_push(name, err, kind, st)
+        ml_loc_push_sym(nsym, err, kind, st)
     }
     let fallback = ml_emit_expr(mut m, g_n_i1[e])
     ml_loc_truncate(mark)
@@ -7569,16 +8985,14 @@ fn ml_emit_with(mut m: MirMod, e: i64) -> i64 {
         let h = ast_child(e, i)
         let r = g_n_i0[h]
         if g_n_kind[h] == NK_METHOD_CALL && r >= 0 && g_n_kind[r] == NK_PATH {
-            let name = g_n_s0.get(r)
-            if str.eq(name, "Arena") {
-                let _ = ml_emit_rt_call(mut m, "grace_arena_push", MT_VOID, Vec[i64].new())
+            let rsym: i64 = g_n_sym0[r]
+            if rsym == SYM_ARENA {
+                let _ = ml_emit_rt_call0(mut m, ML_RT_ARENA_PUSH, MT_VOID)
                 g_ml_arena_depth += 1
-            } else if str.eq(name, "sim") || (str.eq(name, "task") && str.eq(g_n_s0.get(h), "deterministic")) {
+            } else if rsym == SYM_SIM || (rsym == SYM_TASK && g_n_sym0[h] == SYM_DETERMINISTIC) {
                 let seed = if ast_clen(h) > 0 { ml_emit_expr(mut m, g_n_i0[ast_child(h, 0)]) } else { ml_const_i64(mut m, 0) }
                 if g_ml_terminated == 0 {
-                    var args = Vec[i64].with_capacity(1)
-                    args.push(seed)
-                    let _ = ml_emit_rt_call(mut m, "grace_sim_enter", MT_VOID, args)
+                    let _ = ml_emit_rt_call1(mut m, ML_RT_SIM_ENTER, MT_VOID, seed)
                     sim += 1
                 }
             }
@@ -7589,7 +9003,7 @@ fn ml_emit_with(mut m: MirMod, e: i64) -> i64 {
     ml_emit_arena_pops(mut m, g_ml_arena_depth - depth)
     g_ml_arena_depth = depth
     while sim > 0 && g_ml_terminated == 0 {
-        let _ = ml_emit_rt_call(mut m, "grace_sim_leave", MT_VOID, Vec[i64].new())
+        let _ = ml_emit_rt_call0(mut m, ML_RT_SIM_LEAVE, MT_VOID)
         sim -= 1
     }
     v
@@ -7672,12 +9086,9 @@ fn ml_bin_value(mut m: MirMod, e: i64, op: i64, lhs: i64, lk: i64, rhs: i64, rk:
     var a = lhs
     var b = rhs
     if lk_is_str(lk) && lk_is_str(rk) {
-        var args = Vec[i64].with_capacity(2)
-        args.push(lhs)
-        args.push(rhs)
-        if op == BOP_ADD { return ml_emit_rt_call(mut m, "grace_str_concat", MT_PTR, args) }
+        if op == BOP_ADD { return ml_emit_rt_call2(mut m, ML_RT_STR_CONCAT, MT_PTR, lhs, rhs) }
         if cmp {
-            a = ml_emit_rt_call(mut m, "grace_str_cmp", MT_I64, args)
+            a = ml_emit_rt_call2(mut m, ML_RT_STR_CMP, MT_I64, lhs, rhs)
             b = ml_const_i64(mut m, 0)
         }
     }
@@ -7710,31 +9121,31 @@ fn ml_indexed(mut m: MirMod, e: i64, aop: i64, val: i64, rk: i64) -> i64 {
         return ml_emit_proved_byte(mut m, base, idx)
     }
     if bk == LK_HASHMAP || bk == LK_STRMAP || bk == LK_DICT || bk == LK_STRVEC || lk_is_str(bk) {
-        var args = Vec[i64].with_capacity(3)
-        args.push(ml_emit_expr(mut m, base))
-        args.push(ml_emit_expr(mut m, idx))
+        let bv = ml_emit_expr(mut m, base)
+        let iv = ml_emit_expr(mut m, idx)
         let map = bk == LK_HASHMAP || bk == LK_STRMAP
-        var get = "grace_str_byte_at"
-        var set = "grace_strvec_set"
-        if bk == LK_HASHMAP { get = "grace_map_get_or"; set = "grace_map_insert" }
-        if bk == LK_STRMAP { get = "grace_strmap_get_or"; set = "grace_strmap_insert" }
-        if bk == LK_STRVEC { get = "grace_strvec_get" }
-        if bk == LK_DICT { get = "grace_dict_get"; set = "grace_dict_set" }
+        var get_sym = ML_RT_STR_BYTE_AT
+        var set_sym = ML_RT_STRVEC_SET
+        if bk == LK_HASHMAP { get_sym = ML_RT_MAP_GET_OR; set_sym = ML_RT_MAP_INSERT }
+        if bk == LK_STRMAP { get_sym = ML_RT_STRMAP_GET_OR; set_sym = ML_RT_STRMAP_INSERT }
+        if bk == LK_STRVEC { get_sym = ML_RT_STRVEC_GET }
+        if bk == LK_DICT { get_sym = ML_RT_DICT_GET; set_sym = ML_RT_DICT_SET }
         let concat = aop == AOP_ADD && (bk == LK_STRVEC || bk == LK_DICT) && lk_is_str(rk)
         var fv = val
         if aop != AOP_ASSIGN {
-            if map { args.push(ml_const_i64(mut m, 0)) }
             let lk = if bk == LK_STRVEC || bk == LK_DICT { LK_STR } else { LK_SCALAR }
-            let cur = ml_emit_rt_call(mut m, get, ml_lk_to_mty(lk), args)
+            let cur = if map {
+                ml_emit_rt_call3(mut m, get_sym, ml_lk_to_mty(lk), bv, iv, ml_const_i64(mut m, 0))
+            } else {
+                ml_emit_rt_call2(mut m, get_sym, ml_lk_to_mty(lk), bv, iv)
+            }
             if aop == 0 { return cur }
-            if map { let _ = args.pop() }
             fv = ml_bin_value(mut m, e, aop - 1, cur, lk, val, rk)
             // The text getters return a copy and the setters copy their input.
-            if concat { ml_emit_drop_ptr_val(mut m, cur, "grace_str_free", "") }
+            if concat { ml_emit_drop_ptr_val_sym(mut m, cur, ML_RT_STR_FREE, 0) }
         }
-        args.push(fv)
-        let _ = ml_emit_rt_call(mut m, set, MT_VOID, args)
-        if concat { ml_emit_drop_ptr_val(mut m, fv, "grace_str_free", "") }
+        let _ = ml_emit_rt_call3(mut m, set_sym, MT_VOID, bv, iv, fv)
+        if concat { ml_emit_drop_ptr_val_sym(mut m, fv, ML_RT_STR_FREE, 0) }
         return ml_const_i64(mut m, 0)
     }
     var tag = if lk_is_bytes(bk) { FT_U8 } else { FT_I64 }
@@ -7767,15 +9178,34 @@ fn ml_assign(mut m: MirMod, e: i64) -> i64 {
     let op = g_n_i0[e]
     let target = g_n_i1[e]
     let rhs = g_n_i2[e]
-    let rk = ml_infer_expr_kind(rhs)
     var val = ml_emit_expr(mut m, rhs)
     if g_ml_terminated != 0 { return -1 }
+    let rk = ml_vreg_fast_kind(m, val, rhs)
     if g_n_kind[target] == NK_INDEX {
         let result = ml_indexed(mut m, target, op, val, rk)
         if op == AOP_ADD && lk_is_str(rk) && lk_is_str(ml_infer_expr_kind(target)) {
             ml_release_text_temp(mut m, rhs, val)
         }
         return result
+    }
+    // Single-lookup fast path for simple local assignments (`x = val`, `x += val`)
+    if g_n_kind[target] == NK_PATH {
+        let li = ml_loc_find_sym(g_n_sym0[target])
+        if li >= 0 {
+            let lk: i64 = g_ml_loc_kind[li]
+            let mt: i64 = g_ml_loc_mty[li]
+            let sub: i64 = g_ml_loc_vsub[li]
+            var ptr: i64 = g_ml_loc_slot[li]
+            if g_ml_loc_is_ptr[li] != 0 { ptr = ml_load_slot(mut m, ptr, MT_PTR, 0) }
+            if op != AOP_ASSIGN {
+                let cur = ml_load_slot(mut m, ptr, mt, sub)
+                let input = val
+                val = ml_bin_value(mut m, e, op - 1, cur, lk, val, rk)
+                if op == AOP_ADD && lk_is_str(lk) && lk_is_str(rk) { ml_release_text_temp(mut m, rhs, input) }
+            }
+            ml_store_slot(mut m, ptr, mt, sub, val)
+            return ml_const_i64(mut m, 0)
+        }
     }
     let lk = ml_infer_expr_kind(target)
     let ptr = ml_emit_place_addr(mut m, target)
@@ -7785,8 +9215,7 @@ fn ml_assign(mut m: MirMod, e: i64) -> i64 {
     var tag = -1
     if g_n_kind[target] == NK_FIELD_ACCESS {
         let st = ml_infer_expr_stype(g_n_i0[target])
-        let key = str.concat(st, str.concat(".", g_n_s0.get(target)))
-        tag = g_ml_struct_ftag.get_or(key, -1)
+        if st > 0 { tag = g_ml_struct_ftag.get_or(ml_pack2(st, g_n_sym0[target]), -1) }
     }
     if op != AOP_ASSIGN {
         let cur = if tag < 0 { ml_load_slot(mut m, ptr, mt, sub) } else { ml_emit_field_load(mut m, ptr, 0, tag, lk) }
@@ -7801,59 +9230,69 @@ fn ml_assign(mut m: MirMod, e: i64) -> i64 {
 
 fn ml_aggregate(mut m: MirMod, e: i64) -> i64 {
     let tuple = g_n_kind[e] == NK_TUPLE
-    let st = if tuple { "" } else { ml_resolve_struct_lit_name(e) }
-    let size = g_ml_struct_size.get_or(st, ast_clen(e) * 8)
+    let st: i64 = if tuple { 0 } else { ml_resolve_struct_lit_sym(e) }
+    let n = ast_clen(e)
+    let size = if st > 0 { g_ml_struct_size.get_or(st, n * 8) } else { n * 8 }
     var ptr = -1
-    if str.len(ml_struct_drop_sym(st)) > 0 {
-        var args = Vec[i64].with_capacity(1)
-        args.push(ml_const_i64(mut m, size))
-        ptr = ml_emit_rt_call(mut m, "grace_alloc", MT_PTR, args)
+    if st > 0 && ml_struct_drop_sym_id(st) > 0 {
+        ptr = ml_emit_rt_call1(mut m, ML_RT_ALLOC, MT_PTR, ml_const_i64(mut m, size))
     } else { ptr = ml_emit_alloc_struct(mut m, size) }
     var i = 0
-    while i < ast_clen(e) {
+    while i < n {
         let item = ast_child(e, i)
         let expr = if tuple { item } else { g_n_i0[item] }
         let v = ml_emit_expr(mut m, expr)
         if g_ml_terminated != 0 { return -1 }
-        let key = str.concat(st, str.concat(".", g_n_s0.get(item)))
-        let off = g_ml_struct_foff.get_or(key, i * 8)
-        ml_emit_field_store(mut m, ptr, off, g_ml_struct_ftag.get_or(key, FT_I64), v)
+        if st > 0 {
+            let key = ml_pack2(st, g_n_sym0[item])
+            let off = g_ml_struct_foff.get_or(key, i * 8)
+            ml_emit_field_store(mut m, ptr, off, g_ml_struct_ftag.get_or(key, FT_I64), v)
+        } else {
+            ml_emit_field_store(mut m, ptr, i * 8, FT_I64, v)
+        }
         i += 1
     }
     ptr
 }
 
 fn ml_sequence(mut m: MirMod, e: i64) -> i64 {
-    let interp = g_n_kind[e] == NK_INTERP_STR
-    let bytes = g_n_kind[e] == NK_LIT_BSTR
+    let ek: i64 = g_n_kind[e]
+    let interp = ek == NK_INTERP_STR
+    let bytes = ek == NK_LIT_BSTR
     let strings = !interp && !bytes && ml_array_lit_is_str(e)
-    let n = if bytes { str.len(g_n_s0.get(e)) } else { ast_clen(e) }
-    let ctor = if interp { "grace_sb_with_capacity" } else if strings { "grace_strvec_with_capacity" } else { "grace_vec_with_capacity" }
-    var args = Vec[i64].with_capacity(2)
-    args.push(ml_const_i64(mut m, n))
-    let ptr = ml_emit_rt_call(mut m, ctor, MT_PTR, args)
-    args[0] = ptr
+    if bytes {
+        let bbuf = Bytes.from_str(ast_str0(e))
+        let n = bbuf.len()
+        let ptr = ml_emit_rt_call1(mut m, ML_RT_VEC_WITH_CAP, MT_PTR, ml_const_i64(mut m, n))
+        var i: i64 = 0
+        while i < n {
+            let _ = ml_emit_rt_call2(mut m, ML_RT_VEC_PUSH, MT_VOID, ptr, ml_const_i64(mut m, bbuf[i]))
+            i += 1
+        }
+        return ptr
+    }
+    let n = ast_clen(e)
+    let ctor = if interp { ML_RT_SB_WITH_CAP } else if strings { ML_RT_STRVEC_WITH_CAP } else { ML_RT_VEC_WITH_CAP }
+    let ptr = ml_emit_rt_call1(mut m, ctor, MT_PTR, ml_const_i64(mut m, n))
     var i = 0
     while i < n {
-        let arg = if bytes { -1 } else { ast_child(e, i) }
+        let arg = ast_child(e, i)
         let lk = ml_infer_expr_kind(arg)
-        var val = if bytes { ml_const_i64(mut m, str.byte_at(g_n_s0.get(e), i)) } else { ml_emit_expr(mut m, arg) }
-        var push = if strings { "grace_strvec_push" } else { "grace_vec_push" }
+        var val = ml_emit_expr(mut m, arg)
+        var push = if strings { ML_RT_STRVEC_PUSH } else { ML_RT_VEC_PUSH }
         if interp {
             if lk == LK_BOOL { val = ml_bool_str(mut m, val) }
-            if lk_is_str(lk) || lk == LK_BOOL { push = "grace_sb_push_str" }
-            else if lk == LK_FLOAT { push = "grace_sb_push_f64" }
-            else { push = "grace_sb_push_i64" }
+            if lk_is_str(lk) || lk == LK_BOOL { push = ML_RT_SB_PUSH_STR }
+            else if lk == LK_FLOAT { push = ML_RT_SB_PUSH_F64 }
+            else { push = ML_RT_SB_PUSH_I64 }
         }
-        args.push(val)
-        let _ = ml_emit_rt_call(mut m, push, MT_VOID, args)
+        let _ = ml_emit_rt_call2(mut m, push, MT_VOID, ptr, val)
         if lk_is_str(lk) && (strings || interp) { ml_release_text_temp(mut m, arg, val) }
-        let _ = args.pop()
         i += 1
     }
     if !interp { return ptr }
-    let out = ml_emit_rt_call(mut m, "grace_sb_finish", MT_PTR, args)
-    let _ = ml_emit_rt_call(mut m, "grace_sb_free", MT_VOID, args)
+    let out = ml_emit_rt_call1(mut m, ML_RT_SB_FINISH, MT_PTR, ptr)
+    let _ = ml_emit_rt_call1(mut m, ML_RT_SB_FREE, MT_VOID, ptr)
     out
 }
 
@@ -7864,34 +9303,57 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
     let a = g_n_i0[e]
     let b = g_n_i1[e]
     if k == NK_LIT_INT || k == NK_LIT_CHAR || k == NK_LIT_BYTE { return ml_const_i64(mut m, a) }
+    if k == NK_PATH { return ml_emit_path(mut m, e) }
+    if k == NK_METHOD_CALL { return ml_method(mut m, e, false) }
+    if k == NK_CALL { return ml_call(mut m, e, false) }
+    if k == NK_INDEX { return ml_indexed(mut m, e, 0, -1, LK_SCALAR) }
+    if k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_TAGSTR { return ml_const_ast_str0(mut m, e) }
+    if k == NK_BINARY {
+        // Bindings introduced by an is-pattern are visible throughout the
+        // true path of &&, including when the result is used as a value.
+        if a == BOP_AND { return ml_emit_pattern_expr(mut m, e) }
+        let lhs = ml_emit_expr(mut m, b)
+        if g_ml_terminated != 0 { return -1 }
+        let lk = ml_vreg_fast_kind(m, lhs, b)
+        let right = g_n_i2[e]
+        if a == BOP_OR || a == BOP_COALESCE { return ml_short_circuit(mut m, a, lhs, lk, right) }
+        let rhs = ml_emit_expr(mut m, right)
+        if g_ml_terminated != 0 { return -1 }
+        let rk = ml_vreg_fast_kind(m, rhs, right)
+        let result = ml_bin_value(mut m, e, a, lhs, lk, rhs, rk)
+        if lk_is_str(lk) && lk_is_str(rk) {
+            ml_release_text_temp(mut m, right, rhs)
+            ml_release_text_temp(mut m, b, lhs)
+        }
+        return result
+    }
+    if k == NK_ASSIGN { return ml_assign(mut m, e) }
+    if k == NK_IF { return ml_emit_if(mut m, e, false) }
+    if k == NK_BLOCK { return ml_emit_block(mut m, e, false) }
+    if k == NK_FIELD_ACCESS { return ml_read_field(mut m, e) }
+    if k == NK_RETURN || k == NK_THROW {
+        let v = if k == NK_RETURN && g_ml_fn_ret_is_ref_cur != 0 { ml_emit_ref_expr(mut m, a) } else { ml_emit_expr(mut m, a) }
+        if k == NK_THROW {
+            let f = g_ml_defined_fns.get_or(g_ml_fn_sym, -1)
+            let err_type = if f >= 0 && g_n_kind[f] == NK_FN { g_n_i3[f] } else { -1 }
+            ml_emit_throw_val(mut m, v, err_type)
+            return -1
+        }
+        let skip = if a >= 0 && g_n_kind[a] == NK_PATH { g_n_sym0[a] } else { 0 }
+        ml_emit_defers_from(mut m, g_ml_defer_base, false)
+        ml_emit_drops_from_sym(mut m, g_ml_drop_base, skip)
+        ml_emit_arena_pops(mut m, g_ml_arena_depth)
+        ml_emit_ret_ok(mut m, v)
+        return -1
+    }
     if k == NK_LIT_BOOL { return ml_const_bool(mut m, a) }
     if k == NK_LIT_FLOAT { return ml_const_f64_bits(mut m, a) }
-    if k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_TAGSTR { return ml_const_str(mut m, g_n_s0.get(e)) }
-    if k == NK_INTERP_STR || k == NK_ARRAY_LIT || k == NK_LIT_BSTR { return ml_sequence(mut m, e) }
-    if k == NK_PATH { return ml_emit_path(mut m, e) }
-    if k == NK_BLOCK { return ml_emit_block(mut m, e, false) }
-    if k == NK_IF { return ml_emit_if(mut m, e, false) }
     if k == NK_WHILE || k == NK_FOR || k == NK_LOOP { return ml_emit_loop(mut m, e) }
-    if k == NK_IS || k == NK_MATCH || k == NK_CATCH || k == NK_WITH || k == NK_HANDLE {
-        return ml_emit_pattern_expr(mut m, e)
-    }
-    if k == NK_TRY || k == NK_COMPTIME { return ml_emit_expr(mut m, a) }
-    if k == NK_STRUCT_LIT || k == NK_TUPLE { return ml_aggregate(mut m, e) }
-    if k == NK_CALL { return ml_call(mut m, e, false) }
-    if k == NK_METHOD_CALL { return ml_method(mut m, e, false) }
-    if k == NK_FIELD_ACCESS { return ml_read_field(mut m, e) }
-    if k == NK_CLOSURE { return ml_emit_closure_val(mut m, e, g_ml_hint_p0, g_ml_hint_p1, false) }
-    if k == NK_INDEX { return ml_indexed(mut m, e, 0, -1, LK_SCALAR) }
-    if k == NK_ASSIGN { return ml_assign(mut m, e) }
-    if k == NK_VIEW {
-        if a == VIEW_UI { return ml_emit_ui_view(mut m, e) }
-        return ml_emit_html_view(mut m, e)
-    }
     if k == NK_UNARY {
         let v = ml_emit_expr(mut m, b)
         if g_ml_terminated != 0 { return -1 }
         if a == UOP_TAKE || a == UOP_MUT { return v }
-        let lk = ml_infer_expr_kind(b)
+        let lk = ml_vreg_fast_kind(m, v, b)
         if a == UOP_BITNOT && lk_is_simd(lk) { return ml_emit_simd_unary_not(mut m, lk, v) }
         if a == UOP_NOT {
             let r = mir_new_vreg(mut m, MT_BOOL)
@@ -7905,28 +9367,20 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
         let _ = mir_emit(mut m, g_ml_cur_bb, op, mt, 0, r, ml_ensure_ty(mut m, v, mt), -1, -1, 0)
         return r
     }
-    if k == NK_BINARY {
-        // Bindings introduced by an is-pattern are visible throughout the
-        // true path of &&, including when the result is used as a value.
-        if a == BOP_AND { return ml_emit_pattern_expr(mut m, e) }
-        let lhs = ml_emit_expr(mut m, b)
-        if g_ml_terminated != 0 { return -1 }
-        let lk = ml_infer_expr_kind(b)
-        let right = g_n_i2[e]
-        if a == BOP_OR || a == BOP_COALESCE { return ml_short_circuit(mut m, a, lhs, lk, right) }
-        let rhs = ml_emit_expr(mut m, right)
-        if g_ml_terminated != 0 { return -1 }
-        let rk = ml_infer_expr_kind(right)
-        let result = ml_bin_value(mut m, e, a, lhs, lk, rhs, rk)
-        if lk_is_str(lk) && lk_is_str(rk) {
-            ml_release_text_temp(mut m, right, rhs)
-            ml_release_text_temp(mut m, b, lhs)
-        }
-        return result
+    if k == NK_INTERP_STR || k == NK_ARRAY_LIT || k == NK_LIT_BSTR { return ml_sequence(mut m, e) }
+    if k == NK_STRUCT_LIT || k == NK_TUPLE { return ml_aggregate(mut m, e) }
+    if k == NK_IS || k == NK_MATCH || k == NK_CATCH || k == NK_WITH || k == NK_HANDLE {
+        return ml_emit_pattern_expr(mut m, e)
+    }
+    if k == NK_TRY || k == NK_COMPTIME { return ml_emit_expr(mut m, a) }
+    if k == NK_CLOSURE { return ml_emit_closure_val(mut m, e, g_ml_hint_p0, g_ml_hint_p1, false) }
+    if k == NK_VIEW {
+        if a == VIEW_UI { return ml_emit_ui_view(mut m, e) }
+        return ml_emit_html_view(mut m, e)
     }
     if k == NK_CAST {
         let v = ml_emit_expr(mut m, a)
-        let lk = ml_infer_expr_kind(a)
+        let lk = ml_vreg_fast_kind(m, v, a)
         let dk = ml_infer_type_node_kind(b)
         if dk == LK_FLOAT { return ml_to_f64_numeric(mut m, v, lk) }
         if lk == LK_FLOAT {
@@ -7945,7 +9399,7 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
             g_ml_loop_broke[top] = 1
         } else { g_ml_loop_cont_hit[top] = 1 }
         ml_emit_defers_from(mut m, g_ml_loop_defmark[top], false)
-        ml_emit_drops_from(mut m, g_ml_loop_dmark[top], "")
+        ml_emit_drops_from_sym(mut m, g_ml_loop_dmark[top], 0)
         ml_emit_jmp(mut m, if k == NK_BREAK { g_ml_loop_exit[top] } else { g_ml_loop_cont[top] })
         return -1
     }
@@ -7953,21 +9407,6 @@ pub fn ml_emit_expr(mut m: MirMod, e: i64) -> i64 {
         if g_n_kind[a] == NK_CALL { return ml_call(mut m, a, true) }
         if g_n_kind[a] == NK_METHOD_CALL { return ml_method(mut m, a, true) }
         return ml_error(mut m, e, "expected call in become")
-    }
-    if k == NK_RETURN || k == NK_THROW {
-        let v = if k == NK_RETURN && g_ml_fn_ret_is_ref_cur != 0 { ml_emit_ref_expr(mut m, a) } else { ml_emit_expr(mut m, a) }
-        if k == NK_THROW {
-            let f = g_ml_defined_fns.get_or(g_ml_fn_name, -1)
-            let err_type = if f >= 0 && g_n_kind[f] == NK_FN { g_n_i3[f] } else { -1 }
-            ml_emit_throw_val(mut m, v, err_type)
-            return -1
-        }
-        let skip = if a >= 0 && g_n_kind[a] == NK_PATH { g_n_s0.get(a) } else { "" }
-        ml_emit_defers_from(mut m, g_ml_defer_base, false)
-        ml_emit_drops_from(mut m, g_ml_drop_base, skip)
-        ml_emit_arena_pops(mut m, g_ml_arena_depth)
-        ml_emit_ret_ok(mut m, v)
-        return -1
     }
     ml_error(mut m, e, str.concat("unsupported expression ", str.from_i64(k)))
 }

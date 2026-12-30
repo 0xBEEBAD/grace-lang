@@ -5,7 +5,7 @@
 // Child lists are committed contiguously into `g_ch` after recursive parsing completes.
 
 use std.str
-use std.collections.{StrMap, HashSet}
+use std.collections.{StrMap, HashMap, HashSet}
 
 // ---------------------------------------------------------------------------
 // Node Kind Tags
@@ -212,10 +212,249 @@ pub static mut g_n_cstart: Vec   = 0
 pub static mut g_n_clen: Vec     = 0
 pub static mut g_n_s0: StrVec    = 0
 pub static mut g_n_s1: StrVec    = 0
+pub static mut g_n_sym0: Vec     = 0    // interned SymId (>=0) or -(lit_idx+1) (<0)
+pub static mut g_n_sym1: Vec     = 0    // interned SymId (>=0) or -(lit_idx+1) (<0)
 pub static mut g_n_mod: Vec      = 0    // owning module ID (0 = entry file, 1.. = imported modules)
 pub static mut g_ch: Vec         = 0
+pub static mut g_kid_stk: Vec    = 0    // reusable flat child stack for parser
 pub static mut g_cur_parse_mod: i64 = 0
 pub static mut g_ast_inited: i64 = 0
+pub static mut g_ast_lazy_strs: i64 = 0
+static mut g_ast_strs_ready: i64 = 1
+static mut g_lit_pool: StrVec    = 0
+pub static mut g_ast_become_cnt: i64 = 0
+pub static mut g_ast_tail_fns: HashMap = 0
+
+// ---------------------------------------------------------------------------
+// Global Zero-Allocation String Interner (`SymId: i64`, 0 == "")
+// ---------------------------------------------------------------------------
+pub const SYM_EMPTY: i64 = 0
+
+pub const SYMF_PRIM_INT: i64      = 1
+pub const SYMF_PRIM_FLOAT: i64    = 2
+pub const SYMF_PRIM_BOOL: i64     = 4
+pub const SYMF_PRIM_STR: i64      = 8
+pub const SYMF_PRIM_ANY: i64      = 15
+pub const SYMF_SIMD: i64          = 16
+pub const SYMF_BUILTIN_NS: i64    = 32
+pub const SYMF_MOD_OWNED_RT: i64  = 64
+pub const SYMF_MUTATING_MTH: i64  = 128
+pub const SYMF_SHRINKING_MTH: i64 = 256
+pub const SYMF_UI_HANDLE: i64     = 512
+pub const SYMF_UI_CTOR_SELF: i64  = 1024
+pub const SYMF_STD_INTRINSIC: i64 = 2048
+pub const SYMF_MTH_RET_INT: i64   = 4096
+pub const SYMF_MTH_RET_BOOL: i64  = 8192
+pub const SYMF_MTH_RET_STR: i64   = 16384
+pub const SYMF_MTH_RET_FLOAT: i64 = 32768
+pub const SYMF_SIMD_LOAD_MTH: i64 = 65536
+pub const SYMF_STR_OWNED_MTH: i64 = 131072
+pub const SYMF_TYPE_TOK: i64      = 262144
+
+static mut g_sym_inited: i64 = 0
+static mut g_sym_slab: Bytes = 0
+static mut g_sym_off: Vec    = 0
+static mut g_sym_len: Vec    = 0
+static mut g_sym_hash: Vec   = 0
+static mut g_sym_first: Vec  = 0
+static mut g_sym_str: StrVec = 0
+static mut g_sym_flags: Vec  = 0
+static mut g_sym_simd_w: Vec = 0
+static mut g_sym_simd_ln: Vec = 0
+static mut g_sym_ht: Vec     = 0
+static mut g_sym_ht_mask: i64 = 0
+static mut g_sym_by_str: StrMap = 0
+static mut g_sym_dot_cache: HashMap = 0
+static mut g_sym_und_cache: HashMap = 0
+
+// Pre-interned well-known symbol IDs (populated once per process)
+pub static mut SYM_REF: i64 = 0
+pub static mut SYM_OF: i64 = 0
+pub static mut SYM_OWN: i64 = 0
+pub static mut SYM_ASSERT: i64 = 0
+pub static mut SYM_STATIC: i64 = 0
+pub static mut SYM_BENCH: i64 = 0
+pub static mut SYM_HTML: i64 = 0
+pub static mut SYM_UI: i64 = 0
+pub static mut SYM_RAW: i64 = 0
+pub static mut SYM_CODE: i64 = 0
+pub static mut SYM_REQUIRES: i64 = 0
+pub static mut SYM_ENSURES: i64 = 0
+pub static mut SYM_ON_CLOSE: i64 = 0
+pub static mut SYM_EXPORT: i64 = 0
+pub static mut SYM_WASM: i64 = 0
+pub static mut SYM_INLINE: i64 = 0
+pub static mut SYM_NEVER: i64 = 0
+pub static mut SYM_NOINLINE: i64 = 0
+pub static mut SYM_COLD: i64 = 0
+pub static mut SYM_HOT: i64 = 0
+pub static mut SYM_SERVER: i64 = 0
+pub static mut SYM_PACKED: i64 = 0
+pub static mut SYM_VALUE: i64 = 0
+pub static mut SYM_REPR: i64 = 0
+pub static mut SYM_C_UPPER: i64 = 0
+pub static mut SYM_C_LOWER: i64 = 0
+pub static mut SYM_ONCE: i64 = 0
+pub static mut SYM_MULTI: i64 = 0
+pub static mut SYM_TAIL: i64 = 0
+pub static mut SYM_RE: i64 = 0
+pub static mut SYM_SQL: i64 = 0
+pub static mut SYM_UNDERSCORE: i64 = 0
+pub static mut SYM_SELF: i64 = 0
+pub static mut SYM_TEST: i64 = 0
+pub static mut SYM_DIV: i64 = 0
+pub static mut SYM_VEC: i64 = 0
+pub static mut SYM_INCLUDE_STR: i64 = 0
+pub static mut SYM_TRUE: i64 = 0
+pub static mut SYM_FALSE: i64 = 0
+pub static mut SYM_ZERO: i64 = 0
+pub static mut SYM_STAR: i64 = 0
+pub static mut SYM_DYN_FIELD: i64 = 0
+pub static mut SYM_MAIN: i64 = 0
+pub static mut SYM_STR: i64 = 0
+pub static mut SYM_BYTES: i64 = 0
+pub static mut SYM_STRVEC: i64 = 0
+pub static mut SYM_SB: i64 = 0
+pub static mut SYM_ARENA: i64 = 0
+pub static mut SYM_LEN: i64 = 0
+pub static mut SYM_BYTE_AT: i64 = 0
+pub static mut SYM_LIKELY: i64 = 0
+pub static mut SYM_UNLIKELY: i64 = 0
+pub static mut SYM_SIZEOF: i64 = 0
+pub static mut SYM_ALIGNOF: i64 = 0
+pub static mut SYM_PRINTLN: i64 = 0
+pub static mut SYM_PRINT: i64 = 0
+pub static mut SYM_EPRINTLN: i64 = 0
+pub static mut SYM_EPRINT: i64 = 0
+pub static mut SYM_RPC: i64 = 0
+pub static mut SYM_RPC_WITH_STATUS: i64 = 0
+pub static mut SYM_FIND: i64 = 0
+pub static mut SYM_STATUS: i64 = 0
+pub static mut SYM_RESPONSE: i64 = 0
+pub static mut SYM_QUERY: i64 = 0
+pub static mut SYM_QUERY_OR: i64 = 0
+pub static mut SYM_REQUEST: i64 = 0
+pub static mut SYM_ROUTER: i64 = 0
+pub static mut SYM_ROUTE_CTX: i64 = 0
+pub static mut SYM_APP: i64 = 0
+pub static mut SYM_WINDOW: i64 = 0
+pub static mut SYM_STYLE: i64 = 0
+pub static mut SYM_COLOR: i64 = 0
+pub static mut SYM_ROUTE: i64 = 0
+pub static mut SYM_UINODE: i64 = 0
+pub static mut SYM_KEY: i64 = 0
+pub static mut SYM_TEXT: i64 = 0
+pub static mut SYM_CLEAR: i64 = 0
+pub static mut SYM_STORE: i64 = 0
+pub static mut SYM_STORE_VEC: i64 = 0
+pub static mut SYM_LOAD: i64 = 0
+pub static mut SYM_LOAD_VEC: i64 = 0
+pub static mut SYM_LOAD_I8: i64 = 0
+pub static mut SYM_LOAD_U8: i64 = 0
+pub static mut SYM_LOAD_I16: i64 = 0
+pub static mut SYM_LOAD_U16: i64 = 0
+pub static mut SYM_FS: i64 = 0
+pub static mut SYM_IO: i64 = 0
+pub static mut SYM_ALL: i64 = 0
+pub static mut SYM_MEM: i64 = 0
+pub static mut SYM_SYS: i64 = 0
+pub static mut SYM_CPU: i64 = 0
+pub static mut SYM_ATOMIC: i64 = 0
+pub static mut SYM_RT: i64 = 0
+pub static mut SYM_TASK: i64 = 0
+pub static mut SYM_SIM: i64 = 0
+pub static mut SYM_NEW: i64 = 0
+pub static mut SYM_WITH_CAPACITY: i64 = 0
+pub static mut SYM_ZEROED: i64 = 0
+pub static mut SYM_SET_LEN: i64 = 0
+pub static mut SYM_PARSE: i64 = 0
+pub static mut SYM_PUSH: i64 = 0
+pub static mut SYM_POP: i64 = 0
+pub static mut SYM_GET: i64 = 0
+pub static mut SYM_SET: i64 = 0
+pub static mut SYM_MOD_STD_STR: i64 = 0
+pub static mut SYM_MOD_STD_UI: i64 = 0
+pub static mut SYM_MOD_STD_HINT: i64 = 0
+pub static mut SYM_MOD_STD_WEB: i64 = 0
+pub static mut SYM_MOD_STD_JSON: i64 = 0
+pub static mut SYM_MOD_STD_JSON_PURE: i64 = 0
+pub static mut SYM_MOD_STD_HTTP: i64 = 0
+pub static mut SYM_MOD_STD_WS: i64 = 0
+pub static mut SYM_MOD_STD_SSE: i64 = 0
+pub static mut SYM_OUTLET: i64 = 0
+pub static mut SYM_RENDER_VIEW: i64 = 0
+pub static mut SYM_F32X8: i64 = 0
+pub static mut SYM_F32X16: i64 = 0
+pub static mut SYM_I32X8: i64 = 0
+pub static mut SYM_I32X16: i64 = 0
+pub static mut SYM_I32X4: i64 = 0
+pub static mut SYM_U8X16: i64 = 0
+pub static mut SYM_U8X32: i64 = 0
+pub static mut SYM_NS: i64 = 0
+pub static mut SYM_US: i64 = 0
+pub static mut SYM_MS: i64 = 0
+pub static mut SYM_SEC: i64 = 0
+pub static mut SYM_DROP: i64 = 0
+pub static mut SYM_IS_EMPTY: i64 = 0
+pub static mut SYM_FREE: i64 = 0
+pub static mut SYM_JSONDOC: i64 = 0
+pub static mut SYM_PURE_JSONDOC: i64 = 0
+pub static mut SYM_RACE: i64 = 0
+pub static mut SYM_ON_SSR: i64 = 0
+pub static mut SYM_WS: i64 = 0
+pub static mut SYM_SSE: i64 = 0
+pub static mut SYM_WSCONN: i64 = 0
+pub static mut SYM_SSEWRITER: i64 = 0
+pub static mut SYM_FINISH: i64 = 0
+pub static mut SYM_GET_STR: i64 = 0
+pub static mut SYM_AT_STR: i64 = 0
+pub static mut SYM_GET_PATH: i64 = 0
+pub static mut SYM_TO_STR: i64 = 0
+pub static mut SYM_SLICE_STR: i64 = 0
+pub static mut SYM_SLICE_COPY: i64 = 0
+pub static mut SYM_TRIM: i64 = 0
+pub static mut SYM_JOIN: i64 = 0
+pub static mut SYM_SPLIT: i64 = 0
+pub static mut SYM_LINES: i64 = 0
+pub static mut SYM_KEYS: i64 = 0
+pub static mut SYM_FIND_ALL: i64 = 0
+pub static mut SYM_REPLACE_ALL: i64 = 0
+pub static mut SYM_GET_OR: i64 = 0
+pub static mut SYM_GROUP: i64 = 0
+pub static mut SYM_CHILD: i64 = 0
+pub static mut SYM_FIND_ID: i64 = 0
+pub static mut SYM_PROP_F64: i64 = 0
+pub static mut SYM_JSON: i64 = 0
+pub static mut SYM_QUERY_I64: i64 = 0
+pub static mut SYM_OK: i64 = 0
+pub static mut SYM_HELP_TEXT: i64 = 0
+pub static mut SYM_POS: i64 = 0
+pub static mut SYM_SUBCOMMAND: i64 = 0
+pub static mut SYM_TAG: i64 = 0
+pub static mut SYM_ID: i64 = 0
+pub static mut SYM_CLASS: i64 = 0
+pub static mut SYM_PROP: i64 = 0
+pub static mut SYM_TO_JSON: i64 = 0
+pub static mut SYM_TO_HTML: i64 = 0
+pub static mut SYM_READ_F32_LE: i64 = 0
+pub static mut SYM_READ_F64_LE: i64 = 0
+pub static mut SYM_PARSE_F64: i64 = 0
+pub static mut SYM_PARSE_F64_OR: i64 = 0
+pub static mut SYM_GET_F64: i64 = 0
+pub static mut SYM_AT_F64: i64 = 0
+pub static mut SYM_SLICE_EQ: i64 = 0
+pub static mut SYM_SLICE_EQ_STR: i64 = 0
+pub static mut SYM_EQ: i64 = 0
+pub static mut SYM_CONTAINS: i64 = 0
+pub static mut SYM_STARTS_WITH: i64 = 0
+pub static mut SYM_ENDS_WITH: i64 = 0
+pub static mut SYM_HAS_PROP: i64 = 0
+pub static mut SYM_IS_VALID: i64 = 0
+pub static mut SYM_IS_MATCH: i64 = 0
+pub static mut SYM_HAS_KEY: i64 = 0
+pub static mut SYM_HAS: i64 = 0
+pub static mut SYM_GET_BOOL: i64 = 0
+pub static mut SYM_DETERMINISTIC: i64 = 0
 
 // Real Namespaced Module Registry & Per-Module Symbol Tables (shared by parser, checker, codegen, gmeta)
 pub static mut g_mod_count: i64           = 0
@@ -228,14 +467,23 @@ pub static mut g_mod_from_gmeta: Vec      = 0 // mod_id -> 1 if loaded from cach
 pub static mut g_mod_deps_str: StrVec     = 0 // mod_id -> comma-separated direct dependency module keys
 pub static mut g_mod_incs_str: StrVec     = 0 // mod_id -> newline-separated "path|sha256" include_str records
 pub static mut g_mod_root: Vec            = 0 // mod_id -> NK_MODULE AST node ID
+pub static mut g_mod_key_sym: Vec         = 0 // mod_id -> SymId of canonical module key
+pub static mut g_mod_is_std: Vec          = 0 // mod_id -> 1 if std.* or std/
+pub static mut g_mod_is_rt: Vec           = 0 // mod_id -> 1 if std.rt_*
+pub static mut g_mod_pfx_empty: Vec       = 0 // mod_id -> 1 if prefix is ""
 pub static mut g_mod_by_key: StrMap       = 0 // key -> mod_id
-pub static mut g_mod_sym_node: StrMap     = 0 // "<mod_id>:<name>" -> top-level AST node ID
-pub static mut g_mod_sym_pub: StrMap      = 0 // "<mod_id>:<name>" -> 1 if pub else 0
-pub static mut g_mod_alias_target: StrMap = 0 // "<cur_mod>:<alias>" -> target mod_id
-pub static mut g_mod_imp_mod: StrMap      = 0 // "<cur_mod>:<local_name>" -> source mod_id
-pub static mut g_mod_imp_orig_idx: StrMap = 0 // "<cur_mod>:<local_name>" -> idx into g_mod_imp_orig_str
-pub static mut g_mod_imp_orig_str: StrVec = 0
-pub static mut g_mod_var_enum: StrMap     = 0 // "<mod_id>:<VarName>" -> enum AST node ID
+pub static mut g_mod_sym_node: StrMap     = 0 // legacy (unused internally)
+pub static mut g_mod_sym_pub: StrMap      = 0 // legacy (unused internally)
+pub static mut g_mod_alias_target: StrMap = 0 // legacy (unused internally)
+pub static mut g_mod_imp_mod: StrMap      = 0 // legacy (unused internally)
+pub static mut g_mod_imp_orig_idx: StrMap = 0 // legacy (unused internally)
+pub static mut g_mod_imp_orig_str: StrVec = 0 // legacy (unused internally)
+pub static mut g_mod_var_enum: StrMap     = 0 // legacy (unused internally)
+static mut g_mod_sym_i: HashMap           = 0 // (mid << 32) | sym -> (node_id << 1) | is_pub
+static mut g_mod_alias_i: HashMap         = 0 // (cur_mod << 32) | alias_sym -> target_mod
+static mut g_mod_imp_i: HashMap           = 0 // (cur_mod << 32) | local_sym -> (src_mod << 32) | orig_sym
+static mut g_mod_var_i: HashMap           = 0 // (mid << 32) | var_sym -> enum_node_id
+static mut g_mod_mangle_i: HashMap        = 0 // (mid << 32) | name_sym -> mangled_sym_id
 
 // Pre-resolved metadata hydrated from cached `.gmeta` stub modules (avoids re-parsing bodies!)
 pub static mut g_gmeta_fn_ret_lk: StrMap     = 0 // "<mangled_fn>" -> LocalKind (incl. LK_OWNED_STR!)
@@ -262,6 +510,7 @@ pub static mut g_gmeta_str_pool: StrVec      = 0 // string pool for gmeta StrMap
 // Last resolution result from `mod_resolve_*`
 pub static mut g_res_mod: i64    = -1
 pub static mut g_res_name: str   = ""
+pub static mut g_res_sym: i64    = 0
 pub static mut g_res_pub: i64    = 0
 
 // Diagnostics pool
@@ -289,8 +538,699 @@ pub static mut g_proved_div0: HashSet   = 0
 pub static mut g_proved_preconds: i64   = 0
 pub static mut g_proved_refines: i64    = 0
 
+fn sym_ht_grow() {
+    let old_cap = g_sym_ht_mask + 1
+    let new_cap = old_cap * 2
+    let new_mask = new_cap - 1
+    var nht = Vec.with_capacity(new_cap)
+    var i: i64 = 0
+    while i < new_cap { nht.push(-1); i += 1 }
+    let n = g_sym_off.len()
+    i = 1
+    while i < n {
+        let h: i64 = g_sym_hash[i]
+        var slot = h & new_mask
+        while nht[slot] >= 0 { slot = (slot + 1) & new_mask }
+        nht[slot] = i
+        i += 1
+    }
+    g_sym_ht = nht
+    g_sym_ht_mask = new_mask
+}
+
+pub fn sym_intern_bytes(buf: Bytes, off: i64, len: i64) -> i64 {
+    if len <= 0 { return 0 }
+    let h = buf.slice_hash(off, len)
+    var slot = h & g_sym_ht_mask
+    while true {
+        let id: i64 = g_sym_ht[slot]
+        if id < 0 { break }
+        if g_sym_hash[id] == h && g_sym_len[id] == len && g_sym_slab.slice_eq(g_sym_off[id], len, buf, off) {
+            return id
+        }
+        slot = (slot + 1) & g_sym_ht_mask
+    }
+    let s = buf.slice_str(off, len)
+    let id = g_sym_off.len()
+    let soff = g_sym_slab.len()
+    g_sym_slab.push_bytes_slice(buf, off, len)
+    g_sym_off.push(soff)
+    g_sym_len.push(len)
+    g_sym_hash.push(h)
+    g_sym_first.push(buf[off])
+    g_sym_str.push(s)
+    g_sym_flags.push(0)
+    g_sym_simd_w.push(0)
+    g_sym_simd_ln.push(0)
+    g_sym_ht[slot] = id
+    g_sym_by_str.insert(s, id)
+    if g_sym_off.len() * 2 >= g_sym_ht_mask + 1 {
+        sym_ht_grow()
+    }
+    id
+}
+
+pub fn sym_intern_str(s: str) -> i64 {
+    let n = str.len(s)
+    if n == 0 { return 0 }
+    let ex = g_sym_by_str.get_or(s, -1)
+    if ex >= 0 { return ex }
+    let b = Bytes.from_str(s)
+    sym_intern_bytes(b, 0, n)
+}
+
+pub fn sym_str(id: i64) -> str {
+    if id <= 0 { return "" }
+    g_sym_str.get(id)
+}
+
+pub fn sym_len(id: i64) -> i64 {
+    if id <= 0 { return 0 }
+    g_sym_len[id]
+}
+
+pub fn sym_first(id: i64) -> i64 {
+    if id <= 0 { return 0 }
+    g_sym_first[id]
+}
+
+pub fn sym_flags(id: i64) -> i64 {
+    if id <= 0 { return 0 }
+    g_sym_flags[id]
+}
+
+pub fn sym_simd_w(id: i64) -> i64 {
+    if id <= 0 { return 0 }
+    g_sym_simd_w[id]
+}
+
+pub fn sym_simd_ln(id: i64) -> i64 {
+    if id <= 0 { return 0 }
+    g_sym_simd_ln[id]
+}
+
+pub fn sym_count() -> i64 {
+    g_sym_off.len()
+}
+
+pub fn sym_concat_dot(a: i64, b: i64) -> i64 {
+    if a <= 0 { return b }
+    if b <= 0 { return a }
+    let k = (a << 32) | (b & 0xFFFFFFFF)
+    let ex = g_sym_dot_cache.get_or(k, -1)
+    if ex >= 0 { return ex }
+    let res = sym_intern_str(str.concat(sym_str(a), str.concat(".", sym_str(b))))
+    g_sym_dot_cache.insert(k, res)
+    res
+}
+
+pub fn sym_concat_und(a: i64, b: i64) -> i64 {
+    if a <= 0 { return b }
+    if b <= 0 { return a }
+    let k = (a << 32) | (b & 0xFFFFFFFF)
+    let ex = g_sym_und_cache.get_or(k, -1)
+    if ex >= 0 { return ex }
+    let res = sym_intern_str(str.concat(sym_str(a), str.concat("_", sym_str(b))))
+    g_sym_und_cache.insert(k, res)
+    res
+}
+
+pub fn sym_starts_with_grace(id: i64) -> bool {
+    if id <= 0 || g_sym_len[id] < 6 { return false }
+    g_sym_slab.slice_eq_str(g_sym_off[id], 6, "grace_")
+}
+
+pub fn sym_find_dot(id: i64) -> i64 {
+    if id <= 0 { return -1 }
+    let off = g_sym_off[id]
+    let n = g_sym_len[id]
+    var i: i64 = 0
+    while i < n {
+        if g_sym_slab[off + i] == 46 { return i }
+        i += 1
+    }
+    -1
+}
+
+pub fn sym_prefix_sym(id: i64, len: i64) -> i64 {
+    if id <= 0 || len <= 0 { return 0 }
+    sym_intern_bytes(g_sym_slab, g_sym_off[id], len)
+}
+
+pub fn sym_parse_tuple_idx(id: i64) -> i64 {
+    if id <= 0 { return -1 }
+    let fc = g_sym_first[id]
+    if fc < 48 || fc > 57 { return -1 }
+    let n = g_sym_len[id]
+    if n == 1 { return fc - 48 }
+    let off = g_sym_off[id]
+    var val: i64 = fc - 48
+    var i: i64 = 1
+    while i < n {
+        let b = g_sym_slab[off + i]
+        if b < 48 || b > 57 { return -1 }
+        val = val * 10 + (b - 48)
+        i += 1
+    }
+    val
+}
+
+fn sym_add_flag(s: str, fl: i64) -> i64 {
+    let id = sym_intern_str(s)
+    g_sym_flags[id] = g_sym_flags[id] | fl
+    id
+}
+
+fn sym_add_simd(s: str, bw: i64, ln: i64, is_tok: bool) -> i64 {
+    var fl = SYMF_SIMD | SYMF_MOD_OWNED_RT
+    if is_tok { fl = fl | SYMF_TYPE_TOK }
+    let id = sym_add_flag(s, fl)
+    g_sym_simd_w[id] = bw
+    g_sym_simd_ln[id] = ln
+    id
+}
+
+pub fn sym_init() {
+    if g_sym_inited == 1 && g_sym_off.len() < 262144 { return }
+    g_sym_slab = Bytes.with_capacity(65536)
+    g_sym_off = Vec.with_capacity(8192)
+    g_sym_len = Vec.with_capacity(8192)
+    g_sym_hash = Vec.with_capacity(8192)
+    g_sym_first = Vec.with_capacity(8192)
+    g_sym_str = StrVec.with_capacity(8192)
+    g_sym_flags = Vec.with_capacity(8192)
+    g_sym_simd_w = Vec.with_capacity(8192)
+    g_sym_simd_ln = Vec.with_capacity(8192)
+    g_sym_by_str = StrMap.with_capacity(8192)
+    g_sym_dot_cache = HashMap.with_capacity(2048)
+    g_sym_und_cache = HashMap.with_capacity(2048)
+
+    let init_cap: i64 = 16384
+    g_sym_ht = Vec.with_capacity(init_cap)
+    var i: i64 = 0
+    while i < init_cap { g_sym_ht.push(-1); i += 1 }
+    g_sym_ht_mask = init_cap - 1
+
+    // Slot 0 = SYM_EMPTY ("")
+    g_sym_off.push(0)
+    g_sym_len.push(0)
+    g_sym_hash.push(0)
+    g_sym_first.push(0)
+    g_sym_str.push("")
+    g_sym_flags.push(0)
+    g_sym_simd_w.push(0)
+    g_sym_simd_ln.push(0)
+
+    // Pre-intern well-known symbols
+    SYM_REF = sym_intern_str("ref")
+    SYM_OF = sym_intern_str("of")
+    SYM_OWN = sym_intern_str("own")
+    SYM_ASSERT = sym_intern_str("assert")
+    SYM_STATIC = sym_intern_str("static")
+    SYM_BENCH = sym_intern_str("bench")
+    SYM_HTML = sym_intern_str("html")
+    SYM_UI = sym_intern_str("ui")
+    SYM_RAW = sym_intern_str("raw")
+    SYM_CODE = sym_intern_str("code")
+    SYM_REQUIRES = sym_intern_str("requires")
+    SYM_ENSURES = sym_intern_str("ensures")
+    SYM_ON_CLOSE = sym_intern_str("on_close")
+    SYM_EXPORT = sym_intern_str("export")
+    SYM_WASM = sym_intern_str("wasm")
+    SYM_INLINE = sym_intern_str("inline")
+    SYM_NEVER = sym_intern_str("never")
+    SYM_NOINLINE = sym_intern_str("noinline")
+    SYM_COLD = sym_intern_str("cold")
+    SYM_HOT = sym_intern_str("hot")
+    SYM_SERVER = sym_intern_str("server")
+    SYM_PACKED = sym_intern_str("packed")
+    SYM_VALUE = sym_intern_str("value")
+    SYM_REPR = sym_intern_str("repr")
+    SYM_C_UPPER = sym_intern_str("C")
+    SYM_C_LOWER = sym_intern_str("c")
+    SYM_ONCE = sym_intern_str("once")
+    SYM_MULTI = sym_intern_str("multi")
+    SYM_TAIL = sym_intern_str("tail")
+    SYM_RE = sym_intern_str("re")
+    SYM_SQL = sym_intern_str("sql")
+    SYM_UNDERSCORE = sym_intern_str("_")
+    SYM_SELF = sym_intern_str("self")
+    SYM_TEST = sym_intern_str("test")
+    SYM_DIV = sym_intern_str("div")
+    SYM_VEC = sym_intern_str("Vec")
+    SYM_INCLUDE_STR = sym_intern_str("include_str")
+    SYM_TRUE = sym_intern_str("true")
+    SYM_FALSE = sym_intern_str("false")
+    SYM_ZERO = sym_intern_str("0")
+    SYM_STAR = sym_intern_str("*")
+    SYM_DYN_FIELD = sym_intern_str("__dyn")
+    SYM_MAIN = sym_intern_str("main")
+    SYM_STR = sym_intern_str("str")
+    SYM_BYTES = sym_intern_str("Bytes")
+    SYM_STRVEC = sym_intern_str("StrVec")
+    SYM_SB = sym_intern_str("StringBuilder")
+    SYM_ARENA = sym_intern_str("Arena")
+    SYM_LEN = sym_intern_str("len")
+    SYM_BYTE_AT = sym_intern_str("byte_at")
+    SYM_LIKELY = sym_intern_str("likely")
+    SYM_UNLIKELY = sym_intern_str("unlikely")
+    SYM_SIZEOF = sym_intern_str("sizeof")
+    SYM_ALIGNOF = sym_intern_str("alignof")
+    SYM_PRINTLN = sym_intern_str("println")
+    SYM_PRINT = sym_intern_str("print")
+    SYM_EPRINTLN = sym_intern_str("eprintln")
+    SYM_EPRINT = sym_intern_str("eprint")
+    SYM_RPC = sym_intern_str("rpc")
+    SYM_RPC_WITH_STATUS = sym_intern_str("rpc_with_status")
+    SYM_FIND = sym_intern_str("find")
+    SYM_STATUS = sym_intern_str("status")
+    SYM_RESPONSE = sym_intern_str("Response")
+    SYM_QUERY = sym_intern_str("query")
+    SYM_QUERY_OR = sym_intern_str("query_or")
+    SYM_REQUEST = sym_intern_str("Request")
+    SYM_ROUTER = sym_intern_str("Router")
+    SYM_ROUTE_CTX = sym_intern_str("RouteCtx")
+    SYM_APP = sym_intern_str("App")
+    SYM_WINDOW = sym_intern_str("Window")
+    SYM_STYLE = sym_intern_str("Style")
+    SYM_COLOR = sym_intern_str("Color")
+    SYM_ROUTE = sym_intern_str("Route")
+    SYM_UINODE = sym_intern_str("UiNode")
+    SYM_KEY = sym_intern_str("key")
+    SYM_TEXT = sym_intern_str("text")
+    SYM_CLEAR = sym_intern_str("clear")
+    SYM_STORE = sym_intern_str("store")
+    SYM_STORE_VEC = sym_intern_str("store_vec")
+    SYM_LOAD = sym_intern_str("load")
+    SYM_LOAD_VEC = sym_intern_str("load_vec")
+    SYM_LOAD_I8 = sym_intern_str("load_i8")
+    SYM_LOAD_U8 = sym_intern_str("load_u8")
+    SYM_LOAD_I16 = sym_intern_str("load_i16")
+    SYM_LOAD_U16 = sym_intern_str("load_u16")
+    SYM_FS = sym_intern_str("fs")
+    SYM_IO = sym_intern_str("IO")
+    SYM_ALL = sym_intern_str("All")
+    SYM_MEM = sym_add_flag("__mem", SYMF_STD_INTRINSIC)
+    SYM_SYS = sym_add_flag("__sys", SYMF_STD_INTRINSIC)
+    SYM_CPU = sym_add_flag("__cpu", SYMF_STD_INTRINSIC)
+    SYM_ATOMIC = sym_add_flag("__atomic", SYMF_STD_INTRINSIC)
+    SYM_RT = sym_add_flag("__rt", SYMF_STD_INTRINSIC)
+    SYM_TASK = sym_intern_str("task")
+    SYM_SIM = sym_intern_str("sim")
+    SYM_NEW = sym_intern_str("new")
+    SYM_WITH_CAPACITY = sym_intern_str("with_capacity")
+    SYM_ZEROED = sym_intern_str("zeroed")
+    SYM_SET_LEN = sym_intern_str("set_len")
+    SYM_PARSE = sym_intern_str("parse")
+    SYM_PUSH = sym_intern_str("push")
+    SYM_POP = sym_intern_str("pop")
+    SYM_GET = sym_intern_str("get")
+    SYM_SET = sym_intern_str("set")
+    SYM_MOD_STD_STR = sym_intern_str("std.str")
+    SYM_MOD_STD_UI = sym_intern_str("std.ui")
+    SYM_MOD_STD_HINT = sym_intern_str("std.hint")
+    SYM_MOD_STD_WEB = sym_intern_str("std.web")
+    SYM_MOD_STD_JSON = sym_intern_str("std.json")
+    SYM_MOD_STD_JSON_PURE = sym_intern_str("std.json_pure")
+    SYM_MOD_STD_HTTP = sym_intern_str("std.http")
+    SYM_MOD_STD_WS = sym_intern_str("std.ws")
+    SYM_MOD_STD_SSE = sym_intern_str("std.sse")
+    SYM_OUTLET = sym_intern_str("outlet")
+    SYM_RENDER_VIEW = sym_intern_str("render_view")
+    SYM_NS = sym_intern_str("ns")
+    SYM_US = sym_intern_str("us")
+    SYM_MS = sym_intern_str("ms")
+    SYM_SEC = sym_intern_str("s")
+    SYM_DROP = sym_intern_str("__drop")
+    SYM_IS_EMPTY = sym_intern_str("is_empty")
+    SYM_FREE = sym_intern_str("free")
+    SYM_JSONDOC = sym_intern_str("JsonDoc")
+    SYM_PURE_JSONDOC = sym_intern_str("PureJsonDoc")
+    SYM_RACE = sym_intern_str("race")
+    SYM_ON_SSR = sym_intern_str("on_ssr")
+    SYM_WS = sym_intern_str("ws")
+    SYM_SSE = sym_intern_str("sse")
+    SYM_WSCONN = sym_intern_str("WsConn")
+    SYM_SSEWRITER = sym_intern_str("SseWriter")
+    SYM_FINISH = sym_intern_str("finish")
+    SYM_GET_STR = sym_intern_str("get_str")
+    SYM_AT_STR = sym_intern_str("at_str")
+    SYM_GET_PATH = sym_intern_str("get_path")
+    SYM_TO_STR = sym_intern_str("to_str")
+    SYM_SLICE_STR = sym_intern_str("slice_str")
+    SYM_SLICE_COPY = sym_intern_str("slice_copy")
+    SYM_TRIM = sym_intern_str("trim")
+    SYM_JOIN = sym_intern_str("join")
+    SYM_SPLIT = sym_intern_str("split")
+    SYM_LINES = sym_intern_str("lines")
+    SYM_KEYS = sym_intern_str("keys")
+    SYM_FIND_ALL = sym_intern_str("find_all")
+    SYM_REPLACE_ALL = sym_intern_str("replace_all")
+    SYM_GET_OR = sym_intern_str("get_or")
+    SYM_GROUP = sym_intern_str("group")
+    SYM_CHILD = sym_intern_str("child")
+    SYM_FIND_ID = sym_intern_str("find_id")
+    SYM_PROP_F64 = sym_intern_str("prop_f64")
+    SYM_JSON = sym_intern_str("json")
+    SYM_QUERY_I64 = sym_intern_str("query_i64")
+    SYM_OK = sym_intern_str("ok")
+    SYM_HELP_TEXT = sym_intern_str("help_text")
+    SYM_POS = sym_intern_str("pos")
+    SYM_SUBCOMMAND = sym_intern_str("subcommand")
+    SYM_TAG = sym_intern_str("tag")
+    SYM_ID = sym_intern_str("id")
+    SYM_CLASS = sym_intern_str("class")
+    SYM_PROP = sym_intern_str("prop")
+    SYM_TO_JSON = sym_intern_str("to_json")
+    SYM_TO_HTML = sym_intern_str("to_html")
+    SYM_READ_F32_LE = sym_intern_str("read_f32_le")
+    SYM_READ_F64_LE = sym_intern_str("read_f64_le")
+    SYM_PARSE_F64 = sym_intern_str("parse_f64")
+    SYM_PARSE_F64_OR = sym_intern_str("parse_f64_or")
+    SYM_GET_F64 = sym_intern_str("get_f64")
+    SYM_AT_F64 = sym_intern_str("at_f64")
+    SYM_SLICE_EQ = sym_intern_str("slice_eq")
+    SYM_SLICE_EQ_STR = sym_intern_str("slice_eq_str")
+    SYM_EQ = sym_intern_str("eq")
+    SYM_CONTAINS = sym_intern_str("contains")
+    SYM_STARTS_WITH = sym_intern_str("starts_with")
+    SYM_ENDS_WITH = sym_intern_str("ends_with")
+    SYM_HAS_PROP = sym_intern_str("has_prop")
+    SYM_IS_VALID = sym_intern_str("is_valid")
+    SYM_IS_MATCH = sym_intern_str("is_match")
+    SYM_HAS_KEY = sym_intern_str("has_key")
+    SYM_HAS = sym_intern_str("has")
+    SYM_GET_BOOL = sym_intern_str("get_bool")
+    SYM_DETERMINISTIC = sym_intern_str("deterministic")
+
+    // Primitive types
+    let _ = sym_add_flag("i64", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("i32", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("i16", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("i8", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("u64", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("u32", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("u16", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("u8", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("usize", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("isize", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("char", SYMF_PRIM_INT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("f64", SYMF_PRIM_FLOAT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("f32", SYMF_PRIM_FLOAT | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("bool", SYMF_PRIM_BOOL | SYMF_TYPE_TOK)
+    let _ = sym_add_flag("str", SYMF_PRIM_STR | SYMF_TYPE_TOK)
+
+    // SIMD types (width, lanes, type_tok)
+    SYM_U8X16 = sym_add_simd("u8x16", 16, 16, true)
+    SYM_U8X32 = sym_add_simd("u8x32", 32, 32, true)
+    SYM_I32X4 = sym_add_simd("i32x4", 16, 4, true)
+    SYM_I32X8 = sym_add_simd("i32x8", 32, 8, true)
+    SYM_I32X16 = sym_add_simd("i32x16", 64, 16, true)
+    let _ = sym_add_simd("i64x2", 16, 2, true)
+    let _ = sym_add_simd("i64x4", 32, 4, true)
+    let _ = sym_add_simd("f32x4", 16, 4, true)
+    SYM_F32X8 = sym_add_simd("f32x8", 32, 8, true)
+    SYM_F32X16 = sym_add_simd("f32x16", 64, 16, true)
+    let _ = sym_add_simd("f64x2", 16, 2, true)
+    let _ = sym_add_simd("f64x4", 32, 4, true)
+    let _ = sym_add_simd("m8x16", 0, 0, false)
+    let _ = sym_add_simd("m8x32", 0, 0, false)
+    let _ = sym_add_simd("m32x4", 0, 0, false)
+    let _ = sym_add_simd("m32x8", 0, 0, false)
+    let _ = sym_add_simd("m32x16", 0, 0, false)
+    let _ = sym_add_simd("m64x2", 0, 0, false)
+    let _ = sym_add_simd("m64x4", 0, 0, false)
+
+    // Module-owned stdlib runtime types
+    let _ = sym_add_flag("HashMap", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("SecureMap", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("HashSet", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("StrMap", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Dict", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Deque", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("BinaryHeap", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("BitSet", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Html", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("UiNode", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("App", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE | SYMF_UI_CTOR_SELF)
+    let _ = sym_add_flag("Window", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE)
+    let _ = sym_add_flag("Signal", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE | SYMF_UI_CTOR_SELF)
+    let _ = sym_add_flag("StrSignal", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE | SYMF_UI_CTOR_SELF)
+    let _ = sym_add_flag("Router", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE | SYMF_UI_CTOR_SELF)
+    let _ = sym_add_flag("Route", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE | SYMF_UI_CTOR_SELF)
+    let _ = sym_add_flag("RouteCtx", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE | SYMF_UI_CTOR_SELF)
+    let _ = sym_add_flag("UiCanvas", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE)
+    let _ = sym_add_flag("UiEvent", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE)
+    let _ = sym_add_flag("Color", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE | SYMF_UI_CTOR_SELF)
+    let _ = sym_add_flag("Style", SYMF_MOD_OWNED_RT | SYMF_UI_HANDLE | SYMF_UI_CTOR_SELF)
+    let _ = sym_add_flag("HttpServer", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Request", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Response", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("HttpResp", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("JsonDoc", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("JsonBuilder", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Regex", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Cli", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Rng", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("AtomicI64", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("Mutex", SYMF_MOD_OWNED_RT)
+    let _ = sym_add_flag("EventLoop", SYMF_MOD_OWNED_RT)
+
+    // Built-in ambient namespaces / prelude symbols
+    let _ = sym_add_flag("Vec", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("Bytes", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("StrVec", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("StringBuilder", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("Arena", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("Clock", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("task", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("sim", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("wasm", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("canvas", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("dom", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("mem", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("println", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("print", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("eprintln", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("eprint", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("sizeof", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("alignof", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("self", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("Self", SYMF_BUILTIN_NS)
+    let _ = sym_add_flag("_", SYMF_BUILTIN_NS)
+
+    // Mutating methods
+    let _ = sym_add_flag("push", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("pop", SYMF_MUTATING_MTH | SYMF_SHRINKING_MTH)
+    let _ = sym_add_flag("set", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("clear", SYMF_MUTATING_MTH | SYMF_SHRINKING_MTH)
+    let _ = sym_add_flag("insert", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("remove", SYMF_MUTATING_MTH | SYMF_SHRINKING_MTH)
+    let _ = sym_add_flag("sort", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_str", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_byte", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_i64", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_f64", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_bool", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_null", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_raw", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_slice", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_u32_le", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_u16_le", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_u64_le", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_bytes", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_back", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_front", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("pop_back", SYMF_MUTATING_MTH | SYMF_SHRINKING_MTH)
+    let _ = sym_add_flag("pop_front", SYMF_MUTATING_MTH | SYMF_SHRINKING_MTH)
+    let _ = sym_add_flag("reserve", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("swap", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("reverse", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("raw", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("text", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("open", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("elem", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("link", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("island", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("code_grace", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("route", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("static_dir", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("add", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("store", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("begin_obj", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("end_obj", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("begin_arr", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("end_arr", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("key", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("kv_str", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("kv_i64", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("kv_f64", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("kv_bool", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("kv_null", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("kv_raw", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("flag", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("opt", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("cors", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("logger", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("post", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("put", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("patch", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("delete", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("push_zeroed", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("resize_zeroed", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("set_len", SYMF_MUTATING_MTH | SYMF_SHRINKING_MTH)
+    let _ = sym_add_flag("write_u16_le", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("write_u32_le", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("write_u64_le", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("write_f32_le", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("write_f64_le", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("copy_from", SYMF_MUTATING_MTH)
+    let _ = sym_add_flag("truncate", SYMF_SHRINKING_MTH)
+    let _ = sym_add_flag("resize", SYMF_SHRINKING_MTH)
+    let _ = sym_add_flag("drain", SYMF_SHRINKING_MTH)
+
+    // Method return type hints (checker)
+    let _ = sym_add_flag("len", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("rfind", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("byte_at", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("parse_i64", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("parse_i64_or", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("get_i64", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("get_path_i64", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("pos_count", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("child_count", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("diff_count", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("serve", SYMF_MTH_RET_INT)
+    let _ = sym_add_flag("start_server_bg", SYMF_MTH_RET_INT)
+
+    let _ = sym_add_flag("is_empty", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("contains", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("starts_with", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("ends_with", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("is_valid", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("is_match", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("has_key", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("has", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("ok", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("wants_help", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("wants_version", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("get_bool", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("at_bool", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("has_prop", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("matches", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("can_back", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("can_forward", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("is_ssr", SYMF_MTH_RET_BOOL)
+    let _ = sym_add_flag("has_ssr_data", SYMF_MTH_RET_BOOL)
+
+    let _ = sym_add_flag("trim", SYMF_MTH_RET_STR | SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("trim_start", SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("trim_end", SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("to_lower", SYMF_MTH_RET_STR | SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("to_upper", SYMF_MTH_RET_STR | SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("replace", SYMF_MTH_RET_STR | SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("replace_all", SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("slice", SYMF_MTH_RET_STR | SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("strip_prefix", SYMF_MTH_RET_STR | SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("strip_suffix", SYMF_MTH_RET_STR | SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("repeat", SYMF_MTH_RET_STR | SYMF_STR_OWNED_MTH)
+    let _ = sym_add_flag("finish", SYMF_MTH_RET_STR)
+    let _ = sym_add_flag("join", SYMF_MTH_RET_STR)
+    let _ = sym_add_flag("get_str", SYMF_MTH_RET_STR)
+    let _ = sym_add_flag("get_path", SYMF_MTH_RET_STR)
+    let _ = sym_add_flag("to_str", SYMF_MTH_RET_STR)
+    let _ = sym_add_flag("body", SYMF_MTH_RET_STR)
+    let _ = sym_add_flag("param", SYMF_MTH_RET_STR)
+    let _ = sym_add_flag("help_text", SYMF_MTH_RET_STR)
+    let _ = sym_add_flag("get_ssr_data", SYMF_MTH_RET_STR)
+
+    let _ = sym_add_flag("parse_f64", SYMF_MTH_RET_FLOAT)
+    let _ = sym_add_flag("parse_f64_or", SYMF_MTH_RET_FLOAT)
+    let _ = sym_add_flag("read_f32_le", SYMF_MTH_RET_FLOAT)
+    let _ = sym_add_flag("read_f64_le", SYMF_MTH_RET_FLOAT)
+    let _ = sym_add_flag("get_f64", SYMF_MTH_RET_FLOAT)
+    let _ = sym_add_flag("at_f64", SYMF_MTH_RET_FLOAT)
+
+    let _ = sym_add_flag("splat", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("zero", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("load", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("load_vec", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("load_str", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("load_i8", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("load_u8", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("load_i16", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("load_u16", SYMF_SIMD_LOAD_MTH)
+    let _ = sym_add_flag("pack_i32x8", SYMF_SIMD_LOAD_MTH)
+
+    g_sym_inited = 1
+}
+
+pub fn ast_lit_put(s: str) -> i64 {
+    if str.len(s) == 0 { return 0 }
+    let idx = g_lit_pool.len()
+    g_lit_pool.push(s)
+    0 - idx - 1
+}
+
+pub fn ast_sym_or_lit(s: i64) -> str {
+    if s == 0 { return "" }
+    if s > 0 { return g_sym_str.get(s) }
+    g_lit_pool.get(0 - s - 1)
+}
+
+pub fn ast_str0(id: i64) -> str {
+    let s: i64 = g_n_sym0[id]
+    if s == 0 { return "" }
+    if s > 0 { return g_sym_str.get(s) }
+    g_lit_pool.get(0 - s - 1)
+}
+
+pub fn ast_str1(id: i64) -> str {
+    let s: i64 = g_n_sym1[id]
+    if s == 0 { return "" }
+    if s > 0 { return g_sym_str.get(s) }
+    g_lit_pool.get(0 - s - 1)
+}
+
+pub fn ast_set_sym0(id: i64, sym: i64) {
+    g_n_sym0[id] = sym
+    if g_ast_strs_ready != 0 { g_n_s0.set(id, ast_str0(id)) }
+}
+
+pub fn ast_set_sym1(id: i64, sym: i64) {
+    g_n_sym1[id] = sym
+    if g_ast_strs_ready != 0 { g_n_s1.set(id, ast_str1(id)) }
+}
+
+pub fn ast_set_lit0(id: i64, s: str) {
+    g_n_sym0[id] = ast_lit_put(s)
+    if g_ast_strs_ready != 0 { g_n_s0.set(id, s) }
+}
+
+pub fn ast_begin_lazy() {
+    g_ast_lazy_strs = 1
+    g_ast_strs_ready = 0
+}
+
+pub fn ast_ensure_strs() {
+    if g_ast_strs_ready != 0 { return }
+    let n = g_n_kind.len()
+    var i: i64 = g_n_s0.len()
+    while i < n {
+        g_n_s0.push(ast_str0(i))
+        g_n_s1.push(ast_str1(i))
+        i += 1
+    }
+    g_ast_strs_ready = 1
+}
+
 pub fn ast_init() {
+    sym_init()
+    g_ast_lazy_strs = 0
+    g_ast_strs_ready = 1
+    g_ast_become_cnt = 0
     if g_ast_inited == 1 {
+        g_ast_tail_fns.clear()
         g_n_kind.clear()
         g_n_start.clear()
         g_n_end.clear()
@@ -302,8 +1242,12 @@ pub fn ast_init() {
         g_n_clen.clear()
         g_n_s0.clear()
         g_n_s1.clear()
+        g_n_sym0.clear()
+        g_n_sym1.clear()
         g_n_mod.clear()
         g_ch.clear()
+        g_kid_stk.clear()
+        g_lit_pool.clear()
         g_cur_parse_mod = 0
         g_mod_count = 0
         g_mod_key.clear()
@@ -315,6 +1259,10 @@ pub fn ast_init() {
         g_mod_deps_str.clear()
         g_mod_incs_str.clear()
         g_mod_root.clear()
+        g_mod_key_sym.clear()
+        g_mod_is_std.clear()
+        g_mod_is_rt.clear()
+        g_mod_pfx_empty.clear()
         g_mod_by_key.clear()
         g_mod_sym_node.clear()
         g_mod_sym_pub.clear()
@@ -323,6 +1271,11 @@ pub fn ast_init() {
         g_mod_imp_orig_idx.clear()
         g_mod_imp_orig_str.clear()
         g_mod_var_enum.clear()
+        g_mod_sym_i.clear()
+        g_mod_alias_i.clear()
+        g_mod_imp_i.clear()
+        g_mod_var_i.clear()
+        g_mod_mangle_i.clear()
         g_gmeta_fn_ret_lk.clear()
         g_gmeta_fn_tailcc.clear()
         g_gmeta_fn_throws.clear()
@@ -345,6 +1298,7 @@ pub fn ast_init() {
         g_gmeta_str_pool.clear()
         g_res_mod = -1
         g_res_name = ""
+        g_res_sym = 0
         g_res_pub = 0
         g_diag_sev.clear()
         g_diag_st.clear()
@@ -366,19 +1320,23 @@ pub fn ast_init() {
         g_proved_refines = 0
         return
     }
-    g_n_kind   = Vec.with_capacity(16384)
-    g_n_start  = Vec.with_capacity(16384)
-    g_n_end    = Vec.with_capacity(16384)
-    g_n_i0     = Vec.with_capacity(16384)
-    g_n_i1     = Vec.with_capacity(16384)
-    g_n_i2     = Vec.with_capacity(16384)
-    g_n_i3     = Vec.with_capacity(16384)
-    g_n_cstart = Vec.with_capacity(16384)
-    g_n_clen   = Vec.with_capacity(16384)
-    g_n_s0     = StrVec.with_capacity(16384)
-    g_n_s1     = StrVec.with_capacity(16384)
-    g_n_mod    = Vec.with_capacity(16384)
-    g_ch       = Vec.with_capacity(32768)
+    g_n_kind   = Vec.with_capacity(32768)
+    g_n_start  = Vec.with_capacity(32768)
+    g_n_end    = Vec.with_capacity(32768)
+    g_n_i0     = Vec.with_capacity(32768)
+    g_n_i1     = Vec.with_capacity(32768)
+    g_n_i2     = Vec.with_capacity(32768)
+    g_n_i3     = Vec.with_capacity(32768)
+    g_n_cstart = Vec.with_capacity(32768)
+    g_n_clen   = Vec.with_capacity(32768)
+    g_n_s0     = StrVec.with_capacity(64)
+    g_n_s1     = StrVec.with_capacity(64)
+    g_n_sym0   = Vec.with_capacity(32768)
+    g_n_sym1   = Vec.with_capacity(32768)
+    g_n_mod    = Vec.with_capacity(32768)
+    g_ch       = Vec.with_capacity(65536)
+    g_kid_stk  = Vec.with_capacity(1024)
+    g_lit_pool = StrVec.with_capacity(1024)
     g_cur_parse_mod = 0
 
     g_mod_count           = 0
@@ -391,36 +1349,47 @@ pub fn ast_init() {
     g_mod_deps_str        = StrVec.with_capacity(32)
     g_mod_incs_str        = StrVec.with_capacity(32)
     g_mod_root            = Vec.with_capacity(32)
+    g_mod_key_sym         = Vec.with_capacity(32)
+    g_mod_is_std          = Vec.with_capacity(32)
+    g_mod_is_rt           = Vec.with_capacity(32)
+    g_mod_pfx_empty       = Vec.with_capacity(32)
     g_mod_by_key          = StrMap.with_capacity(32)
-    g_mod_sym_node        = StrMap.with_capacity(512)
-    g_mod_sym_pub         = StrMap.with_capacity(512)
-    g_mod_alias_target    = StrMap.with_capacity(128)
-    g_mod_imp_mod         = StrMap.with_capacity(512)
-    g_mod_imp_orig_idx    = StrMap.with_capacity(512)
-    g_mod_imp_orig_str    = StrVec.with_capacity(512)
-    g_mod_var_enum        = StrMap.with_capacity(128)
-    g_gmeta_fn_ret_lk     = StrMap.with_capacity(512)
-    g_gmeta_fn_tailcc     = StrMap.with_capacity(32)
-    g_gmeta_fn_throws     = StrMap.with_capacity(32)
-    g_gmeta_fn_ret_stype  = StrMap.with_capacity(128)
-    g_gmeta_fn_ret_tkinds = StrMap.with_capacity(64)
-    g_gmeta_fn_ret_velem  = StrMap.with_capacity(64)
-    g_gmeta_fn_param_lks  = StrMap.with_capacity(128)
-    g_gmeta_struct_fstype = StrMap.with_capacity(64)
-    g_gmeta_struct_flk    = StrMap.with_capacity(128)
-    g_gmeta_struct_fvelem = StrMap.with_capacity(64)
-    g_gmeta_struct_foff   = StrMap.with_capacity(128)
-    g_gmeta_struct_ftag   = StrMap.with_capacity(128)
-    g_gmeta_struct_size   = StrMap.with_capacity(64)
-    g_gmeta_struct_align  = StrMap.with_capacity(64)
-    g_gmeta_static_lk     = StrMap.with_capacity(128)
-    g_gmeta_static_stype  = StrMap.with_capacity(64)
-    g_gmeta_static_velem  = StrMap.with_capacity(64)
-    g_gmeta_fn_ret_ty     = StrMap.with_capacity(512)
-    g_gmeta_fn_param_tys  = StrMap.with_capacity(512)
-    g_gmeta_str_pool      = StrVec.with_capacity(256)
+    g_mod_sym_node        = StrMap.with_capacity(4)
+    g_mod_sym_pub         = StrMap.with_capacity(4)
+    g_mod_alias_target    = StrMap.with_capacity(4)
+    g_mod_imp_mod         = StrMap.with_capacity(4)
+    g_mod_imp_orig_idx    = StrMap.with_capacity(4)
+    g_mod_imp_orig_str    = StrVec.with_capacity(4)
+    g_mod_var_enum        = StrMap.with_capacity(4)
+    g_mod_sym_i           = HashMap.with_capacity(2048)
+    g_mod_alias_i         = HashMap.with_capacity(256)
+    g_mod_imp_i           = HashMap.with_capacity(2048)
+    g_mod_var_i           = HashMap.with_capacity(256)
+    g_mod_mangle_i        = HashMap.with_capacity(2048)
+    g_ast_tail_fns        = HashMap.with_capacity(16)
+    g_gmeta_fn_ret_lk     = StrMap.with_capacity(4)
+    g_gmeta_fn_tailcc     = StrMap.with_capacity(4)
+    g_gmeta_fn_throws     = StrMap.with_capacity(4)
+    g_gmeta_fn_ret_stype  = StrMap.with_capacity(4)
+    g_gmeta_fn_ret_tkinds = StrMap.with_capacity(4)
+    g_gmeta_fn_ret_velem  = StrMap.with_capacity(4)
+    g_gmeta_fn_param_lks  = StrMap.with_capacity(4)
+    g_gmeta_struct_fstype = StrMap.with_capacity(4)
+    g_gmeta_struct_flk    = StrMap.with_capacity(4)
+    g_gmeta_struct_fvelem = StrMap.with_capacity(4)
+    g_gmeta_struct_foff   = StrMap.with_capacity(4)
+    g_gmeta_struct_ftag   = StrMap.with_capacity(4)
+    g_gmeta_struct_size   = StrMap.with_capacity(4)
+    g_gmeta_struct_align  = StrMap.with_capacity(4)
+    g_gmeta_static_lk     = StrMap.with_capacity(4)
+    g_gmeta_static_stype  = StrMap.with_capacity(4)
+    g_gmeta_static_velem  = StrMap.with_capacity(4)
+    g_gmeta_fn_ret_ty     = StrMap.with_capacity(4)
+    g_gmeta_fn_param_tys  = StrMap.with_capacity(4)
+    g_gmeta_str_pool      = StrVec.with_capacity(4)
     g_res_mod          = -1
     g_res_name         = ""
+    g_res_sym          = 0
     g_res_pub          = 0
 
     g_diag_sev  = Vec.with_capacity(64)
@@ -446,7 +1415,27 @@ pub fn ast_init() {
     g_ast_inited = 1
 }
 
-pub fn ast_new(kind: i64, start: i64, end_pos: i64, i0: i64, i1: i64, i2: i64, i3: i64, s0: str, s1: str) -> i64 {
+pub fn ast_reserve(need: i64) {
+    if need <= g_n_kind.cap() { return }
+    var ncap = g_n_kind.cap()
+    if ncap < 32768 { ncap = 32768 }
+    while ncap < need { ncap = ncap * 2 }
+    g_n_kind.reserve(ncap)
+    g_n_start.reserve(ncap)
+    g_n_end.reserve(ncap)
+    g_n_i0.reserve(ncap)
+    g_n_i1.reserve(ncap)
+    g_n_i2.reserve(ncap)
+    g_n_i3.reserve(ncap)
+    g_n_cstart.reserve(ncap)
+    g_n_clen.reserve(ncap)
+    g_n_sym0.reserve(ncap)
+    g_n_sym1.reserve(ncap)
+    g_n_mod.reserve(ncap)
+    g_ch.reserve(ncap * 2)
+}
+
+pub fn ast_new_sym(kind: i64, start: i64, end_pos: i64, i0: i64, i1: i64, i2: i64, i3: i64, sym0: i64, sym1: i64) -> i64 {
     let id = g_n_kind.len()
     g_n_kind.push(kind)
     g_n_start.push(start)
@@ -457,10 +1446,58 @@ pub fn ast_new(kind: i64, start: i64, end_pos: i64, i0: i64, i1: i64, i2: i64, i
     g_n_i3.push(i3)
     g_n_cstart.push(0)
     g_n_clen.push(0)
-    g_n_s0.push(s0)
-    g_n_s1.push(s1)
+    g_n_sym0.push(sym0)
+    g_n_sym1.push(sym1)
+    if g_ast_strs_ready != 0 {
+        g_n_s0.push(if sym0 == 0 { "" } else if sym0 > 0 { g_sym_str.get(sym0) } else { g_lit_pool.get(0 - sym0 - 1) })
+        g_n_s1.push(if sym1 == 0 { "" } else if sym1 > 0 { g_sym_str.get(sym1) } else { g_lit_pool.get(0 - sym1 - 1) })
+    }
     g_n_mod.push(g_cur_parse_mod)
     id
+}
+
+pub fn ast_new(kind: i64, start: i64, end_pos: i64, i0: i64, i1: i64, i2: i64, i3: i64, s0: str, s1: str) -> i64 {
+    let is_lit = kind == NK_LIT_STR || kind == NK_LIT_BSTR || kind == NK_LIT_CSTR ||
+        kind == NK_LIT_TAGSTR || kind == NK_LIT_FLOAT || kind == NK_TEST
+    let sym0 = if is_lit { ast_lit_put(s0) } else { sym_intern_str(s0) }
+    let sym1 = sym_intern_str(s1)
+    let id = g_n_kind.len()
+    g_n_kind.push(kind)
+    g_n_start.push(start)
+    g_n_end.push(end_pos)
+    g_n_i0.push(i0)
+    g_n_i1.push(i1)
+    g_n_i2.push(i2)
+    g_n_i3.push(i3)
+    g_n_cstart.push(0)
+    g_n_clen.push(0)
+    g_n_sym0.push(sym0)
+    g_n_sym1.push(sym1)
+    if g_ast_strs_ready != 0 {
+        g_n_s0.push(s0)
+        g_n_s1.push(s1)
+    }
+    g_n_mod.push(g_cur_parse_mod)
+    id
+}
+
+pub fn ast_commit_kids(id: i64, mark: i64) {
+    let end_k = g_kid_stk.len()
+    let n = end_k - mark
+    if n <= 0 {
+        g_n_cstart[id] = 0
+        g_n_clen[id] = 0
+        return
+    }
+    let st = g_ch.len()
+    g_n_cstart[id] = st
+    g_n_clen[id] = n
+    var i: i64 = mark
+    while i < end_k {
+        g_ch.push(g_kid_stk[i])
+        i += 1
+    }
+    g_kid_stk.set_len(mark)
 }
 
 pub fn mod_key_of(mid: i64, name: str) -> str {
@@ -489,15 +1526,25 @@ pub fn mod_sym_prefix(key: str) -> str {
     sb.finish()
 }
 
-pub fn mod_mangle(mid: i64, name: str) -> str {
-    if mid <= 0 { return str.concat("", name) }
+pub fn mod_mangle_sym(mid: i64, name_sym: i64) -> i64 {
+    if mid <= 0 || g_mod_pfx_empty[mid] != 0 { return name_sym }
+    let k = (mid << 32) | (name_sym & 0xFFFFFFFF)
+    let ex = g_mod_mangle_i.get_or(k, -1)
+    if ex >= 0 { return ex }
     let pfx = g_mod_prefix.get(mid)
-    if str.len(pfx) == 0 { return str.concat("", name) }
-    var sb = StringBuilder.with_capacity(str.len(pfx) + str.len(name) + 2)
+    let nm = sym_str(name_sym)
+    var sb = StringBuilder.with_capacity(str.len(pfx) + str.len(nm) + 2)
     sb.push_str(pfx)
     sb.push_str("__")
-    sb.push_str(name)
-    sb.finish()
+    sb.push_str(nm)
+    let res = sym_intern_str(sb.finish())
+    g_mod_mangle_i.insert(k, res)
+    res
+}
+
+pub fn mod_mangle(mid: i64, name: str) -> str {
+    if mid <= 0 || g_mod_pfx_empty[mid] != 0 { return str.concat("", name) }
+    sym_str(mod_mangle_sym(mid, sym_intern_str(name)))
 }
 
 pub fn gmeta_pool_put(s: str) -> i64 {
@@ -543,8 +1590,9 @@ pub fn mod_register_module(key: str) -> i64 {
     }
     let id = g_mod_count
     g_mod_count += 1
+    let pfx = mod_sym_prefix(key)
     g_mod_key.push(key)
-    g_mod_prefix.push(mod_sym_prefix(key))
+    g_mod_prefix.push(pfx)
     g_mod_fpath.push("")
     g_mod_src_hash.push("")
     g_mod_abi_hash.push("")
@@ -552,81 +1600,158 @@ pub fn mod_register_module(key: str) -> i64 {
     g_mod_deps_str.push("")
     g_mod_incs_str.push("")
     g_mod_root.push(-1)
+    g_mod_key_sym.push(sym_intern_str(key))
+    g_mod_is_std.push(if str.starts_with(key, "std.") { 1 } else { 0 })
+    g_mod_is_rt.push(if str.starts_with(key, "std.rt_") { 1 } else { 0 })
+    g_mod_pfx_empty.push(if str.len(pfx) == 0 { 1 } else { 0 })
     g_mod_by_key.insert(key, id)
     id
 }
 
+pub fn mod_set_fpath(mid: i64, fpath: str) {
+    g_mod_fpath.set(mid, fpath)
+    if g_mod_is_std[mid] == 0 && (str.starts_with(fpath, "std/") || str.find(fpath, "/std/") >= 0) {
+        g_mod_is_std[mid] = 1
+    }
+}
+
+pub fn mod_register_def_sym(mid: i64, sym: i64, node_id: i64, is_pub: i64) {
+    let k = (mid << 32) | (sym & 0xFFFFFFFF)
+    g_mod_sym_i.insert(k, (node_id << 1) | (is_pub & 1))
+}
+
 pub fn mod_register_def(mid: i64, name: str, node_id: i64, is_pub: i64) {
-    let k = mod_key_of(mid, name)
-    g_mod_sym_node.insert(k, node_id)
-    g_mod_sym_pub.insert(k, is_pub)
+    mod_register_def_sym(mid, sym_intern_str(name), node_id, is_pub)
+}
+
+pub fn mod_add_alias_sym(cur_mod: i64, alias_sym: i64, target_mod: i64) {
+    g_mod_alias_i.insert((cur_mod << 32) | (alias_sym & 0xFFFFFFFF), target_mod)
 }
 
 pub fn mod_add_alias(cur_mod: i64, alias: str, target_mod: i64) {
-    g_mod_alias_target.insert(mod_key_of(cur_mod, alias), target_mod)
+    mod_add_alias_sym(cur_mod, sym_intern_str(alias), target_mod)
+}
+
+pub fn mod_add_sym_import_sym(cur_mod: i64, local_sym: i64, src_mod: i64, orig_sym: i64) {
+    let k = (cur_mod << 32) | (local_sym & 0xFFFFFFFF)
+    // Never overwrite a local definition in cur_mod
+    if g_mod_sym_i.contains(k) { return }
+    g_mod_imp_i.insert(k, (src_mod << 32) | (orig_sym & 0xFFFFFFFF))
 }
 
 pub fn mod_add_sym_import(cur_mod: i64, local_name: str, src_mod: i64, orig_name: str) {
-    let k = mod_key_of(cur_mod, local_name)
-    // Never overwrite a local definition in cur_mod
-    if g_mod_sym_node.contains(k) { return }
-    g_mod_imp_mod.insert(k, src_mod)
-    let oidx = g_mod_imp_orig_str.len()
-    g_mod_imp_orig_str.push(orig_name)
-    g_mod_imp_orig_idx.insert(k, oidx)
+    mod_add_sym_import_sym(cur_mod, sym_intern_str(local_name), src_mod, sym_intern_str(orig_name))
+}
+
+pub fn mod_register_var_sym(mid: i64, vsym: i64, enum_node: i64) {
+    g_mod_var_i.insert((mid << 32) | (vsym & 0xFFFFFFFF), enum_node)
+}
+
+pub fn mod_resolve_alias_sym(cur_mod: i64, alias_sym: i64) -> i64 {
+    if alias_sym <= 0 { return -1 }
+    g_mod_alias_i.get_or((cur_mod << 32) | (alias_sym & 0xFFFFFFFF), -1)
 }
 
 pub fn mod_resolve_alias(cur_mod: i64, alias: str) -> i64 {
-    g_mod_alias_target.get_or(mod_key_of(cur_mod, alias), -1)
+    let s = g_sym_by_str.get_or(alias, -1)
+    if s <= 0 { return -1 }
+    mod_resolve_alias_sym(cur_mod, s)
 }
 
-pub fn mod_resolve_member(target_mod: i64, member: str) -> i64 {
-    let k = mod_key_of(target_mod, member)
-    let nid = g_mod_sym_node.get_or(k, -1)
-    if nid >= 0 {
-        g_res_mod = target_mod
-        g_res_name = g_n_s0.get(nid)
-        g_res_pub = g_mod_sym_pub.get_or(k, 0)
-    } else {
+pub fn mod_resolve_member_sym(target_mod: i64, mem_sym: i64) -> i64 {
+    if mem_sym <= 0 {
         g_res_mod = -1
-        g_res_name = ""
+        g_res_sym = 0
         g_res_pub = 0
+        return -1
     }
-    nid
-}
-
-pub fn mod_resolve_local(cur_mod: i64, name: str) -> i64 {
-    let k = mod_key_of(cur_mod, name)
-    let own = g_mod_sym_node.get_or(k, -1)
-    if own >= 0 {
-        g_res_mod = cur_mod
-        g_res_name = g_n_s0.get(own)
-        g_res_pub = 1
-        return own
-    }
-    let smod = g_mod_imp_mod.get_or(k, -1)
-    if smod >= 0 {
-        let oidx = g_mod_imp_orig_idx.get_or(k, -1)
-        var orig: str = name
-        if oidx >= 0 { orig = g_mod_imp_orig_str.get(oidx) }
-        return mod_resolve_member(smod, orig)
+    let packed = g_mod_sym_i.get_or((target_mod << 32) | (mem_sym & 0xFFFFFFFF), -1)
+    if packed >= 0 {
+        let nid = packed >> 1
+        g_res_mod = target_mod
+        g_res_sym = g_n_sym0[nid]
+        g_res_pub = packed & 1
+        return nid
     }
     g_res_mod = -1
-    g_res_name = ""
+    g_res_sym = 0
     g_res_pub = 0
     -1
 }
 
-pub fn mod_resolve_variant_in_mod(cur_mod: i64, vname: str) -> i64 {
-    let k = mod_key_of(cur_mod, vname)
-    let en = g_mod_var_enum.get_or(k, -1)
+pub fn mod_resolve_member(target_mod: i64, member: str) -> i64 {
+    let s = g_sym_by_str.get_or(member, -1)
+    if s <= 0 {
+        g_res_mod = -1
+        g_res_name = ""
+        g_res_sym = 0
+        g_res_pub = 0
+        return -1
+    }
+    let nid = mod_resolve_member_sym(target_mod, s)
+    g_res_name = if nid >= 0 { sym_str(g_res_sym) } else { "" }
+    nid
+}
+
+pub fn mod_resolve_local_sym(cur_mod: i64, sym: i64) -> i64 {
+    if sym <= 0 {
+        g_res_mod = -1
+        g_res_sym = 0
+        g_res_pub = 0
+        return -1
+    }
+    let k = (cur_mod << 32) | (sym & 0xFFFFFFFF)
+    let own = g_mod_sym_i.get_or(k, -1)
+    if own >= 0 {
+        let nid = own >> 1
+        g_res_mod = cur_mod
+        g_res_sym = g_n_sym0[nid]
+        g_res_pub = 1
+        return nid
+    }
+    let imp = g_mod_imp_i.get_or(k, -1)
+    if imp >= 0 {
+        let smod = imp >> 32
+        let osym = imp & 0xFFFFFFFF
+        return mod_resolve_member_sym(smod, osym)
+    }
+    g_res_mod = -1
+    g_res_sym = 0
+    g_res_pub = 0
+    -1
+}
+
+pub fn mod_resolve_local(cur_mod: i64, name: str) -> i64 {
+    let s = g_sym_by_str.get_or(name, -1)
+    if s <= 0 {
+        g_res_mod = -1
+        g_res_name = ""
+        g_res_sym = 0
+        g_res_pub = 0
+        return -1
+    }
+    let nid = mod_resolve_local_sym(cur_mod, s)
+    g_res_name = if nid >= 0 { sym_str(g_res_sym) } else { "" }
+    nid
+}
+
+pub fn mod_resolve_variant_sym(cur_mod: i64, vsym: i64) -> i64 {
+    if vsym <= 0 { return -1 }
+    let k = (cur_mod << 32) | (vsym & 0xFFFFFFFF)
+    let en = g_mod_var_i.get_or(k, -1)
     if en >= 0 { return en }
-    // Also check if an enum was imported into cur_mod via symbol/glob import
-    let smod = g_mod_imp_mod.get_or(k, -1)
-    if smod >= 0 {
-        return g_mod_var_enum.get_or(mod_key_of(smod, vname), -1)
+    let imp = g_mod_imp_i.get_or(k, -1)
+    if imp >= 0 {
+        let smod = imp >> 32
+        return g_mod_var_i.get_or((smod << 32) | (vsym & 0xFFFFFFFF), -1)
     }
     -1
+}
+
+pub fn mod_resolve_variant_in_mod(cur_mod: i64, vname: str) -> i64 {
+    let s = g_sym_by_str.get_or(vname, -1)
+    if s <= 0 { return -1 }
+    mod_resolve_variant_sym(cur_mod, s)
 }
 
 pub fn ast_set_children(id: i64, kids: Vec) {
