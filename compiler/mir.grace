@@ -17,7 +17,9 @@
 
 use std.str
 use std.math
+use std.sync.{AtomicI64}
 use std.collections.{StrMap, HashMap, HashSet}
+use compiler.par.{par_worker_count, par_run}
 
 // ===========================================================================
 // 1. MIR Types, SIMD Sub-Kinds, Predicates, Memory Widths & Function Flags
@@ -82,6 +84,7 @@ pub const MF_EXPORT: i64      = 16
 pub const MF_LEAF: i64        = 32
 pub const MF_TAIL_CALLER: i64 = 64
 pub const MF_HAS_HINTS: i64   = 128 // pending expectation or assumption before SSA optimization
+pub const MF_SELF_REC: i64    = 256 // function contains at least one direct self-call/self-tailcall
 
 // Prediction on a boolean COPY or BR uses sub. A fused BR_ICMP needs sub
 // for its comparison, so it keeps the prediction in the unused c operand.
@@ -766,6 +769,7 @@ impl MirMod {
 // Collection fields do not get implicit destructors in the bootstrap compiler.
 // Move them into named owned locals so normal scope exit releases their storage.
 // The collection must come from a dying owner, never from a borrowed field.
+@inline
 pub fn mir_take_vec(take v: Vec[i64]) -> Vec[i64] { v }
 pub fn mir_take_map(take m: HashMap) -> HashMap { m }
 fn mir_take_strings(take v: StrVec) -> StrVec { v }
@@ -834,6 +838,68 @@ pub fn mir_new() -> MirMod {
     }
 }
 
+/// Zero-allocation placeholder `MirMod` (all pools empty) for parallel shard slots.
+pub fn mir_empty_stub() -> MirMod {
+    MirMod {
+        fn_names: StrVec.new(),
+        fn_name_map: StrMap.new(),
+        fn_flags: Vec[i64].new(),
+        fn_nparams: Vec[i64].new(),
+        fn_ret_ty: Vec[i64].new(),
+        fn_entry_bb: Vec[i64].new(),
+        fn_bb_first: Vec[i64].new(),
+        fn_bb_last: Vec[i64].new(),
+        fn_bb_count: Vec[i64].new(),
+        fn_vreg_count: Vec[i64].new(),
+        fn_frame_size: Vec[i64].new(),
+        fn_param_vregs_start: Vec[i64].new(),
+        fn_param_vregs: Vec[i64].new(),
+
+        bb_first: Vec[i64].new(),
+        bb_last: Vec[i64].new(),
+        bb_fn: Vec[i64].new(),
+        bb_fn_prev: Vec[i64].new(),
+        bb_fn_next: Vec[i64].new(),
+        bb_dead: Vec[i64].new(),
+        bb_loop_depth: Vec[i64].new(),
+
+        in_op: Vec[i64].new(),
+        in_ty: Vec[i64].new(),
+        in_sub: Vec[i64].new(),
+        in_dst: Vec[i64].new(),
+        in_a: Vec[i64].new(),
+        in_b: Vec[i64].new(),
+        in_c: Vec[i64].new(),
+        in_imm: Vec[i64].new(),
+        in_bb: Vec[i64].new(),
+        in_prev: Vec[i64].new(),
+        in_next: Vec[i64].new(),
+        in_dead: Vec[i64].new(),
+        in_aux_start: Vec[i64].new(),
+        in_aux_len: Vec[i64].new(),
+
+        aux_a: Vec[i64].new(),
+        aux_b: Vec[i64].new(),
+
+        vreg_ty: Vec[i64].new(),
+        vreg_def: Vec[i64].new(),
+
+        rodata: Bytes.new(),
+        ro_offs: Vec[i64].new(),
+        ro_lens: Vec[i64].new(),
+        ro_str_map: StrMap.new(),
+
+        glob_names: StrVec.new(),
+        glob_name_map: StrMap.new(),
+        glob_sizes: Vec[i64].new(),
+        glob_init_i64: Vec[i64].new(),
+        glob_ro_id: Vec[i64].new(),
+
+        ext_syms: StrVec.new(),
+        ext_sym_map: StrMap.new(),
+    }
+}
+
 // ===========================================================================
 // 5. Module Builder & Mutator API
 // ===========================================================================
@@ -852,6 +918,58 @@ pub fn mir_intern_str(mut m: MirMod, s: str) -> i64 {
     m.ro_offs.push(off)
     m.ro_lens.push(slen)
     m.ro_str_map.insert(s, ro_id)
+    ro_id
+}
+
+/// Zero-allocation NUL-terminated rodata interning from a `Bytes` slice using a
+/// caller-owned open-addressed hash table (`ht` holds `ro_id + 1`, `ht_hash[ro_id]`
+/// holds `slice_hash`). Used by `mir_lower_module_sharded` finalize to avoid
+/// allocating thousands of temporary heap strings during shard rodata merging.
+pub fn mir_intern_ro_slice_fast(
+    mut m: MirMod,
+    buf: Bytes,
+    off: i64,
+    len: i64,
+    mut ht: Vec[i64],
+    mut ro_hashes: Vec[i64]
+) -> i64 {
+    let h = buf.slice_hash(off, len)
+    var mask = ht.len() - 1
+    var slot = h & mask
+    while true {
+        let ent = ht[slot]
+        if ent == 0 { break }
+        let rid = ent - 1
+        if ro_hashes[rid] == h && m.ro_lens[rid] == len && m.rodata.slice_eq(m.ro_offs[rid], len, buf, off) {
+            return rid
+        }
+        slot = (slot + 1) & mask
+    }
+    let ro_id = m.ro_offs.len()
+    let dst_off = m.rodata.len()
+    m.rodata.push_bytes_slice(buf, off, len)
+    m.rodata.push(0)
+    m.ro_offs.push(dst_off)
+    m.ro_lens.push(len)
+    ro_hashes.push(h)
+    ht[slot] = ro_id + 1
+    if (ro_id + 1) * 2 >= ht.len() {
+        let new_cap = ht.len() * 2
+        let new_mask = new_cap - 1
+        var nht = Vec[i64].zeroed(new_cap)
+        var i: i64 = 0
+        let n = ro_hashes.len()
+        while i < n {
+            var ns = ro_hashes[i] & new_mask
+            while nht[ns] != 0 { ns = (ns + 1) & new_mask }
+            nht[ns] = i + 1
+            i += 1
+        }
+        ht.clear()
+        ht.reserve(new_cap)
+        i = 0
+        while i < new_cap { ht.push(nht[i]); i += 1 }
+    }
     ro_id
 }
 
@@ -1126,6 +1244,9 @@ pub fn mir_emit_call(mut m: MirMod, bb: i64, op: i64, ty: i64, dst: i64, a: i64,
     m.in_aux_start[iid] = start
     m.in_aux_len[iid] = n
     mir_link_end(mut m, bb, iid)
+    if (op == MOP_CALL || op == MOP_TAILCALL) && imm >= 0 && imm == m.bb_fn[bb] {
+        m.fn_flags[imm] = m.fn_flags[imm] | MF_SELF_REC
+    }
     iid
 }
 
@@ -1890,6 +2011,14 @@ pub fn mir_scratch_new(n_bbs: i64, n_vregs: i64) -> MirScratch {
     }
 }
 
+@inline
+pub fn fcfg_bb_rpo_ext(fcfg: MirFastCfg, bb_epoch: Vec[i64], bb_rpo: Vec[i64], bb: i64) -> i64 {
+    if bb >= 0 && bb < bb_epoch.len() && bb_epoch[bb] == fcfg.rpo_epoch {
+        return bb_rpo[bb]
+    }
+    -1
+}
+
 pub fn mir_scratch_ensure_bbs(mut sc: MirScratch, n_bbs: i64) {
     while sc.bb_epoch.len() < n_bbs {
         sc.bb_epoch.push(0)
@@ -2310,6 +2439,71 @@ fn mir_fcfg_edges_finish(
 }
 
 @hot
+fn mir_fcfg_build_edges_ext(
+    bb_last: Vec[i64],
+    bb_dead: Vec[i64],
+    bb_fn: Vec[i64],
+    in_dead: Vec[i64],
+    in_op: Vec[i64],
+    in_b: Vec[i64],
+    in_c: Vec[i64],
+    in_imm: Vec[i64],
+    in_sub: Vec[i64],
+    fid: i64,
+    entry: i64,
+    mut fcfg: MirFastCfg,
+    mut sc: MirScratch,
+    mut bb_epoch: Vec[i64],
+    mut bb_rpo: Vec[i64],
+    mut vis_epoch: Vec[i64]
+) {
+    var cap = sc.stk_bb.len()
+    if cap < 2048 { cap = 2048 }
+    var n: i64 = -1
+    while n < 0 {
+        vec_ensure_n(mut sc.stk_bb, cap)
+        vec_ensure_n(mut sc.stk_si, cap)
+        vec_ensure_n(mut sc.tmp1, cap)
+        vec_ensure_n(mut sc.tmp2, cap)
+        vec_ensure_n(mut sc.postorder, cap)
+        vec_ensure_n(mut sc.tmp3, cap)
+        vec_ensure_n(mut sc.tmp4, cap)
+        sc.cur_vis_epoch += 1
+        n = mir_fcfg_dfs_fast(
+            bb_last, bb_dead, bb_fn, in_dead, in_op, in_b, in_c, in_imm, in_sub,
+            fid, entry, sc.cur_vis_epoch, cap,
+            mut vis_epoch, mut sc.stk_bb, mut sc.stk_si, mut sc.tmp1, mut sc.tmp2,
+            mut sc.postorder, mut sc.tmp3, mut sc.tmp4
+        )
+        if n < 0 { cap = cap * 2 }
+    }
+
+    fcfg.n_rpo = n
+    sc.cur_bb_epoch += 1
+    let rep = sc.cur_bb_epoch
+    fcfg.rpo_epoch = rep
+
+    vec_ensure_n(mut fcfg.rpo, n)
+    vec_ensure_n(mut fcfg.pred_start, n)
+    vec_ensure_n(mut fcfg.pred_len, n)
+    vec_ensure_n(mut fcfg.succ_start, n)
+    vec_ensure_n(mut fcfg.succ_len, n)
+    vec_ensure_n(mut fcfg.succs, n * 2)
+    vec_ensure_n(mut fcfg.preds, n * 2)
+    vec_ensure_n(mut sc.tmp1, n)
+
+    let packed = mir_fcfg_edges_finish(
+        sc.postorder, sc.tmp3, sc.tmp4, n, rep,
+        mut fcfg.rpo, mut bb_epoch, mut bb_rpo,
+        mut fcfg.succ_start, mut fcfg.succ_len, mut fcfg.succs,
+        mut fcfg.pred_start, mut fcfg.pred_len, mut fcfg.preds, mut sc.tmp1
+    )
+    fcfg.n_edges = packed >> 1
+    fcfg.has_retreating = (packed & 1) != 0
+    fcfg.level = CFG_EDGES
+}
+
+@hot
 fn mir_fcfg_build_edges(
     bb_last: Vec[i64],
     bb_dead: Vec[i64],
@@ -2674,6 +2868,68 @@ fn mir_fcfg_build_loops(mut fcfg: MirFastCfg, mut sc: MirScratch) {
         }
     }
     fcfg.level = CFG_LOOPS
+}
+
+/// Same as `mir_fcfg_ensure`, using caller-provided BB-indexed epoch/rpo arrays
+/// (must already have length >= `m.bb_first.len()`). Enables lock-free parallel CFG
+/// construction across disjoint functions without per-worker `O(n_bbs)` allocations.
+@hot
+pub fn mir_fcfg_ensure_ext(
+    m: MirMod,
+    fid: i64,
+    need_level: i64,
+    mut fcfg: MirFastCfg,
+    mut sc: MirScratch,
+    mut bb_epoch: Vec[i64],
+    mut bb_rpo: Vec[i64],
+    mut vis_epoch: Vec[i64]
+) {
+    let base_need = if need_level == CFG_DOM_DF { CFG_DOMINATORS } else if need_level == CFG_FULL { CFG_LOOPS } else { need_level }
+    let need_df = need_level == CFG_FULL || need_level == CFG_DOM_DF
+
+    if fcfg.fid != fid || fcfg.level < 0 {
+        fcfg.fid = fid
+        fcfg.level = -1
+        fcfg.n_rpo = 0
+        fcfg.n_edges = 0
+        fcfg.has_retreating = false
+        fcfg.has_loops = false
+        fcfg.has_df = false
+
+        if fid < 0 || fid >= m.fn_entry_bb.len() {
+            fcfg.level = CFG_LOOPS
+            fcfg.has_df = true
+            return
+        }
+        let entry = m.fn_entry_bb[fid]
+        let total_bbs = m.bb_first.len()
+        if entry < 0 || entry >= total_bbs || m.bb_dead[entry] != 0 {
+            fcfg.level = CFG_LOOPS
+            fcfg.has_df = true
+            return
+        }
+        mir_fcfg_build_edges_ext(
+            m.bb_last, m.bb_dead, m.bb_fn,
+            m.in_dead, m.in_op, m.in_b, m.in_c, m.in_imm, m.in_sub,
+            fid, entry, mut fcfg, mut sc,
+            mut bb_epoch, mut bb_rpo, mut vis_epoch
+        )
+    }
+
+    if fcfg.n_rpo == 0 {
+        fcfg.level = CFG_LOOPS
+        fcfg.has_df = true
+        return
+    }
+    if base_need >= CFG_DOMINATORS && fcfg.level < CFG_DOMINATORS {
+        mir_fcfg_build_doms(mut fcfg, mut sc)
+    }
+    if need_df && !fcfg.has_df {
+        mir_fcfg_build_df(mut fcfg, mut sc)
+    }
+    if base_need >= CFG_LOOPS && fcfg.level < CFG_LOOPS {
+        mir_fcfg_build_loops(mut fcfg, mut sc)
+    }
 }
 
 /// Ensures `fcfg` is built for `fid` at least to `need_level` (`CFG_EDGES`,
@@ -3408,6 +3664,7 @@ pub struct MirMem2RegBuf {
     pub dfs_ch: Vec[i64],
     pub dfs_mark: Vec[i64],
     pub dfs_entered: Vec[i64],
+    pub cur_stamp: i64,
 }
 
 impl MirMem2RegBuf {
@@ -3491,6 +3748,7 @@ pub fn mir_m2r_buf_new() -> MirMem2RegBuf {
         dfs_ch: Vec[i64].with_capacity(64),
         dfs_mark: Vec[i64].with_capacity(64),
         dfs_entered: Vec[i64].with_capacity(64),
+        cur_stamp: 0,
     }
 }
 
@@ -3760,9 +4018,10 @@ fn mir_mem2reg_multi(
     mut fcfg: MirFastCfg,
     mut sc: MirScratch,
     mut buf: MirMem2RegBuf,
-    apply_loops: bool
+    apply_loops: bool,
+    all_entry_hint: bool
 ) -> i64 {
-    let init_need = if apply_loops { CFG_LOOPS } else { CFG_DOMINATORS }
+    let init_need = if apply_loops { CFG_LOOPS } else { CFG_EDGES }
     mir_fcfg_ensure(m, fid, init_need, mut fcfg, mut sc)
     let n_rpo = fcfg.n_rpo
     if n_rpo == 0 { return 0 }
@@ -3775,19 +4034,35 @@ fn mir_mem2reg_multi(
     let n_cand = buf.cand_iid.len()
     buf.cand_rpo.clear()
     var any_reach_cand = false
+    var all_entry_cand = true
+    var remaining_ok: i64 = 0
     var ci: i64 = 0
-    while ci < n_cand {
-        let abb = m.in_bb[buf.cand_iid[ci]]
-        let ar = if abb >= 0 && abb < sc.bb_epoch.len() && sc.bb_epoch[abb] == rpo_ep { sc.bb_rpo[abb] } else { -1 }
-        buf.cand_rpo.push(ar)
-        if ar < 0 {
-            buf.cand_ok[ci] = 0
-        } else {
-            any_reach_cand = true
+    if all_entry_hint {
+        while ci < n_cand {
+            buf.cand_rpo.push(0)
+            ci += 1
         }
-        ci += 1
+        any_reach_cand = n_cand > 0
+        remaining_ok = n_cand
+    } else {
+        while ci < n_cand {
+            let abb = m.in_bb[buf.cand_iid[ci]]
+            let ar = if abb >= 0 && abb < sc.bb_epoch.len() && sc.bb_epoch[abb] == rpo_ep { sc.bb_rpo[abb] } else { -1 }
+            buf.cand_rpo.push(ar)
+            if ar < 0 {
+                buf.cand_ok[ci] = 0
+            } else {
+                any_reach_cand = true
+                remaining_ok += 1
+                if ar > 0 { all_entry_cand = false }
+            }
+            ci += 1
+        }
     }
     if !any_reach_cand { return 0 }
+    if !all_entry_cand {
+        mir_fcfg_ensure(m, fid, CFG_DOMINATORS, mut fcfg, mut sc)
+    }
 
     // 2. Fused escape, dominance, width/type consistency, AND per-candidate access queue in ONE scan!
     vec_fill_n(mut buf.slot_loads, n_cand, 0)
@@ -3801,11 +4076,13 @@ fn mir_mem2reg_multi(
     buf.acc_is_store.clear()
     buf.acc_next.clear()
 
+    var has_pre_phi = false
     var r: i64 = 0
     while r < n_rpo {
         let cur_bb = fcfg.rpo[r]
-        let use_pre = fcfg.dom_pre[r]
+        let use_pre = if all_entry_cand { 0 } else { fcfg.dom_pre[r] }
         var iid = m.bb_first[cur_bb]
+        if iid >= 0 && m.in_op[iid] == MOP_PHI { has_pre_phi = true }
         while iid >= 0 {
             let op = m.in_op[iid]
             if (op == MOP_LOAD || op == MOP_VLOAD) && m.in_imm[iid] == 0 {
@@ -3814,8 +4091,10 @@ fn mir_mem2reg_multi(
                     let cid = sc.vr_val[a]
                     if buf.cand_ok[cid] != 0 {
                         let cr = buf.cand_rpo[cid]
-                        if fcfg.dom_pre[cr] > use_pre || use_pre >= fcfg.dom_end[cr] {
+                        if !all_entry_cand && (fcfg.dom_pre[cr] > use_pre || use_pre >= fcfg.dom_end[cr]) {
                             buf.cand_ok[cid] = 0
+                            remaining_ok -= 1
+                            if remaining_ok == 0 { return 0 }
                         } else {
                             let mw_tag = if op == MOP_VLOAD { 1000 + m.in_sub[iid] } else { m.in_sub[iid] }
                             let ty = m.in_ty[iid]
@@ -3824,9 +4103,13 @@ fn mir_mem2reg_multi(
                                 buf.cand_ty[cid] = ty
                             } else if buf.cand_mw[cid] != mw_tag {
                                 buf.cand_ok[cid] = 0
+                                remaining_ok -= 1
+                                if remaining_ok == 0 { return 0 }
                             } else if buf.cand_ty[cid] != ty {
                                 if !mir_ty_is_int(buf.cand_ty[cid]) || !mir_ty_is_int(ty) {
                                     buf.cand_ok[cid] = 0
+                                    remaining_ok -= 1
+                                    if remaining_ok == 0 { return 0 }
                                 }
                             }
                             if buf.cand_ok[cid] != 0 {
@@ -3849,7 +4132,12 @@ fn mir_mem2reg_multi(
             } else if (op == MOP_STORE || op == MOP_VSTORE) && m.in_imm[iid] == 0 {
                 let b = m.in_b[iid]
                 if b >= 0 && b < nvregs0 && sc.vr_epoch[b] == cand_ep {
-                    buf.cand_ok[sc.vr_val[b]] = 0
+                    let bcid = sc.vr_val[b]
+                    if buf.cand_ok[bcid] != 0 {
+                        buf.cand_ok[bcid] = 0
+                        remaining_ok -= 1
+                        if remaining_ok == 0 { return 0 }
+                    }
                 }
                 let a = m.in_a[iid]
                 if a >= 0 && a < nvregs0 && sc.vr_epoch[a] == cand_ep {
@@ -3857,9 +4145,11 @@ fn mir_mem2reg_multi(
                     if buf.cand_ok[cid] != 0 {
                         let cr = buf.cand_rpo[cid]
                         if b < 0 || b >= nvregs0 ||
-                           fcfg.dom_pre[cr] > use_pre || use_pre >= fcfg.dom_end[cr]
+                           (!all_entry_cand && (fcfg.dom_pre[cr] > use_pre || use_pre >= fcfg.dom_end[cr]))
                         {
                             buf.cand_ok[cid] = 0
+                            remaining_ok -= 1
+                            if remaining_ok == 0 { return 0 }
                         } else {
                             let mw_tag = if op == MOP_VSTORE { 1000 + m.in_sub[iid] } else { m.in_sub[iid] }
                             let val_ty = m.vreg_ty[b]
@@ -3868,9 +4158,13 @@ fn mir_mem2reg_multi(
                                 buf.cand_ty[cid] = val_ty
                             } else if buf.cand_mw[cid] != mw_tag {
                                 buf.cand_ok[cid] = 0
+                                remaining_ok -= 1
+                                if remaining_ok == 0 { return 0 }
                             } else if buf.cand_ty[cid] != val_ty {
                                 if !mir_ty_is_int(buf.cand_ty[cid]) || !mir_ty_is_int(val_ty) {
                                     buf.cand_ok[cid] = 0
+                                    remaining_ok -= 1
+                                    if remaining_ok == 0 { return 0 }
                                 }
                             }
                             if buf.cand_ok[cid] != 0 {
@@ -3896,15 +4190,36 @@ fn mir_mem2reg_multi(
                 let mask = buf.op_mask[op]
                 if (mask & 1) != 0 {
                     let a = m.in_a[iid]
-                    if a >= 0 && a < nvregs0 && sc.vr_epoch[a] == cand_ep { buf.cand_ok[sc.vr_val[a]] = 0 }
+                    if a >= 0 && a < nvregs0 && sc.vr_epoch[a] == cand_ep {
+                        let cid = sc.vr_val[a]
+                        if buf.cand_ok[cid] != 0 {
+                            buf.cand_ok[cid] = 0
+                            remaining_ok -= 1
+                            if remaining_ok == 0 { return 0 }
+                        }
+                    }
                 }
                 if (mask & 2) != 0 {
                     let b = m.in_b[iid]
-                    if b >= 0 && b < nvregs0 && sc.vr_epoch[b] == cand_ep { buf.cand_ok[sc.vr_val[b]] = 0 }
+                    if b >= 0 && b < nvregs0 && sc.vr_epoch[b] == cand_ep {
+                        let cid = sc.vr_val[b]
+                        if buf.cand_ok[cid] != 0 {
+                            buf.cand_ok[cid] = 0
+                            remaining_ok -= 1
+                            if remaining_ok == 0 { return 0 }
+                        }
+                    }
                 }
                 if (mask & 4) != 0 {
                     let c = m.in_c[iid]
-                    if c >= 0 && c < nvregs0 && sc.vr_epoch[c] == cand_ep { buf.cand_ok[sc.vr_val[c]] = 0 }
+                    if c >= 0 && c < nvregs0 && sc.vr_epoch[c] == cand_ep {
+                        let cid = sc.vr_val[c]
+                        if buf.cand_ok[cid] != 0 {
+                            buf.cand_ok[cid] = 0
+                            remaining_ok -= 1
+                            if remaining_ok == 0 { return 0 }
+                        }
+                    }
                 }
                 if (mask & 8) != 0 {
                     let st = m.in_aux_start[iid]
@@ -3913,13 +4228,27 @@ fn mir_mem2reg_multi(
                     if op == MOP_PHI {
                         while k < ln {
                             let v = m.aux_b[st + k]
-                            if v >= 0 && v < nvregs0 && sc.vr_epoch[v] == cand_ep { buf.cand_ok[sc.vr_val[v]] = 0 }
+                            if v >= 0 && v < nvregs0 && sc.vr_epoch[v] == cand_ep {
+                                let cid = sc.vr_val[v]
+                                if buf.cand_ok[cid] != 0 {
+                                    buf.cand_ok[cid] = 0
+                                    remaining_ok -= 1
+                                    if remaining_ok == 0 { return 0 }
+                                }
+                            }
                             k += 1
                         }
                     } else {
                         while k < ln {
                             let v = m.aux_a[st + k]
-                            if v >= 0 && v < nvregs0 && sc.vr_epoch[v] == cand_ep { buf.cand_ok[sc.vr_val[v]] = 0 }
+                            if v >= 0 && v < nvregs0 && sc.vr_epoch[v] == cand_ep {
+                                let cid = sc.vr_val[v]
+                                if buf.cand_ok[cid] != 0 {
+                                    buf.cand_ok[cid] = 0
+                                    remaining_ok -= 1
+                                    if remaining_ok == 0 { return 0 }
+                                }
+                            }
                             k += 1
                         }
                     }
@@ -3931,7 +4260,7 @@ fn mir_mem2reg_multi(
     }
 
     // Only scan unreachable live blocks if any exist (almost never!)
-    if n_live_bbs > n_rpo {
+    if n_live_bbs < 0 || n_live_bbs > n_rpo {
         var cur_bb = m.fn_bb_first[fid]
         while cur_bb >= 0 {
             if m.bb_dead[cur_bb] == 0 && (cur_bb >= sc.bb_epoch.len() || sc.bb_epoch[cur_bb] != rpo_ep) {
@@ -4025,13 +4354,14 @@ fn mir_mem2reg_multi(
         mir_fcfg_ensure(m, fid, CFG_DOM_DF, mut fcfg, mut sc)
 
         // 5. Insert minimal pruned MOP_PHI nodes at Iterated Dominance Frontiers
-        vec_fill_n(mut buf.ue_stamp, n_rpo, 0)
-        vec_fill_n(mut buf.kill_stamp, n_rpo, 0)
-        vec_fill_n(mut buf.live_in_stamp, n_rpo, 0)
-        vec_fill_n(mut buf.phi_stamp, n_rpo, 0)
-        vec_fill_n(mut buf.work_stamp, n_rpo, 0)
+        // Monotonic `buf.cur_stamp` avoids zeroing all 5 `n_rpo` stamp arrays per function!
+        while buf.ue_stamp.len() < n_rpo { buf.ue_stamp.push(0) }
+        while buf.kill_stamp.len() < n_rpo { buf.kill_stamp.push(0) }
+        while buf.live_in_stamp.len() < n_rpo { buf.live_in_stamp.push(0) }
+        while buf.phi_stamp.len() < n_rpo { buf.phi_stamp.push(0) }
+        while buf.work_stamp.len() < n_rpo { buf.work_stamp.push(0) }
 
-        var stamp: i64 = 0
+        var stamp: i64 = buf.cur_stamp
         s = 0
         while s < n_slots {
             if buf.slot_needs_phi[s] != 0 {
@@ -4147,6 +4477,7 @@ fn mir_mem2reg_multi(
             }
             s += 1
         }
+        buf.cur_stamp = stamp
     }
 
     let end_new_phi = m.in_op.len()
@@ -4160,38 +4491,17 @@ fn mir_mem2reg_multi(
     let remap_ep = mir_scratch_next_vr2(mut sc, nvregs0)
     var has_remap = false
 
-    buf.undo_slot.clear()
-    buf.undo_prev.clear()
-    buf.dfs_node.clear()
-    buf.dfs_ch.clear()
-    buf.dfs_mark.clear()
-    buf.dfs_entered.clear()
-
-    buf.dfs_node.push(0)
-    buf.dfs_ch.push(0)
-    buf.dfs_mark.push(0)
-    buf.dfs_entered.push(0)
-
-    while buf.dfs_node.len() > 0 {
-        let top = buf.dfs_node.len() - 1
-        let r_node = buf.dfs_node[top]
-
-        if buf.dfs_entered[top] == 0 {
-            buf.dfs_entered[top] = 1
-            buf.dfs_mark[top] = buf.undo_slot.len()
-            let bb = fcfg.rpo[r_node]
-
+    if !any_needs_phi {
+        // Fast linear RPO rename with inline operand remapping (strict dominance order!).
+        var rr: i64 = 0
+        while rr < n_rpo {
+            let bb = fcfg.rpo[rr]
             var iid = m.bb_first[bb]
             while iid >= 0 {
                 let nxt = m.in_next[iid]
                 let op = m.in_op[iid]
-
-                if has_new_phis && op == MOP_PHI && iid >= first_new_phi && iid < end_new_phi {
-                    let sid = buf.new_phi_slots[iid - first_new_phi]
-                    buf.undo_slot.push(sid)
-                    buf.undo_prev.push(buf.cur_def[sid])
-                    buf.cur_def[sid] = m.in_dst[iid]
-                } else if (op == MOP_LOAD || op == MOP_VLOAD) && m.in_imm[iid] == 0 {
+                var handled = false
+                if (op == MOP_LOAD || op == MOP_VLOAD) && m.in_imm[iid] == 0 {
                     let a = m.in_a[iid]
                     if a >= 0 && a < nvregs0 && sc.vr_epoch[a] == slot_ep {
                         let sid = sc.vr_val[a]
@@ -4209,6 +4519,7 @@ fn mir_mem2reg_multi(
                             has_remap = true
                         }
                         mir_remove_inst(mut m, iid)
+                        handled = true
                     }
                 } else if (op == MOP_STORE || op == MOP_VSTORE) && m.in_imm[iid] == 0 {
                     let a = m.in_a[iid]
@@ -4218,26 +4529,78 @@ fn mir_mem2reg_multi(
                         if stored >= 0 && stored < nvregs0 && sc.vr2_epoch[stored] == remap_ep {
                             stored = sc.vr2_val[stored]
                         }
-                        buf.undo_slot.push(sid)
-                        buf.undo_prev.push(buf.cur_def[sid])
                         buf.cur_def[sid] = stored
                         mir_remove_inst(mut m, iid)
+                        handled = true
+                    }
+                }
+                if !handled && has_remap && op != MOP_PHI {
+                    let mask = buf.op_mask[op]
+                    if (mask & 1) != 0 {
+                        let v = m.in_a[iid]
+                        if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep { m.in_a[iid] = sc.vr2_val[v] }
+                    }
+                    if (mask & 2) != 0 {
+                        let v = m.in_b[iid]
+                        if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep { m.in_b[iid] = sc.vr2_val[v] }
+                    }
+                    if (mask & 4) != 0 {
+                        let v = m.in_c[iid]
+                        if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep { m.in_c[iid] = sc.vr2_val[v] }
+                    }
+                    if (mask & 8) != 0 {
+                        let st = m.in_aux_start[iid]
+                        let ln = m.in_aux_len[iid]
+                        var k: i64 = 0
+                        while k < ln {
+                            let v = m.aux_a[st + k]
+                            if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep { m.aux_a[st + k] = sc.vr2_val[v] }
+                            k += 1
+                        }
                     }
                 }
                 iid = nxt
             }
+            rr += 1
+        }
+    } else {
+        buf.undo_slot.clear()
+        buf.undo_prev.clear()
+        buf.dfs_node.clear()
+        buf.dfs_ch.clear()
+        buf.dfs_mark.clear()
+        buf.dfs_entered.clear()
 
-            if has_new_phis {
-                let ss = fcfg.succ_start[r_node]
-                let sl = fcfg.succ_len[r_node]
-                var sk: i64 = 0
-                while sk < sl {
-                    let succ_r = fcfg.succs[ss + sk]
-                    let succ_bb = fcfg.rpo[succ_r]
-                    var piid = m.bb_first[succ_bb]
-                    while piid >= 0 && m.in_op[piid] == MOP_PHI {
-                        if piid >= first_new_phi && piid < end_new_phi {
-                            let sid = buf.new_phi_slots[piid - first_new_phi]
+        buf.dfs_node.push(0)
+        buf.dfs_ch.push(0)
+        buf.dfs_mark.push(0)
+        buf.dfs_entered.push(0)
+
+        while buf.dfs_node.len() > 0 {
+            let top = buf.dfs_node.len() - 1
+            let r_node = buf.dfs_node[top]
+
+            if buf.dfs_entered[top] == 0 {
+                buf.dfs_entered[top] = 1
+                buf.dfs_mark[top] = buf.undo_slot.len()
+                let bb = fcfg.rpo[r_node]
+
+                var iid = m.bb_first[bb]
+                while iid >= 0 {
+                    let nxt = m.in_next[iid]
+                    let op = m.in_op[iid]
+                    var handled = false
+
+                    if has_new_phis && op == MOP_PHI && iid >= first_new_phi && iid < end_new_phi {
+                        let sid = buf.new_phi_slots[iid - first_new_phi]
+                        buf.undo_slot.push(sid)
+                        buf.undo_prev.push(buf.cur_def[sid])
+                        buf.cur_def[sid] = m.in_dst[iid]
+                        handled = true
+                    } else if (op == MOP_LOAD || op == MOP_VLOAD) && m.in_imm[iid] == 0 {
+                        let a = m.in_a[iid]
+                        if a >= 0 && a < nvregs0 && sc.vr_epoch[a] == slot_ep {
+                            let sid = sc.vr_val[a]
                             var val = buf.cur_def[sid]
                             if val < 0 {
                                 if buf.undef_vreg[sid] < 0 {
@@ -4245,43 +4608,114 @@ fn mir_mem2reg_multi(
                                 }
                                 val = buf.undef_vreg[sid]
                             }
-                            let ast = m.in_aux_start[piid]
-                            let aln = m.in_aux_len[piid]
-                            var ak: i64 = 0
-                            while ak < aln {
-                                if m.aux_a[ast + ak] == bb {
-                                    m.aux_b[ast + ak] = val
-                                }
-                                ak += 1
+                            let dst = m.in_dst[iid]
+                            if dst >= 0 && dst < nvregs0 {
+                                sc.vr2_epoch[dst] = remap_ep
+                                sc.vr2_val[dst] = val
+                                has_remap = true
+                            }
+                            mir_remove_inst(mut m, iid)
+                            handled = true
+                        }
+                    } else if (op == MOP_STORE || op == MOP_VSTORE) && m.in_imm[iid] == 0 {
+                        let a = m.in_a[iid]
+                        if a >= 0 && a < nvregs0 && sc.vr_epoch[a] == slot_ep {
+                            let sid = sc.vr_val[a]
+                            var stored = m.in_b[iid]
+                            if stored >= 0 && stored < nvregs0 && sc.vr2_epoch[stored] == remap_ep {
+                                stored = sc.vr2_val[stored]
+                            }
+                            buf.undo_slot.push(sid)
+                            buf.undo_prev.push(buf.cur_def[sid])
+                            buf.cur_def[sid] = stored
+                            mir_remove_inst(mut m, iid)
+                            handled = true
+                        }
+                    }
+                    if !handled && has_remap && op != MOP_PHI {
+                        let mask = buf.op_mask[op]
+                        if (mask & 1) != 0 {
+                            let v = m.in_a[iid]
+                            if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep { m.in_a[iid] = sc.vr2_val[v] }
+                        }
+                        if (mask & 2) != 0 {
+                            let v = m.in_b[iid]
+                            if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep { m.in_b[iid] = sc.vr2_val[v] }
+                        }
+                        if (mask & 4) != 0 {
+                            let v = m.in_c[iid]
+                            if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep { m.in_c[iid] = sc.vr2_val[v] }
+                        }
+                        if (mask & 8) != 0 {
+                            let st = m.in_aux_start[iid]
+                            let ln = m.in_aux_len[iid]
+                            var k: i64 = 0
+                            while k < ln {
+                                let v = m.aux_a[st + k]
+                                if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep { m.aux_a[st + k] = sc.vr2_val[v] }
+                                k += 1
                             }
                         }
-                        piid = m.in_next[piid]
                     }
-                    sk += 1
+                    iid = nxt
+                }
+
+                if has_new_phis {
+                    let ss = fcfg.succ_start[r_node]
+                    let sl = fcfg.succ_len[r_node]
+                    var sk: i64 = 0
+                    while sk < sl {
+                        let succ_r = fcfg.succs[ss + sk]
+                        let succ_bb = fcfg.rpo[succ_r]
+                        var piid = m.bb_first[succ_bb]
+                        while piid >= 0 && m.in_op[piid] == MOP_PHI {
+                            if piid >= first_new_phi && piid < end_new_phi {
+                                let sid = buf.new_phi_slots[piid - first_new_phi]
+                                var val = buf.cur_def[sid]
+                                if val < 0 {
+                                    if buf.undef_vreg[sid] < 0 {
+                                        buf.undef_vreg[sid] = mir_emit_undef_const(mut m, entry_bb, buf.slot_ty[sid])
+                                    }
+                                    val = buf.undef_vreg[sid]
+                                }
+                                let ast = m.in_aux_start[piid]
+                                let aln = m.in_aux_len[piid]
+                                var ak: i64 = 0
+                                while ak < aln {
+                                    if m.aux_a[ast + ak] == bb {
+                                        m.aux_b[ast + ak] = val
+                                    }
+                                    ak += 1
+                                }
+                            }
+                            piid = m.in_next[piid]
+                        }
+                        sk += 1
+                    }
                 }
             }
-        }
 
-        let ci_idx = buf.dfs_ch[top]
-        let dlen = fcfg.dom_len[r_node]
-        if ci_idx < dlen {
-            buf.dfs_ch[top] = ci_idx + 1
-            let child_r = fcfg.dom_ch[fcfg.dom_start[r_node] + ci_idx]
-            buf.dfs_node.push(child_r)
-            buf.dfs_ch.push(0)
-            buf.dfs_mark.push(0)
-            buf.dfs_entered.push(0)
-        } else {
-            let mark = buf.dfs_mark[top]
-            while buf.undo_slot.len() > mark {
-                let sk = buf.undo_slot.pop()
-                let pv = buf.undo_prev.pop()
-                buf.cur_def[sk] = pv
+            let ci_idx = buf.dfs_ch[top]
+            let dlen = fcfg.dom_len[r_node]
+            if ci_idx < dlen {
+                buf.dfs_ch[top] = ci_idx + 1
+                let child_r = fcfg.dom_ch[fcfg.dom_start[r_node] + ci_idx]
+                buf.dfs_node.push(child_r)
+                buf.dfs_ch.push(0)
+                buf.dfs_mark.push(0)
+                buf.dfs_entered.push(0)
+            } else {
+                let mark = buf.dfs_mark[top]
+                while buf.undo_slot.len() > mark {
+                    let sk = buf.undo_slot.pop()
+                    let pv = buf.undo_prev.pop()
+                    buf.cur_def[sk] = pv
+                }
+                let _ = buf.dfs_node.pop()
+                let _ = buf.dfs_ch.pop()
+                let _ = buf.dfs_mark.pop()
+                let _ = buf.dfs_entered.pop()
             }
-            let _ = buf.dfs_node.pop()
-            let _ = buf.dfs_ch.pop()
-            let _ = buf.dfs_mark.pop()
-            let _ = buf.dfs_entered.pop()
         }
     }
 
@@ -4296,9 +4730,33 @@ fn mir_mem2reg_multi(
         s += 1
     }
 
-    // 8. Rewrite all remapped load vregs across all live instructions of `fid`
+    // 8. Non-PHI reachable uses were already remapped inline in Step 6!
+    //    Only patch pre-existing MOP_PHIs (or full scan if unreachable live blocks exist).
     if has_remap {
-        mir_mem2reg_remap_uses(mut m, fid, sc.vr2_epoch, sc.vr2_val, buf.op_mask, remap_ep, nvregs0)
+        if n_live_bbs < 0 || n_live_bbs > n_rpo {
+            mir_mem2reg_remap_uses(mut m, fid, sc.vr2_epoch, sc.vr2_val, buf.op_mask, remap_ep, nvregs0)
+        } else if has_pre_phi {
+            var pr: i64 = 0
+            while pr < n_rpo {
+                var piid = m.bb_first[fcfg.rpo[pr]]
+                while piid >= 0 && m.in_op[piid] == MOP_PHI {
+                    if !has_new_phis || piid < first_new_phi || piid >= end_new_phi {
+                        let st = m.in_aux_start[piid]
+                        let ln = m.in_aux_len[piid]
+                        var k: i64 = 0
+                        while k < ln {
+                            let v = m.aux_b[st + k]
+                            if v >= 0 && v < nvregs0 && sc.vr2_epoch[v] == remap_ep {
+                                m.aux_b[st + k] = sc.vr2_val[v]
+                            }
+                            k += 1
+                        }
+                    }
+                    piid = m.in_next[piid]
+                }
+                pr += 1
+            }
+        }
     }
     promoted
 }
@@ -4366,7 +4824,64 @@ pub fn mir_mem2reg_fast(
         return mir_mem2reg_1bb(mut m, fid, entry, cand_ep, nvregs0, mut sc, mut buf)
     }
 
-    mir_mem2reg_multi(mut m, fid, cand_ep, nvregs0, n_live_bbs, mut fcfg, mut sc, mut buf, apply_loops)
+    mir_mem2reg_multi(mut m, fid, cand_ep, nvregs0, n_live_bbs, mut fcfg, mut sc, mut buf, apply_loops, false)
+}
+
+/// Fast path for compiler-lowered & inlined MIR where every `MOP_ALLOCA` lives in `entry_bb`.
+/// Scans ONLY `entry_bb` to discover allocas (avoiding full-function scans on alloca-free fns!).
+@hot
+pub fn mir_mem2reg_entry_fast(
+    mut m: MirMod,
+    fid: i64,
+    mut fcfg: MirFastCfg,
+    mut sc: MirScratch,
+    mut buf: MirMem2RegBuf,
+    apply_loops: bool
+) -> i64 {
+    if fid < 0 || fid >= m.fn_entry_bb.len() { return 0 }
+    let entry = m.fn_entry_bb[fid]
+    if entry < 0 || entry >= m.bb_first.len() || m.bb_dead[entry] != 0 { return 0 }
+
+    let nvregs0 = m.vreg_ty.len()
+    let cand_ep = mir_scratch_next_vr(mut sc, nvregs0)
+    buf.cand_iid.clear()
+    buf.cand_ok.clear()
+    buf.cand_mw.clear()
+    buf.cand_ty.clear()
+
+    var si = m.bb_first[entry]
+    while si >= 0 {
+        if m.in_op[si] == MOP_ALLOCA {
+            let dst = m.in_dst[si]
+            if dst >= 0 && dst < nvregs0 {
+                let cid = buf.cand_iid.len()
+                sc.vr_epoch[dst] = cand_ep
+                sc.vr_val[dst] = cid
+                buf.cand_iid.push(si)
+                buf.cand_ok.push(1)
+                buf.cand_mw.push(-1)
+                buf.cand_ty.push(-1)
+            }
+        }
+        si = m.in_next[si]
+    }
+
+    if buf.cand_iid.len() == 0 {
+        if apply_loops {
+            mir_fcfg_ensure(m, fid, CFG_LOOPS, mut fcfg, mut sc)
+            mir_fcfg_apply_loop_depths(mut m, fcfg)
+        }
+        return 0
+    }
+
+    if mir_bb_succ_count(m, entry) == 0 {
+        if apply_loops {
+            m.bb_loop_depth[entry] = 0
+        }
+        return mir_mem2reg_1bb(mut m, fid, entry, cand_ep, nvregs0, mut sc, mut buf)
+    }
+
+    mir_mem2reg_multi(mut m, fid, cand_ep, nvregs0, m.fn_bb_count[fid], mut fcfg, mut sc, mut buf, apply_loops, true)
 }
 
 pub fn mir_mem2reg_scratch(
@@ -4948,7 +5463,7 @@ fn mir_verify_fn_1bb(
             } else if op == MOP_BLACK_BOX {
                 let a = in_a[iid]
                 if m.in_ty[iid] != MT_I64 || in_dst[iid] < 0 ||
-                   a < 0 || a >= n_vregs || m.vreg_ty[a] < MT_I8 || m.vreg_ty[a] > MT_BOOL ||
+                   a < 0 || a >= n_vregs || !mir_ty_is_int(m.vreg_ty[a]) ||
                    in_b[iid] >= 0 || in_c[iid] >= 0
                 {
                     return false
@@ -5023,7 +5538,7 @@ fn mir_verify_fn_1bb(
 
         let dst = in_dst[iid]
         if dst >= 0 {
-            if dst >= n_vregs || def_rpo[dst] != 0 || vreg_def[dst] != iid { return false }
+            if dst >= n_vregs || def_rpo[dst] >= fn_base || def_rpo[dst] < 0 || vreg_def[dst] != iid { return false }
             def_rpo[dst] = fn_base
         }
 
@@ -5066,6 +5581,7 @@ fn mir_verify_fn_fused_loop(
     fid: i64,
     n_rpo: i64,
     fn_base: i64,
+    has_dom: i64,
     n_fns: i64,
     n_ro: i64,
     n_glob: i64,
@@ -5095,7 +5611,7 @@ fn mir_verify_fn_fused_loop(
     var r: i64 = 0
     while r < n_rpo {
         let rbb = rpo[r]
-        let use_pre = dom_pre[r]
+        let use_pre = if has_dom != 0 { dom_pre[r] } else { 0 }
         let cur_tag = fn_base + r
         var iid = bb_first[rbb]
         if iid < 0 { return -1 }
@@ -5115,6 +5631,7 @@ fn mir_verify_fn_fused_loop(
             if op < 0 || op > 167 { return -1 }
 
             if op == MOP_PHI {
+                if has_dom == 0 { return -3 }
                 if saw_non_phi { return -1 }
                 let st = in_aux_start[iid]
                 let ln = in_aux_len[iid]
@@ -5158,7 +5675,7 @@ fn mir_verify_fn_fused_loop(
                     } else if op == MOP_BLACK_BOX {
                         let a = in_a[iid]
                         if m.in_ty[iid] != MT_I64 || in_dst[iid] < 0 ||
-                           a < 0 || a >= n_vregs || m.vreg_ty[a] < MT_I8 || m.vreg_ty[a] > MT_BOOL ||
+                           a < 0 || a >= n_vregs || !mir_ty_is_int(m.vreg_ty[a]) ||
                            in_b[iid] >= 0 || in_c[iid] >= 0
                         {
                             return -1
@@ -5199,8 +5716,11 @@ fn mir_verify_fn_fused_loop(
                         let tag = def_rpo[a]
                         if tag != cur_tag {
                             let dr = tag - fn_base
-                            if dr < 0 { return -1 }
-                            if dr != 0 && (dom_pre[dr] > use_pre || use_pre >= dom_end[dr]) { return -1 }
+                            if dr < 0 || dr >= n_rpo { return -1 }
+                            if dr != 0 {
+                                if has_dom == 0 { return -3 }
+                                if dom_pre[dr] > use_pre || use_pre >= dom_end[dr] { return -1 }
+                            }
                         }
                     } else if op != MOP_RET && op != MOP_SYSCALL { return -1 }
                 }
@@ -5211,8 +5731,11 @@ fn mir_verify_fn_fused_loop(
                         let tag = def_rpo[b]
                         if tag != cur_tag {
                             let dr = tag - fn_base
-                            if dr < 0 { return -1 }
-                            if dr != 0 && (dom_pre[dr] > use_pre || use_pre >= dom_end[dr]) { return -1 }
+                            if dr < 0 || dr >= n_rpo { return -1 }
+                            if dr != 0 {
+                                if has_dom == 0 { return -3 }
+                                if dom_pre[dr] > use_pre || use_pre >= dom_end[dr] { return -1 }
+                            }
                         }
                     } else if op != MOP_LEA && op != MOP_VSHUF && op != MOP_CPUID { return -1 }
                 }
@@ -5223,8 +5746,11 @@ fn mir_verify_fn_fused_loop(
                         let tag = def_rpo[c]
                         if tag != cur_tag {
                             let dr = tag - fn_base
-                            if dr < 0 { return -1 }
-                            if dr != 0 && (dom_pre[dr] > use_pre || use_pre >= dom_end[dr]) { return -1 }
+                            if dr < 0 || dr >= n_rpo { return -1 }
+                            if dr != 0 {
+                                if has_dom == 0 { return -3 }
+                                if dom_pre[dr] > use_pre || use_pre >= dom_end[dr] { return -1 }
+                            }
                         }
                     } else if op != MOP_SHA256RNDS2 && op != MOP_CPUID { return -1 }
                 }
@@ -5240,8 +5766,11 @@ fn mir_verify_fn_fused_loop(
                         let tag = def_rpo[v]
                         if tag != cur_tag {
                             let dr = tag - fn_base
-                            if dr < 0 { return -1 }
-                            if dr != 0 && (dom_pre[dr] > use_pre || use_pre >= dom_end[dr]) { return -1 }
+                            if dr < 0 || dr >= n_rpo { return -1 }
+                            if dr != 0 {
+                                if has_dom == 0 { return -3 }
+                                if dom_pre[dr] > use_pre || use_pre >= dom_end[dr] { return -1 }
+                            }
                         }
                         k += 1
                     }
@@ -5250,7 +5779,7 @@ fn mir_verify_fn_fused_loop(
 
             let dst = in_dst[iid]
             if dst >= 0 {
-                if dst >= n_vregs || def_rpo[dst] != 0 || vreg_def[dst] != iid { return -1 }
+                if dst >= n_vregs || def_rpo[dst] >= fn_base || def_rpo[dst] < 0 || vreg_def[dst] != iid { return -1 }
                 def_rpo[dst] = cur_tag
             }
 
@@ -5284,6 +5813,7 @@ fn mir_verify_fn_phis(
     phi_r: Vec[i64],
     phi_iid: Vec[i64],
     n_phis: i64,
+    n_rpo: i64,
     fid: i64,
     rpo_ep: i64,
     fn_base: i64,
@@ -5332,7 +5862,7 @@ fn mir_verify_fn_phis(
                 let val = aux_b[st + k]
                 if val < 0 || val >= n_vregs { return -1 }
                 let dr = def_rpo[val] - fn_base
-                if dr < 0 { return -1 }
+                if dr < 0 || dr >= n_rpo { return -1 }
                 if dr != 0 {
                     let pred_pre = dom_pre[bb_rpo[pred_bb]]
                     if dom_pre[dr] > pred_pre || pred_pre >= dom_end[dr] { return -1 }
@@ -5352,9 +5882,10 @@ fn mir_verify_fn_phis(
 fn mir_verify_fn_unreach(
     m: MirMod,
     op_mask: Bytes,
-    sc: MirScratch,
+    bb_epoch: Vec[i64],
     fid: i64,
     rpo_ep: i64,
+    fn_base: i64,
     n_fns: i64,
     n_ro: i64,
     n_glob: i64,
@@ -5369,7 +5900,7 @@ fn mir_verify_fn_unreach(
 
     var bb = m.fn_bb_first[fid]
     while bb >= 0 {
-        if m.bb_dead[bb] == 0 && (bb >= sc.bb_epoch.len() || sc.bb_epoch[bb] != rpo_ep) {
+        if m.bb_dead[bb] == 0 && (bb >= bb_epoch.len() || bb_epoch[bb] != rpo_ep) {
             var iid = m.bb_first[bb]
             if iid < 0 { return false }
             var prev_iid: i64 = -1
@@ -5446,8 +5977,8 @@ fn mir_verify_fn_unreach(
                 }
                 let dst = m.in_dst[iid]
                 if dst >= 0 {
-                    if dst >= n_vregs || def_rpo[dst] != 0 || m.vreg_def[dst] != iid { return false }
-                    def_rpo[dst] = -1
+                    if dst >= n_vregs || def_rpo[dst] >= fn_base || def_rpo[dst] < 0 || m.vreg_def[dst] != iid { return false }
+                    def_rpo[dst] = fn_base
                 }
                 prev_iid = iid
                 iid = m.in_next[iid]
@@ -5467,6 +5998,123 @@ fn mir_verify_fn_unreach(
 ///   - All call/extern/rodata/global references are in bounds
 ///
 /// Returns `""` on success, or a descriptive error message on the first violation.
+fn mir_verify_one_fn(
+    m: MirMod,
+    op_mask: Bytes,
+    fid: i64,
+    fn_base: i64,
+    n_fns: i64,
+    n_bbs: i64,
+    n_ro: i64,
+    n_glob: i64,
+    n_ext: i64,
+    n_aux_b: i64,
+    mut fcfg: MirFastCfg,
+    mut sc: MirScratch,
+    mut bb_epoch: Vec[i64],
+    mut bb_rpo: Vec[i64],
+    mut vis_epoch: Vec[i64],
+    mut phi_r: Vec[i64],
+    mut phi_iid: Vec[i64],
+    mut def_rpo: Vec[i64]
+) -> bool {
+    let entry = m.fn_entry_bb[fid]
+    let first_bb = m.fn_bb_first[fid]
+    if entry < 0 && first_bb < 0 && m.fn_bb_last[fid] < 0 { return true }
+    if entry >= 0 && entry < n_bbs && first_bb == entry && m.fn_bb_last[fid] == entry &&
+       m.bb_fn_prev[entry] == -1 && m.bb_fn_next[entry] < 0 &&
+       m.bb_fn[entry] == fid && m.bb_dead[entry] == 0
+    {
+        let term = m.bb_last[entry]
+        let top = if term >= 0 && term < m.in_op.len() { m.in_op[term] } else { -1 }
+        if top != MOP_JMP && top != MOP_BR && top != MOP_BR_ICMP {
+            return mir_verify_fn_1bb(
+                m, op_mask,
+                m.in_op, m.in_dead, m.in_bb, m.in_prev, m.in_next,
+                m.in_dst, m.in_a, m.in_b, m.in_c, m.in_imm, m.vreg_def,
+                entry, fn_base, n_fns, n_ro, n_glob, n_ext, mut def_rpo
+            )
+        }
+    }
+
+    // Step 1: Verify function BB doubly-linked list & count live BBs
+    var bb = first_bb
+    var prev_bb: i64 = -1
+    var bb_steps: i64 = 0
+    var n_live_bbs: i64 = 0
+    while bb >= 0 {
+        bb_steps += 1
+        if bb_steps > n_bbs || bb >= n_bbs || m.bb_fn[bb] != fid || m.bb_fn_prev[bb] != prev_bb {
+            return false
+        }
+        if m.bb_dead[bb] == 0 { n_live_bbs += 1 }
+        prev_bb = bb
+        bb = m.bb_fn_next[bb]
+    }
+    if prev_bb != m.fn_bb_last[fid] { return false }
+
+    if entry < 0 {
+        if n_live_bbs > 0 {
+            return mir_verify_fn_unreach(m, op_mask, bb_epoch, fid, -1, fn_base, n_fns, n_ro, n_glob, n_ext, mut def_rpo)
+        }
+        return true
+    }
+    if entry >= n_bbs || m.bb_fn[entry] != fid || m.bb_dead[entry] != 0 {
+        return false
+    }
+
+    // Step 2+3 Fused: Build CFG_EDGES first; only compute dominators if a PHI or non-entry cross-BB def exists!
+    mir_fcfg_invalidate(mut fcfg)
+    mir_fcfg_ensure_ext(m, fid, CFG_EDGES, mut fcfg, mut sc, mut bb_epoch, mut bb_rpo, mut vis_epoch)
+    var active_base = fn_base
+    var n_phis = mir_verify_fn_fused_loop(
+        m, op_mask,
+        m.bb_first, m.bb_last, m.bb_dead, m.bb_fn,
+        m.in_op, m.in_dead, m.in_bb, m.in_prev, m.in_next,
+        m.in_dst, m.in_a, m.in_b, m.in_c, m.in_imm, m.in_aux_start, m.in_aux_len,
+        m.aux_a, m.vreg_def,
+        fcfg.rpo, fcfg.dom_pre, fcfg.dom_end,
+        fid, fcfg.n_rpo, active_base, 0,
+        n_fns, n_ro, n_glob, n_ext, n_aux_b,
+        mut phi_r, mut phi_iid, mut def_rpo
+    )
+    if n_phis == -3 {
+        mir_fcfg_ensure_ext(m, fid, CFG_DOMINATORS, mut fcfg, mut sc, mut bb_epoch, mut bb_rpo, mut vis_epoch)
+        active_base = fn_base + fcfg.n_rpo + 1
+        n_phis = mir_verify_fn_fused_loop(
+            m, op_mask,
+            m.bb_first, m.bb_last, m.bb_dead, m.bb_fn,
+            m.in_op, m.in_dead, m.in_bb, m.in_prev, m.in_next,
+            m.in_dst, m.in_a, m.in_b, m.in_c, m.in_imm, m.in_aux_start, m.in_aux_len,
+            m.aux_a, m.vreg_def,
+            fcfg.rpo, fcfg.dom_pre, fcfg.dom_end,
+            fid, fcfg.n_rpo, active_base, 1,
+            n_fns, n_ro, n_glob, n_ext, n_aux_b,
+            mut phi_r, mut phi_iid, mut def_rpo
+        )
+    }
+    if n_phis < 0 { return false }
+    if n_phis > 0 {
+        let new_ep = mir_verify_fn_phis(
+            m.bb_fn, m.in_aux_start, m.in_aux_len, m.aux_a, m.aux_b,
+            fcfg.rpo, fcfg.dom_pre, fcfg.dom_end,
+            fcfg.pred_start, fcfg.pred_len, fcfg.preds,
+            bb_epoch, bb_rpo, def_rpo, phi_r, phi_iid,
+            n_phis, fcfg.n_rpo, fid, fcfg.rpo_epoch, active_base, sc.cur_vis_epoch, mut vis_epoch
+        )
+        if new_ep < 0 { return false }
+        sc.cur_vis_epoch = new_ep
+    }
+
+    // Only if unreachable live blocks exist, verify their structural + single-def invariants too
+    if n_live_bbs > fcfg.n_rpo {
+        if !mir_verify_fn_unreach(m, op_mask, bb_epoch, fid, fcfg.rpo_epoch, active_base, n_fns, n_ro, n_glob, n_ext, mut def_rpo) {
+            return false
+        }
+    }
+    true
+}
+
 pub fn mir_verify(m: MirMod) -> str {
     let n_fns = m.fn_names.len()
     let n_bbs = m.bb_first.len()
@@ -5478,104 +6126,95 @@ pub fn mir_verify(m: MirMod) -> str {
 
     let op_mask = mir_op_mask_table()
     var def_rpo = Vec[i64].zeroed(n_vregs)
-    var sc = mir_scratch_new(n_bbs, 0)
-    var fcfg = mir_fcfg_new()
-    var phi_r = Vec[i64].zeroed(4096)
-    var phi_iid = Vec[i64].zeroed(4096)
-    var fn_base: i64 = 1
+    var shared_bb_epoch = Vec[i64].zeroed(n_bbs + 64)
+    var shared_bb_rpo = Vec[i64].zeroed(n_bbs + 64)
+    var shared_vis_epoch = Vec[i64].zeroed(n_bbs + 64)
+    let nw = if n_fns >= 64 { par_worker_count(m.in_op.len(), 12000) } else { 1 }
 
+    if nw <= 1 {
+        var sc = mir_scratch_new(0, 0)
+        var fcfg = mir_fcfg_new()
+        var phi_r = Vec[i64].zeroed(4096)
+        var phi_iid = Vec[i64].zeroed(4096)
+        var fn_base: i64 = 1
+        var fid: i64 = 0
+        while fid < n_fns {
+            if !mir_verify_one_fn(
+                m, op_mask, fid, fn_base, n_fns, n_bbs, n_ro, n_glob, n_ext, n_aux_b,
+                mut fcfg, mut sc, mut shared_bb_epoch, mut shared_bb_rpo, mut shared_vis_epoch,
+                mut phi_r, mut phi_iid, mut def_rpo
+            ) {
+                return mir_verify_slow(m)
+            }
+            let bbc = m.fn_bb_count[fid]
+            fn_base += if bbc > 0 { bbc * 2 + 4 } else { 4 }
+            fid += 1
+        }
+        return ""
+    }
+
+    // Build disjoint per-function tag bases & 2-bucket LPT schedule (large functions first).
+    var fn_bases = Vec[i64].with_capacity(n_fns)
+    var order = Vec[i64].with_capacity(n_fns)
+    var small = Vec[i64].with_capacity(n_fns)
+    var base: i64 = 1
     var fid: i64 = 0
     while fid < n_fns {
-        let entry = m.fn_entry_bb[fid]
-        let first_bb = m.fn_bb_first[fid]
-        if entry < 0 && first_bb < 0 && m.fn_bb_last[fid] < 0 {
-            fid += 1
-            continue
+        fn_bases.push(base)
+        let bbc = m.fn_bb_count[fid]
+        base += if bbc > 0 { bbc * 2 + 4 } else { 4 }
+        if m.fn_entry_bb[fid] >= 0 || m.fn_bb_first[fid] >= 0 || m.fn_bb_last[fid] >= 0 {
+            if bbc >= 32 { order.push(fid) }
+            else { small.push(fid) }
         }
-        if entry >= 0 && entry < n_bbs && first_bb == entry && m.fn_bb_last[fid] == entry &&
-           m.bb_fn_prev[entry] == -1 && m.bb_fn_next[entry] < 0 &&
-           m.bb_fn[entry] == fid && m.bb_dead[entry] == 0
-        {
-            let term = m.bb_last[entry]
-            let top = if term >= 0 && term < m.in_op.len() { m.in_op[term] } else { -1 }
-            if top != MOP_JMP && top != MOP_BR && top != MOP_BR_ICMP {
-                if !mir_verify_fn_1bb(
-                    m, op_mask,
-                    m.in_op, m.in_dead, m.in_bb, m.in_prev, m.in_next,
-                    m.in_dst, m.in_a, m.in_b, m.in_c, m.in_imm, m.vreg_def,
-                    entry, fn_base, n_fns, n_ro, n_glob, n_ext, mut def_rpo
-                ) {
-                    return mir_verify_slow(m)
-                }
-                fn_base += 1
-                fid += 1
-                continue
-            }
-        }
-
-        // Step 1: Verify function BB doubly-linked list & count live BBs
-        var bb = first_bb
-        var prev_bb: i64 = -1
-        var bb_steps: i64 = 0
-        var n_live_bbs: i64 = 0
-        while bb >= 0 {
-            bb_steps += 1
-            if bb_steps > n_bbs || bb >= n_bbs || m.bb_fn[bb] != fid || m.bb_fn_prev[bb] != prev_bb {
-                return mir_verify_slow(m)
-            }
-            if m.bb_dead[bb] == 0 { n_live_bbs += 1 }
-            prev_bb = bb
-            bb = m.bb_fn_next[bb]
-        }
-        if prev_bb != m.fn_bb_last[fid] { return mir_verify_slow(m) }
-
-        if entry < 0 {
-            if n_live_bbs > 0 {
-                if !mir_verify_fn_unreach(m, op_mask, sc, fid, -1, n_fns, n_ro, n_glob, n_ext, mut def_rpo) {
-                    return mir_verify_slow(m)
-                }
-            }
-            fid += 1
-            continue
-        }
-        if entry >= n_bbs || m.bb_fn[entry] != fid || m.bb_dead[entry] != 0 {
-            return mir_verify_slow(m)
-        }
-
-        // Step 2+3 Fused: Build dominators, verify all reachable blocks & SSA in ONE pass!
-        mir_fcfg_ensure(m, fid, CFG_DOMINATORS, mut fcfg, mut sc)
-        let n_phis = mir_verify_fn_fused_loop(
-            m, op_mask,
-            m.bb_first, m.bb_last, m.bb_dead, m.bb_fn,
-            m.in_op, m.in_dead, m.in_bb, m.in_prev, m.in_next,
-            m.in_dst, m.in_a, m.in_b, m.in_c, m.in_imm, m.in_aux_start, m.in_aux_len,
-            m.aux_a, m.vreg_def,
-            fcfg.rpo, fcfg.dom_pre, fcfg.dom_end,
-            fid, fcfg.n_rpo, fn_base,
-            n_fns, n_ro, n_glob, n_ext, n_aux_b,
-            mut phi_r, mut phi_iid, mut def_rpo
-        )
-        if n_phis < 0 { return mir_verify_slow(m) }
-        if n_phis > 0 {
-            let new_ep = mir_verify_fn_phis(
-                m.bb_fn, m.in_aux_start, m.in_aux_len, m.aux_a, m.aux_b,
-                fcfg.rpo, fcfg.dom_pre, fcfg.dom_end,
-                fcfg.pred_start, fcfg.pred_len, fcfg.preds,
-                sc.bb_epoch, sc.bb_rpo, def_rpo, phi_r, phi_iid,
-                n_phis, fid, fcfg.rpo_epoch, fn_base, sc.cur_vis_epoch, mut sc.vis_epoch
-            )
-            if new_ep < 0 { return mir_verify_slow(m) }
-            sc.cur_vis_epoch = new_ep
-        }
-
-        // Only if unreachable live blocks exist, verify their structural + single-def invariants too
-        if n_live_bbs > fcfg.n_rpo {
-            if !mir_verify_fn_unreach(m, op_mask, sc, fid, fcfg.rpo_epoch, n_fns, n_ro, n_glob, n_ext, mut def_rpo) {
-                return mir_verify_slow(m)
-            }
-        }
-        fn_base += fcfg.n_rpo + 1
         fid += 1
+    }
+    let n_big = order.len()
+    var si: i64 = 0
+    while si < small.len() {
+        order.push(small[si])
+        si += 1
+    }
+    let total_work = order.len()
+    if total_work == 0 { return "" }
+
+    let cursor = AtomicI64.new(0)
+    let failed = AtomicI64.new(0)
+
+    par_run(nw, |wid: i64| {
+        var sc = mir_scratch_new(0, 0)
+        let ep_base = (wid + 1) * 100000000
+        sc.cur_bb_epoch = ep_base
+        sc.cur_vis_epoch = ep_base
+        var fcfg = mir_fcfg_new()
+        var phi_r = Vec[i64].zeroed(4096)
+        var phi_iid = Vec[i64].zeroed(4096)
+        while failed.load() == 0 {
+            let cur = cursor.load()
+            if cur >= total_work { break }
+            let chunk = if cur < n_big { 1 } else { 8 }
+            let start = cursor.fetch_add(chunk)
+            if start >= total_work { break }
+            var end = start + chunk
+            if end > total_work { end = total_work }
+            var idx = start
+            while idx < end {
+                let f = order[idx]
+                if !mir_verify_one_fn(
+                    m, op_mask, f, fn_bases[f], n_fns, n_bbs, n_ro, n_glob, n_ext, n_aux_b,
+                    mut fcfg, mut sc, mut shared_bb_epoch, mut shared_bb_rpo, mut shared_vis_epoch,
+                    mut phi_r, mut phi_iid, mut def_rpo
+                ) {
+                    failed.store(1)
+                    break
+                }
+                idx += 1
+            }
+        }
+    })
+
+    if failed.load() != 0 {
+        return mir_verify_slow(m)
     }
     ""
 }
@@ -6044,4 +6683,895 @@ pub fn mir_dump(m: MirMod) -> str {
     }
 
     sb.finish()
+}
+
+// ===========================================================================
+// 11. Parallel Sharding (`mir_shard_extract_range` / `mir_verify_shard` / `mir_shards_merge_into`)
+// ===========================================================================
+
+/// Allocates a compact `MirMod` shard sharing global function/global IDs without
+/// duplicating `fn_names`, `rodata`, `glob_names`, or `ext_syms` strings.
+pub fn mir_shard_new(
+    m: MirMod,
+    est_bbs: i64,
+    est_ins: i64,
+    est_vregs: i64,
+    est_aux: i64,
+    est_pvs: i64
+) -> MirMod {
+    let n_fns = m.fn_entry_bb.len()
+    let fn_cap = n_fns + 128
+    let n_globs = m.glob_sizes.len()
+    var fn_flags = Vec[i64].with_capacity(fn_cap)
+    var fn_nparams = Vec[i64].with_capacity(fn_cap)
+    var fn_ret_ty = Vec[i64].with_capacity(fn_cap)
+    var fn_entry_bb = Vec[i64].with_capacity(fn_cap)
+    var fn_bb_first = Vec[i64].with_capacity(fn_cap)
+    var fn_bb_last = Vec[i64].with_capacity(fn_cap)
+    fn_flags.set_len(n_fns)
+    fn_nparams.set_len(n_fns)
+    fn_ret_ty.set_len(n_fns)
+    fn_entry_bb.set_len(n_fns)
+    fn_bb_first.set_len(n_fns)
+    fn_bb_last.set_len(n_fns)
+    var i: i64 = 0
+    while i < n_fns {
+        fn_flags[i] = m.fn_flags[i]
+        fn_nparams[i] = m.fn_nparams[i]
+        fn_ret_ty[i] = m.fn_ret_ty[i]
+        fn_entry_bb[i] = -1
+        fn_bb_first[i] = -1
+        fn_bb_last[i] = -1
+        i += 1
+    }
+    var glob_sizes = Vec[i64].with_capacity(n_globs)
+    glob_sizes.set_len(n_globs)
+    i = 0
+    while i < n_globs {
+        glob_sizes[i] = m.glob_sizes[i]
+        i += 1
+    }
+    MirMod {
+        fn_names: StrVec.new(),
+        fn_name_map: StrMap.new(),
+        fn_flags: fn_flags,
+        fn_nparams: fn_nparams,
+        fn_ret_ty: fn_ret_ty,
+        fn_entry_bb: fn_entry_bb,
+        fn_bb_first: fn_bb_first,
+        fn_bb_last: fn_bb_last,
+        fn_bb_count: Vec[i64].zeroed(n_fns),
+        fn_vreg_count: Vec[i64].zeroed(n_fns),
+        fn_frame_size: Vec[i64].zeroed(n_fns),
+        fn_param_vregs_start: Vec[i64].zeroed(n_fns),
+        fn_param_vregs: Vec[i64].with_capacity(if est_pvs > 16 { est_pvs } else { 16 }),
+
+        bb_first: Vec[i64].with_capacity(est_bbs + 32),
+        bb_last: Vec[i64].with_capacity(est_bbs + 32),
+        bb_fn: Vec[i64].with_capacity(est_bbs + 32),
+        bb_fn_prev: Vec[i64].with_capacity(est_bbs + 32),
+        bb_fn_next: Vec[i64].with_capacity(est_bbs + 32),
+        bb_dead: Vec[i64].with_capacity(est_bbs + 32),
+        bb_loop_depth: Vec[i64].with_capacity(est_bbs + 32),
+
+        in_op: Vec[i64].with_capacity(est_ins + 64),
+        in_ty: Vec[i64].with_capacity(est_ins + 64),
+        in_sub: Vec[i64].with_capacity(est_ins + 64),
+        in_dst: Vec[i64].with_capacity(est_ins + 64),
+        in_a: Vec[i64].with_capacity(est_ins + 64),
+        in_b: Vec[i64].with_capacity(est_ins + 64),
+        in_c: Vec[i64].with_capacity(est_ins + 64),
+        in_imm: Vec[i64].with_capacity(est_ins + 64),
+        in_bb: Vec[i64].with_capacity(est_ins + 64),
+        in_prev: Vec[i64].with_capacity(est_ins + 64),
+        in_next: Vec[i64].with_capacity(est_ins + 64),
+        in_dead: Vec[i64].with_capacity(est_ins + 64),
+        in_aux_start: Vec[i64].with_capacity(est_ins + 64),
+        in_aux_len: Vec[i64].with_capacity(est_ins + 64),
+
+        aux_a: Vec[i64].with_capacity(est_aux + 64),
+        aux_b: Vec[i64].with_capacity(est_aux + 64),
+
+        vreg_ty: Vec[i64].with_capacity(est_vregs + 64),
+        vreg_def: Vec[i64].with_capacity(est_vregs + 64),
+
+        rodata: Bytes.new(),
+        ro_offs: Vec[i64].new(),
+        ro_lens: Vec[i64].new(),
+        ro_str_map: StrMap.new(),
+
+        glob_names: StrVec.new(),
+        glob_name_map: StrMap.new(),
+        glob_sizes: glob_sizes,
+        glob_init_i64: Vec[i64].new(),
+        glob_ro_id: Vec[i64].new(),
+
+        ext_syms: StrVec.new(),
+        ext_sym_map: StrMap.new(),
+    }
+}
+
+/// Extracts `fids[st .. st + ln)` from read-only `m` into a compact, L2-friendly `MirMod`
+/// shard with local dense BB/instruction/vreg IDs (`0..s_bbs-1`, `0..s_ins-1`, `0..s_vregs-1`).
+/// `bb_map` (len >= `m.bb_first.len()`) and `vr_map` (len >= `m.vreg_ty.len()`) may be
+/// shared lock-free across workers because every BB and vreg belongs strictly to one `fid`.
+/// Stores `local_id + 1` in `bb_map`/`vr_map` (`0` = unmapped) so zeroed arrays need no init.
+pub fn mir_shard_extract_range(
+    m: MirMod,
+    fids: Vec[i64],
+    st: i64,
+    ln: i64,
+    op_mask: Bytes,
+    mut bb_map: Vec[i64],
+    mut vr_map: Vec[i64]
+) -> MirMod {
+    var s_bbs: i64 = 0
+    var s_ins: i64 = 0
+    var s_vregs: i64 = 0
+    var s_aux: i64 = 0
+    var s_pvs: i64 = 0
+
+    // Pass 1: Assign dense local BB and vreg IDs for every live function in this shard.
+    var fi: i64 = 0
+    while fi < ln {
+        let fid = fids[st + fi]
+        if m.fn_entry_bb[fid] >= 0 {
+            var bb = m.fn_bb_first[fid]
+            while bb >= 0 {
+                if m.bb_dead[bb] == 0 {
+                    s_bbs += 1
+                    bb_map[bb] = s_bbs
+                    var iid = m.bb_first[bb]
+                    while iid >= 0 {
+                        s_ins += 1
+                        let dst = m.in_dst[iid]
+                        if dst >= 0 {
+                            s_vregs += 1
+                            vr_map[dst] = s_vregs
+                        }
+                        s_aux += m.in_aux_len[iid]
+                        iid = m.in_next[iid]
+                    }
+                }
+                bb = m.bb_fn_next[bb]
+            }
+            let np = m.fn_nparams[fid]
+            if np > 0 {
+                let ps = m.fn_param_vregs_start[fid]
+                var pk: i64 = 0
+                while pk < np {
+                    let pv = m.fn_param_vregs[ps + pk]
+                    if pv >= 0 && vr_map[pv] == 0 {
+                        s_vregs += 1
+                        vr_map[pv] = s_vregs
+                    }
+                    pk += 1
+                }
+                s_pvs += np
+            }
+        }
+        fi += 1
+    }
+
+    var sh = mir_shard_new(m, s_bbs, s_ins, s_vregs, s_aux, s_pvs)
+    var vi: i64 = 0
+    while vi < s_vregs {
+        sh.vreg_ty.push(MT_I64)
+        sh.vreg_def.push(-1)
+        vi += 1
+    }
+
+    // Pass 2: Copy live blocks, instructions, aux, vregs, and parameter vregs with remapped IDs.
+    fi = 0
+    while fi < ln {
+        let fid = fids[st + fi]
+        let old_entry = m.fn_entry_bb[fid]
+        if old_entry >= 0 {
+            sh.fn_entry_bb[fid] = bb_map[old_entry] - 1
+            sh.fn_frame_size[fid] = m.fn_frame_size[fid]
+            sh.fn_vreg_count[fid] = m.fn_vreg_count[fid]
+            let np = m.fn_nparams[fid]
+            sh.fn_param_vregs_start[fid] = sh.fn_param_vregs.len()
+            if np > 0 {
+                let ps = m.fn_param_vregs_start[fid]
+                var pk: i64 = 0
+                while pk < np {
+                    let pv = m.fn_param_vregs[ps + pk]
+                    if pv >= 0 {
+                        let lpv = vr_map[pv] - 1
+                        sh.vreg_ty[lpv] = m.vreg_ty[pv]
+                        sh.fn_param_vregs.push(lpv)
+                    } else {
+                        sh.fn_param_vregs.push(-1)
+                    }
+                    pk += 1
+                }
+            }
+
+            var prev_lbb: i64 = -1
+            var first_lbb: i64 = -1
+            var f_bb_cnt: i64 = 0
+            var bb = m.fn_bb_first[fid]
+            while bb >= 0 {
+                if m.bb_dead[bb] == 0 {
+                    let lbb = sh.bb_first.len()
+                    if first_lbb < 0 { first_lbb = lbb }
+                    if prev_lbb >= 0 { sh.bb_fn_next[prev_lbb] = lbb }
+                    sh.bb_first.push(-1)
+                    sh.bb_last.push(-1)
+                    sh.bb_fn.push(fid)
+                    sh.bb_fn_prev.push(prev_lbb)
+                    sh.bb_fn_next.push(-1)
+                    sh.bb_dead.push(0)
+                    sh.bb_loop_depth.push(m.bb_loop_depth[bb])
+                    prev_lbb = lbb
+                    f_bb_cnt += 1
+
+                    var prev_liid: i64 = -1
+                    var first_liid: i64 = -1
+                    var iid = m.bb_first[bb]
+                    while iid >= 0 {
+                        let liid = sh.in_op.len()
+                        if first_liid < 0 { first_liid = liid }
+                        if prev_liid >= 0 { sh.in_next[prev_liid] = liid }
+
+                        let op = m.in_op[iid]
+                        let mask = op_mask[op] & 15
+                        let old_dst = m.in_dst[iid]
+                        var ldst: i64 = -1
+                        if old_dst >= 0 {
+                            ldst = vr_map[old_dst] - 1
+                            sh.vreg_ty[ldst] = m.vreg_ty[old_dst]
+                            sh.vreg_def[ldst] = liid
+                        }
+
+                        var na = m.in_a[iid]
+                        var nb = m.in_b[iid]
+                        var nc = m.in_c[iid]
+                        var nimm = m.in_imm[iid]
+
+                        if (mask & 1) != 0 && na >= 0 { na = vr_map[na] - 1 }
+                        if (mask & 2) != 0 && nb >= 0 { nb = vr_map[nb] - 1 }
+                        if (mask & 4) != 0 && nc >= 0 { nc = vr_map[nc] - 1 }
+
+                        if op == MOP_JMP {
+                            nimm = bb_map[nimm] - 1
+                        } else if op == MOP_BR {
+                            nb = bb_map[nb] - 1
+                            nc = bb_map[nc] - 1
+                        } else if op == MOP_BR_ICMP {
+                            let ot = (nimm >> 32) & 0xFFFFFFFF
+                            let of = nimm & 0xFFFFFFFF
+                            nimm = ((bb_map[ot] - 1) << 32) | ((bb_map[of] - 1) & 0xFFFFFFFF)
+                        }
+
+                        var aux_st: i64 = 0
+                        var aux_ln: i64 = 0
+                        let old_aln = m.in_aux_len[iid]
+                        if old_aln > 0 {
+                            let old_ast = m.in_aux_start[iid]
+                            aux_st = sh.aux_a.len()
+                            if op == MOP_PHI {
+                                var k: i64 = 0
+                                while k < old_aln {
+                                    let opbb = m.aux_a[old_ast + k]
+                                    let mpbb = if opbb >= 0 { bb_map[opbb] } else { 0 }
+                                    if mpbb > 0 {
+                                        let ov = m.aux_b[old_ast + k]
+                                        sh.aux_a.push(mpbb - 1)
+                                        sh.aux_b.push(if ov >= 0 { vr_map[ov] - 1 } else { -1 })
+                                        aux_ln += 1
+                                    }
+                                    k += 1
+                                }
+                            } else {
+                                aux_ln = old_aln
+                                var k: i64 = 0
+                                while k < old_aln {
+                                    let ov = m.aux_a[old_ast + k]
+                                    sh.aux_a.push(if ov >= 0 { vr_map[ov] - 1 } else { -1 })
+                                    sh.aux_b.push(m.aux_b[old_ast + k])
+                                    k += 1
+                                }
+                            }
+                        }
+
+                        sh.in_op.push(op)
+                        sh.in_ty.push(m.in_ty[iid])
+                        sh.in_sub.push(m.in_sub[iid])
+                        sh.in_dst.push(ldst)
+                        sh.in_a.push(na)
+                        sh.in_b.push(nb)
+                        sh.in_c.push(nc)
+                        sh.in_imm.push(nimm)
+                        sh.in_bb.push(lbb)
+                        sh.in_prev.push(prev_liid)
+                        sh.in_next.push(-1)
+                        sh.in_dead.push(0)
+                        sh.in_aux_start.push(aux_st)
+                        sh.in_aux_len.push(aux_ln)
+                        prev_liid = liid
+                        iid = m.in_next[iid]
+                    }
+                    sh.bb_first[lbb] = first_liid
+                    sh.bb_last[lbb] = prev_liid
+                }
+                bb = m.bb_fn_next[bb]
+            }
+            sh.fn_bb_first[fid] = first_lbb
+            sh.fn_bb_last[fid] = prev_lbb
+            sh.fn_bb_count[fid] = f_bb_cnt
+        }
+        fi += 1
+    }
+    sh
+}
+
+/// Copies a single function `fid` from `src` into `dst` (used for on-demand cross-shard inlining).
+pub fn mir_copy_fn_into(src: MirMod, fid: i64, mut dst: MirMod, op_mask: Bytes) {
+    let old_entry = src.fn_entry_bb[fid]
+    if old_entry < 0 { return }
+
+    var bb_map = HashMap.with_capacity(32)
+    var vr_map = HashMap.with_capacity(128)
+    var live_bbs = Vec[i64].with_capacity(16)
+
+    var bb = src.fn_bb_first[fid]
+    while bb >= 0 {
+        if src.bb_dead[bb] == 0 {
+            live_bbs.push(bb)
+            let nbb = dst.bb_first.len()
+            bb_map.insert(bb, nbb)
+            dst.bb_first.push(-1)
+            dst.bb_last.push(-1)
+            dst.bb_fn.push(fid)
+            dst.bb_fn_prev.push(-1)
+            dst.bb_fn_next.push(-1)
+            dst.bb_dead.push(0)
+            dst.bb_loop_depth.push(src.bb_loop_depth[bb])
+            var iid = src.bb_first[bb]
+            while iid >= 0 {
+                let d = src.in_dst[iid]
+                if d >= 0 {
+                    let nv = dst.vreg_ty.len()
+                    dst.vreg_ty.push(src.vreg_ty[d])
+                    dst.vreg_def.push(-1)
+                    vr_map.insert(d, nv)
+                }
+                iid = src.in_next[iid]
+            }
+        }
+        bb = src.bb_fn_next[bb]
+    }
+    if live_bbs.len() == 0 { return }
+
+    var bi: i64 = 0
+    var prev_nbb: i64 = -1
+    var first_nbb: i64 = -1
+    while bi < live_bbs.len() {
+        let obb = live_bbs[bi]
+        let nbb = bb_map.get_or(obb, -1)
+        if first_nbb < 0 { first_nbb = nbb }
+        dst.bb_fn_prev[nbb] = prev_nbb
+        if prev_nbb >= 0 { dst.bb_fn_next[prev_nbb] = nbb }
+        prev_nbb = nbb
+
+        var prev_niid: i64 = -1
+        var first_niid: i64 = -1
+        var iid = src.bb_first[obb]
+        while iid >= 0 {
+            let niid = dst.in_op.len()
+            if first_niid < 0 { first_niid = niid }
+            if prev_niid >= 0 { dst.in_next[prev_niid] = niid }
+
+            let op = src.in_op[iid]
+            let mask = op_mask[op] & 15
+            let old_dst = src.in_dst[iid]
+            var ndst: i64 = -1
+            if old_dst >= 0 {
+                ndst = vr_map.get_or(old_dst, -1)
+                if ndst >= 0 { dst.vreg_def[ndst] = niid }
+            }
+            var na = src.in_a[iid]
+            var nb = src.in_b[iid]
+            var nc = src.in_c[iid]
+            var nimm = src.in_imm[iid]
+            if (mask & 1) != 0 && na >= 0 { na = vr_map.get_or(na, na) }
+            if (mask & 2) != 0 && nb >= 0 { nb = vr_map.get_or(nb, nb) }
+            if (mask & 4) != 0 && nc >= 0 { nc = vr_map.get_or(nc, nc) }
+            if op == MOP_JMP {
+                nimm = bb_map.get_or(nimm, nimm)
+            } else if op == MOP_BR {
+                nb = bb_map.get_or(nb, nb)
+                nc = bb_map.get_or(nc, nc)
+            } else if op == MOP_BR_ICMP {
+                let ot = (nimm >> 32) & 0xFFFFFFFF
+                let of = nimm & 0xFFFFFFFF
+                let nt = bb_map.get_or(ot, ot)
+                let nf = bb_map.get_or(of, of)
+                nimm = (nt << 32) | (nf & 0xFFFFFFFF)
+            }
+
+            var aux_st: i64 = 0
+            var aux_ln: i64 = 0
+            let old_aln = src.in_aux_len[iid]
+            if old_aln > 0 {
+                let old_ast = src.in_aux_start[iid]
+                aux_st = dst.aux_a.len()
+                if op == MOP_PHI {
+                    var k: i64 = 0
+                    while k < old_aln {
+                        let opbb = src.aux_a[old_ast + k]
+                        if bb_map.contains(opbb) {
+                            let ov = src.aux_b[old_ast + k]
+                            dst.aux_a.push(bb_map.get_or(opbb, -1))
+                            dst.aux_b.push(if ov >= 0 { vr_map.get_or(ov, ov) } else { -1 })
+                            aux_ln += 1
+                        }
+                        k += 1
+                    }
+                } else {
+                    aux_ln = old_aln
+                    var k: i64 = 0
+                    while k < old_aln {
+                        let ov = src.aux_a[old_ast + k]
+                        dst.aux_a.push(if ov >= 0 { vr_map.get_or(ov, ov) } else { -1 })
+                        dst.aux_b.push(src.aux_b[old_ast + k])
+                        k += 1
+                    }
+                }
+            }
+
+            dst.in_op.push(op)
+            dst.in_ty.push(src.in_ty[iid])
+            dst.in_sub.push(src.in_sub[iid])
+            dst.in_dst.push(ndst)
+            dst.in_a.push(na)
+            dst.in_b.push(nb)
+            dst.in_c.push(nc)
+            dst.in_imm.push(nimm)
+            dst.in_bb.push(nbb)
+            dst.in_prev.push(prev_niid)
+            dst.in_next.push(-1)
+            dst.in_dead.push(0)
+            dst.in_aux_start.push(aux_st)
+            dst.in_aux_len.push(aux_ln)
+            prev_niid = niid
+            iid = src.in_next[iid]
+        }
+        dst.bb_first[nbb] = first_niid
+        dst.bb_last[nbb] = prev_niid
+        bi += 1
+    }
+
+    dst.fn_entry_bb[fid] = bb_map.get_or(old_entry, -1)
+    dst.fn_bb_first[fid] = first_nbb
+    dst.fn_bb_last[fid] = prev_nbb
+    dst.fn_bb_count[fid] = live_bbs.len()
+    dst.fn_flags[fid] = src.fn_flags[fid]
+    dst.fn_nparams[fid] = src.fn_nparams[fid]
+    dst.fn_ret_ty[fid] = src.fn_ret_ty[fid]
+}
+
+/// Zero-allocation shard verifier reusing an existing `MirScratch` and `MirFastCfg` (used in `ver2`).
+pub fn mir_verify_shard_reuse(
+    sh: MirMod,
+    fids: Vec[i64],
+    st: i64,
+    ln: i64,
+    op_mask: Bytes,
+    n_fns: i64,
+    n_ro: i64,
+    n_glob: i64,
+    n_ext: i64,
+    mut sc: MirScratch,
+    mut fcfg: MirFastCfg
+) -> bool {
+    let n_bbs = sh.bb_first.len()
+    let n_vregs = sh.vreg_ty.len()
+    let n_aux_b = sh.aux_b.len()
+    mir_scratch_ensure_bbs(mut sc, n_bbs + 16)
+    mir_scratch_ensure_vregs(mut sc, n_vregs)
+    var phi_r = Vec[i64].zeroed(512)
+    var phi_iid = Vec[i64].zeroed(512)
+    var fn_base = sc.cur_vr_epoch + 1
+    var i: i64 = 0
+    while i < ln {
+        let fid = fids[st + i]
+        let entry = sh.fn_entry_bb[fid]
+        let first_bb = sh.fn_bb_first[fid]
+        if entry >= 0 || first_bb >= 0 || sh.fn_bb_last[fid] >= 0 {
+            if entry >= 0 && entry < n_bbs && first_bb == entry && sh.fn_bb_last[fid] == entry &&
+               sh.bb_fn_prev[entry] == -1 && sh.bb_fn_next[entry] < 0 &&
+               sh.bb_fn[entry] == fid && sh.bb_dead[entry] == 0
+            {
+                let term = sh.bb_last[entry]
+                let top = if term >= 0 && term < sh.in_op.len() { sh.in_op[term] } else { -1 }
+                if top != MOP_JMP && top != MOP_BR && top != MOP_BR_ICMP {
+                    if !mir_verify_fn_1bb(
+                        sh, op_mask,
+                        sh.in_op, sh.in_dead, sh.in_bb, sh.in_prev, sh.in_next,
+                        sh.in_dst, sh.in_a, sh.in_b, sh.in_c, sh.in_imm, sh.vreg_def,
+                        entry, fn_base, n_fns, n_ro, n_glob, n_ext, mut sc.vr_epoch
+                    ) {
+                        sc.cur_vr_epoch = fn_base + 4
+                        return false
+                    }
+                    fn_base += 4
+                    i += 1
+                    continue
+                }
+            }
+            var bb = first_bb
+            var prev_bb: i64 = -1
+            var bb_steps: i64 = 0
+            var n_live_bbs: i64 = 0
+            while bb >= 0 {
+                bb_steps += 1
+                if bb_steps > n_bbs || bb >= n_bbs || sh.bb_fn[bb] != fid || sh.bb_fn_prev[bb] != prev_bb {
+                    sc.cur_vr_epoch = fn_base + 4
+                    return false
+                }
+                if sh.bb_dead[bb] == 0 { n_live_bbs += 1 }
+                prev_bb = bb
+                bb = sh.bb_fn_next[bb]
+            }
+            if prev_bb != sh.fn_bb_last[fid] {
+                sc.cur_vr_epoch = fn_base + 4
+                return false
+            }
+            if entry < 0 {
+                if n_live_bbs > 0 {
+                    if !mir_verify_fn_unreach(sh, op_mask, sc.bb_epoch, fid, -1, fn_base, n_fns, n_ro, n_glob, n_ext, mut sc.vr_epoch) {
+                        sc.cur_vr_epoch = fn_base + 4
+                        return false
+                    }
+                }
+                fn_base += 4
+                i += 1
+                continue
+            }
+            if entry >= n_bbs || sh.bb_fn[entry] != fid || sh.bb_dead[entry] != 0 {
+                sc.cur_vr_epoch = fn_base + 4
+                return false
+            }
+            mir_fcfg_invalidate(mut fcfg)
+            mir_fcfg_ensure(sh, fid, CFG_EDGES, mut fcfg, mut sc)
+            var active_base = fn_base
+            var has_dom: i64 = 0
+            if fcfg.n_rpo >= 3 {
+                mir_fcfg_ensure(sh, fid, CFG_DOMINATORS, mut fcfg, mut sc)
+                has_dom = 1
+            }
+            var n_phis = mir_verify_fn_fused_loop(
+                sh, op_mask,
+                sh.bb_first, sh.bb_last, sh.bb_dead, sh.bb_fn,
+                sh.in_op, sh.in_dead, sh.in_bb, sh.in_prev, sh.in_next,
+                sh.in_dst, sh.in_a, sh.in_b, sh.in_c, sh.in_imm, sh.in_aux_start, sh.in_aux_len,
+                sh.aux_a, sh.vreg_def,
+                fcfg.rpo, fcfg.dom_pre, fcfg.dom_end,
+                fid, fcfg.n_rpo, active_base, has_dom,
+                n_fns, n_ro, n_glob, n_ext, n_aux_b,
+                mut phi_r, mut phi_iid, mut sc.vr_epoch
+            )
+            while n_phis == -3 || n_phis == -2 {
+                if n_phis == -3 {
+                    mir_fcfg_ensure(sh, fid, CFG_DOMINATORS, mut fcfg, mut sc)
+                    has_dom = 1
+                } else {
+                    let ncap = phi_r.len() * 4
+                    phi_r = Vec[i64].zeroed(ncap)
+                    phi_iid = Vec[i64].zeroed(ncap)
+                }
+                active_base = active_base + fcfg.n_rpo + 1
+                n_phis = mir_verify_fn_fused_loop(
+                    sh, op_mask,
+                    sh.bb_first, sh.bb_last, sh.bb_dead, sh.bb_fn,
+                    sh.in_op, sh.in_dead, sh.in_bb, sh.in_prev, sh.in_next,
+                    sh.in_dst, sh.in_a, sh.in_b, sh.in_c, sh.in_imm, sh.in_aux_start, sh.in_aux_len,
+                    sh.aux_a, sh.vreg_def,
+                    fcfg.rpo, fcfg.dom_pre, fcfg.dom_end,
+                    fid, fcfg.n_rpo, active_base, has_dom,
+                    n_fns, n_ro, n_glob, n_ext, n_aux_b,
+                    mut phi_r, mut phi_iid, mut sc.vr_epoch
+                )
+            }
+            if n_phis < 0 {
+                sc.cur_vr_epoch = active_base + fcfg.n_rpo + 4
+                return false
+            }
+            if n_phis > 0 {
+                let new_ep = mir_verify_fn_phis(
+                    sh.bb_fn, sh.in_aux_start, sh.in_aux_len, sh.aux_a, sh.aux_b,
+                    fcfg.rpo, fcfg.dom_pre, fcfg.dom_end,
+                    fcfg.pred_start, fcfg.pred_len, fcfg.preds,
+                    sc.bb_epoch, sc.bb_rpo, sc.vr_epoch, phi_r, phi_iid,
+                    n_phis, fcfg.n_rpo, fid, fcfg.rpo_epoch, active_base, sc.cur_vis_epoch, mut sc.vis_epoch
+                )
+                if new_ep < 0 {
+                    sc.cur_vr_epoch = active_base + fcfg.n_rpo + 4
+                    return false
+                }
+                sc.cur_vis_epoch = new_ep
+            }
+            if n_live_bbs > fcfg.n_rpo {
+                if !mir_verify_fn_unreach(sh, op_mask, sc.bb_epoch, fid, fcfg.rpo_epoch, active_base, n_fns, n_ro, n_glob, n_ext, mut sc.vr_epoch) {
+                    sc.cur_vr_epoch = active_base + fcfg.n_rpo + 4
+                    return false
+                }
+            }
+            fn_base = active_base + fcfg.n_rpo + 2
+        }
+        i += 1
+    }
+    sc.cur_vr_epoch = fn_base + 2
+    true
+}
+
+/// Verifies every function in `fids[st .. st + ln)` inside a compact shard `sh`.
+/// Uses shard-local `def_rpo` and `bb_epoch` (12x smaller than module-wide, L2-resident!).
+pub fn mir_verify_shard(
+    sh: MirMod,
+    fids: Vec[i64],
+    st: i64,
+    ln: i64,
+    op_mask: Bytes,
+    n_fns: i64,
+    n_ro: i64,
+    n_glob: i64,
+    n_ext: i64
+) -> bool {
+    let n_bbs = sh.bb_first.len()
+    let n_vregs = sh.vreg_ty.len()
+    let n_aux_b = sh.aux_b.len()
+    var def_rpo = Vec[i64].zeroed(n_vregs)
+    var bb_epoch = Vec[i64].zeroed(n_bbs + 16)
+    var bb_rpo = Vec[i64].zeroed(n_bbs + 16)
+    var vis_epoch = Vec[i64].zeroed(n_bbs + 16)
+    var sc = mir_scratch_new(0, 0)
+    var fcfg = mir_fcfg_new()
+    var phi_r = Vec[i64].zeroed(4096)
+    var phi_iid = Vec[i64].zeroed(4096)
+    var fn_base: i64 = 1
+    var i: i64 = 0
+    while i < ln {
+        let fid = fids[st + i]
+        if !mir_verify_one_fn(
+            sh, op_mask, fid, fn_base, n_fns, n_bbs, n_ro, n_glob, n_ext, n_aux_b,
+            mut fcfg, mut sc, mut bb_epoch, mut bb_rpo, mut vis_epoch,
+            mut phi_r, mut phi_iid, mut def_rpo
+        ) {
+            return false
+        }
+        let bbc = sh.fn_bb_count[fid]
+        fn_base += if bbc > 0 { bbc * 2 + 4 } else { 4 }
+        i += 1
+    }
+    true
+}
+
+fn mir_merge_one_shard_worker(
+    sh: MirMod,
+    fids: Vec[i64],
+    st: i64,
+    ln: i64,
+    bb_off: i64,
+    in_off: i64,
+    vr_off: i64,
+    aux_off: i64,
+    pv_off: i64,
+    op_mask: Bytes,
+    mut m: MirMod
+) {
+    // 1. Copy basic blocks with constant offsets
+    let nb = sh.bb_first.len()
+    var b: i64 = 0
+    while b < nb {
+        let db = bb_off + b
+        let f = sh.bb_first[b]
+        let l = sh.bb_last[b]
+        let p = sh.bb_fn_prev[b]
+        let nx = sh.bb_fn_next[b]
+        m.bb_first[db] = if f >= 0 { in_off + f } else { -1 }
+        m.bb_last[db] = if l >= 0 { in_off + l } else { -1 }
+        m.bb_fn[db] = sh.bb_fn[b]
+        m.bb_fn_prev[db] = if p >= 0 { bb_off + p } else { -1 }
+        m.bb_fn_next[db] = if nx >= 0 { bb_off + nx } else { -1 }
+        m.bb_dead[db] = sh.bb_dead[b]
+        m.bb_loop_depth[db] = sh.bb_loop_depth[b]
+        b += 1
+    }
+
+    // 2. Copy instructions with constant offsets
+    let ni = sh.in_op.len()
+    var ii: i64 = 0
+    while ii < ni {
+        let di = in_off + ii
+        let op = sh.in_op[ii]
+        let dead = sh.in_dead[ii]
+        m.in_op[di] = op
+        m.in_ty[di] = sh.in_ty[ii]
+        m.in_sub[di] = sh.in_sub[ii]
+        let dst = sh.in_dst[ii]
+        m.in_dst[di] = if dst >= 0 { vr_off + dst } else { -1 }
+        var a = sh.in_a[ii]
+        var vb = sh.in_b[ii]
+        var c = sh.in_c[ii]
+        var imm = sh.in_imm[ii]
+        if dead == 0 {
+            let mask = op_mask[op] & 15
+            if (mask & 1) != 0 && a >= 0 { a = vr_off + a }
+            if (mask & 2) != 0 && vb >= 0 { vb = vr_off + vb }
+            if (mask & 4) != 0 && c >= 0 { c = vr_off + c }
+            if op == MOP_JMP && imm >= 0 {
+                imm = bb_off + imm
+            } else if op == MOP_BR {
+                if vb >= 0 { vb = bb_off + vb }
+                if c >= 0 { c = bb_off + c }
+            } else if op == MOP_BR_ICMP {
+                let ot = (imm >> 32) & 0xFFFFFFFF
+                let of = imm & 0xFFFFFFFF
+                imm = ((bb_off + ot) << 32) | ((bb_off + of) & 0xFFFFFFFF)
+            }
+        }
+        m.in_a[di] = a
+        m.in_b[di] = vb
+        m.in_c[di] = c
+        m.in_imm[di] = imm
+        let ib = sh.in_bb[ii]
+        let ip = sh.in_prev[ii]
+        let inx = sh.in_next[ii]
+        m.in_bb[di] = if ib >= 0 { bb_off + ib } else { -1 }
+        m.in_prev[di] = if ip >= 0 { in_off + ip } else { -1 }
+        m.in_next[di] = if inx >= 0 { in_off + inx } else { -1 }
+        m.in_dead[di] = dead
+        let aln = sh.in_aux_len[ii]
+        if aln > 0 {
+            let old_ast = sh.in_aux_start[ii]
+            let new_ast = aux_off + old_ast
+            m.in_aux_start[di] = new_ast
+            m.in_aux_len[di] = aln
+            if dead == 0 {
+                if op == MOP_PHI {
+                    var k: i64 = 0
+                    while k < aln {
+                        let opbb = sh.aux_a[old_ast + k]
+                        let ov = sh.aux_b[old_ast + k]
+                        m.aux_a[new_ast + k] = if opbb >= 0 { bb_off + opbb } else { -1 }
+                        m.aux_b[new_ast + k] = if ov >= 0 { vr_off + ov } else { -1 }
+                        k += 1
+                    }
+                } else {
+                    var k: i64 = 0
+                    while k < aln {
+                        let ov = sh.aux_a[old_ast + k]
+                        m.aux_a[new_ast + k] = if ov >= 0 { vr_off + ov } else { -1 }
+                        m.aux_b[new_ast + k] = sh.aux_b[old_ast + k]
+                        k += 1
+                    }
+                }
+            }
+        } else {
+            m.in_aux_start[di] = 0
+            m.in_aux_len[di] = 0
+        }
+        ii += 1
+    }
+
+    // 3. Copy vregs
+    let nv = sh.vreg_ty.len()
+    var v: i64 = 0
+    while v < nv {
+        let dv = vr_off + v
+        m.vreg_ty[dv] = sh.vreg_ty[v]
+        let vd = sh.vreg_def[v]
+        m.vreg_def[dv] = if vd >= 0 { in_off + vd } else { -1 }
+        v += 1
+    }
+
+    // 4. Copy parameter vregs
+    let npv = sh.fn_param_vregs.len()
+    var p: i64 = 0
+    while p < npv {
+        let pv = sh.fn_param_vregs[p]
+        m.fn_param_vregs[pv_off + p] = if pv >= 0 { vr_off + pv } else { -1 }
+        p += 1
+    }
+
+    // 5. Update function descriptors owned by this shard
+    var i: i64 = 0
+    while i < ln {
+        let fid = fids[st + i]
+        m.fn_flags[fid] = sh.fn_flags[fid] & 0xFFFF
+        let eb = sh.fn_entry_bb[fid]
+        let fb = sh.fn_bb_first[fid]
+        let lb = sh.fn_bb_last[fid]
+        m.fn_entry_bb[fid] = if eb >= 0 { bb_off + eb } else { -1 }
+        m.fn_bb_first[fid] = if fb >= 0 { bb_off + fb } else { -1 }
+        m.fn_bb_last[fid] = if lb >= 0 { bb_off + lb } else { -1 }
+        m.fn_bb_count[fid] = sh.fn_bb_count[fid]
+        m.fn_vreg_count[fid] = sh.fn_vreg_count[fid]
+        m.fn_frame_size[fid] = sh.fn_frame_size[fid]
+        m.fn_param_vregs_start[fid] = pv_off + sh.fn_param_vregs_start[fid]
+        i += 1
+    }
+}
+
+/// Merges optimized `shards[0..nw-1]` back into `m` in parallel using constant prefix offsets.
+/// Preserves `m.fn_names`, `m.rodata`, `m.glob_*`, and `m.ext_syms` intact.
+pub fn mir_shards_merge_into(
+    mut m: MirMod,
+    shards: Vec[MirMod],
+    shard_fids: Vec[i64],
+    shard_starts: Vec[i64],
+    shard_lens: Vec[i64],
+    op_mask: Bytes
+) {
+    let nw = shards.len()
+    var bb_offs = Vec[i64].with_capacity(nw + 1)
+    var in_offs = Vec[i64].with_capacity(nw + 1)
+    var vr_offs = Vec[i64].with_capacity(nw + 1)
+    var aux_offs = Vec[i64].with_capacity(nw + 1)
+    var pv_offs = Vec[i64].with_capacity(nw + 1)
+    var tb: i64 = 0
+    var ti: i64 = 0
+    var tv: i64 = 0
+    var ta: i64 = 0
+    var tp: i64 = 0
+    var w: i64 = 0
+    while w < nw {
+        bb_offs.push(tb); tb += shards[w].bb_first.len()
+        in_offs.push(ti); ti += shards[w].in_op.len()
+        vr_offs.push(tv); tv += shards[w].vreg_ty.len()
+        aux_offs.push(ta); ta += shards[w].aux_a.len()
+        pv_offs.push(tp); tp += shards[w].fn_param_vregs.len()
+        w += 1
+    }
+
+    let n_fns = m.fn_entry_bb.len()
+    var fid: i64 = 0
+    while fid < n_fns {
+        m.fn_entry_bb[fid] = -1
+        m.fn_bb_first[fid] = -1
+        m.fn_bb_last[fid] = -1
+        m.fn_bb_count[fid] = 0
+        fid += 1
+    }
+
+    m.bb_first = Vec[i64].zeroed(tb)
+    m.bb_last = Vec[i64].zeroed(tb)
+    m.bb_fn = Vec[i64].zeroed(tb)
+    m.bb_fn_prev = Vec[i64].zeroed(tb)
+    m.bb_fn_next = Vec[i64].zeroed(tb)
+    m.bb_dead = Vec[i64].zeroed(tb)
+    m.bb_loop_depth = Vec[i64].zeroed(tb)
+
+    m.in_op = Vec[i64].zeroed(ti)
+    m.in_ty = Vec[i64].zeroed(ti)
+    m.in_sub = Vec[i64].zeroed(ti)
+    m.in_dst = Vec[i64].zeroed(ti)
+    m.in_a = Vec[i64].zeroed(ti)
+    m.in_b = Vec[i64].zeroed(ti)
+    m.in_c = Vec[i64].zeroed(ti)
+    m.in_imm = Vec[i64].zeroed(ti)
+    m.in_bb = Vec[i64].zeroed(ti)
+    m.in_prev = Vec[i64].zeroed(ti)
+    m.in_next = Vec[i64].zeroed(ti)
+    m.in_dead = Vec[i64].zeroed(ti)
+    m.in_aux_start = Vec[i64].zeroed(ti)
+    m.in_aux_len = Vec[i64].zeroed(ti)
+
+    m.aux_a = Vec[i64].zeroed(ta)
+    m.aux_b = Vec[i64].zeroed(ta)
+    m.vreg_ty = Vec[i64].zeroed(tv)
+    m.vreg_def = Vec[i64].zeroed(tv)
+    m.fn_param_vregs = Vec[i64].zeroed(tp)
+
+    par_run(nw, |wid: i64| {
+        mir_merge_one_shard_worker(
+            shards[wid], shard_fids, shard_starts[wid], shard_lens[wid],
+            bb_offs[wid], in_offs[wid], vr_offs[wid], aux_offs[wid], pv_offs[wid],
+            op_mask, mut m
+        )
+    })
 }

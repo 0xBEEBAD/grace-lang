@@ -1,12 +1,15 @@
 // Native whole-program pipeline. Parse and type-check before cache lookup.
 // All supported executables are linked directly from verified MIR.
 
+use std.sync.{AtomicI64}
 use std.fs
 use std.io
 use std.str
 use std.sys
+use std.time
 use std.crypto
 use std.enc
+use compiler.par.*
 use compiler.ast.*
 use compiler.elf_direct.*
 use compiler.checker.*
@@ -73,6 +76,8 @@ pub fn native_compile(
     path: str, src: str, out: str, level: i64, checked: bool,
     tests: bool, emit_mir: bool, supercompile: bool, target: i64, triple: str,
 ) -> bool with fs.Read + fs.Write {
+    let prof = sys.has_env("GRACE_PROFILE")
+    let t_start = if prof { time.now_ns() } else { 0 }
     g_native_last_server_fns = 0
     if !emit_mir && !supercompile && !str.eq(path, "<repl>") {
         var fast_hit = NativeFastHit { srv_fns: 0 }
@@ -81,8 +86,10 @@ pub fn native_compile(
             return true
         }
     }
+    let t_parse0 = if prof { time.now_ns() } else { 0 }
     // .gmeta interfaces omit bodies, so they cannot be used for MIR lowering.
     let root = parse_program_for_target(path, src, false, "mir", target)
+    let t_parse1 = if prof { time.now_ns() } else { 0 }
     if g_mod_by_key.contains("std.ui") && target_windows(target) {
         io.eprintln("error: Windows desktop UI is not supported")
         return false
@@ -99,38 +106,79 @@ pub fn native_compile(
             return true
         }
     }
+    let t_derive0 = if prof { time.now_ns() } else { 0 }
     expand_derives_and_comptime(root)
+    let t_mono0 = if prof { time.now_ns() } else { 0 }
     let mono_errs = mono_module(root)
+    let t_eff0 = if prof { time.now_ns() } else { 0 }
     effects_lower_module(root)
+    let t_chk0 = if prof { time.now_ns() } else { 0 }
     let errs = if mono_errs > 0 { diag_error_count() } else { check_module(root) }
+    let t_chk1 = if prof { time.now_ns() } else { 0 }
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
     if errs > 0 { return false }
     diag_clear()
     effects_finalize_for_codegen()
-    var m = mir_lower_module(root, checked, tests)
+    let t_lower0 = if prof { time.now_ns() } else { 0 }
+    var m = mir_new()
+    var shards = Vec[MirMod].new()
+    var sfids = Vec[i64].new()
+    var sstarts = Vec[i64].new()
+    var slens = Vec[i64].new()
+    var sowner = Vec[i64].new()
+    var lowered_sharded = false
+    if !emit_mir && target == NATIVE_LINUX_X64 {
+        lowered_sharded = mir_lower_module_sharded(root, checked, tests, mut m, mut shards, mut sowner)
+        if lowered_sharded {
+            mir_build_shard_index(sowner, shards.len(), mut sfids, mut sstarts, mut slens)
+        }
+    } else {
+        m = mir_lower_module(root, checked, tests)
+    }
+    let t_ver1_0 = if prof { time.now_ns() } else { 0 }
     if diag_error_count() > 0 {
         io.eprint(diag_render_all(src, path))
         return false
     }
-    let own_errs = mir_check_ownership(m)
+    var t_own0: i64 = 0
+    var own_errs: i64 = 0
+    if lowered_sharded {
+        t_own0 = t_ver1_0
+        own_errs = mir_verify_and_check_ownership_sharded(m, shards, sfids, sstarts, slens, sowner, true)
+        if own_errs < 0 {
+            mir_shards_merge_into(mut m, shards, sfids, sstarts, slens, mir_op_mask_table())
+            let _ = native_verify(m, "lowering")
+            return false
+        }
+    } else {
+        if !native_verify(m, "lowering") { return false }
+        t_own0 = if prof { time.now_ns() } else { 0 }
+        own_errs = mir_check_ownership(m)
+    }
+    let t_opt0 = if prof { time.now_ns() } else { 0 }
     if own_errs > 0 || diag_error_count() > 0 {
         io.eprint(diag_render_all(src, path))
         return false
     }
     let entry = mir_find_fn(m, "main")
     let init = mir_find_fn(m, "grace_rt_init")
-    if entry < 0 || m.fn_entry_bb[entry] < 0 {
+    let entry_ok = if entry < 0 { false } else if lowered_sharded {
+        let ow = sowner[entry]
+        ow >= 0 && shards[ow].fn_entry_bb[entry] >= 0
+    } else { m.fn_entry_bb[entry] >= 0 }
+    let init_ok = if init < 0 { false } else if lowered_sharded {
+        let ow = sowner[init]
+        ow >= 0 && shards[ow].fn_entry_bb[init] >= 0
+    } else { m.fn_entry_bb[init] >= 0 }
+    if !entry_ok {
         io.eprintln("error: native executable requires a main function")
         return false
     }
-    if init < 0 || m.fn_entry_bb[init] < 0 {
+    if !init_ok {
         io.eprintln("error: missing native runtime entry grace_rt_init")
         return false
     }
-    if !native_verify(m, "lowering") { return false }
-    mir_optimize(mut m, level)
-    if !native_verify(m, "optimization") { return false }
     let dir = fs.path_parent(out)
     if str.len(dir) > 0 && !fs.mkdir_all(dir) {
         io.eprintln(str.concat("error: cannot create output directory ", dir))
@@ -138,25 +186,55 @@ pub fn native_compile(
     }
     let tmp = native_tmp(dir)
     var ok = false
-    if emit_mir {
-        ok = fs.write_text(tmp, mir_dump(m))
-    } else if target == NATIVE_WEB {
-        let wasm = wasm_codegen_mir(m, entry, init)
-        if str.len(wasm_mir_error()) > 0 { io.eprintln(wasm_mir_error()); return false }
-        ok = wasm.len() > 0 && fs.write_bytes(tmp, wasm)
-    } else if target == NATIVE_WINDOWS_ARM64 {
-        ok = arm64_pe_codegen_module(m, entry, init, tmp) > 0
-    } else if target == NATIVE_WINDOWS_X64 {
-        ok = pe_codegen_module(m, entry, init, tmp) > 0
-    } else if target == NATIVE_MAC_X64 {
-        ok = macho_x64_codegen_module(m, entry, init, tmp) > 0
-    } else if target == NATIVE_MAC_ARM64 {
-        ok = macho_codegen_module(m, entry, init, tmp) > 0
-    } else if target == NATIVE_LINUX_ARM64 {
-        ok = arm64_elf_codegen_module_ex(m, entry, init, tmp, str.ends_with(triple, "-musl")) > 0
-    } else if target == NATIVE_LINUX_X64 {
-        ok = x64_codegen_module_ex(m, entry, init, tmp, true, str.ends_with(triple, "-musl")) > 0
+    var t_ver2_0: i64 = 0
+    var t_cg0: i64 = 0
+    var used_direct_shards = false
+    if !emit_mir && target == NATIVE_LINUX_X64 {
+        let rc = if lowered_sharded {
+            mir_optimize_shards_direct(mut m, level, true, mut shards, sfids, sstarts, slens, sowner)
+        } else {
+            mir_optimize_into_shards(mut m, level, true, mut shards, mut sfids, mut sstarts, mut slens, mut sowner)
+        }
+        if rc < 0 {
+            mir_shards_merge_into(mut m, shards, sfids, sstarts, slens, mir_op_mask_table())
+            let _ = native_verify(m, "optimization")
+            return false
+        }
+        if rc > 0 {
+            used_direct_shards = true
+            t_ver2_0 = if prof { time.now_ns() } else { 0 }
+            t_cg0 = t_ver2_0
+            ok = x64_codegen_shards_module_ex(
+                m, shards, sfids, sstarts, slens, sowner, entry, init, tmp, true, str.ends_with(triple, "-musl"), level == 0
+            ) > 0
+        }
     }
+    if !used_direct_shards {
+        mir_optimize(mut m, level)
+        t_ver2_0 = if prof { time.now_ns() } else { 0 }
+        if !native_verify(m, "optimization") { return false }
+        t_cg0 = if prof { time.now_ns() } else { 0 }
+        if emit_mir {
+            ok = fs.write_text(tmp, mir_dump(m))
+        } else if target == NATIVE_WEB {
+            let wasm = wasm_codegen_mir(m, entry, init)
+            if str.len(wasm_mir_error()) > 0 { io.eprintln(wasm_mir_error()); return false }
+            ok = wasm.len() > 0 && fs.write_bytes(tmp, wasm)
+        } else if target == NATIVE_WINDOWS_ARM64 {
+            ok = arm64_pe_codegen_module(m, entry, init, tmp) > 0
+        } else if target == NATIVE_WINDOWS_X64 {
+            ok = pe_codegen_module(m, entry, init, tmp) > 0
+        } else if target == NATIVE_MAC_X64 {
+            ok = macho_x64_codegen_module(m, entry, init, tmp) > 0
+        } else if target == NATIVE_MAC_ARM64 {
+            ok = macho_codegen_module(m, entry, init, tmp) > 0
+        } else if target == NATIVE_LINUX_ARM64 {
+            ok = arm64_elf_codegen_module_ex(m, entry, init, tmp, str.ends_with(triple, "-musl")) > 0
+        } else if target == NATIVE_LINUX_X64 {
+            ok = x64_codegen_module_ex(m, entry, init, tmp, true, str.ends_with(triple, "-musl")) > 0
+        }
+    }
+    let t_cg1 = if prof { time.now_ns() } else { 0 }
     if ok && supercompile && target == NATIVE_LINUX_X64 && native_host() == target {
         if !sc_is_program_pure_closed(root) {
             io.eprintln(str.concat("note: --supercompile skipped (impure/open program: ", str.concat(sc_last_reject_reason(), ")")))
@@ -179,6 +257,63 @@ pub fn native_compile(
         let _ = fs.remove(tmp)
         io.eprintln(str.concat("error: cannot write native output ", out))
         return false
+    }
+    if prof {
+        let t_end = time.now_ns()
+        var pb = StringBuilder.with_capacity(512)
+        pb.push_str("[PROFILE] ")
+        pb.push_str(path)
+        pb.push_str(" -O")
+        pb.push_i64(level)
+        pb.push_str(" | parse=")
+        pb.push_i64((t_parse1 - t_parse0) / 100000)
+        pb.push_str(" derive=")
+        pb.push_i64((t_mono0 - t_derive0) / 100000)
+        pb.push_str(" mono=")
+        pb.push_i64((t_eff0 - t_mono0) / 100000)
+        pb.push_str(" eff=")
+        pb.push_i64((t_chk0 - t_eff0) / 100000)
+        pb.push_str(" check=")
+        pb.push_i64((t_chk1 - t_chk0) / 100000)
+        pb.push_str(" lower=")
+        pb.push_i64((t_ver1_0 - t_lower0) / 100000)
+        pb.push_str(" ver1=")
+        pb.push_i64((t_own0 - t_ver1_0) / 100000)
+        pb.push_str(" own=")
+        pb.push_i64((t_opt0 - t_own0) / 100000)
+        pb.push_str(" opt=")
+        pb.push_i64((t_ver2_0 - t_opt0) / 100000)
+        pb.push_str(" ver2=")
+        pb.push_i64((t_cg0 - t_ver2_0) / 100000)
+        pb.push_str(" cg=")
+        pb.push_i64((t_cg1 - t_cg0) / 100000)
+        pb.push_str(" cache_fin=")
+        pb.push_i64((t_end - t_cg1) / 100000)
+        pb.push_str(" total=")
+        pb.push_i64((t_end - t_start) / 100000)
+        pb.push_str(" (0.1ms units) | mods=")
+        pb.push_i64(g_mod_count)
+        pb.push_str(" ast=")
+        pb.push_i64(g_n_kind.len())
+        pb.push_str(" fns=")
+        pb.push_i64(m.fn_names.len())
+        var tot_bbs: i64 = m.bb_first.len()
+        var tot_ins: i64 = m.in_op.len()
+        if lowered_sharded {
+            tot_bbs = 0
+            tot_ins = 0
+            var wi: i64 = 0
+            while wi < shards.len() {
+                tot_bbs += shards[wi].bb_first.len()
+                tot_ins += shards[wi].in_op.len()
+                wi += 1
+            }
+        }
+        pb.push_str(" bbs=")
+        pb.push_i64(tot_bbs)
+        pb.push_str(" ins=")
+        pb.push_i64(tot_ins)
+        io.eprintln(pb.finish())
     }
     true
 }

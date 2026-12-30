@@ -19,11 +19,14 @@
 //   - Full 128-bit XMM and 256-bit AVX2/FMA3/F16C SIMD (`MOP_VSPLAT..MOP_VSHL`)
 
 use std.str
+use std.io
 use std.fs
 use std.sys
-use std.thread.{ThreadPool}
+use std.time
+use std.sync.{AtomicI64}
 use std.collections.{HashMap}
 use compiler.mir.*
+use compiler.par.{par_worker_count, par_run, par_for}
 use compiler.x64_enc.*
 use compiler.x64_regalloc.*
 use compiler.elf_linker.*
@@ -5239,7 +5242,8 @@ fn isel_block_insts(
         let op = m.in_op[iid]
         if ((a.windows || a.darwin) && op == MOP_SYSCALL) || (!a.darwin && op == MOP_SET_THREAD_PTR) {
             let os = if a.windows { "Windows" } else if a.darwin { "Darwin" } else { "Linux" }
-            a.error = os + " x64 cannot emit " + mir_op_name(op) + " in " + m.fn_names.get(ra.fid)
+            let fnm = if ra.fid >= 0 && ra.fid < m.fn_names.len() { m.fn_names.get(ra.fid) } else { str.from_i64(ra.fid) }
+            a.error = os + " x64 cannot emit " + mir_op_name(op) + " in " + fnm
             return
         }
         if op == MOP_NOP || op == MOP_PHI || op == MOP_ARG {
@@ -5964,6 +5968,10 @@ fn isel_block_insts(
 
 fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResult) {
     x64_regalloc_fn_into(m, fid, a.darwin, mut ra)
+    x64_codegen_fn_after_ra(mut a, m, fid, mut ra)
+}
+
+fn x64_codegen_fn_after_ra(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResult) {
     let n_rpo = ra.cfg_n_rpo
     if n_rpo == 0 { return }
 
@@ -6008,8 +6016,10 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
     }
 
     // Detect dense integer switch chains & 2x-unrollable inner loops before prologue
-    detect_jump_tables(mut a, m, mut ra)
-    detect_unroll_loops(m, mut ra)
+    if !ra.fast_o0 {
+        detect_jump_tables(mut a, m, mut ra)
+        detect_unroll_loops(m, mut ra)
+    }
 
     // Emit function prologue & ABI parameter unpacking (with shrink-wrapped early return)
     emit_prologue(mut a, m, fid, mut ra)
@@ -6022,6 +6032,16 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
         ra.emit_order.push(0)
         if ra.is_cold.len() == 0 { ra.is_cold.push(0) } else { ra.is_cold[0] = 0 }
         if ra.align_body.len() == 0 { ra.align_body.push(0) } else { ra.align_body[0] = 0 }
+    } else if ra.fast_o0 {
+        while ra.is_cold.len() < n_rpo { ra.is_cold.push(0) }
+        while ra.align_body.len() < n_rpo { ra.align_body.push(0) }
+        r = 0
+        while r < n_rpo {
+            ra.is_cold[r] = 0
+            ra.align_body[r] = 0
+            ra.emit_order.push(r)
+            r += 1
+        }
     } else {
         while ra.bb_has_call.len() < n_rpo { ra.bb_has_call.push(0) }
         while ra.is_cold.len() < n_rpo { ra.is_cold.push(0) }
@@ -6308,10 +6328,10 @@ fn x64_new_shard(windows: bool, darwin: bool, est_code: i64, est_rel: i64) -> X6
 }
 
 /// Compiles all defined functions in `m` directly into assembler `a`.
-/// Uses deterministic balanced multi-threaded sharding on large modules, producing
-/// bit-for-bit identical machine code independent of CPU count or thread scheduling.
+/// Uses deterministic balanced multi-threaded sharding on large modules via the
+/// persistent compiler worker pool, producing bit-for-bit identical machine code.
 pub fn x64_codegen_module_into(m: MirMod, mut a: X64Asm) {
-    let nfns = m.fn_names.len()
+    let nfns = m.fn_entry_bb.len()
     let ninsts = m.in_op.len()
     if ninsts > 512 {
         a.code.reserve(ninsts * 4)
@@ -6325,13 +6345,10 @@ pub fn x64_codegen_module_into(m: MirMod, mut a: X64Asm) {
 
     var n_shards: i64 = 1
     if a.code.len() == 0 && ninsts >= 16000 && nfns >= 32 {
-        let cpus = sys.cpu_count()
-        if cpus >= 6 && ninsts >= 80000 { n_shards = 6 }
-        else if cpus >= 4 { n_shards = 4 }
-        else if cpus >= 2 { n_shards = 2 }
+        n_shards = par_worker_count(ninsts, 12000)
     }
 
-    if n_shards == 1 {
+    if n_shards <= 1 {
         x64_codegen_shard(m, 0, nfns, mut a)
         return
     }
@@ -6346,7 +6363,7 @@ pub fn x64_codegen_module_into(m: MirMod, mut a: X64Asm) {
         }
         fi += 1
     }
-    var cuts = Vec[i64].zeroed(7)
+    var cuts = Vec[i64].zeroed(n_shards + 1)
     cuts[0] = 0
     var acc: i64 = 0
     var si: i64 = 1
@@ -6371,49 +6388,346 @@ pub fn x64_codegen_module_into(m: MirMod, mut a: X64Asm) {
     let est_r = (ninsts / 8) / n_shards
     let win = a.windows
     let dar = a.darwin
-    var s1 = x64_new_shard(win, dar, est_c, est_r)
-    var s2 = x64_new_shard(win, dar, if n_shards > 2 { est_c } else { 0 }, if n_shards > 2 { est_r } else { 0 })
-    var s3 = x64_new_shard(win, dar, if n_shards > 3 { est_c } else { 0 }, if n_shards > 3 { est_r } else { 0 })
-    var s4 = x64_new_shard(win, dar, if n_shards > 4 { est_c } else { 0 }, if n_shards > 4 { est_r } else { 0 })
-    var s5 = x64_new_shard(win, dar, if n_shards > 5 { est_c } else { 0 }, if n_shards > 5 { est_r } else { 0 })
+    var shards_asm = Vec[X64Asm].with_capacity(n_shards)
+    var w: i64 = 0
+    while w < n_shards {
+        shards_asm.push(x64_new_shard(win, dar, est_c, est_r))
+        w += 1
+    }
+    par_run(n_shards, |wid: i64| {
+        let lo = cuts[wid]
+        let hi = cuts[wid + 1]
+        if lo < hi {
+            x64_codegen_shard(m, lo, hi, mut shards_asm[wid])
+        }
+    })
+    w = 0
+    while w < n_shards {
+        x64_merge_shard(mut a, shards_asm[w], cuts[w], cuts[w + 1])
+        w += 1
+    }
+}
 
-    let c0 = cuts[0]; let c1 = cuts[1]; let c2 = cuts[2]
-    let c3 = cuts[3]; let c4 = cuts[4]; let c5 = cuts[5]; let c6 = cuts[6]
+fn x64_codegen_fids_shard(
+    sh: MirMod,
+    fids: Vec[i64],
+    st: i64,
+    ln: i64,
+    wid: i64,
+    mut ra: RegAllocResult,
+    mut a: X64Asm,
+    mut fn_code_st: Vec[i64],
+    mut fn_code_ln: Vec[i64],
+    mut fn_rel_st: Vec[i64],
+    mut fn_rel_ln: Vec[i64],
+    mut fn_asm_w: Vec[i64],
+    prof: bool
+) -> i64 {
+    if ln <= 0 { return 0 }
+    var ra_sum: i64 = 0
+    var i: i64 = 0
+    while i < ln {
+        let fid = fids[st + i]
+        if sh.fn_entry_bb[fid] >= 0 {
+            x64_align(mut a, 64)
+            let cst = a.code.len()
+            let rst = a.rel_pos.len()
+            if prof {
+                let tr0 = time.now_ns()
+                x64_regalloc_fn_into(sh, fid, a.darwin, mut ra)
+                ra_sum += time.now_ns() - tr0
+                x64_codegen_fn_after_ra(mut a, sh, fid, mut ra)
+            } else {
+                x64_codegen_fn_into(mut a, sh, fid, mut ra)
+            }
+            if str.len(a.error) != 0 { return ra_sum }
+            fn_code_st[fid] = cst
+            fn_code_ln[fid] = a.code.len() - cst
+            fn_rel_st[fid] = rst
+            fn_rel_ln[fid] = a.rel_pos.len() - rst
+            fn_asm_w[fid] = wid
+        }
+        i += 1
+    }
+    ra_sum
+}
 
-    let pool = ThreadPool.new(n_shards - 1)
-    if c1 < c2 {
-        if !pool.submit(|| { x64_codegen_shard(m, c1, c2, mut s1) }) {
-            x64_codegen_shard(m, c1, c2, mut s1)
-        }
+/// Compiles L2-resident `MirMod` shards directly in parallel with dynamic work-stealing
+/// and stitches machine code in exact `fid = 0..n_fns-1` order for deterministic layout.
+pub fn x64_codegen_from_shards_into(
+    shards: Vec[MirMod],
+    fids: Vec[i64],
+    starts: Vec[i64],
+    lens: Vec[i64],
+    owner: Vec[i64],
+    n_fns: i64,
+    fast_o0: bool,
+    mut a: X64Asm
+) {
+    let ns = shards.len()
+    let nw = par_worker_count(ns, 1)
+    let win = a.windows
+    let dar = a.darwin
+    var max_vr: i64 = 64
+    var max_in: i64 = 64
+    var max_bb: i64 = 64
+    var tot_in: i64 = 0
+    var si0: i64 = 0
+    while si0 < ns {
+        let vr = shards[si0].vreg_ty.len()
+        let ni = shards[si0].in_op.len()
+        let nb = shards[si0].bb_first.len()
+        if vr > max_vr { max_vr = vr }
+        if ni > max_in { max_in = ni }
+        if nb > max_bb { max_bb = nb }
+        tot_in += ni
+        si0 += 1
     }
-    if n_shards > 2 && c2 < c3 {
-        if !pool.submit(|| { x64_codegen_shard(m, c2, c3, mut s2) }) {
-            x64_codegen_shard(m, c2, c3, mut s2)
-        }
-    }
-    if n_shards > 3 && c3 < c4 {
-        if !pool.submit(|| { x64_codegen_shard(m, c3, c4, mut s3) }) {
-            x64_codegen_shard(m, c3, c4, mut s3)
-        }
-    }
-    if n_shards > 4 && c4 < c5 {
-        if !pool.submit(|| { x64_codegen_shard(m, c4, c5, mut s4) }) {
-            x64_codegen_shard(m, c4, c5, mut s4)
-        }
-    }
-    if n_shards > 5 && c5 < c6 {
-        if !pool.submit(|| { x64_codegen_shard(m, c5, c6, mut s5) }) {
-            x64_codegen_shard(m, c5, c6, mut s5)
-        }
-    }
-    x64_codegen_shard(m, c0, c1, mut a)
-    pool.wait()
 
-    x64_merge_shard(mut a, s1, c1, c2)
-    if n_shards > 2 { x64_merge_shard(mut a, s2, c2, c3) }
-    if n_shards > 3 { x64_merge_shard(mut a, s3, c3, c4) }
-    if n_shards > 4 { x64_merge_shard(mut a, s4, c4, c5) }
-    if n_shards > 5 { x64_merge_shard(mut a, s5, c5, c6) }
+    var shard_asms = Vec[X64Asm].with_capacity(nw)
+    var w: i64 = 0
+    while w < nw {
+        shard_asms.push(x64_new_shard(win, dar, 0, 0))
+        w += 1
+    }
+
+    var fn_code_st = Vec[i64].zeroed(n_fns)
+    var fn_code_ln = Vec[i64].zeroed(n_fns)
+    var fn_rel_st = Vec[i64].zeroed(n_fns)
+    var fn_rel_ln = Vec[i64].zeroed(n_fns)
+    var fn_asm_w = Vec[i64].zeroed(n_fns)
+
+    // Sort shard dispatch order descending by work weight (LPT) so heaviest shards start at t=0!
+    var sh_w = Vec[i64].with_capacity(ns)
+    var sh_order = Vec[i64].with_capacity(ns)
+    si0 = 0
+    while si0 < ns {
+        sh_w.push(shards[si0].in_op.len() + 4 * shards[si0].bb_first.len())
+        sh_order.push(si0)
+        si0 += 1
+    }
+    var oi0: i64 = 1
+    while oi0 < ns {
+        let key = sh_order[oi0]
+        let kw = sh_w[key]
+        var oj0 = oi0 - 1
+        while oj0 >= 0 && sh_w[sh_order[oj0]] < kw {
+            sh_order[oj0 + 1] = sh_order[oj0]
+            oj0 -= 1
+        }
+        sh_order[oj0 + 1] = key
+        oi0 += 1
+    }
+
+    let prof = sys.has_env("GRACE_PROFILE")
+    var w_dt = Vec[i64].zeroed(nw)
+    var w_ra = Vec[i64].zeroed(nw)
+    var ra0_sub = Vec[i64].zeroed(6)
+    let est_c = (tot_in * 4) / nw + 4096
+    let est_r = (tot_in / 8) / nw + 256
+    let cur_s = AtomicI64.new(0)
+    par_run(nw, |wid: i64| {
+        let tw0 = if prof { time.now_ns() } else { 0 }
+        shard_asms[wid] = x64_new_shard(win, dar, est_c, est_r)
+        var ra = x64_regalloc_new_sized(max_vr, max_in, max_bb)
+        ra.fast_o0 = fast_o0
+        ra.prof_en = prof && wid == 0
+        var ra_sum: i64 = 0
+        while true {
+            let idx = cur_s.fetch_add(1)
+            if idx >= ns { break }
+            let sid = sh_order[idx]
+            ra_sum += x64_codegen_fids_shard(
+                shards[sid], fids, starts[sid], lens[sid], wid, mut ra, mut shard_asms[wid],
+                mut fn_code_st, mut fn_code_ln, mut fn_rel_st, mut fn_rel_ln, mut fn_asm_w, prof
+            )
+            if str.len(shard_asms[wid].error) != 0 { break }
+        }
+        if prof {
+            w_dt[wid] = (time.now_ns() - tw0) / 100000
+            w_ra[wid] = ra_sum / 100000
+            if wid == 0 {
+                ra0_sub[0] = ra.prof_cfg_ns / 100000
+                ra0_sub[1] = ra.prof_p1_ns / 100000
+                ra0_sub[2] = ra.prof_p23_ns / 100000
+                ra0_sub[3] = ra.prof_p4_ns / 100000
+                ra0_sub[4] = ra.prof_p5_ns / 100000
+                ra0_sub[5] = ra.prof_p67_ns / 100000
+            }
+        }
+    })
+    cur_s.free()
+    let t_stitch0 = if prof { time.now_ns() } else { 0 }
+
+    w = 0
+    while w < nw {
+        if str.len(shard_asms[w].error) != 0 {
+            a.error = str.concat(shard_asms[w].error, "")
+            return
+        }
+        w += 1
+    }
+
+    // Compute exact deterministic 16-byte-aligned output layout in `fid = 0..n_fns-1` order.
+    var out_off = Vec[i64].with_capacity(n_fns)
+    var out_pad_prev = Vec[i64].with_capacity(n_fns)
+    var out_rel_off = Vec[i64].with_capacity(n_fns)
+    var total_code: i64 = 0
+    var total_rels: i64 = 0
+    var fid: i64 = 0
+    while fid < n_fns {
+        let ln = fn_code_ln[fid]
+        if ln > 0 {
+            out_pad_prev.push(total_code)
+            let rem = total_code & 15
+            if rem != 0 { total_code += 16 - rem }
+            out_off.push(total_code)
+            out_rel_off.push(total_rels)
+            total_code += ln
+            total_rels += fn_rel_ln[fid]
+        } else {
+            out_pad_prev.push(-1)
+            out_off.push(-1)
+            out_rel_off.push(0)
+        }
+        fid += 1
+    }
+
+    a.code = Bytes.zeroed(total_code)
+    a.fn_offs.clear()
+    a.fn_offs.reserve(n_fns)
+    fid = 0
+    while fid < n_fns { a.fn_offs.push(out_off[fid]); fid += 1 }
+    a.rel_pos = Vec[i64].zeroed(total_rels)
+    a.rel_kind = Vec[i64].zeroed(total_rels)
+    a.rel_sym = Vec[i64].zeroed(total_rels)
+    a.rel_addend = Vec[i64].zeroed(total_rels)
+
+    // Copy code bytes, 0x90 alignment pads, and relocated fixups IN PARALLEL across shards!
+    par_for(ns, |_wid: i64, sid: i64| {
+        let st = starts[sid]
+        let ln = lens[sid]
+        var i: i64 = 0
+        while i < ln {
+            let f = fids[st + i]
+            let off = out_off[f]
+            if off >= 0 {
+                let aw = fn_asm_w[f]
+                var p = out_pad_prev[f]
+                while p < off {
+                    a.code[p] = 0x90
+                    p += 1
+                }
+                let cst = fn_code_st[f]
+                let cln = fn_code_ln[f]
+                a.code.copy_from(off, shard_asms[aw].code, cst, cln)
+
+                let rst = fn_rel_st[f]
+                let rln = fn_rel_ln[f]
+                let rdst = out_rel_off[f]
+                let delta = off - cst
+                var k: i64 = 0
+                while k < rln {
+                    let ri = rst + k
+                    let di = rdst + k
+                    a.rel_pos[di] = shard_asms[aw].rel_pos[ri] + delta
+                    a.rel_kind[di] = shard_asms[aw].rel_kind[ri]
+                    a.rel_sym[di] = shard_asms[aw].rel_sym[ri]
+                    a.rel_addend[di] = shard_asms[aw].rel_addend[ri]
+                    k += 1
+                }
+            }
+            i += 1
+        }
+    })
+    if prof {
+        let t_stitch1 = time.now_ns()
+        var mn = w_dt[0]; var mx = w_dt[0]; var sm: i64 = 0; var rasm: i64 = 0
+        var wi: i64 = 0
+        while wi < nw {
+            let v = w_dt[wi]
+            if v < mn { mn = v }
+            if v > mx { mx = v }
+            sm += v
+            rasm += w_ra[wi]
+            wi += 1
+        }
+        var sb = StringBuilder.with_capacity(128)
+        sb.push_str("  [X64-W] min/avg/max=")
+        sb.push_i64(mn); sb.push_str("/"); sb.push_i64(sm / nw); sb.push_str("/"); sb.push_i64(mx)
+        sb.push_str(" ra_avg="); sb.push_i64(rasm / nw)
+        sb.push_str(" ra0[cfg/p1/p23/p4/p5/p67]=")
+        sb.push_i64(ra0_sub[0]); sb.push_str("/"); sb.push_i64(ra0_sub[1]); sb.push_str("/")
+        sb.push_i64(ra0_sub[2]); sb.push_str("/"); sb.push_i64(ra0_sub[3]); sb.push_str("/")
+        sb.push_i64(ra0_sub[4]); sb.push_str("/"); sb.push_i64(ra0_sub[5])
+        sb.push_str(" stitch="); sb.push_i64((t_stitch1 - t_stitch0) / 100000)
+        io.eprintln(sb.finish())
+    }
+}
+
+/// End-to-end native Linux x86-64 codegen directly from optimized `MirMod` shards
+/// without merging them back into a module-wide MIR.
+pub fn x64_codegen_shards_module_ex(
+    m: MirMod,
+    shards: Vec[MirMod],
+    fids: Vec[i64],
+    starts: Vec[i64],
+    lens: Vec[i64],
+    owner: Vec[i64],
+    entry_fn: i64,
+    init_fn: i64,
+    out_path: str,
+    use_ret_as_exit: bool,
+    musl: bool,
+    fast_o0: bool
+) -> i64 with fs.Write {
+    var inp = elf_input_new(entry_fn, init_fn)
+    inp.musl = musl
+    inp.pthread_create_global = m.glob_name_map.get_or("gm_std_rt_ulinux__g_linux_pthread_create", -1)
+    inp.pthread_join_global = m.glob_name_map.get_or("gm_std_rt_ulinux__g_linux_pthread_join", -1)
+    let t0 = if sys.has_env("GRACE_PROFILE") { time.now_ns() } else { 0 }
+    x64_codegen_from_shards_into(shards, fids, starts, lens, owner, m.fn_entry_bb.len(), fast_o0, mut inp.asm)
+    if str.len(inp.asm.error) != 0 { return 0 }
+    let t1 = if t0 != 0 { time.now_ns() } else { 0 }
+
+    inp.rodata.reserve(m.rodata.len())
+    inp.rodata.push_bytes(m.rodata)
+    inp.ro_offs.reserve(m.ro_offs.len())
+    var i: i64 = 0
+    while i < m.ro_offs.len() {
+        inp.ro_offs.push(m.ro_offs[i])
+        i += 1
+    }
+    inp.glob_sizes.reserve(m.glob_sizes.len())
+    inp.glob_init_i64.reserve(m.glob_sizes.len())
+    inp.glob_ro_id.reserve(m.glob_sizes.len())
+    i = 0
+    while i < m.glob_sizes.len() {
+        inp.glob_sizes.push(m.glob_sizes[i])
+        inp.glob_init_i64.push(m.glob_init_i64[i])
+        inp.glob_ro_id.push(m.glob_ro_id[i])
+        i += 1
+    }
+    i = 0
+    while i < m.ext_syms.len() {
+        inp.ext_syms.push(m.ext_syms.get(i))
+        i += 1
+    }
+
+    let t2 = if t0 != 0 { time.now_ns() } else { 0 }
+    let sz = elf_link_ex(inp, out_path, use_ret_as_exit)
+    if t0 != 0 {
+        let t3 = time.now_ns()
+        var sb = StringBuilder.with_capacity(128)
+        sb.push_str("  [X64-SHARD] isel_ra=")
+        sb.push_i64((t1 - t0) / 100000)
+        sb.push_str(" prep=")
+        sb.push_i64((t2 - t1) / 100000)
+        sb.push_str(" elf_link=")
+        sb.push_i64((t3 - t2) / 100000)
+        io.eprintln(sb.finish())
+    }
+    sz
 }
 
 /// Compiles all defined functions in `m` and returns the assembled `X64Asm`.
@@ -6463,8 +6777,10 @@ pub fn x64_codegen_module_ex(
     inp.musl = musl
     inp.pthread_create_global = m.glob_name_map.get_or("gm_std_rt_ulinux__g_linux_pthread_create", -1)
     inp.pthread_join_global = m.glob_name_map.get_or("gm_std_rt_ulinux__g_linux_pthread_join", -1)
+    let t0 = if sys.has_env("GRACE_PROFILE") { time.now_ns() } else { 0 }
     x64_codegen_module_into(m, mut inp.asm)
     if str.len(inp.asm.error) != 0 { return 0 }
+    let t1 = if t0 != 0 { time.now_ns() } else { 0 }
 
     inp.rodata.reserve(m.rodata.len())
     inp.rodata.push_bytes(m.rodata)
@@ -6490,5 +6806,18 @@ pub fn x64_codegen_module_ex(
         i += 1
     }
 
-    elf_link_ex(inp, out_path, use_ret_as_exit)
+    let t2 = if t0 != 0 { time.now_ns() } else { 0 }
+    let sz = elf_link_ex(inp, out_path, use_ret_as_exit)
+    if t0 != 0 {
+        let t3 = time.now_ns()
+        var sb = StringBuilder.with_capacity(128)
+        sb.push_str("  [X64] isel_ra=")
+        sb.push_i64((t1 - t0) / 100000)
+        sb.push_str(" prep=")
+        sb.push_i64((t2 - t1) / 100000)
+        sb.push_str(" elf_link=")
+        sb.push_i64((t3 - t2) / 100000)
+        io.eprintln(sb.finish())
+    }
+    sz
 }

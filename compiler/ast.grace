@@ -276,7 +276,6 @@ static mut g_sym_simd_w: Vec = 0
 static mut g_sym_simd_ln: Vec = 0
 static mut g_sym_ht: Vec     = 0
 static mut g_sym_ht_mask: i64 = 0
-static mut g_sym_by_str: StrMap = 0
 static mut g_sym_dot_cache: HashMap = 0
 static mut g_sym_und_cache: HashMap = 0
 
@@ -549,6 +548,9 @@ pub static mut g_src_base: Vec    = 0
 pub static mut g_src_end: Vec     = 0
 pub static mut g_src_path: StrVec = 0
 pub static mut g_src_text: StrVec = 0
+pub static mut g_src_slab: Bytes  = 0
+pub static mut g_src_slab_off: Vec = 0
+pub static mut g_src_slab_len: Vec = 0
 // Lazily indexed source files share a single pool of line-start byte offsets.
 static mut g_src_line_base: Vec = 0
 static mut g_src_line_count: Vec = 0
@@ -603,9 +605,64 @@ fn sym_ht_grow() {
     g_sym_ht_mask = new_mask
 }
 
+pub fn sym_ht_reserve(need_syms: i64) {
+    var target: i64 = g_sym_ht_mask + 1
+    while target < need_syms * 2 {
+        target = target * 2
+    }
+    if target <= g_sym_ht_mask + 1 { return }
+    let new_mask = target - 1
+    var nht = Vec.with_capacity(target)
+    var i: i64 = 0
+    while i < target { nht.push(-1); i += 1 }
+    let n = g_sym_off.len()
+    i = 1
+    while i < n {
+        let h: i64 = g_sym_hash[i]
+        var slot = h & new_mask
+        while nht[slot] >= 0 { slot = (slot + 1) & new_mask }
+        nht[slot] = i
+        i += 1
+    }
+    g_sym_ht = nht
+    g_sym_ht_mask = new_mask
+}
+
+fn sym_hash_str(s: str) -> i64 {
+    let len = str.len(s)
+    if len <= 0 { return 0 }
+    var h: i64 = 0x9E3779B97F4A7C15 ^ len
+    var i: i64 = 0
+    while i + 8 <= len {
+        let w = str.byte_at(s, i) |
+                (str.byte_at(s, i + 1) << 8) |
+                (str.byte_at(s, i + 2) << 16) |
+                (str.byte_at(s, i + 3) << 24) |
+                (str.byte_at(s, i + 4) << 32) |
+                (str.byte_at(s, i + 5) << 40) |
+                (str.byte_at(s, i + 6) << 48) |
+                (str.byte_at(s, i + 7) << 56)
+        h = (h ^ w) * 0xBF58476D1CE4E5B9
+        i += 8
+    }
+    while i < len {
+        h = (h ^ str.byte_at(s, i)) * 0x100000001B3
+        i += 1
+    }
+    h = h ^ ((h >> 30) & 0x3FFFFFFFF)
+    h = h * 0xBF58476D1CE4E5B9
+    h = h ^ ((h >> 27) & 0x1FFFFFFFFF)
+    h
+}
+
 pub fn sym_intern_bytes(buf: Bytes, off: i64, len: i64) -> i64 {
     if len <= 0 { return 0 }
-    let h = buf.slice_hash(off, len)
+    sym_intern_bytes_hashed(buf, off, len, buf.slice_hash(off, len))
+}
+
+@hot
+pub fn sym_intern_bytes_hashed(buf: Bytes, off: i64, len: i64, h: i64) -> i64 {
+    if len <= 0 { return 0 }
     var slot = h & g_sym_ht_mask
     while true {
         let id: i64 = g_sym_ht[slot]
@@ -628,20 +685,65 @@ pub fn sym_intern_bytes(buf: Bytes, off: i64, len: i64) -> i64 {
     g_sym_simd_w.push(0)
     g_sym_simd_ln.push(0)
     g_sym_ht[slot] = id
-    g_sym_by_str.insert(s, id)
     if g_sym_off.len() * 2 >= g_sym_ht_mask + 1 {
         sym_ht_grow()
     }
     id
 }
 
+pub fn sym_lookup_bytes_ro_hashed(buf: Bytes, off: i64, len: i64, h: i64) -> i64 {
+    if len <= 0 { return 0 }
+    let mask = g_sym_ht_mask
+    var slot = h & mask
+    while true {
+        let id: i64 = g_sym_ht[slot]
+        if id < 0 { return -1 }
+        if g_sym_hash[id] == h && g_sym_len[id] == len && g_sym_slab.slice_eq(g_sym_off[id], len, buf, off) {
+            return id
+        }
+        slot = (slot + 1) & mask
+    }
+    -1
+}
+
+pub fn sym_lookup_bytes_ro(buf: Bytes, off: i64, len: i64) -> i64 {
+    if len <= 0 { return 0 }
+    sym_lookup_bytes_ro_hashed(buf, off, len, buf.slice_hash(off, len))
+}
+
+pub fn sym_lookup_str_ro(s: str) -> i64 {
+    let len = str.len(s)
+    if len == 0 { return 0 }
+    let h = sym_hash_str(s)
+    let mask = g_sym_ht_mask
+    var slot = h & mask
+    while true {
+        let id: i64 = g_sym_ht[slot]
+        if id < 0 { return -1 }
+        if g_sym_hash[id] == h && g_sym_len[id] == len && g_sym_slab.slice_eq_str(g_sym_off[id], len, s) {
+            return id
+        }
+        slot = (slot + 1) & mask
+    }
+    -1
+}
+
 pub fn sym_intern_str(s: str) -> i64 {
     let n = str.len(s)
     if n == 0 { return 0 }
-    let ex = g_sym_by_str.get_or(s, -1)
-    if ex >= 0 { return ex }
+    let h = sym_hash_str(s)
+    let mask = g_sym_ht_mask
+    var slot = h & mask
+    while true {
+        let id: i64 = g_sym_ht[slot]
+        if id < 0 { break }
+        if g_sym_hash[id] == h && g_sym_len[id] == n && g_sym_slab.slice_eq_str(g_sym_off[id], n, s) {
+            return id
+        }
+        slot = (slot + 1) & mask
+    }
     let b = Bytes.from_str(s)
-    sym_intern_bytes(b, 0, n)
+    sym_intern_bytes_hashed(b, 0, n, h)
 }
 
 pub fn sym_str(id: i64) -> str {
@@ -689,6 +791,13 @@ pub fn sym_concat_dot(a: i64, b: i64) -> i64 {
     res
 }
 
+pub fn sym_concat_und_ro(a: i64, b: i64) -> i64 {
+    if a <= 0 { return b }
+    if b <= 0 { return a }
+    let k = (a << 32) | (b & 0xFFFFFFFF)
+    g_sym_und_cache.get_or(k, 0)
+}
+
 pub fn sym_concat_und(a: i64, b: i64) -> i64 {
     if a <= 0 { return b }
     if b <= 0 { return a }
@@ -715,6 +824,20 @@ pub fn sym_find_dot(id: i64) -> i64 {
         i += 1
     }
     -1
+}
+
+pub fn sym_concat_dot_ro(a: i64, b: i64) -> i64 {
+    if a <= 0 { return b }
+    if b <= 0 { return a }
+    let k = (a << 32) | (b & 0xFFFFFFFF)
+    g_sym_dot_cache.get_or(k, 0)
+}
+
+pub fn sym_prefix_lookup_ro(id: i64, len: i64) -> i64 {
+    if id <= 0 || len <= 0 { return 0 }
+    let r = sym_lookup_bytes_ro(g_sym_slab, g_sym_off[id], len)
+    if r < 0 { return 0 }
+    r
 }
 
 pub fn sym_prefix_sym(id: i64, len: i64) -> i64 {
@@ -757,20 +880,19 @@ fn sym_add_simd(s: str, bw: i64, ln: i64, is_tok: bool) -> i64 {
 
 pub fn sym_init() {
     if g_sym_inited == 1 && g_sym_off.len() < 262144 { return }
-    g_sym_slab = Bytes.with_capacity(65536)
-    g_sym_off = Vec.with_capacity(8192)
-    g_sym_len = Vec.with_capacity(8192)
-    g_sym_hash = Vec.with_capacity(8192)
-    g_sym_first = Vec.with_capacity(8192)
-    g_sym_str = StrVec.with_capacity(8192)
-    g_sym_flags = Vec.with_capacity(8192)
-    g_sym_simd_w = Vec.with_capacity(8192)
-    g_sym_simd_ln = Vec.with_capacity(8192)
-    g_sym_by_str = StrMap.with_capacity(8192)
-    g_sym_dot_cache = HashMap.with_capacity(2048)
-    g_sym_und_cache = HashMap.with_capacity(2048)
+    g_sym_slab = Bytes.with_capacity(16384)
+    g_sym_off = Vec.with_capacity(2048)
+    g_sym_len = Vec.with_capacity(2048)
+    g_sym_hash = Vec.with_capacity(2048)
+    g_sym_first = Vec.with_capacity(2048)
+    g_sym_str = StrVec.with_capacity(2048)
+    g_sym_flags = Vec.with_capacity(2048)
+    g_sym_simd_w = Vec.with_capacity(2048)
+    g_sym_simd_ln = Vec.with_capacity(2048)
+    g_sym_dot_cache = HashMap.with_capacity(512)
+    g_sym_und_cache = HashMap.with_capacity(512)
 
-    let init_cap: i64 = 16384
+    let init_cap: i64 = 4096
     g_sym_ht = Vec.with_capacity(init_cap)
     var i: i64 = 0
     while i < init_cap { g_sym_ht.push(-1); i += 1 }
@@ -1226,6 +1348,17 @@ pub fn ast_lit_put(s: str) -> i64 {
     0 - idx - 1
 }
 
+pub fn ast_lit_pool_append(lits: StrVec) -> i64 {
+    let base = g_lit_pool.len()
+    let n = lits.len()
+    var i: i64 = 0
+    while i < n {
+        g_lit_pool.push(lits.get(i))
+        i += 1
+    }
+    base
+}
+
 pub fn ast_sym_or_lit(s: i64) -> str {
     if s == 0 { return "" }
     if s > 0 { return g_sym_str.get(s) }
@@ -1365,6 +1498,9 @@ pub fn ast_init() {
         g_src_end.clear()
         g_src_path.clear()
         g_src_text.clear()
+        g_src_slab.clear()
+        g_src_slab_off.clear()
+        g_src_slab_len.clear()
         g_src_line_base.clear()
         g_src_line_count.clear()
         g_line_offsets.clear()
@@ -1488,6 +1624,9 @@ pub fn ast_init() {
     g_src_end   = Vec.with_capacity(32)
     g_src_path  = StrVec.with_capacity(32)
     g_src_text  = StrVec.with_capacity(32)
+    g_src_slab  = Bytes.new()
+    g_src_slab_off = Vec.with_capacity(32)
+    g_src_slab_len = Vec.with_capacity(32)
     g_src_line_base = Vec.with_capacity(32)
     g_src_line_count = Vec.with_capacity(32)
     g_line_offsets = Vec.new()
@@ -1554,6 +1693,65 @@ pub fn ast_attach_derives(node_id: i64, start_idx: i64, count: i64) {
     g_derive_map.insert(node_id, start_idx)
     g_derive_len.insert(node_id, count)
     g_ast_has_derive = 1
+}
+
+pub fn ast_parallel_grow(total_nodes: i64, total_ch: i64) -> i64 {
+    let was_strs_ready = g_ast_strs_ready
+    g_ast_strs_ready = 0
+    let old_n = g_n_kind.len()
+    if total_nodes > old_n {
+        let cur_cap = g_n_kind.cap()
+        if total_nodes > cur_cap {
+            // Exact fit + small headroom for Wave 1 (avoids rounding 1.2M -> 2.1M = 90 MiB waste!);
+            // geometric doubling only if a rare Wave 2 expands further.
+            var new_cap = if old_n == 0 { total_nodes + 1024 } else {
+                var nc = if cur_cap > 0 { cur_cap } else { 32768 }
+                while nc < total_nodes { nc = nc * 2 }
+                nc
+            }
+            if new_cap < total_nodes { new_cap = total_nodes }
+            let extra = new_cap - old_n
+            g_n_kind.reserve(extra)
+            g_n_start.reserve(extra)
+            g_n_end.reserve(extra)
+            g_n_i0.reserve(extra)
+            g_n_i1.reserve(extra)
+            g_n_i2.reserve(extra)
+            g_n_i3.reserve(extra)
+            g_n_cstart.reserve(extra)
+            g_n_clen.reserve(extra)
+            g_n_sym0.reserve(extra)
+            g_n_sym1.reserve(extra)
+            g_n_mod.reserve(extra)
+        }
+        g_n_kind.set_len(total_nodes)
+        g_n_start.set_len(total_nodes)
+        g_n_end.set_len(total_nodes)
+        g_n_i0.set_len(total_nodes)
+        g_n_i1.set_len(total_nodes)
+        g_n_i2.set_len(total_nodes)
+        g_n_i3.set_len(total_nodes)
+        g_n_cstart.set_len(total_nodes)
+        g_n_clen.set_len(total_nodes)
+        g_n_sym0.set_len(total_nodes)
+        g_n_sym1.set_len(total_nodes)
+        g_n_mod.set_len(total_nodes)
+    }
+    let old_c = g_ch.len()
+    if total_ch > old_c {
+        let cur_ccap = g_ch.cap()
+        if total_ch > cur_ccap {
+            var new_ccap = if old_c == 0 { total_ch + 1024 } else {
+                var nc = if cur_ccap > 0 { cur_ccap } else { 32768 }
+                while nc < total_ch { nc = nc * 2 }
+                nc
+            }
+            if new_ccap < total_ch { new_ccap = total_ch }
+            g_ch.reserve(new_ccap - old_c)
+        }
+        g_ch.set_len(total_ch)
+    }
+    was_strs_ready
 }
 
 pub fn ast_reserve(need: i64) {
@@ -1665,6 +1863,12 @@ pub fn mod_sym_prefix(key: str) -> str {
         i += 1
     }
     sb.finish()
+}
+
+pub fn mod_mangle_sym_ro(mid: i64, name_sym: i64) -> i64 {
+    if mid <= 0 || g_mod_pfx_empty[mid] != 0 { return name_sym }
+    let k = (mid << 32) | (name_sym & 0xFFFFFFFF)
+    g_mod_mangle_i.get_or(k, 0)
 }
 
 pub fn mod_mangle_sym(mid: i64, name_sym: i64) -> i64 {
@@ -1794,9 +1998,55 @@ pub fn mod_resolve_alias_sym(cur_mod: i64, alias_sym: i64) -> i64 {
 }
 
 pub fn mod_resolve_alias(cur_mod: i64, alias: str) -> i64 {
-    let s = g_sym_by_str.get_or(alias, -1)
+    let s = sym_lookup_str_ro(alias)
     if s <= 0 { return -1 }
     mod_resolve_alias_sym(cur_mod, s)
+}
+
+pub struct ModRes {
+    pub nid: i64,
+    pub rmod: i64,
+    pub rsym: i64,
+    pub rpub: i64,
+}
+
+pub fn mod_resolve_member_pure(target_mod: i64, mem_sym: i64) -> ModRes {
+    if mem_sym <= 0 {
+        return ModRes { nid: -1, rmod: -1, rsym: 0, rpub: 0 }
+    }
+    let packed = g_mod_sym_i.get_or((target_mod << 32) | (mem_sym & 0xFFFFFFFF), -1)
+    if packed >= 0 {
+        let nid = packed >> 1
+        return ModRes { nid: nid, rmod: target_mod, rsym: g_n_sym0[nid], rpub: packed & 1 }
+    }
+    ModRes { nid: -1, rmod: -1, rsym: 0, rpub: 0 }
+}
+
+pub fn mod_resolve_member_str_pure(target_mod: i64, member: str) -> ModRes {
+    let s = sym_lookup_str_ro(member)
+    if s <= 0 {
+        return ModRes { nid: -1, rmod: -1, rsym: 0, rpub: 0 }
+    }
+    mod_resolve_member_pure(target_mod, s)
+}
+
+pub fn mod_resolve_local_pure(cur_mod: i64, sym: i64) -> ModRes {
+    if sym <= 0 {
+        return ModRes { nid: -1, rmod: -1, rsym: 0, rpub: 0 }
+    }
+    let k = (cur_mod << 32) | (sym & 0xFFFFFFFF)
+    let own = g_mod_sym_i.get_or(k, -1)
+    if own >= 0 {
+        let nid = own >> 1
+        return ModRes { nid: nid, rmod: cur_mod, rsym: g_n_sym0[nid], rpub: 1 }
+    }
+    let imp = g_mod_imp_i.get_or(k, -1)
+    if imp >= 0 {
+        let smod = imp >> 32
+        let osym = imp & 0xFFFFFFFF
+        return mod_resolve_member_pure(smod, osym)
+    }
+    ModRes { nid: -1, rmod: -1, rsym: 0, rpub: 0 }
 }
 
 pub fn mod_resolve_member_sym(target_mod: i64, mem_sym: i64) -> i64 {
@@ -1821,7 +2071,7 @@ pub fn mod_resolve_member_sym(target_mod: i64, mem_sym: i64) -> i64 {
 }
 
 pub fn mod_resolve_member(target_mod: i64, member: str) -> i64 {
-    let s = g_sym_by_str.get_or(member, -1)
+    let s = sym_lookup_str_ro(member)
     if s <= 0 {
         g_res_mod = -1
         g_res_name = ""
@@ -1863,7 +2113,7 @@ pub fn mod_resolve_local_sym(cur_mod: i64, sym: i64) -> i64 {
 }
 
 pub fn mod_resolve_local(cur_mod: i64, name: str) -> i64 {
-    let s = g_sym_by_str.get_or(name, -1)
+    let s = sym_lookup_str_ro(name)
     if s <= 0 {
         g_res_mod = -1
         g_res_name = ""
@@ -1890,7 +2140,7 @@ pub fn mod_resolve_variant_sym(cur_mod: i64, vsym: i64) -> i64 {
 }
 
 pub fn mod_resolve_variant_in_mod(cur_mod: i64, vname: str) -> i64 {
-    let s = g_sym_by_str.get_or(vname, -1)
+    let s = sym_lookup_str_ro(vname)
     if s <= 0 { return -1 }
     mod_resolve_variant_sym(cur_mod, s)
 }
@@ -1912,14 +2162,17 @@ pub fn ast_set_children(id: i64, kids: Vec) {
     }
 }
 
+@inline
 pub fn ast_child(id: i64, idx: i64) -> i64 {
     g_ch[g_n_cstart[id] + idx]
 }
 
+@inline
 pub fn ast_clen(id: i64) -> i64 {
     g_n_clen[id]
 }
 
+@inline
 pub fn ast_span_key(id: i64) -> i64 {
     (g_n_start[id] << 32) | (g_n_end[id] & 0xFFFFFFFF)
 }
@@ -1974,8 +2227,35 @@ pub fn ast_register_source(base: i64, end_pos: i64, path: str, src_text: str) {
     g_src_end.push(end_pos)
     g_src_path.push(path)
     g_src_text.push(src_text)
+    g_src_slab_off.push(-1)
+    g_src_slab_len.push(0)
     g_src_line_base.push(-1)
     g_src_line_count.push(0)
+}
+
+pub fn ast_init_src_slab(total_bytes: i64) -> bool {
+    if g_src_slab.len() != 0 { return false }
+    g_src_slab = Bytes.zeroed(total_bytes)
+    true
+}
+
+pub fn ast_register_source_slab(base: i64, end_pos: i64, path: str, slab_off: i64, slab_len: i64) {
+    g_src_base.push(base)
+    g_src_end.push(end_pos)
+    g_src_path.push(path)
+    g_src_text.push("")
+    g_src_slab_off.push(slab_off)
+    g_src_slab_len.push(slab_len)
+    g_src_line_base.push(-1)
+    g_src_line_count.push(0)
+}
+
+fn ast_src_text_at(si: i64) -> str {
+    let soff = g_src_slab_off[si]
+    if soff >= 0 {
+        return g_src_slab.slice_str(soff, g_src_slab_len[si])
+    }
+    g_src_text.get(si)
 }
 
 // The parser registers disjoint source ranges in increasing offset order.
@@ -2007,10 +2287,28 @@ fn index_lines(text: str, mut offsets: Vec) {
     offsets.push(buf.len() + 1)
 }
 
+fn index_lines_range(buf: Bytes, off: i64, len: i64, mut offsets: Vec) {
+    let end = off + len
+    var start = off
+    offsets.push(0)
+    while start < end {
+        let nl = buf.find_byte(10, start)
+        if nl < 0 || nl >= end { break }
+        start = nl + 1
+        offsets.push(start - off)
+    }
+    offsets.push(len + 1)
+}
+
 fn ensure_line_index(si: i64) {
     if g_src_line_base[si] >= 0 { return }
     let base = g_line_offsets.len()
-    index_lines(g_src_text.get(si), mut g_line_offsets)
+    let soff = g_src_slab_off[si]
+    if soff >= 0 {
+        index_lines_range(g_src_slab, soff, g_src_slab_len[si], mut g_line_offsets)
+    } else {
+        index_lines(g_src_text.get(si), mut g_line_offsets)
+    }
     g_src_line_base[si] = base
     g_src_line_count[si] = g_line_offsets.len() - base - 1
 }
@@ -2024,6 +2322,37 @@ fn line_for_offset(offsets: Vec, base: i64, count: i64, offset: i64) -> i64 {
         if offsets[base + mid] <= offset { lo = mid } else { hi = mid }
     }
     lo
+}
+
+pub fn ast_format_loc_ro(raw_st: i64) -> str {
+    let si = source_for_offset(raw_st)
+    if si < 0 { return "" }
+    let local_off = raw_st - g_src_base[si]
+    if g_src_line_base[si] >= 0 {
+        let line = line_for_offset(g_line_offsets, g_src_line_base[si], g_src_line_count[si], local_off)
+        return str.concat(g_src_path.get(si), str.concat(":", str.from_i64(line + 1)))
+    }
+    let soff = g_src_slab_off[si]
+    if soff >= 0 {
+        let slen = g_src_slab_len[si]
+        let lim = if local_off < slen { local_off } else { slen }
+        var line: i64 = 1
+        var i: i64 = 0
+        while i < lim {
+            if g_src_slab[soff + i] == 10 { line += 1 }
+            i += 1
+        }
+        return str.concat(g_src_path.get(si), str.concat(":", str.from_i64(line)))
+    }
+    let buf = Bytes.from_str(g_src_text.get(si))
+    let lim = if local_off < buf.len() { local_off } else { buf.len() }
+    var line: i64 = 1
+    var i: i64 = 0
+    while i < lim {
+        if buf[i] == 10 { line += 1 }
+        i += 1
+    }
+    str.concat(g_src_path.get(si), str.concat(":", str.from_i64(line)))
 }
 
 pub fn ast_format_loc(raw_st: i64) -> str {
@@ -2099,7 +2428,7 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
         var line_st = 0
         var line_en = 0
         if si >= 0 {
-            use_src = g_src_text.get(si)
+            use_src = ast_src_text_at(si)
             use_path = g_src_path.get(si)
             st -= g_src_base[si]
             en -= g_src_base[si]

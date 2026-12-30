@@ -250,16 +250,11 @@ pub fn linux_mremap(old_addr: i64, old_size: i64, new_size: i64, flags: i64) -> 
     r
 }
 
-/// Advises Transparent Huge Pages on interior 2 MiB-aligned spans of `[ptr .. ptr + size)`.
-/// Requests transparent huge pages without pre-faulting the region.
+/// Advises Transparent Huge Pages on `[ptr .. ptr + size)` so Linux maps every
+/// aligned 2 MiB PMD inside the VMA with 2 MiB hardware huge pages.
 pub fn linux_madvise_hugepage(ptr: i64, size: i64) {
     if ptr == 0 || size < LINUX_HUGEPAGE_SZ { return }
-    let mask = LINUX_HUGEPAGE_SZ - 1
-    let lo = (ptr + mask) & (~mask)
-    let hi = (ptr + size) & (~mask)
-    if hi > lo {
-        let _ = __sys.call3(SYS_MADVISE, lo, hi - lo, MADV_HUGEPAGE)
-    }
+    let _ = __sys.call3(SYS_MADVISE, ptr, size, MADV_HUGEPAGE)
 }
 
 /// Atomically sleeps on 32-bit futex word at `uaddr` if `*(u32 *)uaddr == expected`.

@@ -15,9 +15,14 @@
 //      `grace_vec_drop_buf`, `grace_bytes_*` reallocation/free on the same container.
 
 use std.str
+use std.io
+use std.sys
+use std.time
+use std.sync.{AtomicI64}
 use std.collections.{HashMap}
 use compiler.ast.{ast_init, g_ast_inited, diag_error}
 use compiler.mir.*
+use compiler.par.{par_worker_count, par_run, par_for}
 
 // ===========================================================================
 // 1. Runtime Function Classification
@@ -196,229 +201,351 @@ fn own_pack2(a: i64, b: i64) -> i64 {
 // `fid` may return a pointer/value derived from parameter `k` (transitively
 // across `COPY`, `LEA`, `ADD`, `SUB`, `SELECT`, `PHI`, local slots, and `CALL`).
 
+fn own_ret_param_one_fn(
+    m: MirMod,
+    fid: i64,
+    nfns: i64,
+    fn_kind: Vec[i64],
+    op_tbl: Bytes,
+    masks: Vec[i64],
+    mod_iter: i64,
+    prev_changed: Bytes,
+    mut v2l: Vec[i64],
+    mut l2v: Vec[i64],
+    mut lv_pmask: Vec[i64],
+    mut lv_ai: Vec[i64],
+    mut lv_off: Vec[i64],
+    mut slot_pmask: Vec[i64],
+    mut has_ptr_call: Bytes
+) -> i64 {
+    // On rounds > 1, skip immediately unless at least one callee's mask changed in the previous round.
+    if mod_iter > 1 {
+        var any_cal_chg = false
+        var cbb = m.fn_bb_first[fid]
+        while cbb >= 0 && !any_cal_chg {
+            if m.bb_dead[cbb] == 0 {
+                var ci = m.bb_first[cbb]
+                while ci >= 0 {
+                    if m.in_op[ci] == MOP_CALL && m.in_dst[ci] >= 0 {
+                        let cal = m.in_imm[ci]
+                        if cal >= 0 && cal < nfns && prev_changed[cal] != 0 {
+                            any_cal_chg = true
+                            break
+                        }
+                    }
+                    ci = m.in_next[ci]
+                }
+            }
+            cbb = m.bb_fn_next[cbb]
+        }
+        if !any_cal_chg { return masks[fid] }
+    }
+
+    l2v.clear()
+    var saw_call_to_ptr = false
+    var bb = m.fn_bb_first[fid]
+    while bb >= 0 {
+        if m.bb_dead[bb] == 0 {
+            var iid = m.bb_first[bb]
+            while iid >= 0 {
+                let op = m.in_op[iid]
+                let dst = m.in_dst[iid]
+                if dst >= 0 { let _ = own_get_lv(dst, mut v2l, mut l2v) }
+                if op == MOP_CALL && dst >= 0 {
+                    let cal = m.in_imm[iid]
+                    if cal >= 0 && cal < nfns && m.fn_ret_ty[cal] == MT_PTR && (fn_kind[cal] & OFN_IS_RT) == 0 {
+                        saw_call_to_ptr = true
+                    }
+                }
+                let am = op_tbl[op] & 15
+                if (am & 1) != 0 && m.in_a[iid] >= 0 { let _ = own_get_lv(m.in_a[iid], mut v2l, mut l2v) }
+                if (am & 2) != 0 && m.in_b[iid] >= 0 { let _ = own_get_lv(m.in_b[iid], mut v2l, mut l2v) }
+                if (am & 4) != 0 && m.in_c[iid] >= 0 { let _ = own_get_lv(m.in_c[iid], mut v2l, mut l2v) }
+                if (am & 8) != 0 {
+                    let st = m.in_aux_start[iid]
+                    let ln = m.in_aux_len[iid]
+                    var k: i64 = 0
+                    if op == MOP_PHI {
+                        while k < ln {
+                            if m.aux_b[st + k] >= 0 { let _ = own_get_lv(m.aux_b[st + k], mut v2l, mut l2v) }
+                            k += 1
+                        }
+                    } else {
+                        while k < ln {
+                            if m.aux_a[st + k] >= 0 { let _ = own_get_lv(m.aux_a[st + k], mut v2l, mut l2v) }
+                            k += 1
+                        }
+                    }
+                }
+                iid = m.in_next[iid]
+            }
+        }
+        bb = m.bb_fn_next[bb]
+    }
+    if mod_iter == 1 && saw_call_to_ptr { has_ptr_call[fid] = 1 }
+
+    let n_lv = l2v.len()
+    lv_pmask.clear()
+    lv_ai.clear()
+    lv_off.clear()
+    var li: i64 = 0
+    while li < n_lv {
+        lv_pmask.push(0)
+        lv_ai.push(-1)
+        lv_off.push(0)
+        li += 1
+    }
+    var n_ai: i64 = 0
+    bb = m.fn_bb_first[fid]
+    while bb >= 0 {
+        if m.bb_dead[bb] == 0 {
+            var iid = m.bb_first[bb]
+            while iid >= 0 {
+                let op = m.in_op[iid]
+                let dst = m.in_dst[iid]
+                if dst >= 0 {
+                    let ldst = v2l[dst]
+                    if op == MOP_ALLOCA {
+                        lv_ai[ldst] = n_ai
+                        lv_off[ldst] = 0
+                        n_ai += 1
+                    } else if op == MOP_ARG {
+                        let pi = m.in_imm[iid]
+                        if pi >= 0 && pi < 62 { lv_pmask[ldst] = 1 << pi }
+                    } else if op == MOP_COPY {
+                        let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                        if la >= 0 && lv_ai[la] >= 0 {
+                            lv_ai[ldst] = lv_ai[la]
+                            lv_off[ldst] = lv_off[la]
+                        }
+                    }
+                }
+                iid = m.in_next[iid]
+            }
+        }
+        bb = m.bb_fn_next[bb]
+    }
+    slot_pmask.clear()
+    var si: i64 = 0
+    while si < n_ai { slot_pmask.push(0); si += 1 }
+
+    var fn_iter: i64 = 0
+    var fn_changed = true
+    while fn_changed && fn_iter < 8 {
+        fn_changed = false
+        fn_iter += 1
+        bb = m.fn_bb_first[fid]
+        while bb >= 0 {
+            if m.bb_dead[bb] == 0 {
+                var iid = m.bb_first[bb]
+                while iid >= 0 {
+                    let op = m.in_op[iid]
+                    let dst = m.in_dst[iid]
+                    let ldst = if dst >= 0 { v2l[dst] } else { -1 }
+                    if (op == MOP_COPY || op == MOP_LEA) && ldst >= 0 {
+                        let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                        if la >= 0 {
+                            let nm = lv_pmask[ldst] | lv_pmask[la]
+                            if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
+                        }
+                    } else if op == MOP_ADD && ldst >= 0 {
+                        let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                        let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                        let nm = lv_pmask[ldst] | (if la >= 0 { lv_pmask[la] } else { 0 }) | (if lb >= 0 { lv_pmask[lb] } else { 0 })
+                        if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
+                    } else if op == MOP_SUB && ldst >= 0 {
+                        let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                        let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                        if la >= 0 && (lb < 0 || lv_pmask[lb] == 0) {
+                            let nm = lv_pmask[ldst] | lv_pmask[la]
+                            if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
+                        }
+                    } else if op == MOP_SELECT && ldst >= 0 {
+                        let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                        let lc = if m.in_c[iid] >= 0 { v2l[m.in_c[iid]] } else { -1 }
+                        let nm = lv_pmask[ldst] | (if lb >= 0 { lv_pmask[lb] } else { 0 }) | (if lc >= 0 { lv_pmask[lc] } else { 0 })
+                        if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
+                    } else if op == MOP_PHI && ldst >= 0 {
+                        let st = m.in_aux_start[iid]
+                        let ln = m.in_aux_len[iid]
+                        var nm = lv_pmask[ldst]
+                        var pi: i64 = 0
+                        while pi < ln {
+                            let av = m.aux_b[st + pi]
+                            if av >= 0 { nm = nm | lv_pmask[v2l[av]] }
+                            pi += 1
+                        }
+                        if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
+                    } else if op == MOP_STORE && m.in_imm[iid] == 0 {
+                        let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                        let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
+                        if la >= 0 && lb >= 0 && lv_ai[la] >= 0 && lv_off[la] == 0 {
+                            let ai = lv_ai[la]
+                            let nm = slot_pmask[ai] | lv_pmask[lb]
+                            if nm != slot_pmask[ai] { slot_pmask[ai] = nm; fn_changed = true }
+                        }
+                    } else if op == MOP_LOAD && m.in_imm[iid] == 0 && ldst >= 0 {
+                        let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
+                        if la >= 0 && lv_ai[la] >= 0 && lv_off[la] == 0 {
+                            let nm = lv_pmask[ldst] | slot_pmask[lv_ai[la]]
+                            if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
+                        }
+                    } else if op == MOP_CALL && ldst >= 0 {
+                        let callee = m.in_imm[iid]
+                        if callee >= 0 && callee < nfns {
+                            let cm = masks[callee]
+                            if cm != 0 {
+                                let st = m.in_aux_start[iid]
+                                let ln = m.in_aux_len[iid]
+                                var nm = lv_pmask[ldst]
+                                var ak: i64 = 0
+                                while ak < ln && ak < 62 {
+                                    if ((cm >> ak) & 1) != 0 {
+                                        let av = m.aux_a[st + ak]
+                                        if av >= 0 { nm = nm | lv_pmask[v2l[av]] }
+                                    }
+                                    ak += 1
+                                }
+                                if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
+                            }
+                        }
+                    }
+                    iid = m.in_next[iid]
+                }
+            }
+            bb = m.bb_fn_next[bb]
+        }
+    }
+
+    var rmask: i64 = masks[fid]
+    bb = m.fn_bb_first[fid]
+    while bb >= 0 {
+        if m.bb_dead[bb] == 0 {
+            let term = m.bb_last[bb]
+            if term >= 0 && m.in_op[term] == MOP_RET && m.in_a[term] >= 0 {
+                rmask = rmask | lv_pmask[v2l[m.in_a[term]]]
+            }
+        }
+        bb = m.bb_fn_next[bb]
+    }
+    li = 0
+    while li < n_lv { v2l[l2v[li]] = -1; li += 1 }
+    rmask
+}
+
 fn own_compute_ret_param_masks(
     m: MirMod,
     fn_kind: Vec[i64],
     op_tbl: Bytes,
+    nw: i64,
     mut v2l: Vec[i64],
     mut l2v: Vec[i64],
 ) -> Vec[i64] {
     let nfns = m.fn_names.len()
     var masks = Vec[i64].zeroed(nfns)
+    var cands = Vec[i64].with_capacity(nfns / 4 + 8)
+    var fid: i64 = 0
+    while fid < nfns {
+        if m.fn_entry_bb[fid] >= 0 && (fn_kind[fid] & OFN_IS_RT) == 0 &&
+            m.fn_ret_ty[fid] == MT_PTR && m.fn_nparams[fid] > 0
+        {
+            cands.push(fid)
+        }
+        fid += 1
+    }
+    let nc = cands.len()
+    if nc == 0 { return masks }
+
     var has_ptr_call = Bytes.zeroed(nfns)
-    var lv_pmask = Vec[i64].with_capacity(256)
-    var lv_ai = Vec[i64].with_capacity(256)
-    var lv_off = Vec[i64].with_capacity(256)
-    var slot_pmask = Vec[i64].with_capacity(64)
+    var prev_changed = Bytes.zeroed(nfns)
+    var cur_changed = Bytes.zeroed(nfns)
+    var next_masks = Vec[i64].zeroed(nfns)
 
     var mod_iter: i64 = 0
     var mod_changed = true
     while mod_changed && mod_iter < 16 {
         mod_changed = false
         mod_iter += 1
-        var fid: i64 = 0
-        while fid < nfns {
-            let rty = m.fn_ret_ty[fid]
-            if m.fn_entry_bb[fid] >= 0 && (fn_kind[fid] & OFN_IS_RT) == 0 &&
-                rty == MT_PTR && m.fn_nparams[fid] > 0 &&
-                (mod_iter == 1 || has_ptr_call[fid] != 0)
-            {
-                l2v.clear()
-                var saw_call_to_ptr = false
-                var bb = m.fn_bb_first[fid]
-                while bb >= 0 {
-                    if m.bb_dead[bb] == 0 {
-                        var iid = m.bb_first[bb]
-                        while iid >= 0 {
-                            let op = m.in_op[iid]
-                            let dst = m.in_dst[iid]
-                            if dst >= 0 { let _ = own_get_lv(dst, mut v2l, mut l2v) }
-                            if op == MOP_CALL && dst >= 0 {
-                                let cal = m.in_imm[iid]
-                                if cal >= 0 && cal < nfns && m.fn_ret_ty[cal] == MT_PTR && (fn_kind[cal] & OFN_IS_RT) == 0 {
-                                    saw_call_to_ptr = true
-                                }
+        var ci0: i64 = 0
+        while ci0 < nc {
+            cur_changed[cands[ci0]] = 0
+            ci0 += 1
+        }
+        if nw > 1 && nc >= 32 {
+            let cursor = AtomicI64.new(0)
+            let any_chg = AtomicI64.new(0)
+            let rw = if nc < nw * 4 { par_worker_count(nc, 4) } else { nw }
+            par_run(rw, |wid: i64| {
+                let _w = wid
+                var wl2v = Vec[i64].with_capacity(256)
+                var wpm = Vec[i64].with_capacity(256)
+                var wai = Vec[i64].with_capacity(256)
+                var woff = Vec[i64].with_capacity(256)
+                var wspm = Vec[i64].with_capacity(64)
+                while true {
+                    let st = cursor.fetch_add(4)
+                    if st >= nc { break }
+                    var en = st + 4
+                    if en > nc { en = nc }
+                    var idx = st
+                    while idx < en {
+                        let f = cands[idx]
+                        if mod_iter == 1 || has_ptr_call[f] != 0 {
+                            let rm = own_ret_param_one_fn(
+                                m, f, nfns, fn_kind, op_tbl, masks, mod_iter, prev_changed,
+                                mut v2l, mut wl2v, mut wpm, mut wai, mut woff, mut wspm, mut has_ptr_call
+                            )
+                            next_masks[f] = rm
+                            if rm != masks[f] {
+                                cur_changed[f] = 1
+                                any_chg.store(1)
                             }
-                            let am = op_tbl[op] & 15
-                            if (am & 1) != 0 && m.in_a[iid] >= 0 { let _ = own_get_lv(m.in_a[iid], mut v2l, mut l2v) }
-                            if (am & 2) != 0 && m.in_b[iid] >= 0 { let _ = own_get_lv(m.in_b[iid], mut v2l, mut l2v) }
-                            if (am & 4) != 0 && m.in_c[iid] >= 0 { let _ = own_get_lv(m.in_c[iid], mut v2l, mut l2v) }
-                            if (am & 8) != 0 {
-                                let st = m.in_aux_start[iid]
-                                let ln = m.in_aux_len[iid]
-                                var k: i64 = 0
-                                if op == MOP_PHI {
-                                    while k < ln {
-                                        if m.aux_b[st + k] >= 0 { let _ = own_get_lv(m.aux_b[st + k], mut v2l, mut l2v) }
-                                        k += 1
-                                    }
-                                } else {
-                                    while k < ln {
-                                        if m.aux_a[st + k] >= 0 { let _ = own_get_lv(m.aux_a[st + k], mut v2l, mut l2v) }
-                                        k += 1
-                                    }
-                                }
-                            }
-                            iid = m.in_next[iid]
+                        } else {
+                            next_masks[f] = masks[f]
                         }
-                    }
-                    bb = m.bb_fn_next[bb]
-                }
-                if mod_iter == 1 && saw_call_to_ptr { has_ptr_call[fid] = 1 }
-
-                let n_lv = l2v.len()
-                lv_pmask.clear()
-                lv_ai.clear()
-                lv_off.clear()
-                var li: i64 = 0
-                while li < n_lv {
-                    lv_pmask.push(0)
-                    lv_ai.push(-1)
-                    lv_off.push(0)
-                    li += 1
-                }
-                var n_ai: i64 = 0
-                bb = m.fn_bb_first[fid]
-                while bb >= 0 {
-                    if m.bb_dead[bb] == 0 {
-                        var iid = m.bb_first[bb]
-                        while iid >= 0 {
-                            let op = m.in_op[iid]
-                            let dst = m.in_dst[iid]
-                            if dst >= 0 {
-                                let ldst = v2l[dst]
-                                if op == MOP_ALLOCA {
-                                    lv_ai[ldst] = n_ai
-                                    lv_off[ldst] = 0
-                                    n_ai += 1
-                                } else if op == MOP_ARG {
-                                    let pi = m.in_imm[iid]
-                                    if pi >= 0 && pi < 62 { lv_pmask[ldst] = 1 << pi }
-                                } else if op == MOP_COPY {
-                                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                                    if la >= 0 && lv_ai[la] >= 0 {
-                                        lv_ai[ldst] = lv_ai[la]
-                                        lv_off[ldst] = lv_off[la]
-                                    }
-                                }
-                            }
-                            iid = m.in_next[iid]
-                        }
-                    }
-                    bb = m.bb_fn_next[bb]
-                }
-                slot_pmask.clear()
-                var si: i64 = 0
-                while si < n_ai { slot_pmask.push(0); si += 1 }
-
-                var fn_iter: i64 = 0
-                var fn_changed = true
-                while fn_changed && fn_iter < 8 {
-                    fn_changed = false
-                    fn_iter += 1
-                    bb = m.fn_bb_first[fid]
-                    while bb >= 0 {
-                        if m.bb_dead[bb] == 0 {
-                            var iid = m.bb_first[bb]
-                            while iid >= 0 {
-                                let op = m.in_op[iid]
-                                let dst = m.in_dst[iid]
-                                let ldst = if dst >= 0 { v2l[dst] } else { -1 }
-                                if (op == MOP_COPY || op == MOP_LEA) && ldst >= 0 {
-                                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                                    if la >= 0 {
-                                        let nm = lv_pmask[ldst] | lv_pmask[la]
-                                        if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
-                                    }
-                                } else if op == MOP_ADD && ldst >= 0 {
-                                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                                    let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
-                                    let nm = lv_pmask[ldst] | (if la >= 0 { lv_pmask[la] } else { 0 }) | (if lb >= 0 { lv_pmask[lb] } else { 0 })
-                                    if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
-                                } else if op == MOP_SUB && ldst >= 0 {
-                                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                                    let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
-                                    if la >= 0 && (lb < 0 || lv_pmask[lb] == 0) {
-                                        let nm = lv_pmask[ldst] | lv_pmask[la]
-                                        if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
-                                    }
-                                } else if op == MOP_SELECT && ldst >= 0 {
-                                    let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
-                                    let lc = if m.in_c[iid] >= 0 { v2l[m.in_c[iid]] } else { -1 }
-                                    let nm = lv_pmask[ldst] | (if lb >= 0 { lv_pmask[lb] } else { 0 }) | (if lc >= 0 { lv_pmask[lc] } else { 0 })
-                                    if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
-                                } else if op == MOP_PHI && ldst >= 0 {
-                                    let st = m.in_aux_start[iid]
-                                    let ln = m.in_aux_len[iid]
-                                    var nm = lv_pmask[ldst]
-                                    var pi: i64 = 0
-                                    while pi < ln {
-                                        let av = m.aux_b[st + pi]
-                                        if av >= 0 { nm = nm | lv_pmask[v2l[av]] }
-                                        pi += 1
-                                    }
-                                    if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
-                                } else if op == MOP_STORE && m.in_imm[iid] == 0 {
-                                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                                    let lb = if m.in_b[iid] >= 0 { v2l[m.in_b[iid]] } else { -1 }
-                                    if la >= 0 && lb >= 0 && lv_ai[la] >= 0 && lv_off[la] == 0 {
-                                        let ai = lv_ai[la]
-                                        let nm = slot_pmask[ai] | lv_pmask[lb]
-                                        if nm != slot_pmask[ai] { slot_pmask[ai] = nm; fn_changed = true }
-                                    }
-                                } else if op == MOP_LOAD && m.in_imm[iid] == 0 && ldst >= 0 {
-                                    let la = if m.in_a[iid] >= 0 { v2l[m.in_a[iid]] } else { -1 }
-                                    if la >= 0 && lv_ai[la] >= 0 && lv_off[la] == 0 {
-                                        let nm = lv_pmask[ldst] | slot_pmask[lv_ai[la]]
-                                        if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
-                                    }
-                                } else if op == MOP_CALL && ldst >= 0 {
-                                    let callee = m.in_imm[iid]
-                                    if callee >= 0 && callee < nfns {
-                                        let cm = masks[callee]
-                                        if cm != 0 {
-                                            let st = m.in_aux_start[iid]
-                                            let ln = m.in_aux_len[iid]
-                                            var nm = lv_pmask[ldst]
-                                            var ak: i64 = 0
-                                            while ak < ln && ak < 62 {
-                                                if ((cm >> ak) & 1) != 0 {
-                                                    let av = m.aux_a[st + ak]
-                                                    if av >= 0 { nm = nm | lv_pmask[v2l[av]] }
-                                                }
-                                                ak += 1
-                                            }
-                                            if nm != lv_pmask[ldst] { lv_pmask[ldst] = nm; fn_changed = true }
-                                        }
-                                    }
-                                }
-                                iid = m.in_next[iid]
-                            }
-                        }
-                        bb = m.bb_fn_next[bb]
+                        idx += 1
                     }
                 }
-
-                var rmask: i64 = masks[fid]
-                bb = m.fn_bb_first[fid]
-                while bb >= 0 {
-                    if m.bb_dead[bb] == 0 {
-                        let term = m.bb_last[bb]
-                        if term >= 0 && m.in_op[term] == MOP_RET && m.in_a[term] >= 0 {
-                            rmask = rmask | lv_pmask[v2l[m.in_a[term]]]
-                        }
-                    }
-                    bb = m.bb_fn_next[bb]
+            })
+            if any_chg.load() != 0 {
+                mod_changed = true
+                var idx: i64 = 0
+                while idx < nc {
+                    let f = cands[idx]
+                    masks[f] = next_masks[f]
+                    prev_changed[f] = cur_changed[f]
+                    idx += 1
                 }
-                if rmask != masks[fid] {
-                    masks[fid] = rmask
-                    mod_changed = true
-                }
-
-                li = 0
-                while li < n_lv { v2l[l2v[li]] = -1; li += 1 }
             }
-            fid += 1
+        } else {
+            var lv_pmask = Vec[i64].with_capacity(256)
+            var lv_ai = Vec[i64].with_capacity(256)
+            var lv_off = Vec[i64].with_capacity(256)
+            var slot_pmask = Vec[i64].with_capacity(64)
+            var idx: i64 = 0
+            while idx < nc {
+                let f = cands[idx]
+                if mod_iter == 1 || has_ptr_call[f] != 0 {
+                    let rm = own_ret_param_one_fn(
+                        m, f, nfns, fn_kind, op_tbl, masks, mod_iter, prev_changed,
+                        mut v2l, mut l2v, mut lv_pmask, mut lv_ai, mut lv_off, mut slot_pmask, mut has_ptr_call
+                    )
+                    if rm != masks[f] {
+                        masks[f] = rm
+                        cur_changed[f] = 1
+                        mod_changed = true
+                    }
+                }
+                idx += 1
+            }
+            if mod_changed {
+                idx = 0
+                while idx < nc {
+                    let f = cands[idx]
+                    prev_changed[f] = cur_changed[f]
+                    idx += 1
+                }
+            }
         }
     }
     masks
@@ -856,7 +983,8 @@ fn own_check_uaf_double_free(
     m: MirMod,
     fname: str,
     cfg: MirFastCfg,
-    sc: MirScratch,
+    bb_epoch: Vec[i64],
+    bb_rpo: Vec[i64],
     fn_kind: Vec[i64],
     v2l: Vec[i64],
     n_lv: i64,
@@ -1200,7 +1328,7 @@ fn own_check_uaf_double_free(
                         while pi < ln {
                             let pbb = m.aux_a[st + pi]
                             let av = m.aux_b[st + pi]
-                            let pr = fcfg_bb_rpo(cfg, sc, pbb)
+                            let pr = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, pbb)
                             if pr >= 0 && av >= 0 {
                                 let lav = v2l[av]
                                 if lv_to_tv[lav] >= 0 && bs_get(out_bits, pr * nwords, tv_base + lv_to_tv[lav]) != 0 {
@@ -1481,7 +1609,7 @@ fn own_check_uaf_double_free(
                     while pi < ln {
                         let pbb = m.aux_a[st + pi]
                         let av = m.aux_b[st + pi]
-                        let pr = fcfg_bb_rpo(cfg, sc, pbb)
+                        let pr = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, pbb)
                         if pr >= 0 && av >= 0 {
                             let lav = v2l[av]
                             if lv_to_tv[lav] >= 0 && bs_get(out_bits, pr * nwords, tv_base + lv_to_tv[lav]) != 0 {
@@ -1595,7 +1723,8 @@ fn own_check_container_borrows(
     m: MirMod,
     fname: str,
     cfg: MirFastCfg,
-    sc: MirScratch,
+    bb_epoch: Vec[i64],
+    bb_rpo: Vec[i64],
     fn_kind: Vec[i64],
     fn_ret_param_mask: Vec[i64],
     v2l: Vec[i64],
@@ -2180,7 +2309,7 @@ fn own_check_container_borrows(
                         while pi < ln {
                             let pbb = m.aux_a[st + pi]
                             let av = m.aux_b[st + pi]
-                            let pr = fcfg_bb_rpo(cfg, sc, pbb)
+                            let pr = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, pbb)
                             if pr >= 0 && av >= 0 {
                                 let abv = lv_to_bv[v2l[av]]
                                 if abv >= 0 && bs_get(out_bits, pr * nwords, abv) != 0 {
@@ -2400,7 +2529,7 @@ fn own_check_container_borrows(
                     while pi < ln {
                         let pbb = m.aux_a[st + pi]
                         let av = m.aux_b[st + pi]
-                        let pr = fcfg_bb_rpo(cfg, sc, pbb)
+                        let pr = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, pbb)
                         if pr >= 0 && av >= 0 {
                             let abv = lv_to_bv[v2l[av]]
                             if abv >= 0 && bs_get(out_bits, pr * nwords, abv) != 0 {
@@ -2485,7 +2614,8 @@ fn own_check_arena_escape(
     m: MirMod,
     fname: str,
     cfg: MirFastCfg,
-    sc: MirScratch,
+    bb_epoch: Vec[i64],
+    bb_rpo: Vec[i64],
     fn_kind: Vec[i64],
     fn_ret_param_mask: Vec[i64],
     v2l: Vec[i64],
@@ -2527,17 +2657,17 @@ fn own_check_arena_escape(
             if term >= 0 {
                 let top = m.in_op[term]
                 if top == MOP_JMP {
-                    let sr = fcfg_bb_rpo(cfg, sc, m.in_imm[term])
+                    let sr = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, m.in_imm[term])
                     if sr >= 0 && (bb_in_d[sr] < 0 || d > bb_in_d[sr]) { bb_in_d[sr] = d; d_changed = true }
                 } else if top == MOP_BR {
-                    let sr0 = fcfg_bb_rpo(cfg, sc, m.in_b[term])
-                    let sr1 = fcfg_bb_rpo(cfg, sc, m.in_c[term])
+                    let sr0 = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, m.in_b[term])
+                    let sr1 = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, m.in_c[term])
                     if sr0 >= 0 && (bb_in_d[sr0] < 0 || d > bb_in_d[sr0]) { bb_in_d[sr0] = d; d_changed = true }
                     if sr1 >= 0 && (bb_in_d[sr1] < 0 || d > bb_in_d[sr1]) { bb_in_d[sr1] = d; d_changed = true }
                 } else if top == MOP_BR_ICMP {
                     let imm = m.in_imm[term]
-                    let sr0 = fcfg_bb_rpo(cfg, sc, imm >> 32)
-                    let sr1 = fcfg_bb_rpo(cfg, sc, imm & 0xFFFFFFFF)
+                    let sr0 = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, imm >> 32)
+                    let sr1 = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, imm & 0xFFFFFFFF)
                     if sr0 >= 0 && (bb_in_d[sr0] < 0 || d > bb_in_d[sr0]) { bb_in_d[sr0] = d; d_changed = true }
                     if sr1 >= 0 && (bb_in_d[sr1] < 0 || d > bb_in_d[sr1]) { bb_in_d[sr1] = d; d_changed = true }
                 }
@@ -2739,7 +2869,7 @@ fn own_check_arena_escape(
                         var iv: i64 = 0
                         var pi: i64 = 0
                         while pi < ln {
-                            let pr = fcfg_bb_rpo(cfg, sc, m.aux_a[st + pi])
+                            let pr = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, m.aux_a[st + pi])
                             let av = m.aux_b[st + pi]
                             if pr >= 0 && av >= 0 {
                                 let aav = lv_to_av[v2l[av]]
@@ -2909,7 +3039,7 @@ fn own_check_arena_escape(
                     var iv: i64 = 0
                     var pi: i64 = 0
                     while pi < ln {
-                        let pr = fcfg_bb_rpo(cfg, sc, m.aux_a[st + pi])
+                        let pr = fcfg_bb_rpo_ext(cfg, bb_epoch, bb_rpo, m.aux_a[st + pi])
                         let av = m.aux_b[st + pi]
                         if pr >= 0 && av >= 0 {
                             let aav = lv_to_av[v2l[av]]
@@ -2971,11 +3101,15 @@ fn own_check_arena_escape(
 fn own_check_fn(
     m: MirMod,
     fid: i64,
+    fname: str,
     fn_kind: Vec[i64],
     fn_ret_param_mask: Vec[i64],
     op_tbl: Bytes,
     mut fcfg: MirFastCfg,
     mut sc: MirScratch,
+    mut bb_epoch: Vec[i64],
+    mut bb_rpo: Vec[i64],
+    mut vis_epoch: Vec[i64],
     mut v2l: Vec[i64],
     mut l2v: Vec[i64],
     mut alloca_vregs: Vec[i64],
@@ -3134,7 +3268,8 @@ fn own_check_fn(
     let need_escape = has_alloca_val_use && has_ret_val && can_ret_ptr
     if !need_escape && !has_free && !has_vec_realloc && !has_arena_pop { return 0 }
 
-    mir_fcfg_ensure(m, fid, CFG_EDGES, mut fcfg, mut sc)
+    mir_fcfg_invalidate(mut fcfg)
+    mir_fcfg_ensure_ext(m, fid, CFG_EDGES, mut fcfg, mut sc, mut bb_epoch, mut bb_rpo, mut vis_epoch)
     if fcfg.n_rpo == 0 { return 0 }
 
     // Assign compact local vreg IDs `0..n_lv-1` over reachable instructions.
@@ -3380,7 +3515,6 @@ fn own_check_fn(
         }
     }
 
-    let fname = m.fn_names.get(fid)
     var errs: i64 = 0
 
     if need_escape && n_allocas > 0 {
@@ -3388,21 +3522,21 @@ fn own_check_fn(
     }
     if has_free {
         errs += own_check_uaf_double_free(
-            m, fname, fcfg, sc, fn_kind, v2l, n_lv, n_allocas,
+            m, fname, fcfg, bb_epoch, bb_rpo, fn_kind, v2l, n_lv, n_allocas,
             lv_alloca, lv_alloca_off, lv_is_zero, lv_root, lv_from_slot, lv_derived,
             mut out_msgs, emit_diags
         )
     }
     if has_vec_realloc {
         errs += own_check_container_borrows(
-            m, fname, fcfg, sc, fn_kind, fn_ret_param_mask, v2l, n_lv, n_allocas,
+            m, fname, fcfg, bb_epoch, bb_rpo, fn_kind, fn_ret_param_mask, v2l, n_lv, n_allocas,
             lv_alloca, lv_alloca_off, lv_is_zero,
             mut out_msgs, emit_diags
         )
     }
     if has_arena_pop {
         errs += own_check_arena_escape(
-            m, fname, fcfg, sc, fn_kind, fn_ret_param_mask, v2l, n_lv, n_allocas,
+            m, fname, fcfg, bb_epoch, bb_rpo, fn_kind, fn_ret_param_mask, v2l, n_lv, n_allocas,
             lv_alloca, lv_alloca_off,
             mut out_msgs, emit_diags
         )
@@ -3420,6 +3554,8 @@ fn own_check_fn(
 fn own_run_module(m: MirMod, mut out_msgs: StrVec, emit_diags: bool) -> i64 {
     let nfns = m.fn_names.len()
     if nfns == 0 { return 0 }
+    let prof = sys.has_env("GRACE_PROFILE")
+    let t0 = if prof { time.now_ns() } else { 0 }
 
     var fn_kind = Vec[i64].with_capacity(nfns)
     var fid: i64 = 0
@@ -3430,35 +3566,167 @@ fn own_run_module(m: MirMod, mut out_msgs: StrVec, emit_diags: bool) -> i64 {
 
     let op_tbl = mir_op_mask_table()
     let nv = m.vreg_ty.len()
-    var v2l = Vec[i64].with_capacity(nv)
-    var vi: i64 = 0
-    while vi < nv {
-        v2l.push(-1)
-        vi += 1
-    }
-    var l2v = Vec[i64].with_capacity(256)
-    var alloca_vregs = Vec[i64].with_capacity(64)
-    var lv_alloca = Vec[i64].with_capacity(256)
-    var lv_alloca_off = Vec[i64].with_capacity(256)
-    var lv_is_zero = Vec[i64].with_capacity(256)
-    var lv_root = Vec[i64].with_capacity(256)
-    var lv_from_slot = Vec[i64].with_capacity(256)
-    var lv_derived = Vec[i64].with_capacity(256)
-    var fcfg = mir_fcfg_new()
-    var sc = mir_scratch_new(m.bb_first.len(), 0)
-    let fn_ret_param_mask = own_compute_ret_param_masks(m, fn_kind, op_tbl, mut v2l, mut l2v)
+    let n_bbs = m.bb_first.len()
+    let nw = if nfns >= 64 { par_worker_count(m.in_op.len(), 12000) } else { 1 }
 
+    var v2l = Vec[i64].zeroed(nv)
+    if nw > 1 && nv >= 65536 {
+        let slice_sz = (nv + nw - 1) / nw
+        par_run(nw, |wid: i64| {
+            let st = wid * slice_sz
+            var en = st + slice_sz
+            if en > nv { en = nv }
+            var vi = st
+            while vi < en {
+                v2l[vi] = -1
+                vi += 1
+            }
+        })
+    } else {
+        var vi: i64 = 0
+        while vi < nv {
+            v2l[vi] = -1
+            vi += 1
+        }
+    }
+
+    var l2v = Vec[i64].with_capacity(256)
+    let t1 = if prof { time.now_ns() } else { 0 }
+    let fn_ret_param_mask = own_compute_ret_param_masks(m, fn_kind, op_tbl, nw, mut v2l, mut l2v)
+    let t2 = if prof { time.now_ns() } else { 0 }
+
+    var shared_bb_epoch = Vec[i64].zeroed(n_bbs + 64)
+    var shared_bb_rpo = Vec[i64].zeroed(n_bbs + 64)
+    var shared_vis_epoch = Vec[i64].zeroed(n_bbs + 64)
     var total_errs: i64 = 0
-    fid = 0
-    while fid < nfns {
-        total_errs += own_check_fn(
-            m, fid, fn_kind, fn_ret_param_mask, op_tbl, mut fcfg, mut sc,
-            mut v2l, mut l2v, mut alloca_vregs,
-            mut lv_alloca, mut lv_alloca_off, mut lv_is_zero,
-            mut lv_root, mut lv_from_slot, mut lv_derived,
-            mut out_msgs, emit_diags
-        )
-        fid += 1
+    if nw <= 1 {
+        var alloca_vregs = Vec[i64].with_capacity(64)
+        var lv_alloca = Vec[i64].with_capacity(256)
+        var lv_alloca_off = Vec[i64].with_capacity(256)
+        var lv_is_zero = Vec[i64].with_capacity(256)
+        var lv_root = Vec[i64].with_capacity(256)
+        var lv_from_slot = Vec[i64].with_capacity(256)
+        var lv_derived = Vec[i64].with_capacity(256)
+        var fcfg = mir_fcfg_new()
+        var sc = mir_scratch_new(0, 0)
+        fid = 0
+        while fid < nfns {
+            total_errs += own_check_fn(
+                m, fid, m.fn_names.get(fid), fn_kind, fn_ret_param_mask, op_tbl, mut fcfg, mut sc,
+                mut shared_bb_epoch, mut shared_bb_rpo, mut shared_vis_epoch,
+                mut v2l, mut l2v, mut alloca_vregs,
+                mut lv_alloca, mut lv_alloca_off, mut lv_is_zero,
+                mut lv_root, mut lv_from_slot, mut lv_derived,
+                mut out_msgs, emit_diags
+            )
+            fid += 1
+        }
+    } else {
+        // 2-bucket LPT order (large functions first) over shared disjoint BB/vreg scratch.
+        var order = Vec[i64].with_capacity(nfns)
+        var small = Vec[i64].with_capacity(nfns)
+        fid = 0
+        while fid < nfns {
+            if m.fn_entry_bb[fid] >= 0 && (fn_kind[fid] & OFN_IS_RT) == 0 {
+                if m.fn_bb_count[fid] >= 32 { order.push(fid) }
+                else { small.push(fid) }
+            }
+            fid += 1
+        }
+        let n_big = order.len()
+        var si: i64 = 0
+        while si < small.len() {
+            order.push(small[si])
+            si += 1
+        }
+        let total_work = order.len()
+        var fn_has_err = Bytes.zeroed(nfns)
+        let any_err = AtomicI64.new(0)
+        let cursor = AtomicI64.new(0)
+
+        par_run(nw, |wid: i64| {
+            var sc = mir_scratch_new(0, 0)
+            let ep_base = (wid + 1) * 100000000
+            sc.cur_bb_epoch = ep_base
+            sc.cur_vis_epoch = ep_base
+            var fcfg = mir_fcfg_new()
+            var wl2v = Vec[i64].with_capacity(256)
+            var walloca = Vec[i64].with_capacity(64)
+            var wla = Vec[i64].with_capacity(256)
+            var wlao = Vec[i64].with_capacity(256)
+            var wlz = Vec[i64].with_capacity(256)
+            var wlr = Vec[i64].with_capacity(256)
+            var wlfs = Vec[i64].with_capacity(256)
+            var wld = Vec[i64].with_capacity(256)
+            var wmsgs = StrVec.new()
+            while true {
+                let cur = cursor.load()
+                if cur >= total_work { break }
+                let chunk = if cur < n_big { 1 } else { 8 }
+                let start = cursor.fetch_add(chunk)
+                if start >= total_work { break }
+                var end = start + chunk
+                if end > total_work { end = total_work }
+                var idx = start
+                while idx < end {
+                    let f = order[idx]
+                    let e = own_check_fn(
+                        m, f, "", fn_kind, fn_ret_param_mask, op_tbl, mut fcfg, mut sc,
+                        mut shared_bb_epoch, mut shared_bb_rpo, mut shared_vis_epoch,
+                        mut v2l, mut wl2v, mut walloca,
+                        mut wla, mut wlao, mut wlz,
+                        mut wlr, mut wlfs, mut wld,
+                        mut wmsgs, false
+                    )
+                    if e > 0 {
+                        fn_has_err[f] = 1
+                        any_err.store(1)
+                    }
+                    idx += 1
+                }
+            }
+        })
+
+        // Deterministic replay ONLY for functions that reported violations.
+        if any_err.load() != 0 {
+            var alloca_vregs = Vec[i64].with_capacity(64)
+            var lv_alloca = Vec[i64].with_capacity(256)
+            var lv_alloca_off = Vec[i64].with_capacity(256)
+            var lv_is_zero = Vec[i64].with_capacity(256)
+            var lv_root = Vec[i64].with_capacity(256)
+            var lv_from_slot = Vec[i64].with_capacity(256)
+            var lv_derived = Vec[i64].with_capacity(256)
+            var fcfg = mir_fcfg_new()
+            var sc = mir_scratch_new(0, 0)
+            sc.cur_bb_epoch = 1800000000
+            sc.cur_vis_epoch = 1800000000
+            fid = 0
+            while fid < nfns {
+                if fn_has_err[fid] != 0 {
+                    total_errs += own_check_fn(
+                        m, fid, m.fn_names.get(fid), fn_kind, fn_ret_param_mask, op_tbl, mut fcfg, mut sc,
+                        mut shared_bb_epoch, mut shared_bb_rpo, mut shared_vis_epoch,
+                        mut v2l, mut l2v, mut alloca_vregs,
+                        mut lv_alloca, mut lv_alloca_off, mut lv_is_zero,
+                        mut lv_root, mut lv_from_slot, mut lv_derived,
+                        mut out_msgs, emit_diags
+                    )
+                }
+                fid += 1
+            }
+        }
+    }
+
+    if prof {
+        let t3 = time.now_ns()
+        var sb = StringBuilder.with_capacity(128)
+        sb.push_str("  [OWN] init=")
+        sb.push_i64((t1 - t0) / 100000)
+        sb.push_str(" ret_masks=")
+        sb.push_i64((t2 - t1) / 100000)
+        sb.push_str(" check_fns=")
+        sb.push_i64((t3 - t2) / 100000)
+        io.eprintln(sb.finish())
     }
     total_errs
 }
@@ -3476,4 +3744,283 @@ pub fn mir_own_verify(m: MirMod) -> StrVec {
 pub fn mir_check_ownership(m: MirMod) -> i64 {
     var msgs = StrVec.new()
     own_run_module(m, mut msgs, true)
+}
+
+struct OwnV2lBox {
+    v: Vec[i64],
+}
+
+/// Runs the CFG/MIR ownership & borrow safety pass directly on L2-resident `MirMod` shards
+/// produced by parallel lowering, avoiding any global vreg/BB allocation.
+pub fn mir_check_ownership_sharded(
+    master_m: MirMod,
+    shards: Vec[MirMod],
+    sfids: Vec[i64],
+    sstarts: Vec[i64],
+    slens: Vec[i64],
+    sowner: Vec[i64]
+) -> i64 {
+    mir_verify_and_check_ownership_sharded(master_m, shards, sfids, sstarts, slens, sowner, false)
+}
+
+/// Fused L2-hot post-lowering MIR verification + ownership/borrow checking across shards.
+/// Reuses `nw` worker scratch buffers (instead of allocating per shard) and dispatches shards
+/// in LPT descending order. Returns `-1` if MIR verification failed, else ownership error count.
+pub fn mir_verify_and_check_ownership_sharded(
+    master_m: MirMod,
+    shards: Vec[MirMod],
+    sfids: Vec[i64],
+    sstarts: Vec[i64],
+    slens: Vec[i64],
+    sowner: Vec[i64],
+    verify_first: bool
+) -> i64 {
+    let nfns = master_m.fn_names.len()
+    let ns = shards.len()
+    if nfns == 0 || ns == 0 { return 0 }
+    let nw = par_worker_count(ns, 1)
+    let prof = sys.has_env("GRACE_PROFILE")
+    let t0 = if prof { time.now_ns() } else { 0 }
+
+    var fn_kind = Vec[i64].zeroed(nfns)
+    let op_tbl = mir_op_mask_table()
+    let n_ro = master_m.ro_offs.len()
+    let n_glob = master_m.glob_names.len()
+    let n_ext = master_m.ext_syms.len()
+
+    // Compute max shard sizes + LPT dispatch order so heaviest shards start at t=0!
+    var max_nb: i64 = 64
+    var max_nv: i64 = 256
+    var sh_w = Vec[i64].with_capacity(ns)
+    var sh_order = Vec[i64].with_capacity(ns)
+    var si0: i64 = 0
+    while si0 < ns {
+        let nb = shards[si0].bb_first.len() + 64
+        let nv = shards[si0].vreg_ty.len() + 64
+        if nb > max_nb { max_nb = nb }
+        if nv > max_nv { max_nv = nv }
+        sh_w.push(shards[si0].in_op.len() + 4 * shards[si0].bb_first.len())
+        sh_order.push(si0)
+        si0 += 1
+    }
+    var oi0: i64 = 1
+    while oi0 < ns {
+        let key = sh_order[oi0]
+        let kw = sh_w[key]
+        var oj0 = oi0 - 1
+        while oj0 >= 0 && sh_w[sh_order[oj0]] < kw {
+            sh_order[oj0 + 1] = sh_order[oj0]
+            oj0 -= 1
+        }
+        sh_order[oj0 + 1] = key
+        oi0 += 1
+    }
+
+    // Allocate ONLY `nw` worker v2l/scratch buffers (NOT `ns`!) and classify fn names in parallel!
+    var w_v2l = Vec[OwnV2lBox].with_capacity(nw)
+    var w_sc = Vec[MirScratch].with_capacity(nw)
+    var w_fcfg = Vec[MirFastCfg].with_capacity(nw)
+    var wi0: i64 = 0
+    while wi0 < nw {
+        w_v2l.push(OwnV2lBox { v: Vec[i64].new() })
+        w_sc.push(mir_scratch_new(0, 0))
+        w_fcfg.push(mir_fcfg_new())
+        wi0 += 1
+    }
+    let slice_fn = (nfns + nw - 1) / nw
+    par_run(nw, |wid: i64| {
+        let fst = wid * slice_fn
+        var fen = fst + slice_fn
+        if fen > nfns { fen = nfns }
+        var f = fst
+        while f < fen {
+            fn_kind[f] = own_classify_fn(master_m.fn_names.get(f))
+            f += 1
+        }
+        var v = Vec[i64].with_capacity(max_nv)
+        var vi: i64 = 0
+        while vi < max_nv { v.push(-1); vi += 1 }
+        w_v2l[wid].v = take v
+        if verify_first {
+            w_sc[wid] = mir_scratch_new(max_nb, max_nv)
+        }
+    })
+    var fid: i64 = 0
+    let t1 = if prof { time.now_ns() } else { 0 }
+
+    // 1. Interprocedural return-param masks across shards (reusing `nw` worker `w_v2l[wid]`!)
+    var masks = Vec[i64].zeroed(nfns)
+    var next_masks = Vec[i64].zeroed(nfns)
+    var has_ptr_call = Bytes.zeroed(nfns)
+    var prev_changed = Bytes.zeroed(nfns)
+    var cur_changed = Bytes.zeroed(nfns)
+
+    var mod_iter: i64 = 0
+    var mod_changed = true
+    while mod_changed && mod_iter < 16 {
+        mod_changed = false
+        mod_iter += 1
+        let any_chg = AtomicI64.new(0)
+        let cur_s1 = AtomicI64.new(0)
+        par_run(nw, |wid: i64| {
+            var wl2v = Vec[i64].with_capacity(256)
+            var wpm = Vec[i64].with_capacity(256)
+            var wai = Vec[i64].with_capacity(256)
+            var woff = Vec[i64].with_capacity(256)
+            var wspm = Vec[i64].with_capacity(64)
+            while true {
+                let idx = cur_s1.fetch_add(1)
+                if idx >= ns { break }
+                let sid = sh_order[idx]
+                let st = sstarts[sid]
+                let ln = slens[sid]
+                var i: i64 = 0
+                while i < ln {
+                    let f = sfids[st + i]
+                    if shards[sid].fn_entry_bb[f] >= 0 && (fn_kind[f] & OFN_IS_RT) == 0 &&
+                        shards[sid].fn_ret_ty[f] == MT_PTR && shards[sid].fn_nparams[f] > 0
+                    {
+                        cur_changed[f] = 0
+                        if mod_iter == 1 || has_ptr_call[f] != 0 {
+                            let rm = own_ret_param_one_fn(
+                                shards[sid], f, nfns, fn_kind, op_tbl, masks, mod_iter, prev_changed,
+                                mut w_v2l[wid].v, mut wl2v, mut wpm, mut wai, mut woff, mut wspm, mut has_ptr_call
+                            )
+                            next_masks[f] = rm
+                            if rm != masks[f] {
+                                cur_changed[f] = 1
+                                any_chg.store(1)
+                            }
+                        } else {
+                            next_masks[f] = masks[f]
+                        }
+                    }
+                    i += 1
+                }
+            }
+        })
+        cur_s1.free()
+        if any_chg.load() != 0 {
+            mod_changed = true
+            fid = 0
+            while fid < nfns {
+                masks[fid] = next_masks[fid]
+                prev_changed[fid] = cur_changed[fid]
+                fid += 1
+            }
+        }
+        any_chg.free()
+    }
+    let t2 = if prof { time.now_ns() } else { 0 }
+
+    // 2. Fused L2-hot verification + ownership checking across shards in LPT order!
+    var fn_has_err = Bytes.zeroed(nfns)
+    let any_err = AtomicI64.new(0)
+    let ver_bad = AtomicI64.new(0)
+    let cur_s2 = AtomicI64.new(0)
+    par_run(nw, |wid: i64| {
+        var bb_epoch = Vec[i64].zeroed(max_nb)
+        var bb_rpo = Vec[i64].zeroed(max_nb)
+        var vis_epoch = Vec[i64].zeroed(max_nb)
+        var wl2v = Vec[i64].with_capacity(256)
+        var walloca = Vec[i64].with_capacity(64)
+        var wla = Vec[i64].with_capacity(256)
+        var wlao = Vec[i64].with_capacity(256)
+        var wlz = Vec[i64].with_capacity(256)
+        var wlr = Vec[i64].with_capacity(256)
+        var wlfs = Vec[i64].with_capacity(256)
+        var wld = Vec[i64].with_capacity(256)
+        var wmsgs = StrVec.new()
+        while true {
+            let idx = cur_s2.fetch_add(1)
+            if idx >= ns { break }
+            let sid = sh_order[idx]
+            let st = sstarts[sid]
+            let ln = slens[sid]
+            if verify_first {
+                if !mir_verify_shard_reuse(
+                    shards[sid], sfids, st, ln, op_tbl, nfns, n_ro, n_glob, n_ext,
+                    mut w_sc[wid], mut w_fcfg[wid]
+                ) {
+                    ver_bad.store(1)
+                    continue
+                }
+            }
+            var i: i64 = 0
+            while i < ln {
+                let f = sfids[st + i]
+                if (fn_kind[f] & OFN_IS_RT) == 0 {
+                    let e = own_check_fn(
+                        shards[sid], f, "", fn_kind, masks, op_tbl, mut w_fcfg[wid], mut w_sc[wid],
+                        mut bb_epoch, mut bb_rpo, mut vis_epoch,
+                        mut w_v2l[wid].v, mut wl2v, mut walloca,
+                        mut wla, mut wlao, mut wlz,
+                        mut wlr, mut wlfs, mut wld,
+                        mut wmsgs, false
+                    )
+                    if e > 0 {
+                        fn_has_err[f] = 1
+                        any_err.store(1)
+                    }
+                }
+                i += 1
+            }
+        }
+    })
+    cur_s2.free()
+
+    let vbad = ver_bad.load()
+    ver_bad.free()
+    if vbad != 0 {
+        any_err.free()
+        return -1
+    }
+
+    var total_errs: i64 = 0
+    if any_err.load() != 0 {
+        var out_msgs = StrVec.new()
+        var l2v = Vec[i64].with_capacity(256)
+        var alloca_vregs = Vec[i64].with_capacity(64)
+        var lv_alloca = Vec[i64].with_capacity(256)
+        var lv_alloca_off = Vec[i64].with_capacity(256)
+        var lv_is_zero = Vec[i64].with_capacity(256)
+        var lv_root = Vec[i64].with_capacity(256)
+        var lv_from_slot = Vec[i64].with_capacity(256)
+        var lv_derived = Vec[i64].with_capacity(256)
+        var fcfg = mir_fcfg_new()
+        var sc = mir_scratch_new(0, 0)
+        fid = 0
+        while fid < nfns {
+            if fn_has_err[fid] != 0 {
+                let ow = sowner[fid]
+                let nb = shards[ow].bb_first.len() + 64
+                var bb_epoch = Vec[i64].zeroed(nb)
+                var bb_rpo = Vec[i64].zeroed(nb)
+                var vis_epoch = Vec[i64].zeroed(nb)
+                total_errs += own_check_fn(
+                    shards[ow], fid, master_m.fn_names.get(fid), fn_kind, masks, op_tbl, mut fcfg, mut sc,
+                    mut bb_epoch, mut bb_rpo, mut vis_epoch,
+                    mut w_v2l[0].v, mut l2v, mut alloca_vregs,
+                    mut lv_alloca, mut lv_alloca_off, mut lv_is_zero,
+                    mut lv_root, mut lv_from_slot, mut lv_derived,
+                    mut out_msgs, true
+                )
+            }
+            fid += 1
+        }
+    }
+    any_err.free()
+
+    if prof {
+        let t3 = time.now_ns()
+        var sb = StringBuilder.with_capacity(128)
+        sb.push_str("  [OWN-SHARD] init=")
+        sb.push_i64((t1 - t0) / 100000)
+        sb.push_str(" ret_masks=")
+        sb.push_i64((t2 - t1) / 100000)
+        sb.push_str(" check_fns=")
+        sb.push_i64((t3 - t2) / 100000)
+        io.eprintln(sb.finish())
+    }
+    total_errs
 }

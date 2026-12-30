@@ -92,8 +92,22 @@ const ALLOC_SLAB_BYTES:  i64 = 262144 // 256 KiB per slab
 
 // Block header magic tags at `[ptr - 16]`
 const ALLOC_MAGIC_SLAB:  i64 = 0x4752414345534C42 // "GRACESLB"
+const ALLOC_MAGIC_MED:   i64 = 0x47524143454D4544 // "GRACEMED"
 const ALLOC_MAGIC_MMAP:  i64 = 0x47524143454D4D50 // "GRACEMMP"
 const ALLOC_MAGIC_FREE:  i64 = 0x4752414345465245 // "GRACEFRE"
+
+// 12 medium size classes (32 KiB .. 1.5 MiB) carved from per-thread 4 MiB hugepage chunks:
+//   g_alloc_meta + 1216..1983: 12 * 64B global medium class freelists ([0]=lock, [8]=free_head)
+//   tc + 1536: med_cur, tc + 1544: med_end, tc + 1552: med_cnt
+//   tc + 1600..1791: 12 * 16B per-thread lock-free medium freelists ([0]=head, [8]=cnt)
+const ALLOC_MED_CLASSES: i64 = 11
+const ALLOC_MED_MAX_RAW: i64 = 1048576 // 1 MiB including 16B header
+const ALLOC_MED_CHUNK:   i64 = 2097152 // 2 MiB hugepage chunk
+const META_MED_OFF:      i64 = 1216
+const TC_MED_CUR_OFF:    i64 = 1536
+const TC_MED_END_OFF:    i64 = 1544
+const TC_MED_CNT_OFF:    i64 = 1552
+const TC_MED_TBL_OFF:    i64 = 1600
 
 // Lazily mapped metadata page: 19 cache-line-aligned (64B) class descriptors.
 // Class `c` descriptor at `g_alloc_meta + c * 64`:
@@ -196,6 +210,173 @@ fn rt_class_size(cls: i64) -> i64 {
     16384
 }
 
+@inline
+fn rt_med_to_class(raw: i64) -> i64 {
+    if raw <= 131072 {
+        if raw <= 49152 {
+            if raw <= 32768 { return 0 }
+            return 1
+        }
+        if raw <= 65536 { return 2 }
+        if raw <= 98304 { return 3 }
+        return 4
+    }
+    if raw <= 524288 {
+        if raw <= 196608 { return 5 }
+        if raw <= 262144 { return 6 }
+        if raw <= 393216 { return 7 }
+        return 8
+    }
+    if raw <= 786432 { return 9 }
+    10
+}
+
+@inline
+fn rt_med_class_size(mcls: i64) -> i64 {
+    if mcls <= 5 {
+        if mcls == 0 { return 32768 }
+        if mcls == 1 { return 49152 }
+        if mcls == 2 { return 65536 }
+        if mcls == 3 { return 98304 }
+        if mcls == 4 { return 131072 }
+        return 196608
+    }
+    if mcls == 6 { return 262144 }
+    if mcls == 7 { return 393216 }
+    if mcls == 8 { return 524288 }
+    if mcls == 9 { return 786432 }
+    1048576
+}
+
+@inline
+fn rt_med_tc_max(mcls: i64) -> i64 {
+    if mcls <= 4 { return 8 }
+    if mcls <= 7 { return 4 }
+    2
+}
+
+fn rt_med_spill_half(tc: i64, mcls: i64) {
+    let cell = tc + TC_MED_TBL_OFF + (mcls << 4)
+    let cnt = __mem.load_i64(cell, 8)
+    let spill_n = cnt >> 1
+    if spill_n <= 0 { return }
+    let head = __mem.load_i64(cell, 0)
+    var tail = head
+    var i: i64 = 1
+    while i < spill_n && tail != 0 {
+        tail = __mem.load_i64(tail, 0)
+        i += 1
+    }
+    if tail == 0 { return }
+    let keep = __mem.load_i64(tail, 0)
+    __mem.store_i64(cell, 0, keep)
+    __mem.store_i64(cell, 8, cnt - spill_n)
+
+    let meta = rt_alloc_ensure_meta()
+    let desc = meta + META_MED_OFF + (mcls << 6)
+    rt_alloc_lock(desc)
+    let ghead = __mem.load_i64(desc, 8)
+    __mem.store_i64(tail, 0, ghead)
+    __mem.store_i64(desc, 8, head)
+    rt_alloc_unlock(desc)
+}
+
+fn rt_med_recycle_tail(tc: i64, cur0: i64, end: i64) {
+    var cur = cur0
+    var mcls: i64 = ALLOC_MED_CLASSES - 1
+    while mcls >= 0 && end - cur >= 32768 {
+        let sz = rt_med_class_size(mcls)
+        while end - cur >= sz {
+            let p = cur + ALLOC_HDR_SIZE
+            __mem.store_i64(p, -16, ALLOC_MAGIC_FREE)
+            __mem.store_i64(p, -8, mcls)
+            let cell = tc + TC_MED_TBL_OFF + (mcls << 4)
+            let hd = __mem.load_i64(cell, 0)
+            let cnt = __mem.load_i64(cell, 8) + 1
+            __mem.store_i64(p, 0, hd)
+            __mem.store_i64(cell, 0, p)
+            __mem.store_i64(cell, 8, cnt)
+            if cnt >= rt_med_tc_max(mcls) {
+                rt_med_spill_half(tc, mcls)
+            }
+            cur += sz
+        }
+        mcls -= 1
+    }
+}
+
+fn rt_alloc_med(bytes: i64, need_zero: bool) -> i64 {
+    let raw = bytes + ALLOC_HDR_SIZE
+    let mcls = rt_med_to_class(raw)
+    let stride = rt_med_class_size(mcls)
+    let tls = __cpu.thread_ptr()
+    var tc = rt_tcache_lookup(tls)
+    if tc == 0 && tls != 0 { tc = rt_tcache_register(tls) }
+
+    // 1. O(1) lock-free per-thread medium freelist hit
+    if tc != 0 {
+        let cell = tc + TC_MED_TBL_OFF + (mcls << 4)
+        let head = __mem.load_i64(cell, 0)
+        if head != 0 {
+            __mem.store_i64(cell, 0, __mem.load_i64(head, 0))
+            __mem.store_i64(cell, 8, __mem.load_i64(cell, 8) - 1)
+            __mem.store_i64(head, -16, ALLOC_MAGIC_MED)
+            __mem.store_i64(head, -8, mcls)
+            if need_zero { __mem.memset(head, 0, bytes) }
+            return head
+        }
+    }
+
+    // 2. Global medium freelist (fast atomic empty check avoids lock on cold start)
+    let meta = __atomic.load(__mem.addr_of(g_alloc_meta))
+    if meta != 0 {
+        let desc = meta + META_MED_OFF + (mcls << 6)
+        if __atomic.load(desc + 8) != 0 {
+            rt_alloc_lock(desc)
+            let ghead = __mem.load_i64(desc, 8)
+            if ghead != 0 {
+                __mem.store_i64(desc, 8, __mem.load_i64(ghead, 0))
+                rt_alloc_unlock(desc)
+                __mem.store_i64(ghead, -16, ALLOC_MAGIC_MED)
+                __mem.store_i64(ghead, -8, mcls)
+                if need_zero { __mem.memset(ghead, 0, bytes) }
+                return ghead
+            }
+            rt_alloc_unlock(desc)
+        }
+    }
+
+    // 3. Per-thread 4 MiB hugepage chunk bump (zero locks, zero syscalls, already zero-filled!)
+    //    Skip on the very first medium alloc of a thread so tiny single-alloc CLIs stay lean.
+    if tc != 0 {
+        let mcnt = __mem.load_i64(tc, TC_MED_CNT_OFF)
+        if mcnt >= 1 {
+            var cur = __mem.load_i64(tc, TC_MED_CUR_OFF)
+            var end = __mem.load_i64(tc, TC_MED_END_OFF)
+            if cur == 0 || cur + stride > end {
+                if cur != 0 && end - cur >= 32768 {
+                    rt_med_recycle_tail(tc, cur, end)
+                }
+                let chunk = os_map(ALLOC_MED_CHUNK)
+                if chunk == 0 {
+                    grace_trap(__mem.ptr_of("oom"), __mem.ptr_of("failed to map hugepage medium chunk"))
+                }
+                cur = chunk
+                end = chunk + ALLOC_MED_CHUNK
+                __mem.store_i64(tc, TC_MED_END_OFF, end)
+            }
+            __mem.store_i64(tc, TC_MED_CUR_OFF, cur + stride)
+            __mem.store_i64(tc, TC_MED_CNT_OFF, mcnt + 1)
+            __mem.store_i64(cur, 0, ALLOC_MAGIC_MED)
+            __mem.store_i64(cur, 8, mcls)
+            // Fresh os_map chunk is already demand-zeroed by the kernel!
+            return cur + ALLOC_HDR_SIZE
+        }
+        __mem.store_i64(tc, TC_MED_CNT_OFF, mcnt + 1)
+    }
+    0
+}
+
 fn rt_alloc_ensure_meta() -> i64 {
     let m = __atomic.load(__mem.addr_of(g_alloc_meta))
     if m != 0 { return m }
@@ -232,31 +413,51 @@ fn rt_alloc_unlock(lock_ptr: i64) {
     }
 }
 
-// 2-slot lock-protected cache for recently freed large mmap blocks (<= 32 MiB + 4 KiB).
-// Avoids repeated mmap/munmap + kernel page-fault overhead on large-buffer churn
-// (e.g. Vec/Bytes loops). Never reused for `grace_calloc`, which flushes the cache
-// so demand-zeroed allocations never inflate Peak RSS or return dirty pages.
-const LARGE_CACHE_MAX: i64 = 33558528 // 32 MiB + 4 KiB
+// 64-slot lock-protected global cache for recently freed large mmap blocks (<= 32 MiB + 4 KiB)
+// stored in the upper half of `g_alloc_meta` (offset 2048..3071: 64 * 16B pairs).
+// Acts as overflow behind each thread's lock-free 64-slot large cache in `tc`.
+const LARGE_CACHE_MAX:     i64 = 33558528 // 32 MiB + 4 KiB
+const LARGE_CACHE_SLOTS:   i64 = 64
+const LARGE_CACHE_OFF:     i64 = 2048
+const LARGE_CACHE_MAX_MEM: i64 = 134217728 // 128 MiB global cap
 
-static mut g_large_rec_lock: i64 = 0
-static mut g_large_rec_p0: i64   = 0
-static mut g_large_rec_s0: i64   = 0
-static mut g_large_rec_p1: i64   = 0
-static mut g_large_rec_s1: i64   = 0
+static mut g_large_rec_lock:  i64 = 0
+static mut g_large_rec_cnt:   i64 = 0
+static mut g_large_rec_bytes: i64 = 0
 
 fn rt_large_cache_take(map_size: i64) -> i64 {
     if map_size > LARGE_CACHE_MAX { return 0 }
+    if __atomic.load(__mem.addr_of(g_large_rec_cnt)) == 0 { return 0 }
+    let meta = __atomic.load(__mem.addr_of(g_alloc_meta))
+    if meta == 0 { return 0 }
     if __atomic.xchg(__mem.addr_of(g_large_rec_lock), 1) != 0 { return 0 }
     let max_ok = map_size + (map_size >> 2)
+    let base_tbl = meta + LARGE_CACHE_OFF
     var hit: i64 = 0
-    if g_large_rec_p0 != 0 && g_large_rec_s0 >= map_size && g_large_rec_s0 <= max_ok {
-        hit = g_large_rec_p0
-        g_large_rec_p0 = 0
-        g_large_rec_s0 = 0
-    } else if g_large_rec_p1 != 0 && g_large_rec_s1 >= map_size && g_large_rec_s1 <= max_ok {
-        hit = g_large_rec_p1
-        g_large_rec_p1 = 0
-        g_large_rec_s1 = 0
+    var best_i: i64 = -1
+    var best_s: i64 = max_ok + 1
+    var i: i64 = 0
+    while i < LARGE_CACHE_SLOTS {
+        let off = i << 4
+        let p = __mem.load_i64(base_tbl, off)
+        if p != 0 {
+            let s = __mem.load_i64(base_tbl, off + 8)
+            if s >= map_size && s < best_s {
+                best_s = s
+                best_i = i
+                if s == map_size { break }
+            }
+        }
+        i += 1
+    }
+    if best_i >= 0 {
+        let off = best_i << 4
+        hit = __mem.load_i64(base_tbl, off)
+        let hs = __mem.load_i64(base_tbl, off + 8)
+        __mem.store_i64(base_tbl, off, 0)
+        __mem.store_i64(base_tbl, off + 8, 0)
+        g_large_rec_cnt -= 1
+        g_large_rec_bytes -= hs
     }
     __atomic.store(__mem.addr_of(g_large_rec_lock), 0)
     hit
@@ -264,21 +465,35 @@ fn rt_large_cache_take(map_size: i64) -> i64 {
 
 fn rt_large_cache_put(base: i64, map_size: i64) -> bool {
     if map_size > LARGE_CACHE_MAX { return false }
+    let meta = rt_alloc_ensure_meta()
     if __atomic.xchg(__mem.addr_of(g_large_rec_lock), 1) != 0 { return false }
+    if g_large_rec_bytes + map_size > LARGE_CACHE_MAX_MEM {
+        __atomic.store(__mem.addr_of(g_large_rec_lock), 0)
+        return false
+    }
+    let base_tbl = meta + LARGE_CACHE_OFF
+    var slot: i64 = -1
+    var i: i64 = 0
+    while i < LARGE_CACHE_SLOTS {
+        if __mem.load_i64(base_tbl, i << 4) == 0 {
+            slot = i
+            break
+        }
+        i += 1
+    }
     var evict_p: i64 = 0
     var evict_s: i64 = 0
-    if g_large_rec_p0 == 0 {
-        g_large_rec_p0 = base
-        g_large_rec_s0 = map_size
-    } else if g_large_rec_p1 == 0 {
-        g_large_rec_p1 = base
-        g_large_rec_s1 = map_size
+    if slot < 0 {
+        slot = LARGE_CACHE_SLOTS - 1
+        evict_p = __mem.load_i64(base_tbl, slot << 4)
+        evict_s = __mem.load_i64(base_tbl, (slot << 4) + 8)
+        g_large_rec_bytes -= evict_s
     } else {
-        evict_p = g_large_rec_p1
-        evict_s = g_large_rec_s1
-        g_large_rec_p1 = base
-        g_large_rec_s1 = map_size
+        g_large_rec_cnt += 1
     }
+    __mem.store_i64(base_tbl, slot << 4, base)
+    __mem.store_i64(base_tbl, (slot << 4) + 8, map_size)
+    g_large_rec_bytes += map_size
     __atomic.store(__mem.addr_of(g_large_rec_lock), 0)
     if evict_p != 0 {
         let _ = os_unmap(evict_p, evict_s)
@@ -286,24 +501,422 @@ fn rt_large_cache_put(base: i64, map_size: i64) -> bool {
     true
 }
 
-fn rt_large_cache_flush() {
-    if __atomic.load(__mem.addr_of(g_large_rec_p0)) == 0 &&
-       __atomic.load(__mem.addr_of(g_large_rec_p1)) == 0
-    {
-        return
+// Per-thread lock-free large-block cache inside each thread's 4 KiB `tc` page:
+//   tc + 480: total cached large bytes on this thread (capped at 16 MiB)
+//   tc + 512..1535: 16 size buckets * 4 slots * 16B = 1024B (1 cache line per bucket)
+const TC_LARGE_BYTES_OFF: i64 = 480
+const TC_LARGE_TBL_OFF:   i64 = 512
+const TC_LARGE_MAX_BLOCK: i64 = 8388608  // 8 MiB
+const TC_LARGE_MAX_TOTAL: i64 = 25165824 // 24 MiB per thread
+
+@inline
+fn rt_large_bucket(map_size: i64) -> i64 {
+    let pg = map_size >> 12
+    if pg <= 64 {
+        if pg <= 16 {
+            if pg <= 8 { return 0 }
+            if pg <= 12 { return 1 }
+            return 2
+        }
+        if pg <= 32 {
+            if pg <= 24 { return 3 }
+            return 4
+        }
+        if pg <= 48 { return 5 }
+        return 6
     }
+    if pg <= 512 {
+        if pg <= 128 {
+            if pg <= 96 { return 7 }
+            return 8
+        }
+        if pg <= 256 {
+            if pg <= 192 { return 9 }
+            return 10
+        }
+        if pg <= 384 { return 11 }
+        return 12
+    }
+    if pg <= 768 { return 13 }
+    if pg <= 1024 { return 14 }
+    15
+}
+
+@inline
+fn rt_tc_large_take(tc: i64, map_size: i64) -> i64 {
+    if tc == 0 || map_size > TC_LARGE_MAX_BLOCK { return 0 }
+    if __mem.load_i64(tc, TC_LARGE_BYTES_OFF) < map_size { return 0 }
+    let b = rt_large_bucket(map_size)
+    let row = tc + TC_LARGE_TBL_OFF + (b << 6)
+    var best_k: i64 = -1
+    var best_s: i64 = 0
+    var k: i64 = 0
+    while k < 4 {
+        let off = k << 4
+        let p = __mem.load_i64(row, off)
+        if p != 0 {
+            let s = __mem.load_i64(row, off + 8)
+            if s >= map_size && (best_k < 0 || s < best_s) {
+                best_k = k
+                best_s = s
+                if s == map_size { break }
+            }
+        }
+        k += 1
+    }
+    if best_k < 0 { return 0 }
+    let off = best_k << 4
+    let hit = __mem.load_i64(row, off)
+    __mem.store_i64(row, off, 0)
+    __mem.store_i64(row, off + 8, 0)
+    __mem.store_i64(tc, TC_LARGE_BYTES_OFF, __mem.load_i64(tc, TC_LARGE_BYTES_OFF) - best_s)
+    hit
+}
+
+@inline
+fn rt_tc_large_put(tc: i64, base: i64, map_size: i64) -> bool {
+    if tc == 0 || map_size > TC_LARGE_MAX_BLOCK { return false }
+    let cur_b = __mem.load_i64(tc, TC_LARGE_BYTES_OFF)
+    if cur_b + map_size > TC_LARGE_MAX_TOTAL { return false }
+    let b = rt_large_bucket(map_size)
+    let row = tc + TC_LARGE_TBL_OFF + (b << 6)
+    var k: i64 = 0
+    while k < 4 {
+        let off = k << 4
+        if __mem.load_i64(row, off) == 0 {
+            __mem.store_i64(row, off, base)
+            __mem.store_i64(row, off + 8, map_size)
+            __mem.store_i64(tc, TC_LARGE_BYTES_OFF, cur_b + map_size)
+            return true
+        }
+        k += 1
+    }
+    false
+}
+
+fn rt_large_cache_flush() {
+    if __atomic.load(__mem.addr_of(g_large_rec_cnt)) == 0 { return }
+    let meta = __atomic.load(__mem.addr_of(g_alloc_meta))
+    if meta == 0 { return }
     if __atomic.xchg(__mem.addr_of(g_large_rec_lock), 1) != 0 { return }
-    let p0 = g_large_rec_p0
-    let s0 = g_large_rec_s0
-    let p1 = g_large_rec_p1
-    let s1 = g_large_rec_s1
-    g_large_rec_p0 = 0
-    g_large_rec_s0 = 0
-    g_large_rec_p1 = 0
-    g_large_rec_s1 = 0
+    let base_tbl = meta + LARGE_CACHE_OFF
+    var ps = __mem.stack_alloc(LARGE_CACHE_SLOTS * 16)
+    var n: i64 = 0
+    var i: i64 = 0
+    while i < LARGE_CACHE_SLOTS {
+        let off = i << 4
+        let p = __mem.load_i64(base_tbl, off)
+        if p != 0 {
+            let s = __mem.load_i64(base_tbl, off + 8)
+            __mem.store_i64(base_tbl, off, 0)
+            __mem.store_i64(base_tbl, off + 8, 0)
+            __mem.store_i64(ps, n << 4, p)
+            __mem.store_i64(ps, (n << 4) + 8, s)
+            n += 1
+        }
+        i += 1
+    }
+    g_large_rec_cnt = 0
+    g_large_rec_bytes = 0
     __atomic.store(__mem.addr_of(g_large_rec_lock), 0)
-    if p0 != 0 { let _ = os_unmap(p0, s0) }
-    if p1 != 0 { let _ = os_unmap(p1, s1) }
+    i = 0
+    while i < n {
+        let _ = os_unmap(__mem.load_i64(ps, i << 4), __mem.load_i64(ps, (i << 4) + 8))
+        i += 1
+    }
+}
+
+// ===========================================================================
+// 3b. Lock-Free Per-Thread Slab Cache (`tcache`)
+// ===========================================================================
+// Direct-mapped 128-slot directory (1 page: 128 * 16B = 2048B) mapping each
+// live thread's unique `__cpu.thread_ptr()` to a private 4 KiB per-thread
+// cache of 19 size-class free-lists (`cls * 16`: `[0]=head, [8]=count`).
+// Fast path (`grace_alloc`/`grace_free`): zero locks, zero atomics.
+
+static mut g_tcache_dir:  i64 = 0
+static mut g_tcache_lock: i64 = 0
+static mut g_tcache_free: i64 = 0
+
+@inline
+fn rt_tcache_batch(cls: i64) -> i64 {
+    if cls <= 7 { return 48 }
+    if cls <= 13 { return 24 }
+    8
+}
+
+@inline
+fn rt_tcache_max(cls: i64) -> i64 {
+    if cls <= 7 { return 128 }
+    if cls <= 13 { return 64 }
+    24
+}
+
+@inline
+fn rt_tcache_lookup(tls: i64) -> i64 {
+    if tls == 0 { return 0 }
+    let dir = __atomic.load(__mem.addr_of(g_tcache_dir))
+    if dir == 0 { return 0 }
+    let idx = ((tls >> 6) ^ (tls >> 13)) & 127
+    let s0 = dir + (idx << 4)
+    if __mem.load_i64(s0, 0) == tls { return __mem.load_i64(s0, 8) }
+    let s1 = dir + (((idx + 1) & 127) << 4)
+    if __mem.load_i64(s1, 0) == tls { return __mem.load_i64(s1, 8) }
+    let s2 = dir + (((idx + 2) & 127) << 4)
+    if __mem.load_i64(s2, 0) == tls { return __mem.load_i64(s2, 8) }
+    let s3 = dir + (((idx + 3) & 127) << 4)
+    if __mem.load_i64(s3, 0) == tls { return __mem.load_i64(s3, 8) }
+    0
+}
+
+fn rt_tcache_register(tls: i64) -> i64 {
+    if tls == 0 { return 0 }
+    rt_alloc_lock(__mem.addr_of(g_tcache_lock))
+    var dir = __atomic.load(__mem.addr_of(g_tcache_dir))
+    if dir == 0 {
+        dir = os_map(OS_PAGE_SIZE)
+        if dir == 0 {
+            rt_alloc_unlock(__mem.addr_of(g_tcache_lock))
+            return 0
+        }
+        __atomic.store(__mem.addr_of(g_tcache_dir), dir)
+    }
+    let idx = ((tls >> 6) ^ (tls >> 13)) & 127
+    var free_slot: i64 = 0
+    var k: i64 = 0
+    while k < 4 {
+        let s = dir + (((idx + k) & 127) << 4)
+        let cur = __mem.load_i64(s, 0)
+        if cur == tls {
+            let tc = __mem.load_i64(s, 8)
+            rt_alloc_unlock(__mem.addr_of(g_tcache_lock))
+            return tc
+        }
+        if cur == 0 && free_slot == 0 { free_slot = s }
+        k += 1
+    }
+    if free_slot == 0 {
+        rt_alloc_unlock(__mem.addr_of(g_tcache_lock))
+        return 0
+    }
+    var tc = g_tcache_free
+    if tc != 0 {
+        g_tcache_free = __mem.load_i64(tc, 4088)
+        __mem.memset(tc, 0, 2048)
+        __mem.store_i64(tc, 4088, 0)
+    } else {
+        tc = os_map(OS_PAGE_SIZE)
+        if tc == 0 {
+            rt_alloc_unlock(__mem.addr_of(g_tcache_lock))
+            return 0
+        }
+    }
+    __mem.store_i64(free_slot, 8, tc)
+    __atomic.store(free_slot, tls)
+    rt_alloc_unlock(__mem.addr_of(g_tcache_lock))
+    tc
+}
+
+/// Returns all cached blocks of a terminating thread to the global slab free-lists.
+pub fn rt_alloc_thread_exit(tls: i64) {
+    if tls == 0 { return }
+    let dir = __atomic.load(__mem.addr_of(g_tcache_dir))
+    if dir == 0 { return }
+    rt_alloc_lock(__mem.addr_of(g_tcache_lock))
+    let idx = ((tls >> 6) ^ (tls >> 13)) & 127
+    var tc: i64 = 0
+    var k: i64 = 0
+    while k < 4 {
+        let s = dir + (((idx + k) & 127) << 4)
+        if __mem.load_i64(s, 0) == tls {
+            tc = __mem.load_i64(s, 8)
+            __atomic.store(s, 0)
+            __mem.store_i64(s, 8, 0)
+            break
+        }
+        k += 1
+    }
+    rt_alloc_unlock(__mem.addr_of(g_tcache_lock))
+    if tc == 0 { return }
+
+    let meta = __atomic.load(__mem.addr_of(g_alloc_meta))
+    if meta != 0 {
+        var cls: i64 = 0
+        while cls < ALLOC_NUM_CLASSES {
+            let cell = tc + (cls << 4)
+            let head = __mem.load_i64(cell, 0)
+            if head != 0 {
+                // Find tail of local free list to splice in O(1) under lock
+                var tail = head
+                var nxt = __mem.load_i64(tail, 0)
+                while nxt != 0 {
+                    tail = nxt
+                    nxt = __mem.load_i64(tail, 0)
+                }
+                let desc = meta + (cls << 6)
+                rt_alloc_lock(desc)
+                let ghead = __mem.load_i64(desc, 8)
+                __mem.store_i64(tail, 0, ghead)
+                __mem.store_i64(desc, 8, head)
+                rt_alloc_unlock(desc)
+                __mem.store_i64(cell, 0, 0)
+                __mem.store_i64(cell, 8, 0)
+            }
+            cls += 1
+        }
+        // Recycle any unused tail of this thread's medium hugepage chunk & spill medium freelists
+        let mcur = __mem.load_i64(tc, TC_MED_CUR_OFF)
+        let mend = __mem.load_i64(tc, TC_MED_END_OFF)
+        if mcur != 0 && mend - mcur >= 32768 {
+            rt_med_recycle_tail(tc, mcur, mend)
+        }
+        __mem.store_i64(tc, TC_MED_CUR_OFF, 0)
+        __mem.store_i64(tc, TC_MED_END_OFF, 0)
+        __mem.store_i64(tc, TC_MED_CNT_OFF, 0)
+        var mcls: i64 = 0
+        while mcls < ALLOC_MED_CLASSES {
+            let cell = tc + TC_MED_TBL_OFF + (mcls << 4)
+            let head = __mem.load_i64(cell, 0)
+            if head != 0 {
+                var tail = head
+                var nxt = __mem.load_i64(tail, 0)
+                while nxt != 0 {
+                    tail = nxt
+                    nxt = __mem.load_i64(tail, 0)
+                }
+                let desc = meta + META_MED_OFF + (mcls << 6)
+                rt_alloc_lock(desc)
+                let ghead = __mem.load_i64(desc, 8)
+                __mem.store_i64(tail, 0, ghead)
+                __mem.store_i64(desc, 8, head)
+                rt_alloc_unlock(desc)
+                __mem.store_i64(cell, 0, 0)
+                __mem.store_i64(cell, 8, 0)
+            }
+            mcls += 1
+        }
+    }
+    // Release any per-thread cached large blocks to prevent leaks on thread exit
+    if __mem.load_i64(tc, TC_LARGE_BYTES_OFF) > 0 {
+        let tbl = tc + TC_LARGE_TBL_OFF
+        var li: i64 = 0
+        while li < 64 {
+            let off = li << 4
+            let lp = __mem.load_i64(tbl, off)
+            if lp != 0 {
+                let ls = __mem.load_i64(tbl, off + 8)
+                __mem.store_i64(tbl, off, 0)
+                __mem.store_i64(tbl, off + 8, 0)
+                if !rt_large_cache_put(lp, ls) {
+                    let _ = os_unmap(lp, ls)
+                }
+            }
+            li += 1
+        }
+        __mem.store_i64(tc, TC_LARGE_BYTES_OFF, 0)
+    }
+    rt_alloc_lock(__mem.addr_of(g_tcache_lock))
+    __mem.store_i64(tc, 4088, g_tcache_free)
+    g_tcache_free = tc
+    rt_alloc_unlock(__mem.addr_of(g_tcache_lock))
+}
+
+fn rt_tcache_refill(tc: i64, cls: i64) -> i64 {
+    let meta = rt_alloc_ensure_meta()
+    let desc = meta + (cls << 6)
+    let want = rt_tcache_batch(cls)
+    rt_alloc_lock(desc)
+
+    var ret_ptr: i64 = 0
+    var local_head: i64 = 0
+    var local_cnt: i64 = 0
+    var got: i64 = 0
+
+    // 1. Pop up to `want` blocks from the global per-class free list
+    var ghead = __mem.load_i64(desc, 8)
+    while ghead != 0 && got < want {
+        let nxt = __mem.load_i64(ghead, 0)
+        if ret_ptr == 0 {
+            ret_ptr = ghead
+        } else {
+            __mem.store_i64(ghead, 0, local_head)
+            local_head = ghead
+            local_cnt += 1
+        }
+        ghead = nxt
+        got += 1
+    }
+    __mem.store_i64(desc, 8, ghead)
+
+    // 2. Bump remaining blocks from active 256 KiB slab in one lock acquisition
+    if got < want {
+        let stride = rt_class_size(cls) + ALLOC_HDR_SIZE
+        var cur: i64 = __mem.load_i64(desc, 16)
+        var end: i64 = __mem.load_i64(desc, 24)
+        while got < want {
+            if cur == 0 || cur + stride > end {
+                if ret_ptr != 0 { break }
+                let slab = os_map(ALLOC_SLAB_BYTES)
+                if slab == 0 {
+                    rt_alloc_unlock(desc)
+                    grace_trap(__mem.ptr_of("oom"), __mem.ptr_of("failed to map allocator slab"))
+                }
+                cur = slab
+                end = slab + ALLOC_SLAB_BYTES
+                __mem.store_i64(desc, 24, end)
+                __mem.store_i64(desc, 32, __mem.load_i64(desc, 32) + 1)
+            }
+            let p = cur + ALLOC_HDR_SIZE
+            cur += stride
+            if ret_ptr == 0 {
+                ret_ptr = p
+            } else {
+                __mem.store_i64(p, -16, ALLOC_MAGIC_FREE)
+                __mem.store_i64(p, -8, cls)
+                __mem.store_i64(p, 0, local_head)
+                local_head = p
+                local_cnt += 1
+            }
+            got += 1
+        }
+        __mem.store_i64(desc, 16, cur)
+    }
+
+    rt_alloc_unlock(desc)
+    if local_cnt > 0 {
+        let cell = tc + (cls << 4)
+        __mem.store_i64(cell, 0, local_head)
+        __mem.store_i64(cell, 8, local_cnt)
+    }
+    __mem.store_i64(ret_ptr, -16, ALLOC_MAGIC_SLAB)
+    __mem.store_i64(ret_ptr, -8, cls)
+    ret_ptr
+}
+
+fn rt_tcache_spill(tc: i64, cls: i64) {
+    let cell = tc + (cls << 4)
+    let cnt = __mem.load_i64(cell, 8)
+    let spill_n = cnt >> 1
+    if spill_n <= 0 { return }
+    let head = __mem.load_i64(cell, 0)
+    var tail = head
+    var i: i64 = 1
+    while i < spill_n && tail != 0 {
+        tail = __mem.load_i64(tail, 0)
+        i += 1
+    }
+    if tail == 0 { return }
+    let keep = __mem.load_i64(tail, 0)
+    __mem.store_i64(cell, 0, keep)
+    __mem.store_i64(cell, 8, cnt - spill_n)
+
+    let meta = rt_alloc_ensure_meta()
+    let desc = meta + (cls << 6)
+    rt_alloc_lock(desc)
+    let ghead = __mem.load_i64(desc, 8)
+    __mem.store_i64(tail, 0, ghead)
+    __mem.store_i64(desc, 8, head)
+    rt_alloc_unlock(desc)
 }
 
 fn rt_alloc_large(bytes: i64, need_zero: bool) -> i64 {
@@ -311,15 +924,27 @@ fn rt_alloc_large(bytes: i64, need_zero: bool) -> i64 {
         grace_trap(__mem.ptr_of("oom"), __mem.ptr_of("allocation size overflow"))
     }
     let raw = bytes + ALLOC_HDR_SIZE
+    if raw <= ALLOC_MED_MAX_RAW {
+        let mp = rt_alloc_med(bytes, need_zero)
+        if mp != 0 { return mp }
+    }
     let map_size = (raw + OS_PAGE_SIZE - 1) & (~(OS_PAGE_SIZE - 1))
-    if !need_zero {
-        let hit = rt_large_cache_take(map_size)
+    // 1. Thread-local lock-free large cache (zero locks, zero syscalls, zero TLB shootdowns!)
+    if !need_zero || map_size <= 2097152 {
+        let tls = __cpu.thread_ptr()
+        let tc = rt_tcache_lookup(tls)
+        var hit = rt_tc_large_take(tc, map_size)
+        if hit == 0 {
+            hit = rt_large_cache_take(map_size)
+        }
         if hit != 0 {
             __mem.store_i64(hit, 0, ALLOC_MAGIC_MMAP)
-            return hit + ALLOC_HDR_SIZE
+            let p = hit + ALLOC_HDR_SIZE
+            if need_zero {
+                __mem.memset(p, 0, bytes)
+            }
+            return p
         }
-    } else {
-        rt_large_cache_flush()
     }
     let base = os_map(map_size)
     if base == 0 {
@@ -338,6 +963,22 @@ pub fn grace_alloc(bytes: i64) -> i64 {
         return rt_alloc_large(sz, false)
     }
     let cls = rt_size_to_class(sz)
+    let tls = __cpu.thread_ptr()
+    var tc = rt_tcache_lookup(tls)
+    if tc == 0 && tls != 0 { tc = rt_tcache_register(tls) }
+    if tc != 0 {
+        let cell = tc + (cls << 4)
+        let head = __mem.load_i64(cell, 0)
+        if head != 0 {
+            __mem.store_i64(cell, 0, __mem.load_i64(head, 0))
+            __mem.store_i64(cell, 8, __mem.load_i64(cell, 8) - 1)
+            __mem.store_i64(head, -16, ALLOC_MAGIC_SLAB)
+            __mem.store_i64(head, -8, cls)
+            return head
+        }
+        return rt_tcache_refill(tc, cls)
+    }
+
     let meta = rt_alloc_ensure_meta()
     let desc = meta + (cls << 6)
     rt_alloc_lock(desc)
@@ -399,6 +1040,21 @@ pub fn grace_free(ptr: i64) {
     let magic = __mem.load_i64(ptr, -16)
     let tag = __mem.load_i64(ptr, -8)
     if magic == ALLOC_MAGIC_SLAB && tag >= 0 && tag < ALLOC_NUM_CLASSES {
+        let tls = __cpu.thread_ptr()
+        let tc = rt_tcache_lookup(tls)
+        if tc != 0 {
+            __mem.store_i64(ptr, -16, ALLOC_MAGIC_FREE)
+            let cell = tc + (tag << 4)
+            let head = __mem.load_i64(cell, 0)
+            let cnt = __mem.load_i64(cell, 8) + 1
+            __mem.store_i64(ptr, 0, head)
+            __mem.store_i64(cell, 0, ptr)
+            __mem.store_i64(cell, 8, cnt)
+            if cnt >= rt_tcache_max(tag) {
+                rt_tcache_spill(tc, tag)
+            }
+            return
+        }
         let meta = rt_alloc_ensure_meta()
         let desc = meta + (tag << 6)
         rt_alloc_lock(desc)
@@ -409,10 +1065,39 @@ pub fn grace_free(ptr: i64) {
         rt_alloc_unlock(desc)
         return
     }
+    if magic == ALLOC_MAGIC_MED && tag >= 0 && tag < ALLOC_MED_CLASSES {
+        let tls = __cpu.thread_ptr()
+        let tc = rt_tcache_lookup(tls)
+        if tc != 0 {
+            __mem.store_i64(ptr, -16, ALLOC_MAGIC_FREE)
+            let cell = tc + TC_MED_TBL_OFF + (tag << 4)
+            let head = __mem.load_i64(cell, 0)
+            let cnt = __mem.load_i64(cell, 8) + 1
+            __mem.store_i64(ptr, 0, head)
+            __mem.store_i64(cell, 0, ptr)
+            __mem.store_i64(cell, 8, cnt)
+            if cnt >= rt_med_tc_max(tag) {
+                rt_med_spill_half(tc, tag)
+            }
+            return
+        }
+        let meta = rt_alloc_ensure_meta()
+        let desc = meta + META_MED_OFF + (tag << 6)
+        rt_alloc_lock(desc)
+        __mem.store_i64(ptr, -16, ALLOC_MAGIC_FREE)
+        let ghead = __mem.load_i64(desc, 8)
+        __mem.store_i64(ptr, 0, ghead)
+        __mem.store_i64(desc, 8, ptr)
+        rt_alloc_unlock(desc)
+        return
+    }
     if magic == ALLOC_MAGIC_MMAP && tag >= OS_PAGE_SIZE {
         __mem.store_i64(ptr, -16, ALLOC_MAGIC_FREE)
         let base = ptr - ALLOC_HDR_SIZE
-        if !rt_large_cache_put(base, tag) {
+        let tls = __cpu.thread_ptr()
+        var tc = rt_tcache_lookup(tls)
+        if tc == 0 && tls != 0 { tc = rt_tcache_register(tls) }
+        if !rt_tc_large_put(tc, base, tag) && !rt_large_cache_put(base, tag) {
             let _ = os_unmap(base, tag)
         }
         return
@@ -440,6 +1125,11 @@ pub fn grace_realloc(ptr: i64, new_bytes: i64) -> i64 {
             if tag == 0 || new_bytes > rt_class_size(tag - 1) {
                 return ptr
             }
+        }
+    } else if magic == ALLOC_MAGIC_MED && tag >= 0 && tag < ALLOC_MED_CLASSES {
+        old_cap = rt_med_class_size(tag) - ALLOC_HDR_SIZE
+        if new_bytes <= old_cap && new_bytes > ALLOC_MAX_SMALL && new_bytes >= (old_cap >> 1) {
+            return ptr
         }
     } else if magic == ALLOC_MAGIC_MMAP && tag >= OS_PAGE_SIZE {
         old_cap = tag - ALLOC_HDR_SIZE

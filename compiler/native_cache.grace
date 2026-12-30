@@ -8,7 +8,8 @@ use std.fs
 use std.io
 use std.str
 use std.sys
-use std.thread.{ThreadPool}
+use std.sync.{AtomicI64}
+use compiler.par.{par_worker_count, par_run}
 use compiler.ast.*
 use compiler.gmeta.{gmeta_cache_root_ro, gmeta_unescape}
 use compiler.native_target.{NATIVE_WEB}
@@ -38,19 +39,17 @@ fn image_digest_raw(image: Bytes) -> Bytes {
     leaves.write_u64_le(0, image.len())
     // Initialize the hash tables before publishing any jobs.
     var root = Sha256.new()
-    var workers = sys.cpu_count() - 1
-    if workers > 6 { workers = 6 }
-    if workers >= count { workers = count - 1 }
-    if workers > 0 {
-        let pool = ThreadPool.new(workers)
-        for i in 1..count {
-            let index = i
-            if !pool.submit(|| { hash_chunk(image, mut leaves, index) }) {
+    let nw = par_worker_count(count, 2)
+    if nw > 1 && count > 1 {
+        let next_i = AtomicI64.new(0)
+        par_run(nw, |_wid: i64| {
+            while true {
+                let index = next_i.fetch_add(1)
+                if index >= count { break }
                 hash_chunk(image, mut leaves, index)
             }
-        }
-        hash_chunk(image, mut leaves, 0)
-        pool.wait()
+        })
+        next_i.free()
     } else {
         for i in 0..count { hash_chunk(image, mut leaves, i) }
     }

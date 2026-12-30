@@ -184,10 +184,17 @@ impl ThreadPool {
 
     /// Waits until no queued or running jobs remain. Workers stay available.
     pub fn wait(self) {
+        var spin: i64 = 0
         while true {
             let remaining = rt_core.grace_atomic_load(self.pending)
             if remaining == 0 { return }
-            let _ = rt_os.os_futex_wait(self.pending, remaining)
+            if spin < 500 {
+                __atomic.pause()
+                spin += 1
+            } else {
+                let _ = rt_os.os_futex_wait(self.pending, remaining)
+                spin = 0
+            }
         }
     }
 

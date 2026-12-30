@@ -29,6 +29,7 @@
 //     prologue/epilogue overhead!).
 
 use std.bits
+use std.time
 use compiler.mir.*
 use compiler.x64_enc.*
 
@@ -62,6 +63,7 @@ pub const PC_FZERO:          i64 = 14  // +0.0 f64/f32 via vxorpd (source only)
 pub const CALLEE_SAVED_MASK: i64 = (1 << RBX) | (1 << R12) | (1 << R13) | (1 << R14) | (1 << R15) | (1 << RBP)
 
 /// Returns the `idx`-th System V AMD64 integer/pointer argument register (`0..5`).
+@inline
 pub fn x64_sysv_int_reg(idx: i64) -> i64 {
     if idx == 0 { return RDI }
     if idx == 1 { return RSI }
@@ -73,22 +75,26 @@ pub fn x64_sysv_int_reg(idx: i64) -> i64 {
 }
 
 /// Returns the `idx`-th System V AMD64 float/SIMD argument register (`0..7`).
+@inline
 pub fn x64_sysv_flt_reg(idx: i64) -> i64 {
     if idx >= 0 && idx < 8 { return idx }
     -1
 }
 
 /// Returns `true` if `reg` is one of the 6 allocatable callee-saved GPRs.
+@inline
 pub fn x64_is_callee_saved_gpr(reg: i64) -> bool {
     reg == RBX || reg == R12 || reg == R13 || reg == R14 || reg == R15 || reg == RBP
 }
 
 /// Returns `true` if MIR type `ty` lives in the XMM/YMM register file.
+@inline
 pub fn x64_ty_is_xmm(ty: i64) -> bool {
     ty == MT_F64 || ty == MT_F32 || ty == MT_V128 || ty == MT_V256
 }
 
 /// Returns the stack spill slot byte width for MIR type `ty` (8, 16, or 32).
+@inline
 pub fn x64_ty_spill_size(ty: i64) -> i64 {
     if ty == MT_V256 { return 32 }
     if ty == MT_V128 { return 16 }
@@ -96,6 +102,7 @@ pub fn x64_ty_spill_size(ty: i64) -> i64 {
 }
 
 /// Returns the `idx`-th callee-saved GPR in canonical prologue/epilogue order (`0..5`).
+@inline
 pub fn x64_callee_saved_at(idx: i64) -> i64 {
     if idx == 0 { return RBX }
     if idx == 1 { return R12 }
@@ -109,6 +116,7 @@ pub fn x64_callee_saved_at(idx: i64) -> i64 {
 /// Returns the `idx`-th GPR in non-call-crossing allocation preference order (`0..13`):
 /// caller-saved first (minimizing callee-saved saves in leaf/short-lived code),
 /// followed by callee-saved as fallback.
+@inline
 fn gpr_pref_non_call(idx: i64) -> i64 {
     if idx == 0 { return RAX }
     if idx == 1 { return RCX }
@@ -144,6 +152,7 @@ fn loop_spill_weight(depth: i64) -> i64 {
     1000000
 }
 
+@inline
 fn x64_const_inst(m: MirMod, v: i64) -> i64 {
     if v < 0 { return -1 }
     let di = m.vreg_def[v]
@@ -151,6 +160,7 @@ fn x64_const_inst(m: MirMod, v: i64) -> i64 {
     di
 }
 
+@inline
 fn x64_signed_imm32(m: MirMod, v: i64) -> bool {
     let di = x64_const_inst(m, v)
     if di < 0 { return false }
@@ -160,6 +170,7 @@ fn x64_signed_imm32(m: MirMod, v: i64) -> bool {
 
 /// Return the operand bit that can be encoded directly in the instruction.
 /// Allocation and selection must agree, including when both sides are constants.
+@inline
 pub fn x64_imm_operand(m: MirMod, op: i64, va: i64, vb: i64) -> i64 {
     if (op >= MOP_SHL && op <= MOP_ASHR) || op == MOP_ROTL || op == MOP_ROTR {
         return if x64_const_inst(m, vb) >= 0 { 2 } else { 0 }
@@ -228,6 +239,14 @@ pub struct RegAllocResult {
     pub is_float_reg: Vec[i64],    // 0 = GPR, 1 = XMM/YMM (indexed by vreg_id)
     pub uses_ymm: bool,            // true if any vreg/op uses 256-bit YMM
     pub has_calls: bool,           // true if function has CALL*/FIBER_SWAP
+    pub fast_o0: bool,             // true for -O0 fast dev codegen (skips O3 loop/coalesce/jtab work)
+    pub prof_en: bool,
+    pub prof_cfg_ns: i64,
+    pub prof_p1_ns: i64,
+    pub prof_p23_ns: i64,
+    pub prof_p4_ns: i64,
+    pub prof_p5_ns: i64,
+    pub prof_p67_ns: i64,
     pub scratch_off: i64,          // negative RBP offset of 32-byte internal scratch slot
     pub num_spills: i64,           // number of spilled vregs
     pub live_out_words: i64,       // bitset words per block in `live_out`
@@ -273,6 +292,8 @@ pub struct RegAllocResult {
     cfg_dom_path: Vec[i64],
     cfg_loop_stamp: Vec[i64],
     cfg_loop_work: Vec[i64],
+    n_lv: i64,
+    lv_cap: i64,
     lv_to_vreg: Vec[i64],
     lv_is_flt: Vec[i64],
     lv_ty: Vec[i64],
@@ -503,12 +524,14 @@ fn reset_vec_val(mut v: Vec[i64], n: i64, val: i64) {
 // 3. Bitset Helpers for Exact Backward Dataflow Liveness
 // ===========================================================================
 
+@inline
 fn bs_set(mut bits: Vec[i64], row: i64, words: i64, lv: i64) {
     let wi = row * words + (lv >> 6)
     let mask = 1 << (lv & 63)
     bits[wi] = bits[wi] | mask
 }
 
+@inline
 fn bs_get(bits: Vec[i64], row: i64, words: i64, lv: i64) -> bool {
     let wi = row * words + (lv >> 6)
     ((bits[wi] >> (lv & 63)) & 1) != 0
@@ -635,30 +658,55 @@ fn interval_crosses_any(positions: Vec[i64], st: i64, en: i64) -> bool {
     false
 }
 
+fn ra_grow_lv(mut res: RegAllocResult, need: i64) {
+    var cap = res.lv_cap
+    if cap < 256 { cap = 256 }
+    while cap < need { cap = cap * 2 }
+    ensure_vec_len(mut res.lv_to_vreg, cap, 0)
+    ensure_vec_len(mut res.lv_ty, cap, 0)
+    ensure_vec_len(mut res.lv_is_flt, cap, 0)
+    ensure_vec_len(mut res.lv_def_rpo, cap, -1)
+    ensure_vec_len(mut res.lv_glv, cap, -1)
+    ensure_vec_len(mut res.iv_start, cap, 1000000000)
+    ensure_vec_len(mut res.iv_end, cap, -1)
+    ensure_vec_len(mut res.iv_weight, cap, 1)
+    ensure_vec_len(mut res.iv_hint, cap, -1)
+    ensure_vec_len(mut res.iv_partner, cap, -1)
+    ensure_vec_len(mut res.iv_cross_call, cap, 0)
+    ensure_vec_len(mut res.iv_cross_sys, cap, 0)
+    ensure_vec_len(mut res.iv_cross_div, cap, 0)
+    res.lv_cap = cap
+}
+
 // Slow-path vreg interning (called only on first encounter of `v` in a function).
-// Stores `lv + 1` in `vreg_to_lv` so fresh zeroed arrays need zero init loops!
-// Also initializes interval metadata in-place so we avoid 8 separate reset loops!
+// Stores `lv + 1` in `vreg_to_lv` so fresh zeroed arrays need zero init loops,
+// and writes directly into pre-sized flat `lv_*`/`iv_*` arrays (ZERO `Vec.push` calls!).
 fn intern_lv_slow(mut res: RegAllocResult, m: MirMod, v: i64) -> i64 {
-    let lv = res.lv_to_vreg.len()
+    let lv = res.n_lv
+    res.n_lv = lv + 1
+    if lv >= res.lv_cap { ra_grow_lv(mut res, lv + 256) }
     res.vreg_to_lv[v] = lv + 1
     res.vreg_uses[v] = 0
-    res.lv_to_vreg.push(v)
+    res.lv_to_vreg[lv] = v
     let ty = m.vreg_ty[v]
-    res.lv_ty.push(ty)
-    res.lv_is_flt.push(if x64_ty_is_xmm(ty) { 1 } else { 0 })
-    res.lv_def_rpo.push(-1)
-    res.lv_glv.push(-1)
-    res.iv_start.push(1000000000)
-    res.iv_end.push(-1)
-    res.iv_weight.push(1)
-    res.iv_hint.push(-1)
-    res.iv_partner.push(-1)
-    res.iv_cross_call.push(0)
-    res.iv_cross_sys.push(0)
-    res.iv_cross_div.push(0)
+    res.lv_ty[lv] = ty
+    res.lv_is_flt[lv] = if x64_ty_is_xmm(ty) { 1 } else { 0 }
+    res.lv_def_rpo[lv] = -1
+    res.lv_glv[lv] = -1
+    res.iv_start[lv] = 1000000000
+    res.iv_end[lv] = -1
+    res.iv_hint[lv] = -1
+    res.iv_cross_call[lv] = 0
+    res.iv_cross_sys[lv] = 0
+    res.iv_cross_div[lv] = 0
+    if !res.fast_o0 {
+        res.iv_weight[lv] = 1
+        res.iv_partner[lv] = -1
+    }
     lv
 }
 
+@inline
 fn mark_glv_res(mut res: RegAllocResult, lv: i64) -> i64 {
     let existing = res.lv_glv[lv]
     if existing >= 0 { return existing }
@@ -684,6 +732,7 @@ fn x64_tailcall_spills_stack(m: MirMod, iid: i64) -> bool {
 }
 
 // Returns `true` if `reg` is permitted for GPR interval `lv`.
+@inline
 fn gpr_reg_allowed(reg: i64, must_callee: bool, allow_rbp: bool) -> bool {
     if reg < 0 || reg > 15 { return false }
     if reg == RSP || reg == SCRATCH_GPR { return false }
@@ -693,6 +742,7 @@ fn gpr_reg_allowed(reg: i64, must_callee: bool, allow_rbp: bool) -> bool {
 }
 
 // Returns `true` if `reg` is permitted for XMM/YMM interval `lv`.
+@inline
 fn xmm_reg_allowed(reg: i64, must_spill: bool, xmm_limit: i64) -> bool {
     if must_spill { return false }
     reg >= 0 && reg < xmm_limit
@@ -701,6 +751,7 @@ fn xmm_reg_allowed(reg: i64, must_spill: bool, xmm_limit: i64) -> bool {
 // Spill priority score: higher means MORE costly to spill (keep in register).
 // Combines loop-weighted use count with inverse length so tight hot intervals
 // win registers over long cold intervals.
+@inline
 fn spill_score(weight: i64, st: i64, en: i64) -> i64 {
     var len = en - st
     if len < 1 { len = 1 }
@@ -710,6 +761,7 @@ fn spill_score(weight: i64, st: i64, en: i64) -> i64 {
 
 // Runs Wimmer/Mössenböck linear scan for one register class (`is_flt_cls`: 0=GPR, 1=XMM/YMM)
 // using reusable scratch vectors in `res`.
+@hot
 fn run_linear_scan_res(
     mut res: RegAllocResult,
     is_flt_cls: i64,
@@ -721,6 +773,7 @@ fn run_linear_scan_res(
 ) {
     let n = if is_flt_cls != 0 { res.xmm_order.len() } else { res.gpr_order.len() }
     if n == 0 { return }
+    let fast_o0 = res.fast_o0
 
     res.ls_active.clear()
     var r: i64 = 0
@@ -728,7 +781,7 @@ fn run_linear_scan_res(
         res.ls_reg_owner[r] = -1
         r += 1
     }
-    reset_vec_val(mut res.ls_pin_until, n_lv, -1)
+    if !fast_o0 { reset_vec_val(mut res.ls_pin_until, n_lv, -1) }
     // A permanent owner outside the active set blocks both hints and the
     // normal preference lists. It can never expire or be evicted for a spill.
     if reserve_r15 { res.ls_reg_owner[R15] = n }
@@ -770,22 +823,24 @@ fn run_linear_scan_res(
         }
 
         // 2b. Zero-copy PHI back-edge coalescing
-        let rp = res.iv_reuse_phi[cur]
-        if rp >= 0 {
-            let rpreg = res.lv_reg[rp]
-            if rpreg >= 0 && res.ls_reg_owner[rpreg] == rp {
-                let ok_rp = if is_flt_cls == 0 {
-                    gpr_reg_allowed(rpreg, must_callee_gpr, allow_rbp)
-                } else {
-                    xmm_reg_allowed(rpreg, false, xmm_limit)
-                }
-                if ok_rp {
-                    res.lv_reg[cur] = rpreg
-                    if cur_en > res.ls_pin_until[rp] {
-                        res.ls_pin_until[rp] = cur_en
+        if !fast_o0 {
+            let rp = res.iv_reuse_phi[cur]
+            if rp >= 0 {
+                let rpreg = res.lv_reg[rp]
+                if rpreg >= 0 && res.ls_reg_owner[rpreg] == rp {
+                    let ok_rp = if is_flt_cls == 0 {
+                        gpr_reg_allowed(rpreg, must_callee_gpr, allow_rbp)
+                    } else {
+                        xmm_reg_allowed(rpreg, false, xmm_limit)
                     }
-                    oi += 1
-                    continue
+                    if ok_rp {
+                        res.lv_reg[cur] = rpreg
+                        if cur_en > res.ls_pin_until[rp] {
+                            res.ls_pin_until[rp] = cur_en
+                        }
+                        oi += 1
+                        continue
+                    }
                 }
             }
         }
@@ -793,7 +848,7 @@ fn run_linear_scan_res(
         // 3. Try preferred ABI / coalescing hint register first
         var chosen: i64 = -1
         var pref = res.iv_hint[cur]
-        if pref < 0 {
+        if pref < 0 && !fast_o0 {
             let partner = res.iv_partner[cur]
             if partner >= 0 && res.lv_reg[partner] >= 0 {
                 pref = res.lv_reg[partner]
@@ -874,38 +929,60 @@ fn run_linear_scan_res(
         }
 
         // 6. No free register -> evict lowest-spill-cost / furthest-end active interval
-        let cur_score = spill_score(res.iv_weight[cur], cur_st, cur_en)
         var best_ai: i64 = -1
-        var best_score: i64 = cur_score
-        var best_end: i64 = cur_en
-
-        ai = 0
-        while ai < res.ls_active.len() {
-            let act = res.ls_active[ai]
-            let act_reg = res.lv_reg[act]
-            let in_pool = res.ls_pin_until[act] < cur_st && (if is_flt_cls == 0 {
-                gpr_reg_allowed(act_reg, must_callee_gpr, allow_rbp)
-            } else {
-                xmm_reg_allowed(act_reg, false, xmm_limit)
-            })
-            if in_pool {
-                let s = spill_score(res.iv_weight[act], res.iv_start[act], res.iv_end[act])
-                let e = res.iv_end[act]
-                if best_ai < 0 {
-                    if s < cur_score || (s == cur_score && e > cur_en) {
-                        best_ai = ai
-                        best_score = s
-                        best_end = e
-                    }
+        if fast_o0 {
+            var best_end: i64 = cur_en
+            ai = 0
+            while ai < res.ls_active.len() {
+                let act = res.ls_active[ai]
+                let act_reg = res.lv_reg[act]
+                let in_pool = if is_flt_cls == 0 {
+                    gpr_reg_allowed(act_reg, must_callee_gpr, allow_rbp)
                 } else {
-                    if s < best_score || (s == best_score && e > best_end) {
+                    xmm_reg_allowed(act_reg, false, xmm_limit)
+                }
+                if in_pool {
+                    let e = res.iv_end[act]
+                    if e > best_end {
                         best_ai = ai
-                        best_score = s
                         best_end = e
                     }
                 }
+                ai += 1
             }
-            ai += 1
+        } else {
+            let cur_score = spill_score(res.iv_weight[cur], cur_st, cur_en)
+            var best_score: i64 = cur_score
+            var best_end: i64 = cur_en
+
+            ai = 0
+            while ai < res.ls_active.len() {
+                let act = res.ls_active[ai]
+                let act_reg = res.lv_reg[act]
+                let in_pool = res.ls_pin_until[act] < cur_st && (if is_flt_cls == 0 {
+                    gpr_reg_allowed(act_reg, must_callee_gpr, allow_rbp)
+                } else {
+                    xmm_reg_allowed(act_reg, false, xmm_limit)
+                })
+                if in_pool {
+                    let s = spill_score(res.iv_weight[act], res.iv_start[act], res.iv_end[act])
+                    let e = res.iv_end[act]
+                    if best_ai < 0 {
+                        if s < cur_score || (s == cur_score && e > cur_en) {
+                            best_ai = ai
+                            best_score = s
+                            best_end = e
+                        }
+                    } else {
+                        if s < best_score || (s == best_score && e > best_end) {
+                            best_ai = ai
+                            best_score = s
+                            best_end = e
+                        }
+                    }
+                }
+                ai += 1
+            }
         }
 
         if best_ai >= 0 {
@@ -940,9 +1017,10 @@ pub fn x64_regalloc_fn(m: MirMod, fid: i64) -> RegAllocResult {
 /// Zero loops over `total_vregs`/`total_bbs`: OS demand-paging faults only pages
 /// actually touched by this worker's shard of functions!
 pub fn x64_regalloc_new_worker(m: MirMod) -> RegAllocResult {
-    let total_vregs = m.vreg_ty.len()
-    let total_insts = m.in_op.len()
-    let total_bbs = m.bb_first.len()
+    x64_regalloc_new_sized(m.vreg_ty.len(), m.in_op.len(), m.bb_first.len())
+}
+
+pub fn x64_regalloc_new_sized(total_vregs: i64, total_insts: i64, total_bbs: i64) -> RegAllocResult {
     var res = RegAllocResult {
         fid: -1,
         vreg_loc: Vec[i64].zeroed(total_vregs),
@@ -955,6 +1033,14 @@ pub fn x64_regalloc_new_worker(m: MirMod) -> RegAllocResult {
         is_float_reg: Vec[i64].new(),
         uses_ymm: false,
         has_calls: false,
+        fast_o0: false,
+        prof_en: false,
+        prof_cfg_ns: 0,
+        prof_p1_ns: 0,
+        prof_p23_ns: 0,
+        prof_p4_ns: 0,
+        prof_p5_ns: 0,
+        prof_p67_ns: 0,
         scratch_off: 0,
         num_spills: 0,
         live_out_words: 0,
@@ -997,11 +1083,13 @@ pub fn x64_regalloc_new_worker(m: MirMod) -> RegAllocResult {
         cfg_dom_path: Vec[i64].with_capacity(64),
         cfg_loop_stamp: Vec[i64].with_capacity(64),
         cfg_loop_work: Vec[i64].with_capacity(64),
-        lv_to_vreg: Vec[i64].with_capacity(128),
-        lv_is_flt: Vec[i64].with_capacity(128),
-        lv_ty: Vec[i64].with_capacity(128),
-        lv_def_rpo: Vec[i64].with_capacity(128),
-        lv_glv: Vec[i64].with_capacity(128),
+        n_lv: 0,
+        lv_cap: 256,
+        lv_to_vreg: Vec[i64].zeroed(256),
+        lv_is_flt: Vec[i64].zeroed(256),
+        lv_ty: Vec[i64].zeroed(256),
+        lv_def_rpo: Vec[i64].zeroed(256),
+        lv_glv: Vec[i64].zeroed(256),
         glv_to_lv: Vec[i64].with_capacity(64),
         bb_start: Vec[i64].with_capacity(64),
         bb_end: Vec[i64].with_capacity(64),
@@ -1015,14 +1103,14 @@ pub fn x64_regalloc_new_worker(m: MirMod) -> RegAllocResult {
         phi_use_out: Vec[i64].with_capacity(256),
         live_in: Vec[i64].with_capacity(256),
         live_out: Vec[i64].with_capacity(256),
-        iv_start: Vec[i64].with_capacity(128),
-        iv_end: Vec[i64].with_capacity(128),
-        iv_weight: Vec[i64].with_capacity(128),
-        iv_hint: Vec[i64].with_capacity(128),
-        iv_partner: Vec[i64].with_capacity(128),
-        iv_cross_call: Vec[i64].with_capacity(128),
-        iv_cross_sys: Vec[i64].with_capacity(128),
-        iv_cross_div: Vec[i64].with_capacity(128),
+        iv_start: Vec[i64].zeroed(256),
+        iv_end: Vec[i64].zeroed(256),
+        iv_weight: Vec[i64].zeroed(256),
+        iv_hint: Vec[i64].zeroed(256),
+        iv_partner: Vec[i64].zeroed(256),
+        iv_cross_call: Vec[i64].zeroed(256),
+        iv_cross_sys: Vec[i64].zeroed(256),
+        iv_cross_div: Vec[i64].zeroed(256),
         iv_reuse_phi: Vec[i64].with_capacity(128),
         cur_live: Vec[i64].with_capacity(32),
         blk_iids: Vec[i64].with_capacity(64),
@@ -1300,10 +1388,40 @@ fn x64_build_cfg_into(m: MirMod, fid: i64, mut res: RegAllocResult) {
         r += 1
     }
 
-    // Acyclic (DAG) functions have zero natural loops: skip dominators & loop discovery!
-    if !has_back { return }
+    // Acyclic (DAG) functions and -O0 fast dev codegen have zero loop analysis!
+    if !has_back || res.fast_o0 { return }
 
-    // 3. Cooper-Harvey-Kennedy iterative dominator tree
+    // Reuse precomputed loop depths from `mir_opt` Stage 6 whenever populated (eliminates
+    // redundant Cooper-Harvey-Kennedy dominator tree + natural loop DFS in codegen!).
+    var any_pre_depth = false
+    r = 0
+    while r < n {
+        let d = m.bb_loop_depth[res.rpo[r]]
+        if d > 0 {
+            res.cfg_loop_depth[r] = d
+            any_pre_depth = true
+        }
+        r += 1
+    }
+    if any_pre_depth {
+        r = 0
+        while r < n {
+            let ss = res.cfg_succ_start[r]
+            let sl = res.cfg_succ_len[r]
+            var k: i64 = 0
+            while k < sl {
+                let h = res.cfg_succs[ss + k]
+                if h <= r && res.cfg_loop_depth[h] > 0 {
+                    res.cfg_is_loop_hdr[h] = 1
+                }
+                k += 1
+            }
+            r += 1
+        }
+        return
+    }
+
+    // 3. Cooper-Harvey-Kennedy iterative dominator tree (fallback for unoptimized raw MIR)
     reset_vec_val(mut res.cfg_idom, n, -1)
     res.cfg_idom[0] = 0
     var changed = true
@@ -1447,7 +1565,13 @@ pub fn x64_regalloc_finish_fn(mut res: RegAllocResult) {
 /// Fast zero-allocation CFG + register allocation entrypoint for module codegen.
 /// Caller must call `x64_regalloc_finish_fn(mut res)` once done emitting `fid`.
 pub fn x64_regalloc_fn_into(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult) {
-    x64_build_cfg_into(m, fid, mut res)
+    if res.prof_en {
+        let t0 = time.now_ns()
+        x64_build_cfg_into(m, fid, mut res)
+        res.prof_cfg_ns += time.now_ns() - t0
+    } else {
+        x64_build_cfg_into(m, fid, mut res)
+    }
     x64_regalloc_core(m, fid, darwin, mut res)
 }
 
@@ -1505,6 +1629,7 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
     x64_regalloc_finish_fn(mut res)
 }
 
+@inline
 fn glv_bs_get(bits: Vec[i64], row: i64, words: i64, glv: i64) -> bool {
     if glv < 0 { return false }
     let wi = row * words + (glv >> 6)
@@ -1524,25 +1649,16 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
     res.has_calls = false
     let n_rpo = res.cfg_n_rpo
     if n_rpo == 0 { return }
+    let prof_en = res.prof_en
+    let tp_p1 = if prof_en { time.now_ns() } else { 0 }
+    let fast_o0 = res.fast_o0
 
     // 1. SINGLE-PASS instruction scan: intern vregs, count exact `vreg_uses`,
     //    classify cross-block (global) vregs, record sparse `use_set`/`phi_use_out`
     //    entries, build initial live intervals/weights/ABI/coalescing hints, and
     //    cache packed per-instruction flags (eliminates 2 full instruction passes!).
-    res.lv_to_vreg.clear()
-    res.lv_is_flt.clear()
-    res.lv_ty.clear()
-    res.lv_def_rpo.clear()
-    res.lv_glv.clear()
+    res.n_lv = 0
     res.glv_to_lv.clear()
-    res.iv_start.clear()
-    res.iv_end.clear()
-    res.iv_weight.clear()
-    res.iv_hint.clear()
-    res.iv_partner.clear()
-    res.iv_cross_call.clear()
-    res.iv_cross_sys.clear()
-    res.iv_cross_div.clear()
     res.use_rec_r.clear()
     res.use_rec_glv.clear()
     res.phi_rec_r.clear()
@@ -1600,7 +1716,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
 
     ensure_vec_len(mut res.cfg_cond_depth, n_rpo, 0)
     res.cfg_cond_depth[0] = 0
-    if !single_block {
+    if !single_block && !res.fast_o0 {
         var cr: i64 = 1
         while cr < n_rpo {
             let ps = res.cfg_pred_start[cr]
@@ -1637,8 +1753,8 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
         let bb = res.rpo[r]
         let bs = pos
         res.bb_start[r] = bs
-        var lw = loop_spill_weight(res.cfg_loop_depth[r])
-        let cd = res.cfg_cond_depth[r]
+        var lw = if res.fast_o0 { 1 } else { loop_spill_weight(res.cfg_loop_depth[r]) }
+        let cd = if res.fast_o0 { 0 } else { res.cfg_cond_depth[r] }
         if cd > 0 && lw > 1 {
             lw = lw >> cd
             if lw < 1 { lw = 1 }
@@ -1683,12 +1799,17 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                             if res.iv_partner[dlv] < 0 { res.iv_partner[dlv] = ilv }
                             if res.iv_partner[ilv] < 0 { res.iv_partner[ilv] = dlv }
                         }
-                        if !single_block && pbb >= 0 && x64_const_inst(m, iv) < 0 {
-                            let pr = res.bb_rpo[pbb] - 1
-                            if pr >= 0 {
-                                let iglv = mark_glv_res(mut res, ilv)
-                                res.phi_rec_r.push(pr)
-                                res.phi_rec_glv.push(iglv)
+                        if !single_block && pbb >= 0 {
+                            let idi = m.vreg_def[iv]
+                            if idi < 0 || m.in_op[idi] != MOP_CONST_I64 || m.in_dead[idi] != 0 {
+                                let pr = res.bb_rpo[pbb] - 1
+                                if pr >= 0 {
+                                    let iglv = mark_glv_res(mut res, ilv)
+                                    if !fast_o0 {
+                                        res.phi_rec_r.push(pr)
+                                        res.phi_rec_glv.push(iglv)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1696,6 +1817,9 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                 }
                 if dlv >= 0 && res.lv_def_rpo[dlv] == -1 {
                     res.lv_def_rpo[dlv] = r
+                }
+                if res.fast_o0 && !single_block && dlv >= 0 {
+                    let _ = mark_glv_res(mut res, dlv)
                 }
                 iid = m.in_next[iid]
                 continue
@@ -1807,8 +1931,10 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                         res.iv_weight[alv] = res.iv_weight[alv] + lw
                         if !single_block && res.lv_def_rpo[alv] != r {
                             let aglv = mark_glv_res(mut res, alv)
-                            res.use_rec_r.push(r)
-                            res.use_rec_glv.push(aglv)
+                            if !fast_o0 {
+                                res.use_rec_r.push(r)
+                                res.use_rec_glv.push(aglv)
+                            }
                         }
                     }
                 }
@@ -1825,8 +1951,10 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                         res.iv_weight[blv] = res.iv_weight[blv] + lw
                         if !single_block && res.lv_def_rpo[blv] != r {
                             let bglv = mark_glv_res(mut res, blv)
-                            res.use_rec_r.push(r)
-                            res.use_rec_glv.push(bglv)
+                            if !fast_o0 {
+                                res.use_rec_r.push(r)
+                                res.use_rec_glv.push(bglv)
+                            }
                         }
                     }
                 }
@@ -1843,8 +1971,10 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                         res.iv_weight[clv] = res.iv_weight[clv] + lw
                         if !single_block && res.lv_def_rpo[clv] != r {
                             let cglv = mark_glv_res(mut res, clv)
-                            res.use_rec_r.push(r)
-                            res.use_rec_glv.push(cglv)
+                            if !fast_o0 {
+                                res.use_rec_r.push(r)
+                                res.use_rec_glv.push(cglv)
+                            }
                         }
                     }
                 }
@@ -1865,18 +1995,26 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                         if alv < 0 { alv = intern_lv_slow(mut res, m, av) }
                         res.vreg_uses[av] = res.vreg_uses[av] + 1
                         if (op_mask & 8) != 0 {
-                            let skip_const = is_call_like && x64_const_inst(m, av) >= 0
+                            var skip_const = false
+                            if is_call_like {
+                                let adi = m.vreg_def[av]
+                                if adi >= 0 && m.in_op[adi] == MOP_CONST_I64 && m.in_dead[adi] == 0 {
+                                    skip_const = true
+                                }
+                            }
                             if !skip_const {
                                 if p < res.iv_start[alv] { res.iv_start[alv] = p }
                                 if p > res.iv_end[alv] { res.iv_end[alv] = p }
                                 res.iv_weight[alv] = res.iv_weight[alv] + lw
                                 if !single_block && res.lv_def_rpo[alv] != r {
                                     let aglv = mark_glv_res(mut res, alv)
-                                    res.use_rec_r.push(r)
-                                    res.use_rec_glv.push(aglv)
+                                    if !fast_o0 {
+                                        res.use_rec_r.push(r)
+                                        res.use_rec_glv.push(aglv)
+                                    }
                                 }
                             }
-                            if is_call_like {
+                            if is_call_like && !fast_o0 {
                                 if res.lv_is_flt[alv] != 0 {
                                     if c_flt < 8 && res.iv_hint[alv] < 0 {
                                         res.iv_hint[alv] = x64_sysv_flt_reg(c_flt)
@@ -1889,6 +2027,13 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                                         res.iv_hint[alv] = x64_sysv_int_reg(c_int)
                                     }
                                     c_int += 1
+                                }
+                            } else if is_call_like {
+                                if res.lv_is_flt[alv] != 0 {
+                                    if c_flt >= 8 && m.vreg_ty[av] == MT_V256 {
+                                        has_stack_ymm_call = true
+                                    }
+                                    c_flt += 1
                                 }
                             }
                         }
@@ -1905,6 +2050,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                 if p + 1 > res.iv_end[dlv_cur] { res.iv_end[dlv_cur] = p + 1 }
                 res.iv_weight[dlv_cur] = res.iv_weight[dlv_cur] + lw
 
+                if !fast_o0 {
                 if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_SYSCALL {
                     res.iv_hint[dlv_cur] = if res.lv_is_flt[dlv_cur] != 0 { XMM0 } else { RAX }
                 } else if op == MOP_MULHI_U || op == MOP_SREM || op == MOP_UREM {
@@ -1949,17 +2095,20 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                         res.iv_partner[dlv_cur] = alv
                     }
                 }
+                }
             }
 
-            if op == MOP_SHA256RNDS2 && m.in_c[iid] >= 0 {
-                let clv = res.vreg_to_lv[m.in_c[iid]] - 1
-                if clv >= 0 && res.iv_hint[clv] < 0 {
-                    res.iv_hint[clv] = XMM0
-                }
-            } else if op == MOP_RET && m.in_a[iid] >= 0 {
-                let rlv = res.vreg_to_lv[m.in_a[iid]] - 1
-                if rlv >= 0 && res.iv_hint[rlv] < 0 {
-                    res.iv_hint[rlv] = if res.lv_is_flt[rlv] != 0 { XMM0 } else { RAX }
+            if !fast_o0 {
+                if op == MOP_SHA256RNDS2 && m.in_c[iid] >= 0 {
+                    let clv = res.vreg_to_lv[m.in_c[iid]] - 1
+                    if clv >= 0 && res.iv_hint[clv] < 0 {
+                        res.iv_hint[clv] = XMM0
+                    }
+                } else if op == MOP_RET && m.in_a[iid] >= 0 {
+                    let rlv = res.vreg_to_lv[m.in_a[iid]] - 1
+                    if rlv >= 0 && res.iv_hint[rlv] < 0 {
+                        res.iv_hint[rlv] = if res.lv_is_flt[rlv] != 0 { XMM0 } else { RAX }
+                    }
                 }
             }
 
@@ -1975,8 +2124,10 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
 
     res.uses_ymm = uses_ymm
     res.has_calls = has_any_call
+    let tp_p23 = if prof_en { time.now_ns() } else { 0 }
+    if prof_en { res.prof_p1_ns += tp_p23 - tp_p1 }
 
-    let n_lv = res.lv_to_vreg.len()
+    let n_lv = res.n_lv
     if n_lv == 0 {
         if res.alloca_iids.len() == 0 && !has_any_call && !needs_frame_scratch {
             res.omit_fp = true
@@ -1986,108 +2137,349 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
     }
 
     // 2. Exact Backward Bitset Liveness Analysis over cross-block (global) vregs ONLY!
-    //    Scatters `def_set`, `use_set`, and `phi_use_out` directly from Pass 1 records
-    //    without walking instructions again!
+    //    Uses ONLY 2 dense bitsets (`live_in`, `live_out`) + sparse `def_head`/`def_next`
+    //    (reusing `use_set`/`def_set`) + dirty-block worklist + hoisted successor offsets!
     let n_glv = res.glv_to_lv.len()
-    let g_words = if n_glv == 0 { 0 } else { (n_glv + 63) / 64 }
-    res.live_out_words = if single_block { 0 } else { g_words }
-    if !single_block && n_glv > 0 {
+    let g_words = if n_glv == 0 || res.fast_o0 { 0 } else { (n_glv + 63) / 64 }
+    res.live_out_words = if single_block || res.fast_o0 { 0 } else { g_words }
+    if !single_block && !res.fast_o0 && n_glv > 0 {
         let total_words = n_rpo * g_words
-        reset_vec_val(mut res.use_set, total_words, 0)
-        reset_vec_val(mut res.def_set, total_words, 0)
-        reset_vec_val(mut res.phi_use_out, total_words, 0)
         reset_vec_val(mut res.live_in, total_words, 0)
         reset_vec_val(mut res.live_out, total_words, 0)
+        // Reuse `use_set` as `def_head[0..n_rpo-1]`, `def_set` as `def_next[0..n_glv-1]`,
+        // `phi_use_out` as `dirty[0..n_rpo-1]`, and `cur_live[0..g_words-1]` as L1 def mask.
+        reset_vec_val(mut res.use_set, n_rpo, -1)
+        ensure_vec_len(mut res.def_set, n_glv, -1)
+        reset_vec_val(mut res.cur_live, g_words, 0)
 
         var gi: i64 = 0
         while gi < n_glv {
             let dr = res.lv_def_rpo[res.glv_to_lv[gi]]
-            if dr >= 0 { bs_set(mut res.def_set, dr, g_words, gi) }
+            if dr >= 0 {
+                res.def_set[gi] = res.use_set[dr]
+                res.use_set[dr] = gi
+            }
             gi += 1
         }
         var ui: i64 = 0
         let n_urec = res.use_rec_r.len()
         while ui < n_urec {
-            bs_set(mut res.use_set, res.use_rec_r[ui], g_words, res.use_rec_glv[ui])
+            bs_set(mut res.live_in, res.use_rec_r[ui], g_words, res.use_rec_glv[ui])
             ui += 1
         }
         var phi_i: i64 = 0
         let n_prec = res.phi_rec_r.len()
         while phi_i < n_prec {
-            bs_set(mut res.phi_use_out, res.phi_rec_r[phi_i], g_words, res.phi_rec_glv[phi_i])
+            bs_set(mut res.live_out, res.phi_rec_r[phi_i], g_words, res.phi_rec_glv[phi_i])
             phi_i += 1
         }
 
-        // Fixed-point backward liveness propagation:
-        // Acyclic (DAG) functions converge in exactly 1 reverse-RPO pass!
-        var changed = true
-        while changed {
-            changed = false
+        // Iteration 1: reverse-RPO pass over all blocks (converges immediately for DAGs!).
+        let has_back = res.cfg_has_back_edge
+        if has_back { reset_vec_val(mut res.phi_use_out, n_rpo, 0) }
+        var any_dirty = false
+
+        r = n_rpo - 1
+        while r >= 0 {
+            let ss = res.cfg_succ_start[r]
+            let sl = res.cfg_succ_len[r]
+            if sl > 0 {
+                let base = r * g_words
+                let dh = res.use_set[r]
+                if dh >= 0 {
+                    var g = dh
+                    while g >= 0 {
+                        let wi = g >> 6
+                        res.cur_live[wi] = res.cur_live[wi] | (1 << (g & 63))
+                        g = res.def_set[g]
+                    }
+                }
+                var in_chg = false
+                if sl == 1 {
+                    let s0b = res.cfg_succs[ss] * g_words
+                    if dh >= 0 {
+                        var w: i64 = 0
+                        while w < g_words {
+                            let old_out = res.live_out[base + w]
+                            let new_out = old_out | res.live_in[s0b + w]
+                            if new_out != 0 {
+                                if new_out != old_out { res.live_out[base + w] = new_out }
+                                let old_in = res.live_in[base + w]
+                                let new_in = old_in | (new_out & (res.cur_live[w] ^ -1))
+                                if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                            }
+                            w += 1
+                        }
+                    } else {
+                        var w: i64 = 0
+                        while w < g_words {
+                            let old_out = res.live_out[base + w]
+                            let new_out = old_out | res.live_in[s0b + w]
+                            if new_out != 0 {
+                                if new_out != old_out { res.live_out[base + w] = new_out }
+                                let old_in = res.live_in[base + w]
+                                let new_in = old_in | new_out
+                                if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                            }
+                            w += 1
+                        }
+                    }
+                } else if sl == 2 {
+                    let s0b = res.cfg_succs[ss] * g_words
+                    let s1b = res.cfg_succs[ss + 1] * g_words
+                    if dh >= 0 {
+                        var w: i64 = 0
+                        while w < g_words {
+                            let old_out = res.live_out[base + w]
+                            let new_out = old_out | res.live_in[s0b + w] | res.live_in[s1b + w]
+                            if new_out != 0 {
+                                if new_out != old_out { res.live_out[base + w] = new_out }
+                                let old_in = res.live_in[base + w]
+                                let new_in = old_in | (new_out & (res.cur_live[w] ^ -1))
+                                if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                            }
+                            w += 1
+                        }
+                    } else {
+                        var w: i64 = 0
+                        while w < g_words {
+                            let old_out = res.live_out[base + w]
+                            let new_out = old_out | res.live_in[s0b + w] | res.live_in[s1b + w]
+                            if new_out != 0 {
+                                if new_out != old_out { res.live_out[base + w] = new_out }
+                                let old_in = res.live_in[base + w]
+                                let new_in = old_in | new_out
+                                if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                            }
+                            w += 1
+                        }
+                    }
+                } else {
+                    var w: i64 = 0
+                    while w < g_words {
+                        var new_out = res.live_out[base + w]
+                        var si: i64 = 0
+                        while si < sl {
+                            new_out = new_out | res.live_in[res.cfg_succs[ss + si] * g_words + w]
+                            si += 1
+                        }
+                        if new_out != 0 {
+                            if new_out != res.live_out[base + w] { res.live_out[base + w] = new_out }
+                            let old_in = res.live_in[base + w]
+                            let new_in = old_in | (new_out & (res.cur_live[w] ^ -1))
+                            if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                        }
+                        w += 1
+                    }
+                }
+                if dh >= 0 {
+                    var g = dh
+                    while g >= 0 {
+                        res.cur_live[g >> 6] = 0
+                        g = res.def_set[g]
+                    }
+                }
+                if has_back && in_chg {
+                    let ps = res.cfg_pred_start[r]
+                    let pl = res.cfg_pred_len[r]
+                    var pk: i64 = 0
+                    while pk < pl {
+                        let p = res.cfg_preds[ps + pk]
+                        if p >= r {
+                            res.phi_use_out[p] = 1
+                            any_dirty = true
+                        }
+                        pk += 1
+                    }
+                }
+            }
+            r -= 1
+        }
+
+        // Iterations 2+: visit ONLY dirty blocks in reverse-RPO order until fixed point!
+        while any_dirty {
+            any_dirty = false
             r = n_rpo - 1
             while r >= 0 {
-                let base = r * g_words
-                let ss = res.cfg_succ_start[r]
-                let sl = res.cfg_succ_len[r]
-
-                var w: i64 = 0
-                while w < g_words {
-                    var new_out = res.phi_use_out[base + w]
-                    var si: i64 = 0
-                    while si < sl {
-                        let sr = res.cfg_succs[ss + si]
-                        new_out = new_out | res.live_in[sr * g_words + w]
-                        si += 1
+                if res.phi_use_out[r] != 0 {
+                    res.phi_use_out[r] = 0
+                    let ss = res.cfg_succ_start[r]
+                    let sl = res.cfg_succ_len[r]
+                    if sl > 0 {
+                        let base = r * g_words
+                        let dh = res.use_set[r]
+                        if dh >= 0 {
+                            var g = dh
+                            while g >= 0 {
+                                let wi = g >> 6
+                                res.cur_live[wi] = res.cur_live[wi] | (1 << (g & 63))
+                                g = res.def_set[g]
+                            }
+                        }
+                        var in_chg = false
+                        if sl == 1 {
+                            let s0b = res.cfg_succs[ss] * g_words
+                            if dh >= 0 {
+                                var w: i64 = 0
+                                while w < g_words {
+                                    let old_out = res.live_out[base + w]
+                                    let new_out = old_out | res.live_in[s0b + w]
+                                    if new_out != old_out {
+                                        res.live_out[base + w] = new_out
+                                        let old_in = res.live_in[base + w]
+                                        let new_in = old_in | (new_out & (res.cur_live[w] ^ -1))
+                                        if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                                    }
+                                    w += 1
+                                }
+                            } else {
+                                var w: i64 = 0
+                                while w < g_words {
+                                    let old_out = res.live_out[base + w]
+                                    let new_out = old_out | res.live_in[s0b + w]
+                                    if new_out != old_out {
+                                        res.live_out[base + w] = new_out
+                                        let old_in = res.live_in[base + w]
+                                        let new_in = old_in | new_out
+                                        if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                                    }
+                                    w += 1
+                                }
+                            }
+                        } else if sl == 2 {
+                            let s0b = res.cfg_succs[ss] * g_words
+                            let s1b = res.cfg_succs[ss + 1] * g_words
+                            if dh >= 0 {
+                                var w: i64 = 0
+                                while w < g_words {
+                                    let old_out = res.live_out[base + w]
+                                    let new_out = old_out | res.live_in[s0b + w] | res.live_in[s1b + w]
+                                    if new_out != old_out {
+                                        res.live_out[base + w] = new_out
+                                        let old_in = res.live_in[base + w]
+                                        let new_in = old_in | (new_out & (res.cur_live[w] ^ -1))
+                                        if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                                    }
+                                    w += 1
+                                }
+                            } else {
+                                var w: i64 = 0
+                                while w < g_words {
+                                    let old_out = res.live_out[base + w]
+                                    let new_out = old_out | res.live_in[s0b + w] | res.live_in[s1b + w]
+                                    if new_out != old_out {
+                                        res.live_out[base + w] = new_out
+                                        let old_in = res.live_in[base + w]
+                                        let new_in = old_in | new_out
+                                        if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                                    }
+                                    w += 1
+                                }
+                            }
+                        } else {
+                            var w: i64 = 0
+                            while w < g_words {
+                                let old_out = res.live_out[base + w]
+                                var new_out = old_out
+                                var si: i64 = 0
+                                while si < sl {
+                                    new_out = new_out | res.live_in[res.cfg_succs[ss + si] * g_words + w]
+                                    si += 1
+                                }
+                                if new_out != old_out {
+                                    res.live_out[base + w] = new_out
+                                    let old_in = res.live_in[base + w]
+                                    let new_in = old_in | (new_out & (res.cur_live[w] ^ -1))
+                                    if new_in != old_in { res.live_in[base + w] = new_in; in_chg = true }
+                                }
+                                w += 1
+                            }
+                        }
+                        if dh >= 0 {
+                            var g = dh
+                            while g >= 0 {
+                                res.cur_live[g >> 6] = 0
+                                g = res.def_set[g]
+                            }
+                        }
+                        if in_chg {
+                            let ps = res.cfg_pred_start[r]
+                            let pl = res.cfg_pred_len[r]
+                            var pk: i64 = 0
+                            while pk < pl {
+                                let p = res.cfg_preds[ps + pk]
+                                res.phi_use_out[p] = 1
+                                if p >= r { any_dirty = true }
+                                pk += 1
+                            }
+                        }
                     }
-                    let new_in = res.use_set[base + w] | (new_out & (res.def_set[base + w] ^ -1))
-                    if new_out != res.live_out[base + w] || new_in != res.live_in[base + w] {
-                        res.live_out[base + w] = new_out
-                        res.live_in[base + w] = new_in
-                        changed = true
-                    }
-                    w += 1
                 }
                 r -= 1
             }
-            if !res.cfg_has_back_edge { break }
         }
 
-        // 3. Extend live intervals from `live_in` / `live_out` bitsets using CTZ!
+        // 3. Extend live intervals from `live_in` / `live_out` in O(n_glv) CTZ steps!
+        //    Reuse `use_set[0..g_words-1]` as `seen_start` and `def_set[0..g_words-1]` as `seen_end`.
+        reset_vec_val(mut res.use_set, g_words, 0)
+        reset_vec_val(mut res.def_set, g_words, 0)
         r = 0
         while r < n_rpo {
             let bs = res.bb_start[r]
-            let be_m1 = res.bb_end[r] - 1
             let row_base = r * g_words
             var w: i64 = 0
             while w < g_words {
-                let in_bits = res.live_in[row_base + w]
-                let out_bits = res.live_out[row_base + w]
-                var both = in_bits | out_bits
-                while both != 0 {
-                    let bit = bits.ctz(both)
-                    let glv = (w << 6) + bit
-                    if glv < n_glv {
-                        let cur_lv = res.glv_to_lv[glv]
-                        let is_in = ((in_bits >> bit) & 1) != 0
-                        let is_out = ((out_bits >> bit) & 1) != 0
-                        if is_in && is_out {
+                let seen = res.use_set[w]
+                var fresh = res.live_in[row_base + w] & (seen ^ -1)
+                if fresh != 0 {
+                    res.use_set[w] = seen | fresh
+                    while fresh != 0 {
+                        let bit = bits.ctz(fresh)
+                        let glv = (w << 6) + bit
+                        if glv < n_glv {
+                            let cur_lv = res.glv_to_lv[glv]
                             if bs < res.iv_start[cur_lv] { res.iv_start[cur_lv] = bs }
-                            if be_m1 > res.iv_end[cur_lv] { res.iv_end[cur_lv] = be_m1 }
-                        } else if is_in {
-                            if bs < res.iv_start[cur_lv] { res.iv_start[cur_lv] = bs }
-                            if bs > res.iv_end[cur_lv] { res.iv_end[cur_lv] = bs }
-                        } else if is_out {
-                            if be_m1 > res.iv_end[cur_lv] { res.iv_end[cur_lv] = be_m1 }
                         }
+                        fresh = fresh & (fresh - 1)
                     }
-                    both = both & (both - 1)
                 }
                 w += 1
             }
             r += 1
         }
+        r = n_rpo - 1
+        while r >= 0 {
+            let bs = res.bb_start[r]
+            let be_m1 = res.bb_end[r] - 1
+            let row_base = r * g_words
+            var w: i64 = 0
+            while w < g_words {
+                let seen = res.def_set[w]
+                let in_b = res.live_in[row_base + w]
+                let out_b = res.live_out[row_base + w]
+                var fresh = (in_b | out_b) & (seen ^ -1)
+                if fresh != 0 {
+                    res.def_set[w] = seen | fresh
+                    while fresh != 0 {
+                        let bit = bits.ctz(fresh)
+                        let glv = (w << 6) + bit
+                        if glv < n_glv {
+                            let cur_lv = res.glv_to_lv[glv]
+                            let ep = if ((out_b >> bit) & 1) != 0 { be_m1 } else { bs }
+                            if ep > res.iv_end[cur_lv] { res.iv_end[cur_lv] = ep }
+                        }
+                        fresh = fresh & (fresh - 1)
+                    }
+                }
+                w += 1
+            }
+            r -= 1
+        }
     }
 
     // 4a. Exact per-block call, syscall, and div crossing analysis using cached `inst_flags`.
+    let tp_p4 = if prof_en { time.now_ns() } else { 0 }
+    if prof_en { res.prof_p23_ns += tp_p4 - tp_p23 }
     if g_words > 0 { ensure_vec_len(mut res.cur_live, g_words, 0) }
     r = 0
     while r < n_rpo {
@@ -2262,7 +2654,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
 
     // 4b. Detect zero-copy PHI back-edge & transitive diamond-PHI reuse pairs
     reset_vec_val(mut res.iv_reuse_phi, n_lv, -1)
-    if !single_block {
+    if !single_block && !res.fast_o0 {
         r = n_rpo - 1
         while r >= 0 {
             let bb = res.rpo[r]
@@ -2399,23 +2791,27 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
     }
 
     // 4c. Backward ABI hint propagation across dead-source 2-address chains
-    var hlv: i64 = n_lv - 1
-    while hlv >= 0 {
-        let h = res.iv_hint[hlv]
-        if h >= 0 {
-            let p = res.iv_partner[hlv]
-            if p >= 0 && res.iv_hint[p] < 0 &&
-               res.lv_is_flt[p] == res.lv_is_flt[hlv] &&
-               res.iv_cross_call[p] == res.iv_cross_call[hlv] &&
-               res.iv_cross_sys[p] == res.iv_cross_sys[hlv] &&
-               res.iv_cross_div[p] == res.iv_cross_div[hlv] &&
-               res.iv_end[p] <= res.iv_start[hlv] + 1
-            {
-                res.iv_hint[p] = h
+    if !fast_o0 {
+        var hlv: i64 = n_lv - 1
+        while hlv >= 0 {
+            let h = res.iv_hint[hlv]
+            if h >= 0 {
+                let p = res.iv_partner[hlv]
+                if p >= 0 && res.iv_hint[p] < 0 &&
+                   res.lv_is_flt[p] == res.lv_is_flt[hlv] &&
+                   res.iv_cross_call[p] == res.iv_cross_call[hlv] &&
+                   res.iv_cross_sys[p] == res.iv_cross_sys[hlv] &&
+                   res.iv_cross_div[p] == res.iv_cross_div[hlv] &&
+                   res.iv_end[p] <= res.iv_start[hlv] + 1
+                {
+                    res.iv_hint[p] = h
+                }
             }
+            hlv -= 1
         }
-        hlv -= 1
     }
+    let tp_p5 = if prof_en { time.now_ns() } else { 0 }
+    if prof_en { res.prof_p4_ns += tp_p5 - tp_p4 }
 
     res.gpr_order.clear()
     res.xmm_order.clear()
@@ -2427,25 +2823,30 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
         let is_fzero = di >= 0 && m.in_op[di] == MOP_CONST_F64 && m.in_imm[di] == 0
         let is_alloca_remat = di >= 0 && m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16
         let is_vsplat = di >= 0 && m.in_op[di] == MOP_VSPLAT
-        if (is_const || is_fzero || is_alloca_remat || is_vsplat) && res.iv_end[lv] == res.inst_pos[di] + 1 {
+        if (is_const || is_fzero || is_alloca_remat || (is_vsplat && !(res.fast_o0 && res.lv_glv[lv] >= 0))) && res.iv_end[lv] == res.inst_pos[di] + 1 {
             res.iv_end[lv] = -1
         }
         if res.iv_end[lv] >= res.iv_start[lv] {
-            let cheap_const = is_const && m.in_imm[di] >= -2147483648 && m.in_imm[di] <= 2147483647
-            if (cheap_const || is_alloca_remat) && (res.iv_cross_call[lv] != 0 || res.iv_cross_sys[lv] != 0) {
-                res.iv_end[lv] = -1
-            } else if is_fzero && res.iv_cross_call[lv] != 0 {
-                res.iv_end[lv] = -1
+            if res.fast_o0 && !single_block && res.lv_glv[lv] >= 0 {
+                // Fast -O0 dev path: cross-block/PHI vregs stay in stack spill slots (zero global bitset liveness!).
+                // Rematerializable consts/fzero/small allocas are still rematerialized in Step 7d.
             } else {
-                if cheap_const || is_alloca_remat || is_fzero {
-                    res.iv_weight[lv] = 1
-                } else if is_const {
-                    res.iv_weight[lv] = 2
-                }
-                if res.lv_is_flt[lv] != 0 {
-                    res.xmm_order.push(lv)
+                let cheap_const = is_const && m.in_imm[di] >= -2147483648 && m.in_imm[di] <= 2147483647
+                if (cheap_const || is_alloca_remat) && (res.iv_cross_call[lv] != 0 || res.iv_cross_sys[lv] != 0) {
+                    res.iv_end[lv] = -1
+                } else if is_fzero && res.iv_cross_call[lv] != 0 {
+                    res.iv_end[lv] = -1
                 } else {
-                    res.gpr_order.push(lv)
+                    if cheap_const || is_alloca_remat || is_fzero {
+                        res.iv_weight[lv] = 1
+                    } else if is_const {
+                        res.iv_weight[lv] = 2
+                    }
+                    if res.lv_is_flt[lv] != 0 {
+                        res.xmm_order.push(lv)
+                    } else {
+                        res.gpr_order.push(lv)
+                    }
                 }
             }
         }
@@ -2470,6 +2871,8 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
     run_linear_scan_res(mut res, 1, false, false, has_sha256, xmm_limit, n_lv)
 
     // 6. Compute Callee-Saved Mask & Spill Count (excluding rematerializable consts/allocas/+0.0)
+    let tp_p67 = if prof_en { time.now_ns() } else { 0 }
+    if prof_en { res.prof_p5_ns += tp_p67 - tp_p5 }
     var used_callee: i64 = 0
     var num_spills: i64 = 0
     lv = 0
@@ -2663,6 +3066,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
     } else {
         res.frame_size = 0
     }
+    if prof_en { res.prof_p67_ns += time.now_ns() - tp_p67 }
 }
 
 /// Finds a dead physical GPR at the exit of block `rpo_idx` (excluding `RSP`,

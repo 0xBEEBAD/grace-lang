@@ -12,7 +12,8 @@ use compiler.value_kinds.{
 fn native_member(module: str, name: str) -> str {
     let mid = g_mod_by_key.get_or(module, -1)
     if mid < 0 { return "" }
-    mod_mangle(mid, name)
+    if mid == 0 || g_mod_pfx_empty[mid] != 0 { return str.concat("", name) }
+    str.concat(g_mod_prefix.get(mid), str.concat("__", name))
 }
 
 fn native_method(module: str, owner: str, method: str) -> str {

@@ -1810,6 +1810,7 @@ fn rt_thread_trampoline(h: i64) -> i64 {
     rt_tls_init(h + RT_THREAD_TLS)
     let cl = __mem.load_i64(h, RT_THREAD_CLOSURE)
     if cl != 0 { __mem.store_i64(h, RT_THREAD_RESULT, __mem.call_closure0(cl)) }
+    rt_alloc_thread_exit(h + RT_THREAD_TLS)
     0
 }
 
