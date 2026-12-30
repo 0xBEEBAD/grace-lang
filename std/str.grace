@@ -69,6 +69,16 @@ pub fn parse_i64_or(s: str, default_val: i64) -> i64 {
     __rt.str_parse_i64_or(s, default_val)
 }
 
+/// Parses an unsigned base-10 64-bit integer from `s` (returns `default_val` if invalid or out of range).
+pub fn parse_u64_or(s: str, default_val: u64) -> u64 {
+    __rt.str_parse_u64_or(s, default_val)
+}
+
+/// Parses an unsigned base-10 64-bit integer from `s` (returns `0` if invalid or out of range).
+pub fn parse_u64(s: str) -> u64 {
+    __rt.str_parse_u64(s)
+}
+
 /// Parses an `f64` from `s`, returning `default_val` if invalid.
 pub fn parse_f64_or(s: str, default_val: f64) -> f64 {
     __rt.str_parse_f64_or(s, default_val)
@@ -97,6 +107,11 @@ pub fn to_upper(s: str) -> str {
 /// Formats `n` as a decimal string.
 pub fn from_i64(n: i64) -> str {
     __rt.str_from_i64(n)
+}
+
+/// Formats unsigned 64-bit `n` as a decimal string.
+pub fn from_u64(n: u64) -> str {
+    __rt.str_from_u64(n)
 }
 
 /// Formats an `f64` value with `prec` decimal digits (or compact precision if `prec < 0`).

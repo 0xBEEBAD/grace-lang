@@ -155,6 +155,8 @@ impl StringBuilder {
     pub fn push_byte(mut self, b: i64)
     /// Appends decimal representation of `v`.
     pub fn push_i64(mut self, v: i64)
+    /// Appends unsigned 64-bit decimal representation of `v`.
+    pub fn push_u64(mut self, v: u64)
     /// Appends formatted `f64` representation of `v`.
     pub fn push_f64(mut self, v: f64)
     /// Returns current byte length.

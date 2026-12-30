@@ -251,6 +251,7 @@ pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
 pub fn rt_return_kind(method: str) -> i64 {
     if str.eq(method, "str_trim") || str.eq(method, "str_to_ascii_lower") ||
         str.eq(method, "str_to_ascii_upper") || str.eq(method, "str_from_i64") ||
+        str.eq(method, "str_from_u64") ||
         str.eq(method, "str_from_f64") || str.eq(method, "str_slice") ||
         str.eq(method, "str_concat") || str.eq(method, "str_from_byte") ||
         str.eq(method, "str_replace_all") || str.eq(method, "str_repeat") ||

@@ -196,6 +196,19 @@ pub fn rt_fmt_i64_buf(v: i64, dst_ptr: i64) -> i64 {
     total
 }
 
+/// Fast unsigned 64-bit integer formatter writing directly into `dst_ptr`
+/// (caller must provide at least 24 bytes). Returns exact byte count (no NUL).
+pub fn rt_fmt_u64_buf(v: i64, dst_ptr: i64) -> i64 {
+    if v >= 0 { return rt_fmt_i64_buf(v, dst_ptr) }
+    // v has bit 63 set (9223372036854775808 ..= 18446744073709551615).
+    // q = v /u 100 fits strictly positive in signed i64 (92233720368547758..184467440737095516).
+    let q = __rt.bits_udiv(v, 100)
+    let r = __rt.bits_sub_wrap(v, __rt.bits_mul_wrap(q, 100))
+    let n_hi = rt_fmt_i64_buf(q, dst_ptr)
+    __mem.store_u16(dst_ptr + n_hi, rt_digits2_u16(r))
+    n_hi + 2
+}
+
 fn rt_pow10_f64_exact(k: i64) -> f64 {
     // All powers 10^0 .. 10^22 are exact in IEEE-754 f64 (5^22 < 2^53).
     if k <= 0 { return 1.0 }
@@ -1148,6 +1161,20 @@ pub fn grace_sb_push_i64(sb: i64, v: i64) {
     }
 }
 
+@inline
+pub fn grace_sb_push_u64(sb: i64, v: i64) {
+    if sb == 0 { return }
+    let len = __mem.load_i64(sb + 8)
+    if __mem.load_i64(sb + 16) - len < 24 { rt_sb_reserve(sb, 24) }
+    let dst = __mem.load_i64(sb) + len
+    if v >= 0 && v < 10 {
+        __mem.store_u8(dst, 48 + v)
+        __mem.store_i64(sb + 8, len + 1)
+    } else {
+        __mem.store_i64(sb + 8, len + rt_fmt_u64_buf(v, dst))
+    }
+}
+
 pub fn grace_sb_push_f64(sb: i64, f64_bits: i64) {
     if sb == 0 { return }
     if (f64_bits & RT_ABS_F64_MASK) == 0 {
@@ -1692,6 +1719,34 @@ pub fn grace_str_parse_i64_or(s: i64, def: i64) -> i64 {
     if neg != 0 { v } else { 0 - v }
 }
 
+pub fn grace_str_parse_u64_or(s: i64, def: i64) -> i64 {
+    if s == 0 { return def }
+    var p = s
+    while rt_is_ascii_ws(__mem.load_u8(p)) { p += 1 }
+    let c0 = __mem.load_u8(p)
+    if c0 == 43 { p += 1 }
+    let first = __mem.load_u8(p)
+    if first < 48 || first > 57 { return def }
+    var v: i64 = 0
+    while true {
+        let c = __mem.load_u8(p)
+        if c < 48 || c > 57 { break }
+        let d = c - 48
+        if rt_u64_gt(v, 1844674407370955161) || (v == 1844674407370955161 && d > 5) {
+            return def
+        }
+        v = __rt.bits_add_wrap(__rt.bits_mul_wrap(v, 10), d)
+        p += 1
+    }
+    while rt_is_ascii_ws(__mem.load_u8(p)) { p += 1 }
+    if __mem.load_u8(p) != 0 { return def }
+    v
+}
+
+pub fn grace_str_parse_u64(s: i64) -> i64 {
+    grace_str_parse_u64_or(s, 0)
+}
+
 pub fn grace_str_parse_f64_bits(s: i64) -> i64 {
     if s == 0 { return 0 }
     let len = rt_cstr_len(s)
@@ -1754,6 +1809,13 @@ pub fn grace_str_to_ascii_upper(s: i64) -> i64 {
 pub fn grace_str_from_i64(v: i64) -> i64 {
     let out = grace_alloc(24)
     let n = rt_fmt_i64_buf(v, out)
+    __mem.store_u8(out + n, 0)
+    out
+}
+
+pub fn grace_str_from_u64(v: i64) -> i64 {
+    let out = grace_alloc(24)
+    let n = rt_fmt_u64_buf(v, out)
     __mem.store_u8(out + n, 0)
     out
 }
