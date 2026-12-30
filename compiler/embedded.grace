@@ -10,6 +10,8 @@ pub const GRACE_VERSION: str = "0.3.4"
 pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "prelude")     { return include_str("std/prelude.grace") }
     if str.eq(name, "effects")     { return include_str("std/effects.grace") }
+    if str.eq(name, "effects_rt")  { return include_str("std/effects_rt.grace") }
+    if str.eq(name, "memfs")       { return include_str("std/memfs.grace") }
     if str.eq(name, "mem")         { return include_str("std/mem.grace") }
     if str.eq(name, "hint")        { return include_str("std/hint.grace") }
     if str.eq(name, "simd")        { return include_str("std/simd.grace") }

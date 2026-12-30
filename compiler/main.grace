@@ -17,6 +17,7 @@ use std.thread.{Thread}
 use compiler.embedded.*
 use compiler.ast.*
 use compiler.parser.*
+use compiler.effects_lower.*
 use compiler.checker.*
 use compiler.wasm_codegen.*
 use compiler.native.*
@@ -106,6 +107,7 @@ fn cmd_check(path: str, target: i64) -> i64 with fs.Read + fs.Write {
         if check_cache_restore(cache, mut stats) {
             check_cache_fast_store(path, target, cache)
         } else {
+            effects_lower_module(mod_node)
             let errs = check_module(mod_node)
             let rendered = diag_render_all(src, path)
             if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -657,10 +659,12 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     if is_wasm {
         let src = fs.read_text(path)
         let mod_node = parse_program(path, src)
+        effects_lower_module(mod_node)
         let errs = check_module(mod_node)
         let rendered = diag_render_all(src, path)
         if str.len(rendered) > 0 { io.eprint(rendered) }
         if errs > 0 { return 1 }
+        effects_finalize_for_codegen()
         let wasm = wasm_emit_module(mod_node)
         let werr = wasm_last_error()
         if str.len(werr) > 0 {
@@ -875,11 +879,13 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
                 let ipath = fs.path_join(islands_src, fname)
                 let isrc = fs.read_text(ipath)
                 let imod = parse_program(ipath, isrc)
+                effects_lower_module(imod)
                 let ierrs = check_module(imod)
                 if ierrs > 0 {
                     io.eprint(diag_render_all(isrc, ipath))
                     return 1
                 }
+                effects_finalize_for_codegen()
                 let wbytes = wasm_emit_module(imod)
                 let werr = wasm_last_error()
                 if str.len(werr) > 0 {

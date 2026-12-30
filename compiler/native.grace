@@ -11,6 +11,7 @@ use compiler.ast.*
 use compiler.elf_direct.*
 use compiler.checker.*
 use compiler.parser.*
+use compiler.effects_lower.*
 use compiler.mir.*
 use compiler.mir_lower.*
 use compiler.mir_opt.*
@@ -95,11 +96,13 @@ pub fn native_compile(
             return true
         }
     }
+    effects_lower_module(root)
     let errs = check_module(root)
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
     if errs > 0 { return false }
     diag_clear()
+    effects_finalize_for_codegen()
     var m = mir_lower_module(root, checked, tests)
     if diag_error_count() > 0 {
         io.eprint(diag_render_all(src, path))

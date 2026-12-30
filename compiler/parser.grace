@@ -24,6 +24,9 @@ static mut g_p_src: str = ""
 static mut g_p_has_include: i64 = 0
 static mut g_p_has_view: i64 = 0
 static mut g_p_has_server: i64 = 0
+pub static mut g_p_has_user_effects: i64 = 0
+pub static mut g_p_has_memfs: i64 = 0
+static mut g_p_in_handler: i64 = 0
 
 @inline
 fn p_kind() -> i64 { g_tok_kind[g_p_pos] }
@@ -283,8 +286,8 @@ fn parse_base_type() -> i64 {
         g_p_pos += 1
         return parse_base_type()
     }
-    // `never` or `!`
-    if k0 == TK_NEVER || k0 == TK_BANG {
+    // `never`, `Never`, or `!`
+    if k0 == TK_NEVER || k0 == TK_BANG || (k0 == TK_IDENT && g_tok_sym[g_p_pos] == SYM_NEVER_UPPER) {
         g_p_pos += 1
         return ast_new_sym(NK_TY_NEVER, st, p_prev_end(), 0, 0, 0, 0, 0, 0)
     }
@@ -1360,6 +1363,23 @@ fn parse_primary() -> i64 {
     if k == TK_IDENT {
         let name_sym: i64 = g_tok_sym[g_p_pos]
         if name_sym == SYM_INCLUDE_STR { g_p_has_include = 1 }
+        if g_p_in_handler > 0 && name_sym == SYM_ABORT && p_peek_kind(1) != TK_LPAREN &&
+            p_peek_kind(1) != TK_DOT && g_p_pos + 1 < g_tok_nl.len() && g_tok_nl[g_p_pos + 1] == 0
+        {
+            let nk1 = p_peek_kind(1)
+            if nk1 != TK_RBRACE && nk1 != TK_SEMI && nk1 != TK_COMMA &&
+                nk1 != TK_RPAREN && nk1 != TK_EQ && nk1 != TK_COLON
+            {
+                g_p_pos += 1
+                let val = parse_expr()
+                let callee = ast_new_sym(NK_PATH, st, p_prev_end(), 0, 0, 0, 0, SYM_ABORT, SYM_ABORT)
+                let mark = g_kid_stk.len()
+                g_kid_stk.push(ast_new_sym(NK_ARG, g_n_start[val], g_n_end[val], val, PM_READ, 0, 0, 0, 0))
+                let cid = ast_new_sym(NK_CALL, st, p_prev_end(), callee, 0, 0, 0, 0, 0)
+                ast_commit_kids(cid, mark)
+                return cid
+            }
+        }
         // Unified View DSL: `html { ... }` or `ui { ... }`
         if p_peek_kind(1) == TK_LBRACE && (name_sym == SYM_HTML || name_sym == SYM_UI) {
             let vkind = if name_sym == SYM_UI { VIEW_UI } else { VIEW_HTML }
@@ -1737,6 +1757,36 @@ fn parse_for_expr() -> i64 {
     ast_new_sym(NK_FOR, st, p_prev_end(), iter, body, pat, 0, vsym, 0)
 }
 
+fn is_builtin_with_handler(h: i64) -> bool {
+    if h < 0 || g_n_kind[h] != NK_METHOD_CALL { return false }
+    let r: i64 = g_n_i0[h]
+    if r < 0 || g_n_kind[r] != NK_PATH { return false }
+    let rsym: i64 = g_n_sym0[r]
+    if rsym == SYM_ARENA || rsym == SYM_SIM { return true }
+    if rsym == SYM_TASK && g_n_sym0[h] == SYM_DETERMINISTIC { return true }
+    false
+}
+
+fn is_memfs_with_handler(h: i64) -> bool {
+    if h < 0 { return false }
+    let k: i64 = g_n_kind[h]
+    if k == NK_PATH { return g_n_sym0[h] == SYM_MEMFS }
+    if k == NK_FIELD_ACCESS { return g_n_sym0[h] == SYM_MEMFS }
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[h]
+        let m: i64 = g_n_sym0[h]
+        if r >= 0 && g_n_kind[r] == NK_PATH {
+            let rsym: i64 = g_n_sym0[r]
+            if rsym == SYM_MEMFS { return true }
+            if rsym == SYM_FS && (m == SYM_MEMORY || m == SYM_MEMFS) { return true }
+        }
+        if r >= 0 && g_n_kind[r] == NK_FIELD_ACCESS && g_n_sym0[r] == SYM_MEMFS {
+            return true
+        }
+    }
+    false
+}
+
 fn parse_with_expr() -> i64 {
     let st = p_start()
     p_expect(TK_WITH, "`with`")
@@ -1744,7 +1794,10 @@ fn parse_with_expr() -> i64 {
     g_p_no_struct = 1
     let mark = g_kid_stk.len()
     while !p_at(TK_LBRACE) && !p_eof() {
-        g_kid_stk.push(parse_expr())
+        let h = parse_expr()
+        if !is_builtin_with_handler(h) { g_p_has_user_effects = 1 }
+        if is_memfs_with_handler(h) { g_p_has_memfs = 1 }
+        g_kid_stk.push(h)
         if !p_eat(TK_COMMA) { break }
     }
     g_p_no_struct = saved
@@ -1821,6 +1874,39 @@ fn parse_trailing_closure_block() -> i64 {
     id
 }
 
+fn parse_handler_body_into(owner_sym: i64) {
+    p_expect(TK_LBRACE, "`{`")
+    g_p_in_handler += 1
+    while !p_at(TK_RBRACE) && !p_eof() {
+        let loop_pos = g_p_pos
+        if p_eat(TK_SEMI) || p_eat(TK_COMMA) { continue }
+        if p_eat(TK_DOTDOT) { continue }
+        let k = g_tok_kind[g_p_pos]
+        if k == TK_LET || k == TK_VAR {
+            g_kid_stk.push(parse_stmt())
+            let _ = p_eat(TK_SEMI)
+            continue
+        }
+        var mflags: i64 = parse_item_attrs() & 0xFFFF
+        if p_eat(TK_PUB) { mflags = mflags | FN_PUB }
+        while p_at_sym(SYM_ABORT) || p_at_sym(SYM_SYNC) || p_at_sym(SYM_CTL) ||
+              p_at_sym(SYM_ONCE) || p_at_sym(SYM_MULTI) || p_at_sym(SYM_TAIL)
+        {
+            if p_at_sym(SYM_ABORT) { mflags = mflags | FN_ABORT }
+            g_p_pos += 1
+        }
+        if p_at(TK_FN) {
+            g_kid_stk.push(parse_fn_item(mflags, owner_sym))
+            let _ = p_eat(TK_SEMI)
+        } else {
+            p_bump()
+        }
+        if g_p_pos == loop_pos { p_bump() }
+    }
+    g_p_in_handler -= 1
+    p_expect(TK_RBRACE, "`}`")
+}
+
 fn parse_handle_expr() -> i64 {
     let st = p_start()
     p_expect(TK_HANDLE, "`handle`")
@@ -1828,15 +1914,42 @@ fn parse_handle_expr() -> i64 {
     g_p_no_struct = 1
     let body = parse_expr()
     g_p_no_struct = saved
-    if p_eat(TK_WITH) {
-        if !p_at(TK_LBRACE) {
-            let _et = parse_type()
-        }
+    let mark = g_kid_stk.len()
+    while p_eat(TK_WITH) {
+        let hst = p_start()
         if p_at(TK_LBRACE) {
-            p_skip_balanced(TK_LBRACE, TK_RBRACE)
+            let hmark = g_kid_stk.len()
+            parse_handler_body_into(0)
+            let hnode = ast_new_sym(NK_HANDLER, hst, p_prev_end(), 0, 0, 0, 0, 0, 0)
+            ast_commit_kids(hnode, hmark)
+            g_kid_stk.push(hnode)
+        } else {
+            let et = parse_type()
+            let eff_sym: i64 = g_n_sym0[et]
+            if p_at(TK_LBRACE) {
+                let hmark = g_kid_stk.len()
+                parse_handler_body_into(eff_sym)
+                let hnode = ast_new_sym(NK_HANDLER, hst, p_prev_end(), 0, 0, 0, 0, 0, eff_sym)
+                ast_commit_kids(hnode, hmark)
+                g_kid_stk.push(hnode)
+            } else {
+                var hexpr = ast_new_sym(NK_PATH, hst, p_prev_end(), 0, 0, 0, 0, eff_sym, g_n_sym1[et])
+                if p_at(TK_LPAREN) {
+                    let amark = g_kid_stk.len()
+                    parse_call_args_into()
+                    let cid = ast_new_sym(NK_CALL, hst, p_prev_end(), hexpr, 0, 0, 0, 0, 0)
+                    ast_commit_kids(cid, amark)
+                    hexpr = cid
+                }
+                let hnode = ast_new_sym(NK_HANDLER, hst, p_prev_end(), 0, hexpr, 1, 0, 0, eff_sym)
+                g_kid_stk.push(hnode)
+            }
         }
     }
-    ast_new_sym(NK_HANDLE, st, p_prev_end(), body, 0, 0, 0, 0, 0)
+    let id = ast_new_sym(NK_HANDLE, st, p_prev_end(), body, 0, 0, 0, 0, 0)
+    ast_commit_kids(id, mark)
+    g_p_has_user_effects = 1
+    id
 }
 
 fn parse_closure_expr() -> i64 {
@@ -2529,17 +2642,29 @@ fn parse_item() -> i64 {
         if p_eat(TK_LBRACE) {
             while !p_at(TK_RBRACE) && !p_eof() {
                 let loop_pos = g_p_pos
-                if p_at_sym(SYM_ONCE) || p_at_sym(SYM_MULTI) || p_at_sym(SYM_TAIL) {
+                if p_eat(TK_SEMI) || p_eat(TK_COMMA) { continue }
+                var op_flags: i64 = 0
+                while p_at_sym(SYM_ONCE) || p_at_sym(SYM_MULTI) || p_at_sym(SYM_TAIL) ||
+                      p_at_sym(SYM_ABORT) || p_at_sym(SYM_SYNC) || p_at_sym(SYM_CTL)
+                {
+                    if p_at_sym(SYM_ABORT) { op_flags = op_flags | FN_ABORT }
                     g_p_pos += 1
                 }
-                if p_at(TK_FN) { g_kid_stk.push(parse_fn_item(0, nsym)) }
-                else { p_bump() }
+                if p_at(TK_FN) {
+                    g_kid_stk.push(parse_fn_item(op_flags, nsym))
+                    let _ = p_eat(TK_SEMI)
+                } else {
+                    p_bump()
+                }
                 if g_p_pos == loop_pos { p_bump() }
             }
             p_expect(TK_RBRACE, "`}`")
         }
         let id = ast_new_sym(NK_EFFECT, st, p_prev_end(), is_pub, 0, 0, 0, nsym, 0)
         ast_commit_kids(id, mark)
+        if ast_clen(id) > 0 && g_mod_is_std[g_cur_parse_mod] == 0 {
+            g_p_has_user_effects = 1
+        }
         return id
     }
     if k == TK_HANDLER {
@@ -2548,16 +2673,37 @@ fn parse_item() -> i64 {
         while p_eat(TK_DOT) {
             name = str.concat(name, str.concat(".", p_ident()))
         }
+        let hsym = sym_intern_str(name)
         if p_at(TK_LBRACKET) { p_skip_balanced(TK_LBRACKET, TK_RBRACKET) }
-        if p_at(TK_LPAREN) { p_skip_balanced(TK_LPAREN, TK_RPAREN) }
+        let mark = g_kid_stk.len()
+        if p_eat(TK_LPAREN) {
+            while !p_at(TK_RPAREN) && !p_eof() {
+                let pst = p_start()
+                var mode = PM_READ
+                if p_eat(TK_MUT) { mode = PM_MUT }
+                else if p_eat(TK_TAKE) { mode = PM_TAKE }
+                let psym = p_ident_sym()
+                var pty: i64 = -1
+                if p_eat(TK_COLON) { pty = parse_type() }
+                if p_eat(TK_EQ) { let _ = parse_expr() }
+                g_kid_stk.push(ast_new_sym(NK_PARAM, pst, p_prev_end(), mode, pty, 0, 0, psym, 0))
+                if !p_eat(TK_COMMA) { break }
+            }
+            p_expect(TK_RPAREN, "`)`")
+        }
         var eff_sym: i64 = 0
         if p_eat(TK_FOR) {
             let et = parse_type()
             eff_sym = g_n_sym0[et]
         }
         if p_eat(TK_WITH) { let _ = parse_effect_row_skip() }
-        if p_at(TK_LBRACE) { p_skip_balanced(TK_LBRACE, TK_RBRACE) }
-        return ast_new_sym(NK_HANDLER, st, p_prev_end(), 0, 0, 0, 0, sym_intern_str(name), eff_sym)
+        if p_at(TK_LBRACE) {
+            parse_handler_body_into(eff_sym)
+        }
+        let id = ast_new_sym(NK_HANDLER, st, p_prev_end(), is_pub, 0, 0, 0, hsym, eff_sym)
+        ast_commit_kids(id, mark)
+        g_p_has_user_effects = 1
+        return id
     }
     if k == TK_TRAIT {
         g_p_pos += 1
@@ -2694,7 +2840,7 @@ pub fn parse_file_into_ast(src: str, file_dir: str, span_base: i64) -> i64 {
 fn item_def_sym(id: i64) -> i64 {
     let k: i64 = g_n_kind[id]
     if k == NK_FN || k == NK_STRUCT || k == NK_ENUM || k == NK_TYPE_ALIAS ||
-        k == NK_CONST || k == NK_STATIC || k == NK_EFFECT || k == NK_TRAIT
+        k == NK_CONST || k == NK_STATIC || k == NK_EFFECT || k == NK_TRAIT || k == NK_HANDLER
     {
         return g_n_sym0[id]
     }
@@ -3101,6 +3247,9 @@ fn p_cli_wants_eager_ast() -> bool {
 pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bool, mode_key: str, target: i64) -> i64 with fs.Read {
     g_p_has_view = 0
     g_p_has_server = 0
+    g_p_has_user_effects = 0
+    g_p_has_memfs = 0
+    g_p_in_handler = 0
     ast_init()
     if !allow_gmeta && (str.eq(mode_key, "mir") || str.starts_with(mode_key, "check-")) && !p_cli_wants_eager_ast() {
         ast_begin_lazy()
@@ -3129,6 +3278,17 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
     // Pass 1: Recursively load every reachable module.
     load_module_deps(root_mid, entry_dir)
     link_set_visiting(root_mid, 2)
+
+    if g_mod_by_key.contains("std.memfs") {
+        g_p_has_user_effects = 1
+        g_p_has_memfs = 1
+    }
+    if g_p_has_user_effects != 0 {
+        let _ = ensure_module_loaded("std.effects_rt", entry_dir)
+    }
+    if g_p_has_memfs != 0 {
+        let _ = ensure_module_loaded("std.memfs", entry_dir)
+    }
 
     // The native backend needs executable bodies, including the implementations of
     // compiler-generated calls. Loading them here keeps their names out of the
@@ -3220,6 +3380,9 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
 /// Parses a single `.grace` file into its AST without loading imported modules.
 /// Used by `grace doc` for fast standalone documentation extraction.
 pub fn parse_single_file(file_path: str, src: str) -> i64 {
+    g_p_has_user_effects = 0
+    g_p_has_memfs = 0
+    g_p_in_handler = 0
     ast_init()
     let root_mid = mod_register_module("main")
     g_mod_fpath.set(root_mid, file_path)
