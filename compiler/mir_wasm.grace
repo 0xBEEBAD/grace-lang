@@ -86,6 +86,15 @@ fn slots(n: i64) -> Vec[i64] {
     v
 }
 
+fn reset_vec(mut v: Vec[i64], n: i64, val: i64) {
+    let cur = v.len()
+    if cur < n { v.reserve(n - cur) }
+    var i: i64 = 0
+    let lim = if cur < n { cur } else { n }
+    while i < lim { v[i] = val; i += 1 }
+    while i < n { v.push(val); i += 1 }
+}
+
 struct Wasm {
     // Functions in traversal order. Table slot zero is the null function.
     functions: Vec[i64],
@@ -104,6 +113,38 @@ struct Wasm {
     label: Vec[i64],
     uses: Vec[i64],
     inlined: Vec[i64],
+    // Reusable per-function scratch buffers (zero per-function mallocs)
+    vis_stamp: i64,
+    bb_vis: Vec[i64],
+    dfs_bb: Vec[i64],
+    dfs_si: Vec[i64],
+    post_bbs: Vec[i64],
+    rpo_bbs: Vec[i64],
+    local_types: Bytes,
+    local_groups: Bytes,
+    empty_k: Vec[i64],
+    empty_t: Vec[i64],
+    loop_end: Vec[i64],
+    sc_kind: Vec[i64],
+    sc_start: Vec[i64],
+    sc_end: Vec[i64],
+    sc_target: Vec[i64],
+    first_src: Vec[i64],
+    open_head: Vec[i64],
+    open_next: Vec[i64],
+    row: Vec[i64],
+    st_cur_hdr: Vec[i64],
+    st_parent_hdr: Vec[i64],
+    st_loop_size: Vec[i64],
+    st_stamp_arr: Vec[i64],
+    st_work: Vec[i64],
+    st_owner: Vec[i64],
+    st_in_deg: Vec[i64],
+    st_head: Vec[i64],
+    st_next_ready: Vec[i64],
+    st_active: Vec[i64],
+    st_order: Vec[i64],
+    st_pos: Vec[i64],
     stack_vreg: i64,
     pc: i64,
     tmp: i64,
@@ -129,21 +170,133 @@ impl Wasm {
         let _label = mir_take_vec(take self.label)
         let _uses = mir_take_vec(take self.uses)
         let _inlined = mir_take_vec(take self.inlined)
+        let _bb_vis = mir_take_vec(take self.bb_vis)
+        let _dfs_bb = mir_take_vec(take self.dfs_bb)
+        let _dfs_si = mir_take_vec(take self.dfs_si)
+        let _post_bbs = mir_take_vec(take self.post_bbs)
+        let _rpo_bbs = mir_take_vec(take self.rpo_bbs)
+        let _local_types = take_bytes(take self.local_types)
+        let _local_groups = take_bytes(take self.local_groups)
+        let _empty_k = mir_take_vec(take self.empty_k)
+        let _empty_t = mir_take_vec(take self.empty_t)
+        let _loop_end = mir_take_vec(take self.loop_end)
+        let _sc_kind = mir_take_vec(take self.sc_kind)
+        let _sc_start = mir_take_vec(take self.sc_start)
+        let _sc_end = mir_take_vec(take self.sc_end)
+        let _sc_target = mir_take_vec(take self.sc_target)
+        let _first_src = mir_take_vec(take self.first_src)
+        let _open_head = mir_take_vec(take self.open_head)
+        let _open_next = mir_take_vec(take self.open_next)
+        let _row = mir_take_vec(take self.row)
+        let _st_cur_hdr = mir_take_vec(take self.st_cur_hdr)
+        let _st_parent_hdr = mir_take_vec(take self.st_parent_hdr)
+        let _st_loop_size = mir_take_vec(take self.st_loop_size)
+        let _st_stamp_arr = mir_take_vec(take self.st_stamp_arr)
+        let _st_work = mir_take_vec(take self.st_work)
+        let _st_owner = mir_take_vec(take self.st_owner)
+        let _st_in_deg = mir_take_vec(take self.st_in_deg)
+        let _st_head = mir_take_vec(take self.st_head)
+        let _st_next_ready = mir_take_vec(take self.st_next_ready)
+        let _st_active = mir_take_vec(take self.st_active)
+        let _st_order = mir_take_vec(take self.st_order)
+        let _st_pos = mir_take_vec(take self.st_pos)
     }
 }
 
 fn new_wasm(m: MirMod) -> Wasm {
     let nv = m.vreg_ty.len()
+    let nb = m.bb_first.len()
     Wasm {
-        functions: Vec[i64].new(), slot: slots(m.fn_names.len()),
-        import_id: slots(m.ext_syms.len()), imports: Vec[i64].new(),
-        ro: slots(m.ro_offs.len()), globals: slots(m.glob_names.len()),
-        data: Bytes.new(), stack_base: 0,
-        types: StrMap.with_capacity(32), type_data: Bytes.new(),
+        functions: Vec[i64].with_capacity(m.fn_names.len()),
+        slot: slots(m.fn_names.len()),
+        import_id: slots(m.ext_syms.len()),
+        imports: Vec[i64].with_capacity(m.ext_syms.len()),
+        ro: slots(m.ro_offs.len()),
+        globals: slots(m.glob_names.len()),
+        data: Bytes.with_capacity(m.rodata.len() + 4096),
+        stack_base: 0,
+        types: StrMap.with_capacity(64),
+        type_data: Bytes.with_capacity(512),
         local: slots(nv), offset: slots(nv),
-        label: slots(m.bb_first.len()),
+        label: slots(nb),
         uses: Vec[i64].zeroed(nv), inlined: Vec[i64].zeroed(nv),
+        vis_stamp: 0,
+        bb_vis: Vec[i64].zeroed(nb),
+        dfs_bb: Vec[i64].with_capacity(64),
+        dfs_si: Vec[i64].with_capacity(64),
+        post_bbs: Vec[i64].with_capacity(64),
+        rpo_bbs: Vec[i64].with_capacity(64),
+        local_types: Bytes.with_capacity(128),
+        local_groups: Bytes.with_capacity(64),
+        empty_k: Vec[i64].new(),
+        empty_t: Vec[i64].new(),
+        loop_end: Vec[i64].with_capacity(64),
+        sc_kind: Vec[i64].with_capacity(64),
+        sc_start: Vec[i64].with_capacity(64),
+        sc_end: Vec[i64].with_capacity(64),
+        sc_target: Vec[i64].with_capacity(64),
+        first_src: Vec[i64].with_capacity(64),
+        open_head: Vec[i64].with_capacity(64),
+        open_next: Vec[i64].with_capacity(64),
+        row: Vec[i64].with_capacity(16),
+        st_cur_hdr: Vec[i64].with_capacity(64),
+        st_parent_hdr: Vec[i64].with_capacity(64),
+        st_loop_size: Vec[i64].with_capacity(64),
+        st_stamp_arr: Vec[i64].with_capacity(64),
+        st_work: Vec[i64].with_capacity(64),
+        st_owner: Vec[i64].with_capacity(64),
+        st_in_deg: Vec[i64].with_capacity(64),
+        st_head: Vec[i64].with_capacity(64),
+        st_next_ready: Vec[i64].with_capacity(64),
+        st_active: Vec[i64].with_capacity(32),
+        st_order: Vec[i64].with_capacity(64),
+        st_pos: Vec[i64].with_capacity(64),
         stack_vreg: -1, pc: 0, tmp: 0, frame: 0,
+    }
+}
+
+// Zero-allocation RPO block collector matching `mir_fn_bbs(m, fid)` order bit-for-bit.
+fn wasm_collect_rpo(mut w: Wasm, m: MirMod, fid: i64) {
+    w.rpo_bbs.clear()
+    let entry = m.fn_entry_bb[fid]
+    let total_bbs = m.bb_first.len()
+    if entry < 0 || entry >= total_bbs || m.bb_dead[entry] != 0 { return }
+    if mir_bb_succ_count(m, entry) == 0 {
+        w.rpo_bbs.push(entry)
+        return
+    }
+    w.vis_stamp += 1
+    let stamp = w.vis_stamp
+    w.dfs_bb.clear()
+    w.dfs_si.clear()
+    w.post_bbs.clear()
+    w.bb_vis[entry] = stamp
+    w.dfs_bb.push(entry)
+    w.dfs_si.push(0)
+    while w.dfs_bb.len() > 0 {
+        let top = w.dfs_bb.len() - 1
+        let b = w.dfs_bb[top]
+        let si = w.dfs_si[top]
+        let scnt = mir_bb_succ_count(m, b)
+        if si < scnt {
+            w.dfs_si[top] = si + 1
+            let cold_true = scnt == 2 && mir_branch_hint(m, m.bb_last[b]) == MH_UNLIKELY
+            let s = mir_bb_succ_at(m, b, if cold_true { si } else { scnt - 1 - si })
+            if s >= 0 && s < total_bbs && m.bb_dead[s] == 0 && m.bb_fn[s] == fid && w.bb_vis[s] != stamp {
+                w.bb_vis[s] = stamp
+                w.dfs_bb.push(s)
+                w.dfs_si.push(0)
+            }
+        } else {
+            let _ = w.dfs_bb.pop()
+            let _ = w.dfs_si.pop()
+            w.post_bbs.push(b)
+        }
+    }
+    var k = w.post_bbs.len() - 1
+    while k >= 0 {
+        w.rpo_bbs.push(w.post_bbs[k])
+        k -= 1
     }
 }
 
@@ -181,10 +334,10 @@ fn trace(mut w: Wasm, m: MirMod, entry: i64, init: i64) {
     }
     i = 0
     while i < w.functions.len() {
-        let blocks = mir_fn_bbs(m, w.functions[i])
+        wasm_collect_rpo(mut w, m, w.functions[i])
         var j = 0
-        while j < blocks.len() {
-            var ins = m.bb_first[blocks[j]]
+        while j < w.rpo_bbs.len() {
+            var ins = m.bb_first[w.rpo_bbs[j]]
             while ins >= 0 {
                 let op = m.in_op[ins]
                 let id = m.in_imm[ins]
@@ -214,8 +367,8 @@ fn layout(mut w: Wasm, m: MirMod) {
         if w.ro[i] >= 0 {
             w.ro[i] = WASM_DATA + w.data.len()
             let off = m.ro_offs[i]
-            var j = 0
-            while j < m.ro_lens[i] { w.data.push(m.rodata[off + j]); j += 1 }
+            let rlen = m.ro_lens[i]
+            if rlen > 0 { w.data.push_bytes_slice(m.rodata, off, rlen) }
             w.data.push(0)
         }
         i += 1
@@ -701,11 +854,11 @@ fn locals(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, blocks: Vec[i64]) {
         first += width(param_type(m, fid, i))
         i += 1
     }
-    var types = Bytes.new()
+    w.local_types.clear()
     w.pc = first
-    types.push(0x7f) // i32 scratch / dispatch selector
+    w.local_types.push(0x7f) // i32 scratch / dispatch selector
     w.tmp = first + 1
-    types.push(WASM_I64)
+    w.local_types.push(WASM_I64)
     w.frame = 0
     i = 0
     while i < blocks.len() {
@@ -724,12 +877,12 @@ fn locals(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, blocks: Vec[i64]) {
                 }
                 if w.inlined[v] == 0 {
                     let ty = m.vreg_ty[v]
-                    w.local[v] = first + types.len()
-                    types.push(val_type(ty))
-                    if ty == MT_V256 { types.push(WASM_VEC) }
+                    w.local[v] = first + w.local_types.len()
+                    w.local_types.push(val_type(ty))
+                    if ty == MT_V256 { w.local_types.push(WASM_VEC) }
                 } else if w.inlined[v] == 6 {
-                    w.local[v] = first + types.len()
-                    types.push(WASM_VEC)
+                    w.local[v] = first + w.local_types.len()
+                    w.local_types.push(WASM_VEC)
                 }
             }
             ins = m.in_next[ins]
@@ -738,19 +891,20 @@ fn locals(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, blocks: Vec[i64]) {
     }
     w.frame = align(w.frame, 64)
     if w.frame > WASM_STACK { fail("frame exceeds stack in " + m.fn_names.get(fid)) }
-    var groups = Bytes.new()
+    w.local_groups.clear()
     var count = 0
     i = 0
-    while i < types.len() {
+    let tlen = w.local_types.len()
+    while i < tlen {
         var j = i + 1
-        while j < types.len() && types[j] == types[i] { j += 1 }
-        uleb(mut groups, j - i)
-        groups.push(types[i])
+        while j < tlen && w.local_types[j] == w.local_types[i] { j += 1 }
+        uleb(mut w.local_groups, j - i)
+        w.local_groups.push(w.local_types[i])
         count += 1
         i = j
     }
     uleb(mut out, count)
-    out.push_bytes(groups)
+    out.push_bytes(w.local_groups)
     if w.frame > 0 {
         opcode(mut out, 0x23, 0) // global.get sp
         iconst(mut out, w.frame)
@@ -1182,62 +1336,62 @@ fn emit_block_insts(mut out: Bytes, mut w: Wasm, m: MirMod, bb: i64) -> i64 {
     -1
 }
 
-// Compute a loop-contiguous topological block order for reducible CFGs.
-// Returns an empty Vec if the CFG is irreducible (caller falls back to br_table).
-fn stackify_order(m: MirMod, cfg: MirCfg, mut loop_end_out: Vec[i64]) -> Vec[i64] {
+// Compute a loop-contiguous topological block order for reducible CFGs into `w.st_order`
+// and `w.loop_end`. Returns true if reducible; false falls back to br_table.
+fn stackify_order_into(mut w: Wasm, m: MirMod, cfg: MirCfg) -> bool {
     let n = cfg.n_rpo
-    var cur_hdr = slots(n)
-    var parent_hdr = slots(n)
-    var loop_size = Vec[i64].zeroed(n)
-    var stamp_arr = Vec[i64].zeroed(n)
-    var work = Vec[i64].with_capacity(n)
+    reset_vec(mut w.st_cur_hdr, n, -1)
+    reset_vec(mut w.st_parent_hdr, n, -1)
+    reset_vec(mut w.st_loop_size, n, 0)
+    reset_vec(mut w.st_stamp_arr, n, 0)
+    w.st_work.clear()
     var stamp = 0
     var h = 0
     while h < n {
         if cfg.is_loop_hdr[h] != 0 {
-            parent_hdr[h] = cur_hdr[h]
+            w.st_parent_hdr[h] = w.st_cur_hdr[h]
             stamp += 1
-            stamp_arr[h] = stamp
-            cur_hdr[h] = h
+            w.st_stamp_arr[h] = stamp
+            w.st_cur_hdr[h] = h
             var cnt = 1
-            work.clear()
+            w.st_work.clear()
             let ps = cfg.pred_start[h]
             let pl = cfg.pred_len[h]
             var k = 0
             while k < pl {
                 let u = cfg.preds[ps + k]
-                if mir_dominates(cfg, h, u) && stamp_arr[u] != stamp {
-                    stamp_arr[u] = stamp
-                    work.push(u)
+                if mir_dominates(cfg, h, u) && w.st_stamp_arr[u] != stamp {
+                    w.st_stamp_arr[u] = stamp
+                    w.st_work.push(u)
                 }
                 k += 1
             }
-            while work.len() > 0 {
-                let cur = work.pop()
-                cur_hdr[cur] = h
+            while w.st_work.len() > 0 {
+                let cur = w.st_work.pop()
+                w.st_cur_hdr[cur] = h
                 cnt += 1
                 let cps = cfg.pred_start[cur]
                 let cpl = cfg.pred_len[cur]
                 var pk = 0
                 while pk < cpl {
                     let p = cfg.preds[cps + pk]
-                    if stamp_arr[p] != stamp {
-                        stamp_arr[p] = stamp
-                        work.push(p)
+                    if w.st_stamp_arr[p] != stamp {
+                        w.st_stamp_arr[p] = stamp
+                        w.st_work.push(p)
                     }
                     pk += 1
                 }
             }
-            loop_size[h] = cnt
+            w.st_loop_size[h] = cnt
         }
         h += 1
     }
 
-    var owner = slots(n)
-    var in_deg = Vec[i64].zeroed(n)
+    reset_vec(mut w.st_owner, n, -1)
+    reset_vec(mut w.st_in_deg, n, 0)
     var r = 0
     while r < n {
-        owner[r] = if cfg.is_loop_hdr[r] != 0 { parent_hdr[r] } else { cur_hdr[r] }
+        w.st_owner[r] = if cfg.is_loop_hdr[r] != 0 { w.st_parent_hdr[r] } else { w.st_cur_hdr[r] }
         r += 1
     }
     var u = 0
@@ -1248,32 +1402,32 @@ fn stackify_order(m: MirMod, cfg: MirCfg, mut loop_end_out: Vec[i64]) -> Vec[i64
         while k < sl {
             let v = cfg.succs[ss + k]
             if !mir_dominates(cfg, v, u) {
-                in_deg[v] = in_deg[v] + 1
+                w.st_in_deg[v] = w.st_in_deg[v] + 1
             }
             k += 1
         }
         u += 1
     }
-    if in_deg[0] != 0 { return Vec[i64].new() }
+    if w.st_in_deg[0] != 0 { return false }
 
     // Intrusive LIFO ready lists per enclosing loop bucket (`owner + 1`).
-    var head = slots(n + 1)
-    var next_ready = slots(n)
-    head[0] = 0
-    var active = Vec[i64].with_capacity(16)
-    active.push(0)
-    var order = Vec[i64].with_capacity(n)
-    var pos = slots(n)
-    while active.len() > 0 {
-        let b = active[active.len() - 1]
-        if head[b] < 0 {
-            let _ = active.pop()
+    reset_vec(mut w.st_head, n + 1, -1)
+    reset_vec(mut w.st_next_ready, n, -1)
+    w.st_head[0] = 0
+    w.st_active.clear()
+    w.st_active.push(0)
+    w.st_order.clear()
+    reset_vec(mut w.st_pos, n, -1)
+    while w.st_active.len() > 0 {
+        let b = w.st_active[w.st_active.len() - 1]
+        if w.st_head[b] < 0 {
+            let _ = w.st_active.pop()
             continue
         }
-        let cur = head[b]
-        head[b] = next_ready[cur]
-        pos[cur] = order.len()
-        order.push(cur)
+        let cur = w.st_head[b]
+        w.st_head[b] = w.st_next_ready[cur]
+        w.st_pos[cur] = w.st_order.len()
+        w.st_order.push(cur)
         let ss = cfg.succ_start[cur]
         let sl = cfg.succ_len[cur]
         let cold_true = sl == 2 && mir_branch_hint(m, m.bb_last[cfg.rpo[cur]]) == MH_UNLIKELY
@@ -1282,118 +1436,115 @@ fn stackify_order(m: MirMod, cfg: MirCfg, mut loop_end_out: Vec[i64]) -> Vec[i64
             let idx = if cold_true { k } else { sl - 1 - k }
             let v = cfg.succs[ss + idx]
             if !mir_dominates(cfg, v, cur) {
-                in_deg[v] = in_deg[v] - 1
-                if in_deg[v] == 0 {
-                    let vb = owner[v] + 1
-                    next_ready[v] = head[vb]
-                    head[vb] = v
+                w.st_in_deg[v] = w.st_in_deg[v] - 1
+                if w.st_in_deg[v] == 0 {
+                    let vb = w.st_owner[v] + 1
+                    w.st_next_ready[v] = w.st_head[vb]
+                    w.st_head[vb] = v
                 }
             }
             k += 1
         }
         if cfg.is_loop_hdr[cur] != 0 {
-            active.push(cur + 1)
+            w.st_active.push(cur + 1)
         }
     }
-    if order.len() != n { return Vec[i64].new() }
+    if w.st_order.len() != n { return false }
 
     // Compute loop_end[p] and verify strict contiguity + reducibility.
-    var p = 0
-    while p < n {
-        loop_end_out.push(-1)
-        p += 1
-    }
+    reset_vec(mut w.loop_end, n, -1)
     var q = 0
     while q < n {
-        var hdr = cur_hdr[order[q]]
+        var hdr = w.st_cur_hdr[w.st_order[q]]
         while hdr >= 0 {
-            let hp = pos[hdr]
-            if q > loop_end_out[hp] { loop_end_out[hp] = q }
-            hdr = parent_hdr[hdr]
+            let hp = w.st_pos[hdr]
+            if q > w.loop_end[hp] { w.loop_end[hp] = q }
+            hdr = w.st_parent_hdr[hdr]
         }
         q += 1
     }
-    p = 0
+    var p = 0
     while p < n {
-        let rnode = order[p]
+        let rnode = w.st_order[p]
         if cfg.is_loop_hdr[rnode] != 0 {
-            if loop_end_out[p] - p + 1 != loop_size[rnode] { return Vec[i64].new() }
+            if w.loop_end[p] - p + 1 != w.st_loop_size[rnode] { return false }
         }
         let ss = cfg.succ_start[rnode]
         let sl = cfg.succ_len[rnode]
         var k = 0
         while k < sl {
             let v = cfg.succs[ss + k]
-            let vp = pos[v]
+            let vp = w.st_pos[v]
             if vp <= p {
-                if cfg.is_loop_hdr[v] == 0 || p > loop_end_out[vp] { return Vec[i64].new() }
+                if cfg.is_loop_hdr[v] == 0 || p > w.loop_end[vp] { return false }
             }
             k += 1
         }
         p += 1
     }
-    order
+    true
 }
 
-fn function_body(mut w: Wasm, m: MirMod, fid: i64) -> Bytes {
-    let cfg = mir_analyze_cfg(m, fid, CFG_LOOPS)
-    let n = cfg.n_rpo
-    var out = Bytes.with_capacity(256)
+fn emit_function_body_into(
+    mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64,
+    mut blocks: Vec[i64], mut stk_kind: Vec[i64], mut stk_end: Vec[i64], mut stk_target: Vec[i64],
+) {
+    out.clear()
     w.stack_vreg = -1
 
-    // Single straight-line block without self-loop: emit directly with zero control overhead.
-    if n == 1 && mir_bb_succ_count(m, cfg.rpo[0]) == 0 {
-        analyze_fn(mut w, m, fid, cfg.rpo)
-        locals(mut out, mut w, m, fid, cfg.rpo)
-        let term = emit_block_insts(mut out, mut w, m, cfg.rpo[0])
+    // Fast path: single straight-line block without self-loop — skip `mir_analyze_cfg` completely!
+    let entry = m.fn_entry_bb[fid]
+    if entry >= 0 && mir_bb_succ_count(m, entry) == 0 {
+        blocks.clear()
+        blocks.push(entry)
+        analyze_fn(mut w, m, fid, blocks)
+        locals(mut out, mut w, m, fid, blocks)
+        let term = emit_block_insts(mut out, mut w, m, entry)
         if term >= 0 {
-            var empty_k = Vec[i64].new()
-            var empty_t = Vec[i64].new()
-            terminator_structured(mut out, mut w, m, fid, term, 0, empty_k, empty_t)
+            terminator_structured(mut out, mut w, m, fid, term, 0, w.empty_k, w.empty_t)
             if w.stack_vreg >= 0 { fail("unconsumed stack value") }
         }
         out.push(0x0b)
-        return out
+        return
     }
 
-    var loop_end = Vec[i64].with_capacity(n)
-    let order = stackify_order(m, cfg, mut loop_end)
-    if order.len() == n {
-        var blocks = Vec[i64].with_capacity(n)
+    let cfg = mir_analyze_cfg(m, fid, CFG_LOOPS)
+    let n = cfg.n_rpo
+
+    if stackify_order_into(mut w, m, cfg) {
+        blocks.clear()
         var i = 0
-        while i < n { blocks.push(cfg.rpo[order[i]]); i += 1 }
+        while i < n { blocks.push(cfg.rpo[w.st_order[i]]); i += 1 }
         analyze_fn(mut w, m, fid, blocks)
         locals(mut out, mut w, m, fid, blocks)
 
         // Build nested loop and block scopes (CFGStackify).
-        var sc_kind = Vec[i64].with_capacity(n)
-        var sc_start = Vec[i64].with_capacity(n)
-        var sc_end = Vec[i64].with_capacity(n)
-        var sc_target = Vec[i64].with_capacity(n)
+        w.sc_kind.clear()
+        w.sc_start.clear()
+        w.sc_end.clear()
+        w.sc_target.clear()
         i = 0
         while i < n {
-            if cfg.is_loop_hdr[order[i]] != 0 {
-                sc_kind.push(1)
-                sc_start.push(i)
-                sc_end.push(loop_end[i])
-                sc_target.push(i)
+            if cfg.is_loop_hdr[w.st_order[i]] != 0 {
+                w.sc_kind.push(1)
+                w.sc_start.push(i)
+                w.sc_end.push(w.loop_end[i])
+                w.sc_target.push(i)
             }
             i += 1
         }
-        var first_src = Vec[i64].with_capacity(n)
-        i = 0
-        while i < n { first_src.push(n); i += 1 }
+        reset_vec(mut w.first_src, n, n)
         i = 0
         while i < n {
-            let rnode = order[i]
+            let rnode = w.st_order[i]
             let ss = cfg.succ_start[rnode]
             let sl = cfg.succ_len[rnode]
             var k = 0
             while k < sl {
                 let target_bb = cfg.rpo[cfg.succs[ss + k]]
                 let tp = w.label[target_bb]
-                if tp >= i + 2 && i < first_src[tp] {
-                    first_src[tp] = i
+                if tp >= i + 2 && i < w.first_src[tp] {
+                    w.first_src[tp] = i
                 }
                 k += 1
             }
@@ -1401,16 +1552,17 @@ fn function_body(mut w: Wasm, m: MirMod, fid: i64) -> Bytes {
         }
         var k = 2
         while k < n {
-            if first_src[k] < n {
-                var s = first_src[k]
+            if w.first_src[k] < n {
+                var s = w.first_src[k]
                 let e = k - 1
                 var changed = true
                 while changed {
                     changed = false
                     var j = 0
-                    while j < sc_start.len() {
-                        let ss = sc_start[j]
-                        let ee = sc_end[j]
+                    let nsc_cur = w.sc_start.len()
+                    while j < nsc_cur {
+                        let ss = w.sc_start[j]
+                        let ee = w.sc_end[j]
                         if ss < s && s <= ee && ee < e {
                             s = ss
                             changed = true
@@ -1418,65 +1570,64 @@ fn function_body(mut w: Wasm, m: MirMod, fid: i64) -> Bytes {
                         j += 1
                     }
                 }
-                sc_kind.push(0)
-                sc_start.push(s)
-                sc_end.push(e)
-                sc_target.push(k)
+                w.sc_kind.push(0)
+                w.sc_start.push(s)
+                w.sc_end.push(e)
+                w.sc_target.push(k)
             }
             k += 1
         }
 
         // Bucket scopes by start position and sort opens: larger end first, block before loop.
-        let nsc = sc_start.len()
-        var open_head = slots(n)
-        var open_next = slots(nsc)
+        let nsc = w.sc_start.len()
+        reset_vec(mut w.open_head, n, -1)
+        reset_vec(mut w.open_next, nsc, -1)
         i = 0
         while i < nsc {
-            let st = sc_start[i]
-            open_next[i] = open_head[st]
-            open_head[st] = i
+            let st = w.sc_start[i]
+            w.open_next[i] = w.open_head[st]
+            w.open_head[st] = i
             i += 1
         }
-        var stk_kind = Vec[i64].with_capacity(16)
-        var stk_end = Vec[i64].with_capacity(16)
-        var stk_target = Vec[i64].with_capacity(16)
-        var row = Vec[i64].with_capacity(8)
+        stk_kind.clear()
+        stk_end.clear()
+        stk_target.clear()
+        w.row.clear()
         i = 0
         while i < n {
-            row.clear()
-            var cur_sc = open_head[i]
+            w.row.clear()
+            var cur_sc = w.open_head[i]
             while cur_sc >= 0 {
-                row.push(cur_sc)
-                cur_sc = open_next[cur_sc]
+                w.row.push(cur_sc)
+                cur_sc = w.open_next[cur_sc]
             }
-            // Insertion sort `row` by (end DESC, kind ASC).
             var ri = 1
-            while ri < row.len() {
-                let key = row[ri]
-                let ke = sc_end[key]
-                let kk = sc_kind[key]
+            while ri < w.row.len() {
+                let key = w.row[ri]
+                let ke = w.sc_end[key]
+                let kk = w.sc_kind[key]
                 var rj = ri - 1
                 while rj >= 0 {
-                    let prev = row[rj]
-                    let pe = sc_end[prev]
-                    let pk = sc_kind[prev]
+                    let prev = w.row[rj]
+                    let pe = w.sc_end[prev]
+                    let pk = w.sc_kind[prev]
                     if pe < ke || (pe == ke && pk > kk) {
-                        row[rj + 1] = prev
+                        w.row[rj + 1] = prev
                         rj -= 1
                     } else {
                         break
                     }
                 }
-                row[rj + 1] = key
+                w.row[rj + 1] = key
                 ri += 1
             }
             ri = 0
-            while ri < row.len() {
-                let sc = row[ri]
-                let kd = sc_kind[sc]
+            while ri < w.row.len() {
+                let sc = w.row[ri]
+                let kd = w.sc_kind[sc]
                 stk_kind.push(kd)
-                stk_end.push(sc_end[sc])
-                stk_target.push(sc_target[sc])
+                stk_end.push(w.sc_end[sc])
+                stk_target.push(w.sc_target[sc])
                 opcode(mut out, if kd == 1 { 0x03 } else { 0x02 }, 0x40)
                 ri += 1
             }
@@ -1496,7 +1647,7 @@ fn function_body(mut w: Wasm, m: MirMod, fid: i64) -> Bytes {
         if stk_end.len() != 0 { fail("unclosed Wasm control scope") }
         out.push(0x00) // no fallthrough past final block
         out.push(0x0b)
-        return out
+        return
     }
 
     // Fallback: br_table dispatcher for irreducible CFGs.
@@ -1524,7 +1675,6 @@ fn function_body(mut w: Wasm, m: MirMod, fid: i64) -> Bytes {
     out.push(0x0b)
     out.push(0x00) // no fallthrough from the dispatcher
     out.push(0x0b)
-    out
 }
 
 fn effective_addr(mut out: Bytes, mut w: Wasm, m: MirMod, base: i64, idx: i64, scale: i64, disp: i64) {
@@ -2217,10 +2367,15 @@ pub fn wasm_codegen_mir(m: MirMod, entry_fn: i64, init_fn: i64) -> Bytes {
         opcode(mut imports, 0, signature(mut w, m, -1, ins, m.in_ty[ins]))
         i += 1
     }
-    var functions = Bytes.new()
-    var elements = Bytes.new()
-    var code = Bytes.new()
     let n = w.functions.len()
+    var functions = Bytes.with_capacity(n * 2 + 16)
+    var elements = Bytes.with_capacity(n * 3 + 16)
+    var code = Bytes.with_capacity(m.in_op.len() * 6 + 1024)
+    var body = Bytes.with_capacity(1024)
+    var blocks = Vec[i64].with_capacity(64)
+    var stk_kind = Vec[i64].with_capacity(32)
+    var stk_end = Vec[i64].with_capacity(32)
+    var stk_target = Vec[i64].with_capacity(32)
     uleb(mut functions, n + 1)
     uleb(mut code, n + 1)
     segment(mut elements, 1)
@@ -2230,7 +2385,7 @@ pub fn wasm_codegen_mir(m: MirMod, entry_fn: i64, init_fn: i64) -> Bytes {
         let fid = w.functions[i]
         uleb(mut functions, signature(mut w, m, fid, -1, m.fn_ret_ty[fid]))
         uleb(mut elements, fn_index(w, fid))
-        let body = function_body(mut w, m, fid)
+        emit_function_body_into(mut body, mut w, m, fid, mut blocks, mut stk_kind, mut stk_end, mut stk_target)
         if str.len(g_wasm_mir_error) != 0 { return Bytes.new() }
         blob(mut code, body)
         i += 1

@@ -44,22 +44,56 @@ fn native_verify(m: MirMod, phase: str) -> bool {
     false
 }
 
+static mut g_native_last_server_fns: i64 = 0
+
+pub fn native_last_server_fn_count() -> i64 {
+    g_native_last_server_fns
+}
+
+fn native_count_server_fns(mod_node: i64) -> i64 {
+    if mod_node < 0 { return 0 }
+    var cnt: i64 = 0
+    let n = ast_clen(mod_node)
+    var i: i64 = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        if g_n_kind[it] == NK_FN && (g_n_i0[it] & FN_SERVER) != 0 {
+            cnt += 1
+        }
+        i += 1
+    }
+    cnt
+}
+
 pub fn native_compile(
     path: str, src: str, out: str, level: i64, checked: bool,
     tests: bool, emit_mir: bool, supercompile: bool, target: i64, triple: str,
 ) -> bool with fs.Read + fs.Write {
+    g_native_last_server_fns = 0
+    if !emit_mir && !supercompile && !str.eq(path, "<repl>") {
+        var fast_hit = NativeFastHit { srv_fns: 0 }
+        if native_cache_fast_restore(path, src, out, level, checked, tests, target, triple, mut fast_hit) {
+            g_native_last_server_fns = fast_hit.srv_fns
+            return true
+        }
+    }
     // .gmeta interfaces omit bodies, so they cannot be used for MIR lowering.
     let root = parse_program_for_target(path, src, false, "mir", target)
     if g_mod_by_key.contains("std.ui") && target_windows(target) {
         io.eprintln("error: Windows desktop UI is not supported")
         return false
     }
+    let srv_fns = native_count_server_fns(root)
+    g_native_last_server_fns = srv_fns
     // The key covers the compiler image and every parsed source, so a hit is
     // the output of an earlier successful check and needs no second check.
     var cache = ""
     if !emit_mir && !supercompile && !str.eq(path, "<repl>") && diag_error_count() == 0 {
         cache = native_cache_path(path, level, checked, tests, target, triple)
-        if native_cache_restore_ex(cache, out, target != NATIVE_WEB) { return true }
+        if native_cache_restore_ex(cache, out, target != NATIVE_WEB) {
+            native_cache_fast_store(path, level, checked, tests, target, triple, cache, srv_fns)
+            return true
+        }
     }
     let errs = check_module(root)
     let rendered = diag_render_all(src, path)
@@ -124,7 +158,10 @@ pub fn native_compile(
             }
         }
     }
-    if ok && str.len(cache) > 0 { native_cache_store(cache, tmp) }
+    if ok && str.len(cache) > 0 {
+        native_cache_store(cache, tmp)
+        native_cache_fast_store(path, level, checked, tests, target, triple, cache, srv_fns)
+    }
     if !ok || !fs.rename(tmp, out) {
         let _ = fs.remove(tmp)
         io.eprintln(str.concat("error: cannot write native output ", out))

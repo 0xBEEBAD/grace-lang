@@ -20,7 +20,7 @@ use compiler.parser.*
 use compiler.checker.*
 use compiler.wasm_codegen.*
 use compiler.native.*
-use compiler.native_cache.{CheckStats, check_cache_path, check_cache_restore, check_cache_store}
+use compiler.native_cache.{CheckStats, check_cache_path, check_cache_restore, check_cache_store, check_cache_fast_restore, check_cache_fast_store}
 use compiler.native_target.*
 use compiler.build_pipe.*
 use compiler.fmt_lint_lsp.*
@@ -98,21 +98,26 @@ fn cmd_check(path: str, target: i64) -> i64 with fs.Read + fs.Write {
     }
     let t0 = time.now_ns()
     let src = fs.read_text(path)
-    let mode = "check-" + target_label(target)
-    let mod_node = parse_program_for_target(path, src, false, mode, target)
-    let cache = check_cache_path(path, target)
     var stats = CheckStats { checked: 0, bounds: 0, div0: 0, preconds: 0, refines: 0 }
-    if !check_cache_restore(cache, mut stats) {
-        let errs = check_module(mod_node)
-        let rendered = diag_render_all(src, path)
-        if str.len(rendered) > 0 { io.eprint(rendered) }
-        if errs > 0 { return 1 }
-        stats.checked = chk_checked_fn_count()
-        stats.bounds = g_proved_bounds.len()
-        stats.div0 = g_proved_div0.len()
-        stats.preconds = g_proved_preconds
-        stats.refines = g_proved_refines
-        check_cache_store(cache, stats)
+    if !check_cache_fast_restore(path, src, target, mut stats) {
+        let mode = "check-" + target_label(target)
+        let mod_node = parse_program_for_target(path, src, false, mode, target)
+        let cache = check_cache_path(path, target)
+        if check_cache_restore(cache, mut stats) {
+            check_cache_fast_store(path, target, cache)
+        } else {
+            let errs = check_module(mod_node)
+            let rendered = diag_render_all(src, path)
+            if str.len(rendered) > 0 { io.eprint(rendered) }
+            if errs > 0 { return 1 }
+            stats.checked = chk_checked_fn_count()
+            stats.bounds = g_proved_bounds.len()
+            stats.div0 = g_proved_div0.len()
+            stats.preconds = g_proved_preconds
+            stats.refines = g_proved_refines
+            check_cache_store(cache, stats)
+            check_cache_fast_store(path, target, cache)
+        }
     }
 
     let dt = time.now_ns() - t0
@@ -174,20 +179,6 @@ fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
     native_run(path, bp_cache_dir(), level, checked, true, StrVec.new())
 }
 
-fn mod_server_fn_count(mod_node: i64) -> i64 {
-    var cnt: i64 = 0
-    let n = ast_clen(mod_node)
-    var i: i64 = 0
-    while i < n {
-        let it = ast_child(mod_node, i)
-        if g_n_kind[it] == NK_FN && (g_n_i0[it] & FN_SERVER) != 0 {
-            cnt += 1
-        }
-        i += 1
-    }
-    cnt
-}
-
 fn web_compile_native_server_bin(entry_path: str, opt_level: i64, checked_arith: bool) -> str with fs.Read + fs.Write {
     let bin = native_tmp(bp_cache_dir())
     if !native_compile(entry_path, fs.read_text(entry_path), bin, opt_level, checked_arith,
@@ -216,17 +207,21 @@ fn web_self_exe() -> str with fs.Read {
     fs.abs_path(resolved)
 }
 
-// Start the -O0 native prerender binary in a child compiler. It shares the
+// Start a native build in a child compiler at `opt_level`. It shares the
 // native build cache, so an unchanged program is restored in either process.
-fn web_spawn_ssr_build(entry_path: str, bin: str) -> Thread with fs.Read {
+fn web_spawn_native_build(entry_path: str, bin: str, opt_level: i64) -> Thread with fs.Read {
     let exe = web_self_exe()
     let entry = entry_path
     let out = bin
+    let lvl = opt_level
     thread.spawn(|| {
         if str.len(exe) == 0 { return 1 }
-        var argv = StrVec.with_capacity(5)
+        var argv = StrVec.with_capacity(6)
         argv.push(exe)
         argv.push("build")
+        if lvl == 1 { argv.push("-O1") }
+        else if lvl == 2 { argv.push("-O2") }
+        else if lvl == 3 { argv.push("-O3") }
         argv.push(entry)
         argv.push("-o")
         argv.push(out)
@@ -350,10 +345,20 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
         return native_run(path, bp_cache_dir(), opt_level, checked_arith, false, prog_args)
     }
     if str.eq(norm_target, "web") {
+        let ssr_pre = if !force_server { native_tmp(bp_cache_dir()) } else { "" }
+        var ssr_job: Thread = if !force_server {
+            web_spawn_native_build(path, ssr_pre, if opt_level >= 1 { 1 } else { 0 })
+        } else {
+            thread.spawn(|| { 0 })
+        }
+        defer {
+            let _ = ssr_job.join()
+            if str.len(ssr_pre) > 0 { let _ = fs.remove(ssr_pre) }
+        }
         let cached_wasm = web_compile_client(path, opt_level, checked_arith)
         if str.len(cached_wasm) == 0 { return 1 }
         defer { let _ = fs.remove(cached_wasm) }
-        let srv_fns = mod_server_fn_count(g_mod_root[0])
+        let srv_fns = native_last_server_fn_count()
         let stem = fs.path_stem(path)
         let dev_dir = bp_web_dev_bundle_dir(cached_wasm, stem)
         if str.len(dev_dir) == 0 {
@@ -388,7 +393,9 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             sargv.push(srv_bin)
             return sys.exec_argv(sargv)
         }
-        let ssr_pages = web_ssr_prerender(path, dev_dir, "/grace_web.js", "/app.wasm")
+        let _ = ssr_job.join()
+        let ssr_ready = str.len(ssr_pre) > 0 && fs.is_file(ssr_pre) && fs.file_size(ssr_pre) > 0
+        let ssr_pages = web_ssr_prerender_bin(path, dev_dir, "/grace_web.js", "/app.wasm", if ssr_ready { ssr_pre } else { "" })
         let wsz = fs.file_size(cached_wasm)
         let dt = time.now_ns() - t0
         var sb = StringBuilder.with_capacity(160)
@@ -528,15 +535,28 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     }
 
     if is_web {
-        let cached_wasm = web_compile_client(path, opt_level, checked_arith)
-        if str.len(cached_wasm) == 0 { return 1 }
-        defer { let _ = fs.remove(cached_wasm) }
-        let srv_fns = mod_server_fn_count(g_mod_root[0])
         let stem = fs.path_stem(path)
         if str.len(out_path) == 0 {
             out_path = str.concat(stem, "-web")
         }
         let is_single_html = str.ends_with(out_path, ".html") || str.ends_with(out_path, ".htm")
+        let spawn_ssr = !no_ssr && !force_server
+        let spawn_srv = force_server && !is_single_html && !checked_arith
+        let bg_pre = if spawn_ssr || spawn_srv { native_tmp(bp_cache_dir()) } else { "" }
+        let bg_opt = if spawn_srv { opt_level } else if opt_level >= 1 { 1 } else { 0 }
+        var bg_job: Thread = if spawn_ssr || spawn_srv {
+            web_spawn_native_build(path, bg_pre, bg_opt)
+        } else {
+            thread.spawn(|| { 0 })
+        }
+        defer {
+            let _ = bg_job.join()
+            if str.len(bg_pre) > 0 { let _ = fs.remove(bg_pre) }
+        }
+        let cached_wasm = web_compile_client(path, opt_level, checked_arith)
+        if str.len(cached_wasm) == 0 { return 1 }
+        defer { let _ = fs.remove(cached_wasm) }
+        let srv_fns = native_last_server_fn_count()
         let want_server = (force_server || srv_fns > 0) && !is_single_html
         if want_server {
             let pub_dir = fs.path_join(out_path, "public")
@@ -544,7 +564,14 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
                 io.eprintln(bp_last_error())
                 return 1
             }
-            let srv_bin = web_compile_native_server_bin(path, opt_level, checked_arith)
+            var srv_bin = ""
+            if spawn_srv {
+                let _ = bg_job.join()
+                if fs.is_file(bg_pre) && fs.file_size(bg_pre) > 0 { srv_bin = bg_pre }
+            }
+            if str.len(srv_bin) == 0 {
+                srv_bin = web_compile_native_server_bin(path, opt_level, checked_arith)
+            }
             if str.len(srv_bin) == 0 {
                 if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
                 return 1
@@ -581,11 +608,16 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         }
         var ssr_pages: i64 = 0
         if !no_ssr {
-            if str.ends_with(out_path, ".html") || str.ends_with(out_path, ".htm") {
+            var ready_ssr = ""
+            if spawn_ssr {
+                let _ = bg_job.join()
+                if fs.is_file(bg_pre) && fs.file_size(bg_pre) > 0 { ready_ssr = bg_pre }
+            }
+            if is_single_html {
                 let tmp_ssr = fs.make_temp_dir("grace-ssr-")
                 if str.len(tmp_ssr) == 0 { io.eprintln("error: unable to create a prerender directory"); return 1 }
                 defer { let _ = fs.remove_all(tmp_ssr) }
-                let n = web_ssr_prerender(path, tmp_ssr, "", "")
+                let n = web_ssr_prerender_bin(path, tmp_ssr, "", "", ready_ssr)
                 if n > 0 {
                     let ssr_idx = fs.path_join(tmp_ssr, "index.html")
                     if fs.is_file(ssr_idx) {
@@ -596,7 +628,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
                     }
                 }
             } else {
-                let n = web_ssr_prerender(path, out_path, "/grace_web.js", "/app.wasm")
+                let n = web_ssr_prerender_bin(path, out_path, "/grace_web.js", "/app.wasm", ready_ssr)
                 if n > 0 { ssr_pages = n }
             }
         }
@@ -731,21 +763,36 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
     //    and either emit a live SSR+RPC server (`<out>/server` + `<out>/public/`) if `@server fn`s / `--server`
     //    are present, or prerender all registered static routes to real HTML (SSG).
     let app_entry = fs.path_join(site_dir, "app.grace")
+    let site_entry = fs.path_join(site_dir, "site.grace")
+    let has_app = fs.is_file(app_entry)
+    let has_site = fs.is_file(site_entry)
+    let site_pre = if has_app && has_site { native_tmp(bp_cache_dir()) } else { "" }
+    var site_build_job: Thread = if has_app && has_site {
+        web_spawn_native_build(site_entry, site_pre, 0)
+    } else {
+        thread.spawn(|| { 0 })
+    }
+    defer {
+        let _ = site_build_job.join()
+        if str.len(site_pre) > 0 { let _ = fs.remove(site_pre) }
+    }
+
     var app_wasm_bytes: i64 = 0
     var ssr_route_count: i64 = 0
     var srv_fn_count: i64 = 0
     var is_fullstack = false
-    if fs.is_file(app_entry) {
-        // The static prerender binary compiles concurrently with the client.
+    if has_app {
+        // The static prerender binary compiles concurrently with the client at -O1
+        // (finishes before Wasm -O3 on cold builds and speeds up SSR execution).
         let ssr_pre = native_tmp(bp_cache_dir())
-        var ssr_job: Thread = web_spawn_ssr_build(app_entry, ssr_pre)
+        var ssr_job: Thread = web_spawn_native_build(app_entry, ssr_pre, 1)
         // The child publishes its output atomically, so presence means success.
         defer { let _ = ssr_job.join(); let _ = fs.remove(ssr_pre) }
         let cached_wasm = web_compile_client(app_entry, 3, false)
         if str.len(cached_wasm) == 0 { return 1 }
         tp = web_phase("wasm", tp)
         defer { let _ = fs.remove(cached_wasm) }
-        srv_fn_count = mod_server_fn_count(g_mod_root[0])
+        srv_fn_count = native_last_server_fn_count()
         is_fullstack = force_server || srv_fn_count > 0
         let app_title = if str.eq(site_dir, "site") {
             "Grace — A systems language that proves its own code"
@@ -866,14 +913,20 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
     let copied = copy_dir_recursive(fs.path_join(site_dir, "public"), pub_dest)
 
     // 4. Compile & execute `<site_dir>/site.grace` if present (static companion pages / API docs / sitemap)
-    let site_entry = fs.path_join(site_dir, "site.grace")
-    if !fs.is_file(site_entry) {
+    if !has_site {
         if app_wasm_bytes == 0 {
             io.eprintln(str.concat("error: missing `", str.concat(app_entry, str.concat("` or `", str.concat(site_entry, "`")))))
             return 1
         }
     } else {
-        let bin = web_compile_native_server_bin(site_entry, 0, false)
+        var bin = ""
+        if str.len(site_pre) > 0 {
+            let _ = site_build_job.join()
+            if fs.is_file(site_pre) && fs.file_size(site_pre) > 0 { bin = site_pre }
+        }
+        if str.len(bin) == 0 {
+            bin = web_compile_native_server_bin(site_entry, 0, false)
+        }
         if str.len(bin) == 0 { return 1 }
         defer { let _ = fs.remove(bin) }
         let _ = sys.set_env("GRACE_WEB_OUT", out_dir)

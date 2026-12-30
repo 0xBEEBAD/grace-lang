@@ -20,6 +20,8 @@
 
 use std.str
 use std.fs
+use std.sys
+use std.thread.{ThreadPool}
 use std.collections.{HashMap}
 use compiler.mir.*
 use compiler.x64_enc.*
@@ -333,11 +335,11 @@ fn emit_stack_reserve(mut a: X64Asm, size: i64) {
     }
 }
 
-fn try_emit_shrinkwrap_fast_ret(mut a: X64Asm, m: MirMod, fid: i64, cfg: MirCfg, ra: RegAllocResult) {
-    if ra.omit_fp || cfg.n_rpo < 2 || cfg.pred_len[0] != 0 { return }
+fn try_emit_shrinkwrap_fast_ret(mut a: X64Asm, m: MirMod, fid: i64, ra: RegAllocResult) {
+    if ra.omit_fp || ra.cfg_n_rpo < 2 || ra.cfg_pred_len[0] != 0 { return }
     let ret_ty = m.fn_ret_ty[fid]
     if x64_ty_is_xmm(ret_ty) { return }
-    let entry = cfg.rpo[0]
+    let entry = ra.rpo[0]
     var br_bb = entry
     var term = m.bb_last[entry]
     var via_hdr = false
@@ -598,8 +600,8 @@ fn try_emit_shrinkwrap_fast_ret(mut a: X64Asm, m: MirMod, fid: i64, cfg: MirCfg,
     x64_bind_label(mut a, lbl_slow)
 }
 
-fn emit_prologue(mut a: X64Asm, m: MirMod, fid: i64, cfg: MirCfg, ra: RegAllocResult) {
-    try_emit_shrinkwrap_fast_ret(mut a, m, fid, cfg, ra)
+fn emit_prologue(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResult) {
+    try_emit_shrinkwrap_fast_ret(mut a, m, fid, ra)
     if !ra.omit_fp {
         push_r(mut a, RBP)
         mov_rr(mut a, RBP, RSP)
@@ -622,7 +624,7 @@ fn emit_prologue(mut a: X64Asm, m: MirMod, fid: i64, cfg: MirCfg, ra: RegAllocRe
     let nparams = m.fn_nparams[fid]
     if nparams <= 0 { return }
     let pbase = m.fn_param_vregs_start[fid]
-    var pc = pc_new()
+    pc_clear(mut ra.pc)
     var int_idx: i64 = 0
     var flt_idx: i64 = 0
     var stk_off: i64 = 0
@@ -678,11 +680,11 @@ fn emit_prologue(mut a: X64Asm, m: MirMod, fid: i64, cfg: MirCfg, ra: RegAllocRe
         if pv >= 0 && (ra.vreg_loc[pv] >= 0 || ra.vreg_spill_off[pv] != 0) {
             let dk = pc_vreg_kind(m, ra, pv)
             let dv = pc_vreg_val(ra, pv)
-            pc_add(mut pc, dk, dv, sk, sv)
+            pc_add(mut ra.pc, dk, dv, sk, sv)
         }
         pi += 1
     }
-    x64_emit_parallel_copies(mut a, pc)
+    x64_emit_parallel_copies_mut(mut a, mut ra.pc)
 }
 
 fn emit_epilogue_teardown(mut a: X64Asm, ra: RegAllocResult) {
@@ -737,10 +739,10 @@ fn phi_edge_needs_copy(m: MirMod, ra: RegAllocResult, pred_bb: i64, succ_bb: i64
     false
 }
 
-fn emit_phi_edge_copies(mut a: X64Asm, m: MirMod, ra: RegAllocResult, pred_bb: i64, succ_bb: i64) {
+fn emit_phi_edge_copies(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, pred_bb: i64, succ_bb: i64) {
     var iid = m.bb_first[succ_bb]
     if iid < 0 || m.in_op[iid] != MOP_PHI { return }
-    var pc = pc_new()
+    pc_clear(mut ra.pc)
     while iid >= 0 && m.in_op[iid] == MOP_PHI {
         let dst = m.in_dst[iid]
         if dst >= 0 && (ra.vreg_loc[dst] >= 0 || ra.vreg_spill_off[dst] != 0) {
@@ -755,7 +757,7 @@ fn emit_phi_edge_copies(mut a: X64Asm, m: MirMod, ra: RegAllocResult, pred_bb: i
                         let dv = pc_vreg_val(ra, dst)
                         let sk = pc_vreg_kind(m, ra, val)
                         let sv = pc_vreg_val(ra, val)
-                        pc_add(mut pc, dk, dv, sk, sv)
+                        pc_add(mut ra.pc, dk, dv, sk, sv)
                     }
                     break
                 }
@@ -764,7 +766,7 @@ fn emit_phi_edge_copies(mut a: X64Asm, m: MirMod, ra: RegAllocResult, pred_bb: i
         }
         iid = m.in_next[iid]
     }
-    x64_emit_parallel_copies(mut a, pc)
+    x64_emit_parallel_copies_mut(mut a, mut ra.pc)
 }
 
 // ===========================================================================
@@ -1688,7 +1690,7 @@ fn emit_compute_sib_addr(
     pop_r(mut a, aux)
 }
 
-fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
+fn isel_mem_op(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64) {
     let op = m.in_op[iid]
     let sub = m.in_sub[iid]
     let dst = m.in_dst[iid]
@@ -1861,11 +1863,14 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         push_r(mut a, RDI)
         push_r(mut a, RSI)
         push_r(mut a, RCX)
-        var pc = pc_new()
-        pc_add(mut pc, PC_GPR, RDI, pc_vreg_kind(m, ra, va), pc_vreg_val(ra, va))
-        pc_add(mut pc, PC_GPR, RSI, pc_vreg_kind(m, ra, vb), pc_vreg_val(ra, vb))
-        pc_add(mut pc, PC_GPR, RCX, pc_vreg_kind(m, ra, vc), pc_vreg_val(ra, vc))
-        x64_emit_parallel_copies(mut a, pc)
+        pc_clear(mut ra.pc)
+        let k0 = pc_vreg_kind(m, ra, va); let v0 = pc_vreg_val(ra, va)
+        let k1 = pc_vreg_kind(m, ra, vb); let v1 = pc_vreg_val(ra, vb)
+        let k2 = pc_vreg_kind(m, ra, vc); let v2 = pc_vreg_val(ra, vc)
+        pc_add(mut ra.pc, PC_GPR, RDI, k0, v0)
+        pc_add(mut ra.pc, PC_GPR, RSI, k1, v1)
+        pc_add(mut ra.pc, PC_GPR, RCX, k2, v2)
+        x64_emit_parallel_copies_mut(mut a, mut ra.pc)
         rep_movsb(mut a)
         pop_r(mut a, RCX)
         pop_r(mut a, RSI)
@@ -1877,11 +1882,14 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         push_r(mut a, RDI)
         push_r(mut a, RAX)
         push_r(mut a, RCX)
-        var pc = pc_new()
-        pc_add(mut pc, PC_GPR, RDI, pc_vreg_kind(m, ra, va), pc_vreg_val(ra, va))
-        pc_add(mut pc, PC_GPR, RAX, pc_vreg_kind(m, ra, vb), pc_vreg_val(ra, vb))
-        pc_add(mut pc, PC_GPR, RCX, pc_vreg_kind(m, ra, vc), pc_vreg_val(ra, vc))
-        x64_emit_parallel_copies(mut a, pc)
+        pc_clear(mut ra.pc)
+        let k0 = pc_vreg_kind(m, ra, va); let v0 = pc_vreg_val(ra, va)
+        let k1 = pc_vreg_kind(m, ra, vb); let v1 = pc_vreg_val(ra, vb)
+        let k2 = pc_vreg_kind(m, ra, vc); let v2 = pc_vreg_val(ra, vc)
+        pc_add(mut ra.pc, PC_GPR, RDI, k0, v0)
+        pc_add(mut ra.pc, PC_GPR, RAX, k1, v1)
+        pc_add(mut ra.pc, PC_GPR, RCX, k2, v2)
+        x64_emit_parallel_copies_mut(mut a, mut ra.pc)
         rep_stosb(mut a)
         pop_r(mut a, RCX)
         pop_r(mut a, RAX)
@@ -1893,11 +1901,14 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         push_r(mut a, RDI)
         push_r(mut a, RSI)
         push_r(mut a, RCX)
-        var pc = pc_new()
-        pc_add(mut pc, PC_GPR, RDI, pc_vreg_kind(m, ra, va), pc_vreg_val(ra, va))
-        pc_add(mut pc, PC_GPR, RSI, pc_vreg_kind(m, ra, vb), pc_vreg_val(ra, vb))
-        pc_add(mut pc, PC_GPR, RCX, pc_vreg_kind(m, ra, vc), pc_vreg_val(ra, vc))
-        x64_emit_parallel_copies(mut a, pc)
+        pc_clear(mut ra.pc)
+        let k0 = pc_vreg_kind(m, ra, va); let v0 = pc_vreg_val(ra, va)
+        let k1 = pc_vreg_kind(m, ra, vb); let v1 = pc_vreg_val(ra, vb)
+        let k2 = pc_vreg_kind(m, ra, vc); let v2 = pc_vreg_val(ra, vc)
+        pc_add(mut ra.pc, PC_GPR, RDI, k0, v0)
+        pc_add(mut ra.pc, PC_GPR, RSI, k1, v1)
+        pc_add(mut ra.pc, PC_GPR, RCX, k2, v2)
+        x64_emit_parallel_copies_mut(mut a, mut ra.pc)
 
         let lbl_fwd = x64_new_label(mut a)
         let lbl_bwd = x64_new_label(mut a)
@@ -1970,16 +1981,16 @@ fn tail_args_fit(m: MirMod, fid: i64, bytes: i64, needs_ymm: bool) -> bool {
     size >= bytes && (!needs_ymm || aligned_ymm)
 }
 
-fn isel_call(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64, is_tail: bool) {
+fn isel_call(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64, is_tail: bool) {
     let op = m.in_op[iid]
     let dst = m.in_dst[iid]
     let st = m.in_aux_start[iid]
     let ln = m.in_aux_len[iid]
 
     // 1. Classify arguments into register args (int 0..5, flt 0..7) vs stack overflow args
-    var stk_vregs = Vec[i64].with_capacity(4)
-    var stk_offs = Vec[i64].with_capacity(4)
-    var reg_pc = pc_new()
+    ra.stk_vregs.clear()
+    ra.stk_offs.clear()
+    pc_clear(mut ra.pc)
 
     var int_idx: i64 = 0
     var flt_idx: i64 = 0
@@ -1998,23 +2009,23 @@ fn isel_call(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64, is_tail: bo
             if flt_idx < 8 {
                 if ty == MT_V256 { register_ymm = true }
                 let dk = if ty == MT_V256 { PC_YMM256 } else if ty == MT_V128 { PC_XMM128 } else { PC_XMM64 }
-                pc_add(mut reg_pc, dk, x64_sysv_flt_reg(flt_idx), sk, sv)
+                pc_add(mut ra.pc, dk, x64_sysv_flt_reg(flt_idx), sk, sv)
                 flt_idx += 1
             } else {
                 let ssz = x64_ty_spill_size(ty)
                 if ssz == 32 { stack_ymm = true }
                 stk_bytes = align_up(stk_bytes, ssz)
-                stk_vregs.push(av)
-                stk_offs.push(stk_bytes)
+                ra.stk_vregs.push(av)
+                ra.stk_offs.push(stk_bytes)
                 stk_bytes += ssz
             }
         } else {
             if int_idx < 6 {
-                pc_add(mut reg_pc, PC_GPR, x64_sysv_int_reg(int_idx), sk, sv)
+                pc_add(mut ra.pc, PC_GPR, x64_sysv_int_reg(int_idx), sk, sv)
                 int_idx += 1
             } else {
-                stk_vregs.push(av)
-                stk_offs.push(stk_bytes)
+                ra.stk_vregs.push(av)
+                ra.stk_offs.push(stk_bytes)
                 stk_bytes += 8
             }
         }
@@ -2025,24 +2036,28 @@ fn isel_call(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64, is_tail: bo
     let is_ind = op == MOP_CALL_IND || op == MOP_TAILCALL_IND
     if is_ind {
         let fp = m.in_a[iid]
-        pc_add(mut reg_pc, PC_GPR, R10, pc_vreg_kind(m, ra, fp), pc_vreg_val(ra, fp))
+        let fpk = pc_vreg_kind(m, ra, fp)
+        let fpv = pc_vreg_val(ra, fp)
+        pc_add(mut ra.pc, PC_GPR, R10, fpk, fpv)
     }
 
     // The allocator keeps a frame for calls with stack arguments. The return
     // address at [rbp + 8] remains in place across the tail jump.
     if is_tail && tail_args_fit(m, ra.fid, stk_bytes, stack_ymm) {
         var si = 0
-        while si < stk_vregs.len() {
-            let av = stk_vregs[si]
+        while si < ra.stk_vregs.len() {
+            let av = ra.stk_vregs[si]
             let ty = m.vreg_ty[av]
             let dk = if ty == MT_V256 { PC_MEM_RBP_YMM256 }
                 else if ty == MT_V128 { PC_MEM_RBP_XMM128 }
                 else if x64_ty_is_xmm(ty) { PC_MEM_RBP_XMM64 }
                 else { PC_MEM_RBP_GPR }
-            pc_add(mut reg_pc, dk, 16 + stk_offs[si], pc_vreg_kind(m, ra, av), pc_vreg_val(ra, av))
+            let sk = pc_vreg_kind(m, ra, av)
+            let sv = pc_vreg_val(ra, av)
+            pc_add(mut ra.pc, dk, 16 + ra.stk_offs[si], sk, sv)
             si += 1
         }
-        x64_emit_parallel_copies(mut a, reg_pc)
+        x64_emit_parallel_copies_mut(mut a, mut ra.pc)
         emit_epilogue_teardown(mut a, ra)
         if op == MOP_TAILCALL {
             jmp_fn(mut a, m.in_imm[iid])
@@ -2059,9 +2074,9 @@ fn isel_call(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64, is_tail: bo
         emit_stack_reserve(mut a, stk_alloc)
         if stack_ymm { and_ri(mut a, RSP, -32) }
         var si: i64 = 0
-        while si < stk_vregs.len() {
-            let av = stk_vregs[si]
-            let off = stk_offs[si]
+        while si < ra.stk_vregs.len() {
+            let av = ra.stk_vregs[si]
+            let off = ra.stk_offs[si]
             let ty = m.vreg_ty[av]
             if x64_ty_is_xmm(ty) {
                 let ax = load_xmm(mut a, m, ra, av, SCRATCH_XMM0)
@@ -2080,7 +2095,7 @@ fn isel_call(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64, is_tail: bo
     }
 
     // Marshal all register arguments (and R10 fn_ptr if indirect) cleanly
-    x64_emit_parallel_copies(mut a, reg_pc)
+    x64_emit_parallel_copies_mut(mut a, mut ra.pc)
 
     if op == MOP_CALL_EXT {
         if ra.uses_ymm && !register_ymm {
@@ -2121,7 +2136,7 @@ fn isel_call(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64, is_tail: bo
 // 10. Syscalls, Atomics, Fiber Swap, Hardware Crypto, RDTSC & CPUID
 // ===========================================================================
 
-fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
+fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64) {
     let op = m.in_op[iid]
     let dst = m.in_dst[iid]
     let va = m.in_a[iid]
@@ -2147,11 +2162,13 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     }
 
     if op == MOP_SYSCALL {
-        var pc = pc_new()
+        pc_clear(mut ra.pc)
         if va >= 0 {
-            pc_add(mut pc, PC_GPR, RAX, pc_vreg_kind(m, ra, va), pc_vreg_val(ra, va))
+            let sk = pc_vreg_kind(m, ra, va)
+            let sv = pc_vreg_val(ra, va)
+            pc_add(mut ra.pc, PC_GPR, RAX, sk, sv)
         } else {
-            pc_add(mut pc, PC_GPR, RAX, PC_IMM64, m.in_imm[iid])
+            pc_add(mut ra.pc, PC_GPR, RAX, PC_IMM64, m.in_imm[iid])
         }
         let st = m.in_aux_start[iid]
         let ln = m.in_aux_len[iid]
@@ -2159,10 +2176,12 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         while k < ln && k < 6 {
             let av = m.aux_a[st + k]
             let sreg = sysv_syscall_arg_reg(k)
-            pc_add(mut pc, PC_GPR, sreg, pc_vreg_kind(m, ra, av), pc_vreg_val(ra, av))
+            let sk = pc_vreg_kind(m, ra, av)
+            let sv = pc_vreg_val(ra, av)
+            pc_add(mut ra.pc, PC_GPR, sreg, sk, sv)
             k += 1
         }
-        x64_emit_parallel_copies(mut a, pc)
+        x64_emit_parallel_copies_mut(mut a, mut ra.pc)
         if m.in_sub[iid] == 1 {
             // __sys.clone passes the trampoline and its argument in R8/R9.
             // Save them on the child stack before SYS_clone switches RSP.
@@ -2255,11 +2274,14 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         if dloc != RAX { push_r(mut a, RAX) }
         if dloc != RCX { push_r(mut a, RCX) }
         if dloc != RDX { push_r(mut a, RDX) }
-        var pc = pc_new()
-        pc_add(mut pc, PC_GPR, RDX, pc_vreg_kind(m, ra, va), pc_vreg_val(ra, va))
-        pc_add(mut pc, PC_GPR, RAX, pc_vreg_kind(m, ra, vb), pc_vreg_val(ra, vb))
-        pc_add(mut pc, PC_GPR, RCX, pc_vreg_kind(m, ra, vc), pc_vreg_val(ra, vc))
-        x64_emit_parallel_copies(mut a, pc)
+        pc_clear(mut ra.pc)
+        let k0 = pc_vreg_kind(m, ra, va); let v0 = pc_vreg_val(ra, va)
+        let k1 = pc_vreg_kind(m, ra, vb); let v1 = pc_vreg_val(ra, vb)
+        let k2 = pc_vreg_kind(m, ra, vc); let v2 = pc_vreg_val(ra, vc)
+        pc_add(mut ra.pc, PC_GPR, RDX, k0, v0)
+        pc_add(mut ra.pc, PC_GPR, RAX, k1, v1)
+        pc_add(mut ra.pc, PC_GPR, RCX, k2, v2)
+        x64_emit_parallel_copies_mut(mut a, mut ra.pc)
 
         lock_cmpxchg_mr(mut a, RDX, 0, RCX)
         if dst >= 0 {
@@ -2301,10 +2323,12 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             if dloc != RAX { push_r(mut a, RAX) }
             if dloc != RCX { push_r(mut a, RCX) }
             if dloc != RDX { push_r(mut a, RDX) }
-            var pc = pc_new()
-            pc_add(mut pc, PC_GPR, RDX, pc_vreg_kind(m, ra, va), pc_vreg_val(ra, va))
-            pc_add(mut pc, PC_GPR, RCX, pc_vreg_kind(m, ra, vb), pc_vreg_val(ra, vb))
-            x64_emit_parallel_copies(mut a, pc)
+            pc_clear(mut ra.pc)
+            let k0 = pc_vreg_kind(m, ra, va); let v0 = pc_vreg_val(ra, va)
+            let k1 = pc_vreg_kind(m, ra, vb); let v1 = pc_vreg_val(ra, vb)
+            pc_add(mut ra.pc, PC_GPR, RDX, k0, v0)
+            pc_add(mut ra.pc, PC_GPR, RCX, k1, v1)
+            x64_emit_parallel_copies_mut(mut a, mut ra.pc)
 
             mov_rm(mut a, RAX, RDX, 0)
             let lbl_retry = x64_new_label(mut a)
@@ -2337,10 +2361,12 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     if op == MOP_FIBER_SWAP {
         // Inline context switch: pushes resume RIP + callee-saved regs (rbx..r15),
         // stores RSP into [old_sp_ptr], loads RSP = new_sp, pops r15..rbx, returns!
-        var pc = pc_new()
-        pc_add(mut pc, PC_GPR, RDI, pc_vreg_kind(m, ra, va), pc_vreg_val(ra, va))
-        pc_add(mut pc, PC_GPR, RSI, pc_vreg_kind(m, ra, vb), pc_vreg_val(ra, vb))
-        x64_emit_parallel_copies(mut a, pc)
+        pc_clear(mut ra.pc)
+        let k0 = pc_vreg_kind(m, ra, va); let v0 = pc_vreg_val(ra, va)
+        let k1 = pc_vreg_kind(m, ra, vb); let v1 = pc_vreg_val(ra, vb)
+        pc_add(mut ra.pc, PC_GPR, RDI, k0, v0)
+        pc_add(mut ra.pc, PC_GPR, RSI, k1, v1)
+        x64_emit_parallel_copies_mut(mut a, mut ra.pc)
 
         let lbl_swap = x64_new_label(mut a)
         let lbl_resumed = x64_new_label(mut a)
@@ -2482,17 +2508,20 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         if dloc != RCX { push_r(mut a, RCX) }
         if dloc != RDX { push_r(mut a, RDX) }
         if vc >= 0 && dloc != R10 { push_r(mut a, R10) }
-        var pc = pc_new()
+        pc_clear(mut ra.pc)
         if vc >= 0 {
-            pc_add(mut pc, PC_GPR, R10, pc_vreg_kind(m, ra, vc), pc_vreg_val(ra, vc))
+            let kc = pc_vreg_kind(m, ra, vc); let vc_v = pc_vreg_val(ra, vc)
+            pc_add(mut ra.pc, PC_GPR, R10, kc, vc_v)
         }
-        pc_add(mut pc, PC_GPR, RAX, pc_vreg_kind(m, ra, va), pc_vreg_val(ra, va))
+        let ka = pc_vreg_kind(m, ra, va); let va_v = pc_vreg_val(ra, va)
+        pc_add(mut ra.pc, PC_GPR, RAX, ka, va_v)
         if vb >= 0 {
-            pc_add(mut pc, PC_GPR, RCX, pc_vreg_kind(m, ra, vb), pc_vreg_val(ra, vb))
+            let kb = pc_vreg_kind(m, ra, vb); let vb_v = pc_vreg_val(ra, vb)
+            pc_add(mut ra.pc, PC_GPR, RCX, kb, vb_v)
         } else {
-            pc_add(mut pc, PC_GPR, RCX, PC_IMM64, 0)
+            pc_add(mut ra.pc, PC_GPR, RCX, PC_IMM64, 0)
         }
-        x64_emit_parallel_copies(mut a, pc)
+        x64_emit_parallel_copies_mut(mut a, mut ra.pc)
         cpuid(mut a)
         if vc >= 0 {
             mov_m32_r(mut a, R10, 0, RAX)
@@ -3480,17 +3509,15 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
 fn emit_cond_branch_with_phis(
     mut a: X64Asm,
     m: MirMod,
-    ra: RegAllocResult,
+    mut ra: RegAllocResult,
     bb: i64,
     next_bb: i64,
     xcc: i64,
     tbb: i64,
     fbb: i64,
-    rpo_idx: HashMap,
-    bb_lbls: Vec[i64],
 ) {
-    let t_lbl = bb_lbls[rpo_idx.get_or(tbb, -1)]
-    let f_lbl = bb_lbls[rpo_idx.get_or(fbb, -1)]
+    let t_lbl = ra.bb_lbls[ra.bb_rpo[tbb] - 1]
+    let f_lbl = ra.bb_lbls[ra.bb_rpo[fbb] - 1]
     let need_t = phi_edge_needs_copy(m, ra, bb, tbb)
     let need_f = phi_edge_needs_copy(m, ra, bb, fbb)
 
@@ -3510,7 +3537,7 @@ fn emit_cond_branch_with_phis(
     // Case 2: Only false edge needs PHI copies (inline false trampoline)
     if !need_t && need_f {
         jcc_lbl(mut a, xcc, t_lbl)
-        emit_phi_edge_copies(mut a, m, ra, bb, fbb)
+        emit_phi_edge_copies(mut a, m, mut ra, bb, fbb)
         if fbb != next_bb {
             jmp_lbl(mut a, f_lbl)
         }
@@ -3520,7 +3547,7 @@ fn emit_cond_branch_with_phis(
     // Case 3: Only true edge needs PHI copies (inline true trampoline)
     if need_t && !need_f {
         jcc_lbl(mut a, xcc_invert(xcc), f_lbl)
-        emit_phi_edge_copies(mut a, m, ra, bb, tbb)
+        emit_phi_edge_copies(mut a, m, mut ra, bb, tbb)
         if tbb != next_bb {
             jmp_lbl(mut a, t_lbl)
         }
@@ -3530,10 +3557,10 @@ fn emit_cond_branch_with_phis(
     // Case 4: Both edges need PHI copies (split both critical edges inline!)
     let lbl_true_edge = x64_new_label(mut a)
     jcc_lbl(mut a, xcc, lbl_true_edge)
-    emit_phi_edge_copies(mut a, m, ra, bb, fbb)
+    emit_phi_edge_copies(mut a, m, mut ra, bb, fbb)
     jmp_lbl(mut a, f_lbl)
     x64_bind_label(mut a, lbl_true_edge)
-    emit_phi_edge_copies(mut a, m, ra, bb, tbb)
+    emit_phi_edge_copies(mut a, m, mut ra, bb, tbb)
     if tbb != next_bb {
         jmp_lbl(mut a, t_lbl)
     }
@@ -3557,36 +3584,33 @@ fn is_pure_br_icmp_hdr(m: MirMod, bb: i64) -> bool {
 fn isel_terminator(
     mut a: X64Asm,
     m: MirMod,
-    cfg: MirCfg,
-    ra: RegAllocResult,
+    mut ra: RegAllocResult,
     bb: i64,
     cur_rpo: i64,
     next_bb: i64,
     iid: i64,
-    rpo_idx: HashMap,
-    bb_lbls: Vec[i64],
 ) {
     let op = m.in_op[iid]
 
     if op == MOP_JMP {
         let tgt = m.in_imm[iid]
-        emit_phi_edge_copies(mut a, m, ra, bb, tgt)
+        emit_phi_edge_copies(mut a, m, mut ra, bb, tgt)
         // Bottom-test folding on loop back-edges: if `tgt` is a pure `PHI + BR_ICMP`
         // loop header, duplicate its compare+branch directly at the latch to eliminate
         // the unconditional back-edge `jmp` and turn the loop into bottom-tested form.
-        if tgt != next_bb && tgt != bb && cfg.loop_depth[cur_rpo] > 0 {
-            let tr = rpo_idx.get_or(tgt, -1)
-            if tr >= 0 && cfg.is_loop_hdr[tr] != 0 && is_pure_br_icmp_hdr(m, tgt) {
+        if tgt != next_bb && tgt != bb && ra.cfg_loop_depth[cur_rpo] > 0 {
+            let tr = ra.bb_rpo[tgt] - 1
+            if tr >= 0 && ra.cfg_is_loop_hdr[tr] != 0 && is_pure_br_icmp_hdr(m, tgt) {
                 let hterm = m.bb_last[tgt]
                 let tbb = mir_unpack_true_bb(m.in_imm[hterm])
                 let fbb = mir_unpack_false_bb(m.in_imm[hterm])
                 let xcc = emit_icmp_flags(mut a, m, ra, m.in_a[hterm], m.in_b[hterm], m.in_sub[hterm])
-                emit_cond_branch_with_phis(mut a, m, ra, tgt, next_bb, xcc, tbb, fbb, rpo_idx, bb_lbls)
+                emit_cond_branch_with_phis(mut a, m, mut ra, tgt, next_bb, xcc, tbb, fbb)
                 return
             }
         }
         if tgt != next_bb {
-            jmp_lbl(mut a, bb_lbls[rpo_idx.get_or(tgt, -1)])
+            jmp_lbl(mut a, ra.bb_lbls[ra.bb_rpo[tgt] - 1])
         }
         return
     }
@@ -3595,13 +3619,13 @@ fn isel_terminator(
         let tbb = m.in_b[iid]
         let fbb = m.in_c[iid]
         if tbb == fbb {
-            emit_phi_edge_copies(mut a, m, ra, bb, tbb)
-            if tbb != next_bb { jmp_lbl(mut a, bb_lbls[rpo_idx.get_or(tbb, -1)]) }
+            emit_phi_edge_copies(mut a, m, mut ra, bb, tbb)
+            if tbb != next_bb { jmp_lbl(mut a, ra.bb_lbls[ra.bb_rpo[tbb] - 1]) }
             return
         }
         let cr = load_gpr(mut a, ra, m.in_a[iid], SCRATCH_GPR)
         test_rr(mut a, cr, cr)
-        emit_cond_branch_with_phis(mut a, m, ra, bb, next_bb, XCC_NE, tbb, fbb, rpo_idx, bb_lbls)
+        emit_cond_branch_with_phis(mut a, m, mut ra, bb, next_bb, XCC_NE, tbb, fbb)
         return
     }
 
@@ -3610,12 +3634,12 @@ fn isel_terminator(
         let tbb = mir_unpack_true_bb(imm)
         let fbb = mir_unpack_false_bb(imm)
         if tbb == fbb {
-            emit_phi_edge_copies(mut a, m, ra, bb, tbb)
-            if tbb != next_bb { jmp_lbl(mut a, bb_lbls[rpo_idx.get_or(tbb, -1)]) }
+            emit_phi_edge_copies(mut a, m, mut ra, bb, tbb)
+            if tbb != next_bb { jmp_lbl(mut a, ra.bb_lbls[ra.bb_rpo[tbb] - 1]) }
             return
         }
         let xcc = emit_icmp_flags(mut a, m, ra, m.in_a[iid], m.in_b[iid], m.in_sub[iid])
-        emit_cond_branch_with_phis(mut a, m, ra, bb, next_bb, xcc, tbb, fbb, rpo_idx, bb_lbls)
+        emit_cond_branch_with_phis(mut a, m, mut ra, bb, next_bb, xcc, tbb, fbb)
         return
     }
 
@@ -3634,7 +3658,7 @@ fn isel_terminator(
     }
 
     if op == MOP_TAILCALL || op == MOP_TAILCALL_IND {
-        isel_call(mut a, m, ra, iid, true)
+        isel_call(mut a, m, mut ra, iid, true)
         return
     }
 
@@ -3674,136 +3698,143 @@ pub fn x64_codegen_fn(mut a: X64Asm, m: MirMod, fid: i64) {
     x64_codegen_fn_into(mut a, m, fid, mut ra)
 }
 
-fn vreg_used_outside_sel_chain(m: MirMod, cfg: MirCfg, v: i64, first_sel: i64, after_sel: i64) -> bool {
-    var ri: i64 = 0
-    while ri < cfg.n_rpo {
-        var cur = m.bb_first[cfg.rpo[ri]]
-        while cur >= 0 {
-            if cur == first_sel {
-                cur = after_sel
-                continue
+// O(1) exact check using `ra.vreg_uses[v]` counted during register allocation.
+fn vreg_used_outside_sel_chain(m: MirMod, ra: RegAllocResult, v: i64, first_sel: i64, after_sel: i64) -> bool {
+    var inside: i64 = 0
+    var cur = first_sel
+    while cur >= 0 && cur != after_sel {
+        let op = m.in_op[cur]
+        let mask = ra.op_mask_tbl[op]
+        if (mask & 1) != 0 && m.in_a[cur] == v { inside += 1 }
+        if (mask & 2) != 0 && m.in_b[cur] == v { inside += 1 }
+        if (mask & 4) != 0 && m.in_c[cur] == v { inside += 1 }
+        if (mask & 8) != 0 {
+            let st = m.in_aux_start[cur]
+            let ln = m.in_aux_len[cur]
+            var k: i64 = 0
+            while k < ln {
+                let av = if op == MOP_PHI { m.aux_b[st + k] } else { m.aux_a[st + k] }
+                if av == v { inside += 1 }
+                k += 1
             }
-            let op = m.in_op[cur]
-            let mask = mir_op_vreg_mask(op)
-            if (mask & 1) != 0 && m.in_a[cur] == v { return true }
-            if (mask & 2) != 0 && m.in_b[cur] == v { return true }
-            if (mask & 4) != 0 && m.in_c[cur] == v { return true }
-            if (mask & 8) != 0 {
-                let st = m.in_aux_start[cur]
-                let ln = m.in_aux_len[cur]
-                var k: i64 = 0
-                while k < ln {
-                    let av = if op == MOP_PHI { m.aux_b[st + k] } else { m.aux_a[st + k] }
-                    if av == v { return true }
-                    k += 1
-                }
-            }
-            cur = m.in_next[cur]
         }
-        ri += 1
+        cur = m.in_next[cur]
     }
-    false
+    ra.vreg_uses[v] > inside
 }
 
 fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResult) {
-    let cfg = mir_analyze_cfg(m, fid, CFG_LOOPS)
-    x64_regalloc_target_into(m, cfg, a.darwin, mut ra)
-    let n_rpo = cfg.n_rpo
+    x64_regalloc_fn_into(m, fid, a.darwin, mut ra)
+    let n_rpo = ra.cfg_n_rpo
     if n_rpo == 0 { return }
 
     x64_align(mut a, 16)
     x64_mark_fn(mut a, fid)
 
     // Pre-allocate an assembly label for every reachable RPO basic block
-    var bb_lbls = Vec[i64].with_capacity(n_rpo)
+    ra.bb_lbls.clear()
     var r: i64 = 0
     while r < n_rpo {
-        bb_lbls.push(x64_new_label(mut a))
+        ra.bb_lbls.push(x64_new_label(mut a))
         r += 1
     }
 
     // Emit function prologue & ABI parameter unpacking (with shrink-wrapped early return)
-    emit_prologue(mut a, m, fid, cfg, ra)
+    emit_prologue(mut a, m, fid, mut ra)
 
     // Build block emission order: sink cold trap blocks (`MOP_UNREACHABLE`) and
     // cold slow-path call blocks inside loops (e.g. `grace_vec_grow`) to the end
     // so hot fast paths fall straight through in dense L1i cache lines.
-    var bb_has_call = Vec[i64].zeroed(n_rpo)
-    var is_cold = Vec[i64].zeroed(n_rpo)
-    var align_body = Vec[i64].zeroed(n_rpo)
-    r = 0
-    while r < n_rpo {
-        let bb = cfg.rpo[r]
-        var ci = m.bb_first[bb]
-        while ci >= 0 {
-            let cop = m.in_op[ci]
-            if cop == MOP_CALL || cop == MOP_CALL_IND || cop == MOP_CALL_EXT {
-                bb_has_call[r] = 1
-                break
-            }
-            ci = m.in_next[ci]
+    ra.emit_order.clear()
+    if n_rpo == 1 {
+        ra.emit_order.push(0)
+        if ra.is_cold.len() == 0 { ra.is_cold.push(0) } else { ra.is_cold[0] = 0 }
+        if ra.align_body.len() == 0 { ra.align_body.push(0) } else { ra.align_body[0] = 0 }
+    } else {
+        while ra.bb_has_call.len() < n_rpo { ra.bb_has_call.push(0) }
+        while ra.is_cold.len() < n_rpo { ra.is_cold.push(0) }
+        while ra.align_body.len() < n_rpo { ra.align_body.push(0) }
+        r = 0
+        while r < n_rpo {
+            ra.bb_has_call[r] = 0
+            ra.is_cold[r] = 0
+            ra.align_body[r] = 0
+            r += 1
         }
-        if r > 0 {
-            let term = m.bb_last[bb]
-            if term >= 0 && m.in_op[term] == MOP_UNREACHABLE {
-                is_cold[r] = 1
-            }
-        }
-        // Align the in-loop body successor of a pure `PHI + BR_ICMP` loop header
-        // so bottom-tested back-edge branches land on a 16-byte boundary.
-        if cfg.is_loop_hdr[r] != 0 && is_pure_br_icmp_hdr(m, bb) {
-            let hterm = m.bb_last[bb]
-            let tbb = mir_unpack_true_bb(m.in_imm[hterm])
-            let fbb = mir_unpack_false_bb(m.in_imm[hterm])
-            let tr = cfg.bb_to_rpo.get_or(tbb, -1)
-            let fr = cfg.bb_to_rpo.get_or(fbb, -1)
-            if tr > 0 && cfg.loop_depth[tr] >= cfg.loop_depth[r] { align_body[tr] = 1 }
-            if fr > 0 && cfg.loop_depth[fr] >= cfg.loop_depth[r] { align_body[fr] = 1 }
-        }
-        r += 1
-    }
-    r = 1
-    while r < n_rpo {
-        if is_cold[r] == 0 && bb_has_call[r] != 0 && cfg.loop_depth[r] > 0 &&
-           cfg.is_loop_hdr[r] == 0 && cfg.pred_len[r] == 1
-        {
-            let pr = cfg.preds[cfg.pred_start[r]]
-            if cfg.loop_depth[pr] == cfg.loop_depth[r] && cfg.succ_len[pr] == 2 {
-                let s0 = cfg.succs[cfg.succ_start[pr]]
-                let s1 = cfg.succs[cfg.succ_start[pr] + 1]
-                let sib = if s0 == r { s1 } else { s0 }
-                if sib != r && cfg.loop_depth[sib] == cfg.loop_depth[r] && bb_has_call[sib] == 0 {
-                    is_cold[r] = 1
+        r = 0
+        while r < n_rpo {
+            let bb = ra.rpo[r]
+            if ra.cfg_has_back_edge {
+                var ci = m.bb_first[bb]
+                while ci >= 0 {
+                    let cop = m.in_op[ci]
+                    if cop == MOP_CALL || cop == MOP_CALL_IND || cop == MOP_CALL_EXT {
+                        ra.bb_has_call[r] = 1
+                        break
+                    }
+                    ci = m.in_next[ci]
                 }
             }
+            if r > 0 {
+                let term = m.bb_last[bb]
+                if term >= 0 && m.in_op[term] == MOP_UNREACHABLE {
+                    ra.is_cold[r] = 1
+                }
+            }
+            if ra.cfg_is_loop_hdr[r] != 0 && is_pure_br_icmp_hdr(m, bb) {
+                let hterm = m.bb_last[bb]
+                let tbb = mir_unpack_true_bb(m.in_imm[hterm])
+                let fbb = mir_unpack_false_bb(m.in_imm[hterm])
+                let tr = ra.bb_rpo[tbb] - 1
+                let fr = ra.bb_rpo[fbb] - 1
+                if tr > 0 && ra.cfg_loop_depth[tr] >= ra.cfg_loop_depth[r] { ra.align_body[tr] = 1 }
+                if fr > 0 && ra.cfg_loop_depth[fr] >= ra.cfg_loop_depth[r] { ra.align_body[fr] = 1 }
+            }
+            r += 1
         }
-        r += 1
-    }
-
-    var emit_order = Vec[i64].with_capacity(n_rpo)
-    r = 0
-    while r < n_rpo {
-        if is_cold[r] == 0 { emit_order.push(r) }
-        r += 1
-    }
-    r = 0
-    while r < n_rpo {
-        if is_cold[r] != 0 { emit_order.push(r) }
-        r += 1
+        if ra.cfg_has_back_edge {
+            r = 1
+            while r < n_rpo {
+                if ra.is_cold[r] == 0 && ra.bb_has_call[r] != 0 && ra.cfg_loop_depth[r] > 0 &&
+                   ra.cfg_is_loop_hdr[r] == 0 && ra.cfg_pred_len[r] == 1
+                {
+                    let pr = ra.cfg_preds[ra.cfg_pred_start[r]]
+                    if ra.cfg_loop_depth[pr] == ra.cfg_loop_depth[r] && ra.cfg_succ_len[pr] == 2 {
+                        let s0 = ra.cfg_succs[ra.cfg_succ_start[pr]]
+                        let s1 = ra.cfg_succs[ra.cfg_succ_start[pr] + 1]
+                        let sib = if s0 == r { s1 } else { s0 }
+                        if sib != r && ra.cfg_loop_depth[sib] == ra.cfg_loop_depth[r] && ra.bb_has_call[sib] == 0 {
+                            ra.is_cold[r] = 1
+                        }
+                    }
+                }
+                r += 1
+            }
+        }
+        r = 0
+        while r < n_rpo {
+            if ra.is_cold[r] == 0 { ra.emit_order.push(r) }
+            r += 1
+        }
+        r = 0
+        while r < n_rpo {
+            if ra.is_cold[r] != 0 { ra.emit_order.push(r) }
+            r += 1
+        }
     }
 
     // Emit every reachable block in hot-first order
     var ei: i64 = 0
     while ei < n_rpo {
-        r = emit_order[ei]
-        let bb = cfg.rpo[r]
-        let next_bb = if ei + 1 < n_rpo { cfg.rpo[emit_order[ei + 1]] } else { -1 }
+        r = ra.emit_order[ei]
+        let bb = ra.rpo[r]
+        let next_bb = if ei + 1 < n_rpo { ra.rpo[ra.emit_order[ei + 1]] } else { -1 }
 
         // Align natural loop headers and bottom-tested loop bodies to 16 bytes
-        if r > 0 && is_cold[r] == 0 && (cfg.is_loop_hdr[r] != 0 || align_body[r] != 0) {
+        if r > 0 && ra.is_cold[r] == 0 && (ra.cfg_is_loop_hdr[r] != 0 || ra.align_body[r] != 0) {
             x64_align(mut a, 16)
         }
-        x64_bind_label(mut a, bb_lbls[r])
+        x64_bind_label(mut a, ra.bb_lbls[r])
 
         var iid = m.bb_first[bb]
         while iid >= 0 {
@@ -3811,6 +3842,7 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
             if ((a.windows || a.darwin) && op == MOP_SYSCALL) || (!a.darwin && op == MOP_SET_THREAD_PTR) {
                 let os = if a.windows { "Windows" } else if a.darwin { "Darwin" } else { "Linux" }
                 a.error = os + " x64 cannot emit " + mir_op_name(op) + " in " + m.fn_names.get(fid)
+                x64_regalloc_finish_fn(mut ra)
                 return
             }
             if op == MOP_NOP || op == MOP_PHI || op == MOP_ARG {
@@ -3853,8 +3885,8 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                                     scan = m.in_next[scan]
                                 }
                                 if chain_len > 0 &&
-                                   !vreg_used_outside_sel_chain(m, cfg, adst, nxt_i, first_sel) &&
-                                   !vreg_used_outside_sel_chain(m, cfg, cdst, first_sel, scan)
+                                   !vreg_used_outside_sel_chain(m, ra, adst, nxt_i, first_sel) &&
+                                   !vreg_used_outside_sel_chain(m, ra, cdst, first_sel, scan)
                                 {
                                     let xr = load_gpr(mut a, ra, x_v, SCRATCH_GPR)
                                     test_ri(mut a, xr, mask_imm)
@@ -3871,12 +3903,14 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                                 let fbb = mir_unpack_false_bb(m.in_imm[nxt_i])
                                 if !phi_edge_needs_copy(m, ra, bb, tbb) &&
                                    !phi_edge_needs_copy(m, ra, bb, fbb) &&
-                                   !vreg_used_outside_sel_chain(m, cfg, adst, nxt_i, m.in_next[nxt_i])
+                                   !vreg_used_outside_sel_chain(m, ra, adst, nxt_i, m.in_next[nxt_i])
                                 {
                                     let xr = load_gpr(mut a, ra, x_v, SCRATCH_GPR)
                                     test_ri(mut a, xr, mask_imm)
-                                    let t_lbl = bb_lbls[cfg.bb_to_rpo.get_or(tbb, 0)]
-                                    let f_lbl = bb_lbls[cfg.bb_to_rpo.get_or(fbb, 0)]
+                                    let tr_idx = ra.bb_rpo[tbb] - 1
+                                    let fr_idx = ra.bb_rpo[fbb] - 1
+                                    let t_lbl = ra.bb_lbls[if tr_idx >= 0 { tr_idx } else { 0 }]
+                                    let f_lbl = ra.bb_lbls[if fr_idx >= 0 { fr_idx } else { 0 }]
                                     if fbb == next_bb {
                                         jcc_lbl(mut a, xcc, t_lbl)
                                     } else if tbb == next_bb {
@@ -3906,18 +3940,18 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                     let odst = m.in_dst[iid]
                     let nxt_i = m.in_next[iid]
                     if nxt_i >= 0 && m.in_op[nxt_i] == MOP_BR && m.in_a[nxt_i] == odst &&
-                       !vreg_used_outside_sel_chain(m, cfg, odst, nxt_i, m.in_next[nxt_i])
+                       !vreg_used_outside_sel_chain(m, ra, odst, nxt_i, m.in_next[nxt_i])
                     {
                         let tbb = m.in_b[nxt_i]
                         let fbb = m.in_c[nxt_i]
                         if tbb == fbb {
-                            emit_phi_edge_copies(mut a, m, ra, bb, tbb)
+                            emit_phi_edge_copies(mut a, m, mut ra, bb, tbb)
                             if tbb != next_bb {
-                                jmp_lbl(mut a, bb_lbls[cfg.bb_to_rpo.get_or(tbb, -1)])
+                                jmp_lbl(mut a, ra.bb_lbls[ra.bb_rpo[tbb] - 1])
                             }
                         } else {
                             emit_ovf_flags(mut a, m, ra, op, m.in_a[iid], m.in_b[iid])
-                            emit_cond_branch_with_phis(mut a, m, ra, bb, next_bb, XCC_O, tbb, fbb, cfg.bb_to_rpo, bb_lbls)
+                            emit_cond_branch_with_phis(mut a, m, mut ra, bb, next_bb, XCC_O, tbb, fbb)
                         }
                         iid = m.in_next[nxt_i]
                         continue
@@ -3939,7 +3973,7 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                         chain_len += 1
                         scan = m.in_next[scan]
                     }
-                    if chain_len > 0 && !vreg_used_outside_sel_chain(m, cfg, cdst, first_sel, scan) {
+                    if chain_len > 0 && !vreg_used_outside_sel_chain(m, ra, cdst, first_sel, scan) {
                         let xcc = emit_icmp_flags(mut a, m, ra, m.in_a[iid], m.in_b[iid], m.in_sub[iid])
                         var si = first_sel
                         while si != scan {
@@ -3958,7 +3992,7 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                     let mv = m.in_dst[iid]
                     if nxt_i >= 0 && m.in_op[nxt_i] == MOP_FSUB && m.in_ty[nxt_i] == MT_F64 &&
                        m.in_dst[nxt_i] >= 0 && m.in_b[nxt_i] == mv && m.in_a[nxt_i] != mv &&
-                       !vreg_used_outside_sel_chain(m, cfg, mv, nxt_i, m.in_next[nxt_i])
+                       !vreg_used_outside_sel_chain(m, ra, mv, nxt_i, m.in_next[nxt_i])
                     {
                         let va = m.in_a[iid]
                         let vb = m.in_b[iid]
@@ -3979,13 +4013,13 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                 }
                 isel_float_op(mut a, m, ra, iid)
             } else if op >= MOP_LOAD && op <= MOP_PREFETCH {
-                isel_mem_op(mut a, m, ra, iid)
+                isel_mem_op(mut a, m, mut ra, iid)
             } else if op >= MOP_JMP && op <= MOP_UNREACHABLE {
-                isel_terminator(mut a, m, cfg, ra, bb, r, next_bb, iid, cfg.bb_to_rpo, bb_lbls)
+                isel_terminator(mut a, m, mut ra, bb, r, next_bb, iid)
             } else if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT {
-                isel_call(mut a, m, ra, iid, false)
+                isel_call(mut a, m, mut ra, iid, false)
             } else if op >= MOP_SYSCALL && op <= MOP_SET_THREAD_PTR {
-                isel_sys_atomic_hw(mut a, m, ra, iid)
+                isel_sys_atomic_hw(mut a, m, mut ra, iid)
             } else if op >= MOP_VSPLAT && op <= MOP_VSHL {
                 // Fuse `vextract.f64x4/f64x2 (lane 0)` + `fadd`/`fsub` (eliminates redundant lane-0 `vmovapd`!)
                 if op == MOP_VEXTRACT && (m.in_sub[iid] == VSUB_F64X2 || m.in_sub[iid] == VSUB_F64X4) &&
@@ -3997,7 +4031,7 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                        m.in_ty[i1] == MT_F64 && m.in_dst[i1] >= 0 &&
                        ((m.in_b[i1] == ev0 && m.in_a[i1] != ev0) ||
                         (m.in_op[i1] == MOP_FADD && m.in_a[i1] == ev0 && m.in_b[i1] != ev0)) &&
-                       !vreg_used_outside_sel_chain(m, cfg, ev0, i1, m.in_next[i1])
+                       !vreg_used_outside_sel_chain(m, ra, ev0, i1, m.in_next[i1])
                     {
                         let other_v = if m.in_b[i1] == ev0 { m.in_a[i1] } else { m.in_b[i1] }
                         let vx = load_xmm(mut a, m, ra, m.in_a[iid], SCRATCH_XMM0)
@@ -4033,9 +4067,9 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                                m.in_ty[i3] == MT_F64 && m.in_dst[i3] >= 0 &&
                                ((m.in_a[i3] == acc2 && m.in_b[i3] == ev3) ||
                                 (m.in_op[i3] == MOP_FADD && m.in_a[i3] == ev3 && m.in_b[i3] == acc2)) &&
-                               !vreg_used_outside_sel_chain(m, cfg, ev2, i1, m.in_next[i1]) &&
-                               !vreg_used_outside_sel_chain(m, cfg, acc2, i3, m.in_next[i3]) &&
-                               !vreg_used_outside_sel_chain(m, cfg, ev3, i3, m.in_next[i3])
+                               !vreg_used_outside_sel_chain(m, ra, ev2, i1, m.in_next[i1]) &&
+                               !vreg_used_outside_sel_chain(m, ra, acc2, i3, m.in_next[i3]) &&
+                               !vreg_used_outside_sel_chain(m, ra, ev3, i3, m.in_next[i3])
                             {
                                 let vx = load_xmm(mut a, m, ra, vec_v, SCRATCH_XMM0)
                                 vextractf128(mut a, SCRATCH_XMM1, vx, 1)
@@ -4062,7 +4096,7 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                     let i1 = m.in_next[iid]
                     if i1 >= 0 && m.in_op[i1] == MOP_VINSERT && m.in_sub[i1] == psub &&
                        m.in_a[i1] == v0 && m.in_imm[i1] == 1 && m.in_dst[i1] >= 0 &&
-                       !vreg_used_outside_sel_chain(m, cfg, v0, i1, m.in_next[i1])
+                       !vreg_used_outside_sel_chain(m, ra, v0, i1, m.in_next[i1])
                     {
                         if psub == VSUB_F64X2 {
                             let ax = load_xmm(mut a, m, ra, m.in_a[iid], SCRATCH_XMM0)
@@ -4077,13 +4111,13 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                         let i2 = m.in_next[i1]
                         if i2 >= 0 && m.in_op[i2] == MOP_VINSERT && m.in_sub[i2] == VSUB_F64X4 &&
                            m.in_a[i2] == v1 && m.in_imm[i2] == 2 && m.in_dst[i2] >= 0 &&
-                           !vreg_used_outside_sel_chain(m, cfg, v1, i2, m.in_next[i2])
+                           !vreg_used_outside_sel_chain(m, ra, v1, i2, m.in_next[i2])
                         {
                             let v2 = m.in_dst[i2]
                             let i3 = m.in_next[i2]
                             if i3 >= 0 && m.in_op[i3] == MOP_VINSERT && m.in_sub[i3] == VSUB_F64X4 &&
                                m.in_a[i3] == v2 && m.in_imm[i3] == 3 && m.in_dst[i3] >= 0 &&
-                               !vreg_used_outside_sel_chain(m, cfg, v2, i3, m.in_next[i3])
+                               !vreg_used_outside_sel_chain(m, ra, v2, i3, m.in_next[i3])
                             {
                                 let dloc = ra.vreg_loc[m.in_dst[i3]]
                                 let cloc = ra.vreg_loc[m.in_b[i2]]
@@ -4131,7 +4165,7 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
                         let dloc = ra.vreg_loc[fma_dst]
                         let oloc = ra.vreg_loc[other_v]
                         if dloc >= 0 && dloc != oloc &&
-                           !vreg_used_outside_sel_chain(m, cfg, ld_v, nxt_i, m.in_next[nxt_i])
+                           !vreg_used_outside_sel_chain(m, ra, ld_v, nxt_i, m.in_next[nxt_i])
                         {
                             load_xmm_into(mut a, m, ra, acc_v, dloc)
                             let ox = load_xmm(mut a, m, ra, other_v, SCRATCH_XMM0)
@@ -4150,20 +4184,177 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
     }
 
     x64_patch_labels(mut a)
+    x64_regalloc_finish_fn(mut ra)
 }
 
-/// Compiles all defined functions in `m` directly into assembler `a`.
-pub fn x64_codegen_module_into(m: MirMod, mut a: X64Asm) {
-    let nfns = m.fn_names.len()
-    var ra = x64_regalloc_new(m)
-    var fid: i64 = 0
-    while fid < nfns {
+fn x64_codegen_shard(m: MirMod, fid_lo: i64, fid_hi: i64, mut a: X64Asm) {
+    if fid_lo >= fid_hi { return }
+    var ra = x64_regalloc_new_worker(m)
+    var fid: i64 = fid_lo
+    while fid < fid_hi {
         if m.fn_entry_bb[fid] >= 0 {
             x64_codegen_fn_into(mut a, m, fid, mut ra)
             if str.len(a.error) != 0 { return }
         }
         fid += 1
     }
+}
+
+fn x64_merge_shard(mut dst: X64Asm, src: X64Asm, fid_lo: i64, fid_hi: i64) {
+    if str.len(dst.error) != 0 { return }
+    if str.len(src.error) != 0 {
+        dst.error = src.error
+        return
+    }
+    if src.code.len() == 0 { return }
+    x64_align(mut dst, 16)
+    let base_off = dst.code.len()
+    dst.code.push_bytes(src.code)
+    let n_offs = src.fn_offs.len()
+    while dst.fn_offs.len() < fid_hi && dst.fn_offs.len() < n_offs {
+        dst.fn_offs.push(-1)
+    }
+    var fid: i64 = fid_lo
+    let lim = if fid_hi < n_offs { fid_hi } else { n_offs }
+    while fid < lim {
+        let off = src.fn_offs[fid]
+        if off >= 0 {
+            dst.fn_offs[fid] = base_off + off
+        }
+        fid += 1
+    }
+    let n_rel = src.rel_pos.len()
+    var k: i64 = 0
+    while k < n_rel {
+        dst.rel_pos.push(base_off + src.rel_pos[k])
+        dst.rel_kind.push(src.rel_kind[k])
+        dst.rel_sym.push(src.rel_sym[k])
+        dst.rel_addend.push(src.rel_addend[k])
+        k += 1
+    }
+}
+
+fn x64_new_shard(windows: bool, darwin: bool, est_code: i64, est_rel: i64) -> X64Asm {
+    var s = x64_new()
+    s.windows = windows
+    s.darwin = darwin
+    if est_code > 4096 { s.code.reserve(est_code) }
+    if est_rel > 64 {
+        s.rel_pos.reserve(est_rel)
+        s.rel_kind.reserve(est_rel)
+        s.rel_sym.reserve(est_rel)
+        s.rel_addend.reserve(est_rel)
+    }
+    s
+}
+
+/// Compiles all defined functions in `m` directly into assembler `a`.
+/// Uses deterministic balanced multi-threaded sharding on large modules, producing
+/// bit-for-bit identical machine code independent of CPU count or thread scheduling.
+pub fn x64_codegen_module_into(m: MirMod, mut a: X64Asm) {
+    let nfns = m.fn_names.len()
+    let ninsts = m.in_op.len()
+    if ninsts > 512 {
+        a.code.reserve(ninsts * 4)
+        let est_rel = ninsts / 8
+        a.rel_pos.reserve(est_rel)
+        a.rel_kind.reserve(est_rel)
+        a.rel_sym.reserve(est_rel)
+        a.rel_addend.reserve(est_rel)
+    }
+    if nfns > 32 { a.fn_offs.reserve(nfns) }
+
+    var n_shards: i64 = 1
+    if a.code.len() == 0 && ninsts >= 16000 && nfns >= 32 {
+        let cpus = sys.cpu_count()
+        if cpus >= 6 && ninsts >= 80000 { n_shards = 6 }
+        else if cpus >= 4 { n_shards = 4 }
+        else if cpus >= 2 { n_shards = 2 }
+    }
+
+    if n_shards == 1 {
+        x64_codegen_shard(m, 0, nfns, mut a)
+        return
+    }
+
+    // Partition [0..nfns) into `n_shards` contiguous ranges balanced by basic-block count.
+    var total_w: i64 = 0
+    var fi: i64 = 0
+    while fi < nfns {
+        if m.fn_entry_bb[fi] >= 0 {
+            let w = m.fn_bb_count[fi]
+            total_w += if w > 0 { w } else { 1 }
+        }
+        fi += 1
+    }
+    var cuts = Vec[i64].zeroed(7)
+    cuts[0] = 0
+    var acc: i64 = 0
+    var si: i64 = 1
+    fi = 0
+    while fi < nfns && si < n_shards {
+        if m.fn_entry_bb[fi] >= 0 {
+            let w = m.fn_bb_count[fi]
+            acc += if w > 0 { w } else { 1 }
+            if acc * n_shards >= total_w * si {
+                cuts[si] = fi + 1
+                si += 1
+            }
+        }
+        fi += 1
+    }
+    while si <= n_shards {
+        cuts[si] = nfns
+        si += 1
+    }
+
+    let est_c = (ninsts * 4) / n_shards
+    let est_r = (ninsts / 8) / n_shards
+    let win = a.windows
+    let dar = a.darwin
+    var s1 = x64_new_shard(win, dar, est_c, est_r)
+    var s2 = x64_new_shard(win, dar, if n_shards > 2 { est_c } else { 0 }, if n_shards > 2 { est_r } else { 0 })
+    var s3 = x64_new_shard(win, dar, if n_shards > 3 { est_c } else { 0 }, if n_shards > 3 { est_r } else { 0 })
+    var s4 = x64_new_shard(win, dar, if n_shards > 4 { est_c } else { 0 }, if n_shards > 4 { est_r } else { 0 })
+    var s5 = x64_new_shard(win, dar, if n_shards > 5 { est_c } else { 0 }, if n_shards > 5 { est_r } else { 0 })
+
+    let c0 = cuts[0]; let c1 = cuts[1]; let c2 = cuts[2]
+    let c3 = cuts[3]; let c4 = cuts[4]; let c5 = cuts[5]; let c6 = cuts[6]
+
+    let pool = ThreadPool.new(n_shards - 1)
+    if c1 < c2 {
+        if !pool.submit(|| { x64_codegen_shard(m, c1, c2, mut s1) }) {
+            x64_codegen_shard(m, c1, c2, mut s1)
+        }
+    }
+    if n_shards > 2 && c2 < c3 {
+        if !pool.submit(|| { x64_codegen_shard(m, c2, c3, mut s2) }) {
+            x64_codegen_shard(m, c2, c3, mut s2)
+        }
+    }
+    if n_shards > 3 && c3 < c4 {
+        if !pool.submit(|| { x64_codegen_shard(m, c3, c4, mut s3) }) {
+            x64_codegen_shard(m, c3, c4, mut s3)
+        }
+    }
+    if n_shards > 4 && c4 < c5 {
+        if !pool.submit(|| { x64_codegen_shard(m, c4, c5, mut s4) }) {
+            x64_codegen_shard(m, c4, c5, mut s4)
+        }
+    }
+    if n_shards > 5 && c5 < c6 {
+        if !pool.submit(|| { x64_codegen_shard(m, c5, c6, mut s5) }) {
+            x64_codegen_shard(m, c5, c6, mut s5)
+        }
+    }
+    x64_codegen_shard(m, c0, c1, mut a)
+    pool.wait()
+
+    x64_merge_shard(mut a, s1, c1, c2)
+    if n_shards > 2 { x64_merge_shard(mut a, s2, c2, c3) }
+    if n_shards > 3 { x64_merge_shard(mut a, s3, c3, c4) }
+    if n_shards > 4 { x64_merge_shard(mut a, s4, c4, c5) }
+    if n_shards > 5 { x64_merge_shard(mut a, s5, c5, c6) }
 }
 
 /// Compiles all defined functions in `m` and returns the assembled `X64Asm`.
@@ -4216,12 +4407,17 @@ pub fn x64_codegen_module_ex(
     x64_codegen_module_into(m, mut inp.asm)
     if str.len(inp.asm.error) != 0 { return 0 }
 
+    inp.rodata.reserve(m.rodata.len())
     inp.rodata.push_bytes(m.rodata)
+    inp.ro_offs.reserve(m.ro_offs.len())
     var i: i64 = 0
     while i < m.ro_offs.len() {
         inp.ro_offs.push(m.ro_offs[i])
         i += 1
     }
+    inp.glob_sizes.reserve(m.glob_sizes.len())
+    inp.glob_init_i64.reserve(m.glob_sizes.len())
+    inp.glob_ro_id.reserve(m.glob_sizes.len())
     i = 0
     while i < m.glob_sizes.len() {
         inp.glob_sizes.push(m.glob_sizes[i])
