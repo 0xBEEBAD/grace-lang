@@ -13,6 +13,7 @@ use compiler.checker.*
 use compiler.parser.*
 use compiler.mir.*
 use compiler.mir_lower.*
+use compiler.mir_own.*
 use compiler.mir_opt.*
 use compiler.x64_isel.*
 
@@ -102,6 +103,11 @@ pub fn native_compile(
     diag_clear()
     var m = mir_lower_module(root, checked, tests)
     if diag_error_count() > 0 {
+        io.eprint(diag_render_all(src, path))
+        return false
+    }
+    let own_errs = mir_check_ownership(m)
+    if own_errs > 0 || diag_error_count() > 0 {
         io.eprint(diag_render_all(src, path))
         return false
     }

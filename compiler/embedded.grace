@@ -33,6 +33,8 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "sync_ext")    { return include_str("std/sync_ext.grace") }
     if str.eq(name, "thread")      { return include_str("std/thread.grace") }
     if str.eq(name, "test")        { return include_str("std/test.grace") }
+    if str.eq(name, "prop")        { return include_str("std/prop.grace") }
+    if str.eq(name, "verify")      { return include_str("std/verify.grace") }
     if str.eq(name, "web")         { return include_str("std/web.grace") }
     if str.eq(name, "ui")          { return include_str("std/ui.grace") }
     if str.eq(name, "http")        { return include_str("std/http.grace") }

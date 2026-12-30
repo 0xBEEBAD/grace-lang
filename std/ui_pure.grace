@@ -2708,7 +2708,7 @@ fn measure_node(mut layout: PureLayout, node: PureUiNode, viewport: f64, parent:
         var lines: i64 = 1
         var tw = box.w
         if hook {
-            let m = text_metrics(text, slot, fs, 0.0)
+            let m = text_metrics(text, styles[style_index], fs, 0.0)
             tw = ((m & 0xffffffff) as f64) / 64.0
             lines = math.max(1, m >> 32)
         }
@@ -2719,7 +2719,7 @@ fn measure_node(mut layout: PureLayout, node: PureUiNode, viewport: f64, parent:
             let avail = prev.w - prev.left - prev.right
             if prev.text_w > 0.0 && avail > 0.0 && avail < tw - 0.5 {
                 if hook {
-                    let m = text_metrics(text, slot, fs, avail)
+                    let m = text_metrics(text, styles[style_index], fs, avail)
                     w = ui_fmin(avail, ((m & 0xffffffff) as f64) / 64.0)
                     lines = math.max(1, m >> 32)
                 } else {
