@@ -146,14 +146,14 @@ pub struct NuiCtx {
 static mut g_active_router: NuiRouter = 0
 static mut g_route_app_data: Dict = 0
 
-pub fn nui_active_router() -> NuiRouter { g_active_router }
+pub fn nui_active_router() -> NuiRouter of(static) { g_active_router }
 
 pub fn nui_route_app_data(data: Dict) {
-    g_route_app_data = data
+    g_route_app_data = (__mem.ptr_of(data) as Dict)
     g_active_router = 0 as NuiRouter
 }
 
-pub fn nui_route_hydrate(mut r: NuiRouter, data: Dict) { r.hydration = data }
+pub fn nui_route_hydrate(mut r: NuiRouter, data: Dict) { r.hydration = (__mem.ptr_of(data) as Dict) }
 
 // Builder and callback arguments may borrow a temporary string. Values
 // retained by a route must live as long as its tree or cache entry.
@@ -198,13 +198,13 @@ pub fn grace_nui_route_page(path: str) -> NuiRoute { route_new(SCREEN, path) }
 pub fn grace_nui_route_tabs(path: str) -> NuiRoute { route_new(TABS, path) }
 pub fn grace_nui_route_stack(path: str) -> NuiRoute { route_new(STACK, path) }
 
-pub fn grace_nui_route_child(r: NuiRoute, child: NuiRoute) -> NuiRoute {
+pub fn grace_nui_route_child(r: NuiRoute, child: NuiRoute) -> NuiRoute of(r) {
     var children = r.children
-    children.push(RouteChild { node: child })
+    children.push(RouteChild { node: (__mem.ptr_of(child) as NuiRoute) })
     r
 }
 
-pub fn grace_nui_route_tab(r: NuiRoute, id: str, label: str, icon: str, child: NuiRoute) -> NuiRoute {
+pub fn grace_nui_route_tab(r: NuiRoute, id: str, label: str, icon: str, child: NuiRoute) -> NuiRoute of(r) {
     var tab = child
     tab.tab_id = route_text(id)
     tab.tab_label = route_text(label)
@@ -212,25 +212,25 @@ pub fn grace_nui_route_tab(r: NuiRoute, id: str, label: str, icon: str, child: N
     grace_nui_route_child(r, tab)
 }
 
-pub fn grace_nui_route_id(r: NuiRoute, id: str) -> NuiRoute {
+pub fn grace_nui_route_id(r: NuiRoute, id: str) -> NuiRoute of(r) {
     var node = r
     node.id = route_text(id)
     node
 }
 
-pub fn grace_nui_route_title(r: NuiRoute, title: str) -> NuiRoute {
+pub fn grace_nui_route_title(r: NuiRoute, title: str) -> NuiRoute of(r) {
     var node = r
     node.title = route_text(title)
     node
 }
 
-pub fn grace_nui_route_description(r: NuiRoute, desc: str) -> NuiRoute {
+pub fn grace_nui_route_description(r: NuiRoute, desc: str) -> NuiRoute of(r) {
     var node = r
     node.description = route_text(desc)
     node
 }
 
-pub fn grace_nui_route_status(r: NuiRoute, code: i64) -> NuiRoute {
+pub fn grace_nui_route_status(r: NuiRoute, code: i64) -> NuiRoute of(r) {
     var node = r
     node.status = code
     node
@@ -238,73 +238,73 @@ pub fn grace_nui_route_status(r: NuiRoute, code: i64) -> NuiRoute {
 
 fn is_overlay(mode: str) -> bool { str.eq(mode, "modal") || str.eq(mode, "sheet") }
 
-pub fn grace_nui_route_presentation(r: NuiRoute, mode: str) -> NuiRoute {
+pub fn grace_nui_route_presentation(r: NuiRoute, mode: str) -> NuiRoute of(r) {
     var node = r
     node.presentation = if is_overlay(mode) || str.eq(mode, "replace") { route_text(mode) } else { "push" }
     node
 }
 
-pub fn grace_nui_route_title_fn(r: NuiRoute, cb: i64) -> NuiRoute {
+pub fn grace_nui_route_title_fn(r: NuiRoute, cb: i64) -> NuiRoute of(r) {
     var node = r
     node.title_fn = cb
     node
 }
 
-pub fn grace_nui_route_description_fn(r: NuiRoute, cb: i64) -> NuiRoute {
+pub fn grace_nui_route_description_fn(r: NuiRoute, cb: i64) -> NuiRoute of(r) {
     var node = r
     node.description_fn = cb
     node
 }
 
-pub fn grace_nui_route_view(r: NuiRoute, cb: i64) -> NuiRoute {
+pub fn grace_nui_route_view(r: NuiRoute, cb: i64) -> NuiRoute of(r) {
     var node = r
     node.view = cb
     node
 }
 
-pub fn grace_nui_route_pending(r: NuiRoute, cb: i64) -> NuiRoute {
+pub fn grace_nui_route_pending(r: NuiRoute, cb: i64) -> NuiRoute of(r) {
     var node = r
     node.pending = cb
     node
 }
 
-pub fn grace_nui_route_error_view(r: NuiRoute, cb: i64) -> NuiRoute {
+pub fn grace_nui_route_error_view(r: NuiRoute, cb: i64) -> NuiRoute of(r) {
     var node = r
     node.error_view = cb
     node
 }
 
-pub fn grace_nui_route_not_found(r: NuiRoute, cb: i64) -> NuiRoute {
+pub fn grace_nui_route_not_found(r: NuiRoute, cb: i64) -> NuiRoute of(r) {
     var node = r
     node.not_found = cb
     node
 }
 
-pub fn grace_nui_route_before_load(r: NuiRoute, cb: i64) -> NuiRoute {
+pub fn grace_nui_route_before_load(r: NuiRoute, cb: i64) -> NuiRoute of(r) {
     var node = r
     node.before_load = cb
     node
 }
 
-pub fn grace_nui_route_loader(r: NuiRoute, cb: i64) -> NuiRoute {
+pub fn grace_nui_route_loader(r: NuiRoute, cb: i64) -> NuiRoute of(r) {
     var node = r
     node.loader = cb
     node
 }
 
-pub fn grace_nui_route_stale_ms(r: NuiRoute, ms: i64) -> NuiRoute {
+pub fn grace_nui_route_stale_ms(r: NuiRoute, ms: i64) -> NuiRoute of(r) {
     var node = r
     node.stale_ms = if ms > 0 { ms } else { 0 }
     node
 }
 
-pub fn grace_nui_route_prerender_param(r: NuiRoute, val: str) -> NuiRoute {
+pub fn grace_nui_route_prerender_param(r: NuiRoute, val: str) -> NuiRoute of(r) {
     var params = r.params
     params.push(val)
     r
 }
 
-pub fn grace_nui_route_prerender_path(r: NuiRoute, path: str) -> NuiRoute {
+pub fn grace_nui_route_prerender_path(r: NuiRoute, path: str) -> NuiRoute of(r) {
     var paths = r.paths
     paths.push(path)
     r
@@ -316,11 +316,11 @@ fn branch_at(raw: str, previous: RouteBranch) -> RouteBranch {
     // Repeated requests may share the parsed URL. Matches, loader results,
     // guards and metadata are always private to the new visit.
     let same = previous != 0 && str.eq(previous.full, raw)
-    let loc = if same { previous.url } else { PureRouter.new(raw) }
-    let path = if same { previous.path } else { loc.path() }
+    let loc = if same { (__mem.ptr_of(previous.url) as PureRouter) } else { PureRouter.new(raw) }
+    let path = if same { route_text(previous.path) } else { loc.path() }
     RouteBranch {
-        url: loc, path: path, full: if same { previous.full } else { loc.full_path() },
-        segments: if same { previous.segments } else { split_segments(path) },
+        url: loc, path: path, full: if same { route_text(previous.full) } else { loc.full_path() },
+        segments: if same { (__mem.ptr_of(previous.segments) as StrVec) } else { split_segments(path) },
         params: Vec[RouteParam].new(), frames: Vec[RouteFrame].new(), matched: false,
         presentation: "push", background: false, guard_failed: -1, guard_error: "",
         title: "", description: "", status: 0,
@@ -348,7 +348,7 @@ fn match_node(b: RouteBranch, node: NuiRoute, ordinal: i64, pos: i64, mut chain:
     let end = match_segments(node, b.segments, pos)
     if end < 0 { return false }
     let depth = chain.len()
-    chain.push(RouteFrame { node: node, ordinal: ordinal, start: pos, entry: 0 as RouteLoad, ctx: 0 as NuiCtx })
+    chain.push(RouteFrame { node: (__mem.ptr_of(node) as NuiRoute), ordinal: ordinal, start: pos, entry: 0 as RouteLoad, ctx: 0 as NuiCtx })
     // Keep the deepest enclosing layout for a nested not-found boundary.
     if node.kind == LAYOUT || node.kind == TABS || node.kind == STACK || node.not_found != 0 {
         var best = b.frames
@@ -433,7 +433,7 @@ fn match_tree(root: NuiRoute, mut b: RouteBranch) {
 
 // Loader identity is local to a router. The serialized key is also stable
 // across processes and targets, and deliberately excludes the URL fragment.
-fn load_entry(mut r: NuiRouter, node: NuiRoute, key: str) -> RouteLoad {
+fn load_entry(mut r: NuiRouter, node: NuiRoute, key: str) -> RouteLoad of(r) {
     var cache = r.loads
     if node.loader != 0 {
         var i: i64 = 0
@@ -444,12 +444,13 @@ fn load_entry(mut r: NuiRouter, node: NuiRoute, key: str) -> RouteLoad {
         }
     }
     let entry = RouteLoad {
-        node: node, key: if node.loader == 0 { "" } else { route_text(key) },
+        node: (__mem.ptr_of(node) as NuiRoute), key: if node.loader == 0 { "" } else { route_text(key) },
         data: "", error: "", state: IDLE,
         updated: 0, generation: 0, hydrated: false,
     }
-    if node.loader != 0 { cache.push(LoadSlot { entry: entry }) }
-    entry
+    let ep = (__mem.ptr_of(entry) as RouteLoad)
+    if node.loader != 0 { cache.push(LoadSlot { entry: ep }) }
+    ep
 }
 
 fn bind_loads(mut r: NuiRouter, b: RouteBranch) {
@@ -476,7 +477,7 @@ fn bind_loads(mut r: NuiRouter, b: RouteBranch) {
     }
 }
 
-fn context(r: NuiRouter, b: RouteBranch, i: i64) -> NuiCtx {
+fn context(r: NuiRouter, b: RouteBranch, i: i64) -> NuiCtx of(b) {
     // Repaints can reuse a context. Revalidation must create a new one so
     // outstanding callbacks still bear the generation they were issued.
     var frames = b.frames
@@ -484,16 +485,17 @@ fn context(r: NuiRouter, b: RouteBranch, i: i64) -> NuiCtx {
     let cached = frames[i].ctx
     if cached != 0 && cached.generation == generation && !cached.guard { return cached }
     let c = NuiCtx {
-        router: r, branch: b, level: i, generation: generation,
+        router: (__mem.ptr_of(r) as NuiRouter), branch: (__mem.ptr_of(b) as RouteBranch), level: i, generation: generation,
         guard: false, redirect: "",
     }
-    frames[i].ctx = c
-    c
+    let cp = (__mem.ptr_of(c) as NuiCtx)
+    frames[i].ctx = cp
+    frames[i].ctx
 }
 
-pub fn grace_nui_ctx_path(c: NuiCtx) -> str { c.branch.path }
-pub fn grace_nui_ctx_full_path(c: NuiCtx) -> str { c.branch.full }
-pub fn grace_nui_ctx_param(c: NuiCtx, name: str) -> str {
+pub fn grace_nui_ctx_path(c: NuiCtx) -> ref str of(c) { c.branch.path }
+pub fn grace_nui_ctx_full_path(c: NuiCtx) -> ref str of(c) { c.branch.full }
+pub fn grace_nui_ctx_param(c: NuiCtx, name: str) -> ref str of(c) {
     // A nested capture shadows an identically named ancestor.
     let params = c.branch.params
     var i = params.len() - 1
@@ -526,7 +528,7 @@ pub fn grace_nui_ctx_search(c: NuiCtx, key: str) -> str { c.branch.url.query(key
 
 pub fn grace_nui_ctx_search_or(c: NuiCtx, key: str, default_val: str) -> str {
     let value = grace_nui_ctx_search(c, key)
-    if str.len(value) == 0 { default_val } else { value }
+    if str.len(value) == 0 { route_text(default_val) } else { value }
 }
 
 pub fn grace_nui_ctx_search_i64(c: NuiCtx, key: str, default_val: i64) -> i64 {
@@ -538,12 +540,12 @@ pub fn grace_nui_ctx_search_bool(c: NuiCtx, key: str, default_val: bool) -> bool
 }
 
 pub fn grace_nui_ctx_hash(c: NuiCtx) -> str { c.branch.url.hash() }
-pub fn grace_nui_ctx_router(c: NuiCtx) -> NuiRouter { c.router }
+pub fn grace_nui_ctx_router(c: NuiCtx) -> NuiRouter of(c) { c.router }
 pub fn grace_nui_ctx_is_ssr(c: NuiCtx) -> bool { c.router.ssr }
-pub fn grace_nui_ctx_data(c: NuiCtx) -> str { c.branch.frames[c.level].entry.data }
+pub fn grace_nui_ctx_data(c: NuiCtx) -> ref str of(c) { c.branch.frames[c.level].entry.data }
 pub fn grace_nui_ctx_is_pending(c: NuiCtx) -> bool { c.branch.frames[c.level].entry.state == PENDING }
 
-pub fn grace_nui_ctx_error(c: NuiCtx) -> str {
+pub fn grace_nui_ctx_error(c: NuiCtx) -> ref str of(c) {
     if c.branch.guard_failed == c.level { return c.branch.guard_error }
     c.branch.frames[c.level].entry.error
 }
@@ -569,11 +571,11 @@ pub fn grace_nui_ctx_set_status(mut c: NuiCtx, code: i64) {
     if c.router.current == b && !c.router.ssr { nui_invalidate() }
 }
 
-pub fn nui_route_title(r: NuiRouter) -> str {
+pub fn nui_route_title(r: NuiRouter) -> ref str of(r) {
     if str.len(r.current.title) > 0 { r.current.title } else { r.title }
 }
 
-pub fn nui_route_description(r: NuiRouter) -> str {
+pub fn nui_route_description(r: NuiRouter) -> ref str of(r) {
     if str.len(r.current.description) > 0 { r.current.description } else { r.description }
 }
 
@@ -581,10 +583,10 @@ pub fn nui_route_status(r: NuiRouter) -> i64 {
     if r.current.status > 0 { r.current.status } else { r.status }
 }
 
-pub fn nui_route_redirect(r: NuiRouter) -> str { r.redirect }
+pub fn nui_route_redirect(r: NuiRouter) -> ref str of(r) { r.redirect }
 
 fn meta_value(cb: i64, value: str, r: NuiRouter, b: RouteBranch, i: i64) -> str {
-    if cb == 0 { return value }
+    if cb == 0 { return route_text(value) }
     let c = context(r, b, i)
     let raw = __mem.call_closure1(cb, __mem.ptr_of(c))
     if raw == 0 { return "" }
@@ -776,14 +778,14 @@ struct TabGroup {
 }
 
 fn absolute_path(prefix: str, node: NuiRoute) -> str {
-    if node.segments.len() == 0 { return prefix }
+    if node.segments.len() == 0 { return route_text(prefix) }
     let parent = if str.eq(prefix, "/") { "" } else { prefix }
     str.concat(str.concat(parent, "/"), node.segments.join("/"))
 }
 
 fn first_tabs(node: NuiRoute, prefix: str) -> TabGroup {
     let path = absolute_path(prefix, node)
-    if node.kind == TABS { return TabGroup { node: node, prefix: path } }
+    if node.kind == TABS { return TabGroup { node: (__mem.ptr_of(node) as NuiRoute), prefix: path } }
     var i: i64 = 0
     while i < node.children.len() {
         let group = first_tabs(node.children[i].node, path)
@@ -800,7 +802,7 @@ fn branch_tabs(b: RouteBranch, level: i64) -> TabGroup {
         if frame.node.kind == TABS {
             let end = frame.start + frame.node.segments.len()
             let path = str.concat("/", join_segments(b.segments, 0, end))
-            return TabGroup { node: frame.node, prefix: path }
+            return TabGroup { node: (__mem.ptr_of(frame.node) as NuiRoute), prefix: path }
         }
         i -= 1
     }
@@ -824,7 +826,7 @@ fn ctx_tabs(c: NuiCtx) -> TabGroup {
     router_tabs(c.router)
 }
 
-fn tab_child(group: TabGroup, idx: i64) -> NuiRoute {
+fn tab_child(group: TabGroup, idx: i64) -> NuiRoute of(group) {
     if group == 0 || idx < 0 || idx >= group.node.children.len() { return 0 as NuiRoute }
     group.node.children[idx].node
 }
@@ -838,19 +840,19 @@ pub fn grace_nui_ctx_tab_count(c: NuiCtx) -> i64 {
 pub fn grace_nui_ctx_tab_id(c: NuiCtx, idx: i64) -> str {
     let child = tab_child(ctx_tabs(c), idx)
     if child == 0 { return "" }
-    child.tab_id
+    route_text(child.tab_id)
 }
 
 pub fn grace_nui_ctx_tab_label(c: NuiCtx, idx: i64) -> str {
     let child = tab_child(ctx_tabs(c), idx)
     if child == 0 { return "" }
-    child.tab_label
+    route_text(child.tab_label)
 }
 
 pub fn grace_nui_ctx_tab_icon(c: NuiCtx, idx: i64) -> str {
     let child = tab_child(ctx_tabs(c), idx)
     if child == 0 { return "" }
-    child.tab_icon
+    route_text(child.tab_icon)
 }
 
 pub fn grace_nui_ctx_tab_href(c: NuiCtx, idx: i64) -> str {
@@ -860,8 +862,8 @@ pub fn grace_nui_ctx_tab_href(c: NuiCtx, idx: i64) -> str {
     absolute_path(group.prefix, child)
 }
 
-pub fn grace_nui_router_active_tab(r: NuiRouter) -> str { r.active_tab }
-pub fn grace_nui_ctx_active_tab(c: NuiCtx) -> str { c.router.active_tab }
+pub fn grace_nui_router_active_tab(r: NuiRouter) -> ref str of(r) { r.active_tab }
+pub fn grace_nui_ctx_active_tab(c: NuiCtx) -> ref str of(c) { c.router.active_tab }
 
 fn tab_key(group: TabGroup, id: str) -> str {
     str.concat(str.concat(group.prefix, "|"), id)
@@ -926,7 +928,7 @@ pub fn grace_nui_ctx_stack_depth(c: NuiCtx) -> i64 { branch_depth(c.branch) }
 
 pub fn grace_nui_router_is_modal(r: NuiRouter) -> bool { is_overlay(r.current.presentation) }
 pub fn grace_nui_ctx_is_modal(c: NuiCtx) -> bool { !c.branch.background && is_overlay(c.branch.presentation) }
-pub fn grace_nui_ctx_presentation(c: NuiCtx) -> str { c.branch.presentation }
+pub fn grace_nui_ctx_presentation(c: NuiCtx) -> ref str of(c) { c.branch.presentation }
 
 fn parent_path(b: RouteBranch) -> str {
     var i = b.frames.len() - 1
@@ -967,17 +969,17 @@ fn sync_background(mut r: NuiRouter, prev: RouteBranch, mode: i64) {
     bg.background = true
     match_tree(r.root, mut bg)
     bind_loads(mut r, bg)
-    r.background = bg
-    remember_tabs(mut r, bg)
+    r.background = take bg
+    remember_tabs(mut r, r.background)
 }
 
 // Guards finish before committing history. A redirect is a single navigation,
 // even when it crosses several guarded layouts.
-fn guard_branch(mut r: NuiRouter, start: RouteBranch) {
-    var b = start
+fn guard_branch(mut r: NuiRouter, take start: RouteBranch) {
+    var b = take start
     var hop: i64 = 0
     while true {
-        r.current = b
+        r.current = (__mem.ptr_of(b) as RouteBranch)
         match_tree(r.root, mut b)
         bind_loads(mut r, b)
         if hop >= 8 { return }
@@ -991,15 +993,15 @@ fn guard_branch(mut r: NuiRouter, start: RouteBranch) {
                 let _ = __mem.call_closure1(cb, __mem.ptr_of(c))
                 c.guard = false
                 if r.current != b || b.guard_failed >= 0 { return }
-                if str.len(c.redirect) > 0 { redirect = c.redirect; break }
+                if str.len(c.redirect) > 0 { redirect = route_text(c.redirect); break }
             }
             i += 1
         }
         if str.len(redirect) == 0 { return }
-        r.redirect = redirect
+        r.redirect = route_text(redirect)
         let next = branch_new(redirect)
         if str.eq(next.full, b.full) { return }
-        b = next
+        b = take next
         hop += 1
     }
 }
@@ -1016,13 +1018,13 @@ fn notify(r: NuiRouter) {
 }
 
 fn history_entry(full: str) -> HistoryEntry {
-    HistoryEntry { full: full, x: 0.0, y: 0.0, backdrop: "", modal_push: false }
+    HistoryEntry { full: route_text(full), x: 0.0, y: 0.0, backdrop: "", modal_push: false }
 }
 
 fn save_entry(r: NuiRouter) {
     var history = r.history
-    history[r.cursor].full = r.current.full
-    history[r.cursor].backdrop = if r.background == 0 { "" } else { r.background.full }
+    history[r.cursor].full = route_text(r.current.full)
+    history[r.cursor].backdrop = if r.background == 0 { "" } else { route_text(r.background.full) }
     history[r.cursor].modal_push = r.modal_push
 }
 
@@ -1036,11 +1038,11 @@ fn apply_url(mut r: NuiRouter, raw: str, mode: i64) {
     let nav = r.nav_gen
     r.redirect = ""
     if r.has_root {
-        guard_branch(mut r, target)
+        guard_branch(mut r, take target)
         if r.nav_gen != nav { return }
         sync_background(mut r, prev, mode)
     } else {
-        r.current = target
+        r.current = take target
     }
 
     var history = r.history
@@ -1074,15 +1076,15 @@ pub fn grace_nui_router_new(initial_path: str) -> NuiRouter {
         modal_push: false, active_tab: "", tabs: Dict.new(), history: history, cursor: 0, traversing: false,
         manifest: PureRouter.new("/"), collected: false, listeners: Vec.new(),
         loads: Vec[LoadSlot].new(), clock_ms: time.now_ns() / 1000000,
-        ssr: str.len(sys.env("GRACE_SSR_OUT")) > 0, hydration: g_route_app_data,
+        ssr: str.len(sys.env("GRACE_SSR_OUT")) > 0, hydration: (__mem.ptr_of(g_route_app_data) as Dict),
         redirect: "", title: "", description: "", status: 200,
     }
-    g_active_router = r
+    g_active_router = (__mem.ptr_of(r) as NuiRouter)
     r
 }
 
 pub fn grace_nui_router_set_root(mut r: NuiRouter, root: NuiRoute) {
-    r.root = root
+    r.root = (__mem.ptr_of(root) as NuiRoute)
     r.has_root = true
     r.collected = false
     apply_url(mut r, r.current.full, INTERNAL)
@@ -1095,9 +1097,9 @@ pub fn grace_nui_router_from_routes(root: NuiRoute) -> NuiRouter {
     r
 }
 
-pub fn grace_nui_router_path(r: NuiRouter) -> str { r.current.path }
-pub fn grace_nui_router_peek_path(r: NuiRouter) -> str { r.current.path }
-pub fn grace_nui_router_full_path(r: NuiRouter) -> str { r.current.full }
+pub fn grace_nui_router_path(r: NuiRouter) -> ref str of(r) { r.current.path }
+pub fn grace_nui_router_peek_path(r: NuiRouter) -> ref str of(r) { r.current.path }
+pub fn grace_nui_router_full_path(r: NuiRouter) -> ref str of(r) { r.current.full }
 pub fn grace_nui_router_query_raw(r: NuiRouter) -> str { r.current.url.query_raw() }
 pub fn grace_nui_router_query(r: NuiRouter, key: str) -> str { r.current.url.query(key) }
 pub fn grace_nui_router_hash(r: NuiRouter) -> str { r.current.url.hash() }

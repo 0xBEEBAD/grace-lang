@@ -28,14 +28,14 @@ struct MachCode {
     error: str,
 }
 
-fn mach_arm64(a: Arm64Asm) -> MachCode {
+fn mach_arm64(a: Arm64Asm) -> MachCode of(a) {
     MachCode {
         x64: false, code: a.code, fn_offs: a.fn_offs, rel_pos: a.rel_pos,
         rel_kind: a.rel_kind, rel_sym: a.rel_sym, rel_addend: a.rel_addend, error: "",
     }
 }
 
-fn mach_x64(a: X64Asm) -> MachCode {
+fn mach_x64(a: X64Asm) -> MachCode of(a) {
     MachCode {
         x64: true, code: a.code, fn_offs: a.fn_offs, rel_pos: a.rel_pos,
         rel_kind: a.rel_kind, rel_sym: a.rel_sym, rel_addend: a.rel_addend, error: "",

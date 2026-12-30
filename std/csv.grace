@@ -307,7 +307,7 @@ impl CsvDoc {
     }
 
     /// Returns the parse error message (empty string when valid).
-    pub fn error_msg(self) -> str {
+    pub fn error_msg(self) -> ref str of(self) {
         self.error
     }
 

@@ -13,9 +13,7 @@ use compiler.gmeta.*
 // Manifest Discovery & Parsing (`package.grace`)
 // ---------------------------------------------------------------------------
 pub fn pkg_find_root(start_path: str) -> str with fs.Read {
-    var dir: str = start_path
-    if str.len(dir) == 0 { dir = sys.cwd() }
-    else { dir = fs.abs_path(dir) }
+    var dir: str = if str.len(start_path) == 0 { sys.cwd() } else { fs.abs_path(start_path) }
     if fs.is_file(dir) { dir = fs.path_parent(dir) }
 
     var steps: i64 = 0
@@ -208,7 +206,7 @@ fn pkg_git_cache_dir_ro(alias: str, url: str, target_ref: str) -> str {
 
 fn pkg_dep_dir_ro(pkg_root: str, alias: str, kind: str, spec: str, gref: str, locked: Dict) -> str with fs.Read {
     if str.eq(kind, "path") {
-        if str.starts_with(spec, "/") { return spec }
+        if str.starts_with(spec, "/") { return str.concat(spec, "") }
         return fs.abs_path(fs.path_join(pkg_root, spec))
     }
     if str.eq(kind, "git") {

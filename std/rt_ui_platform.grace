@@ -54,7 +54,7 @@ pub fn nui_webview_cmd(mut win: NuiWindow, id: str, cmd: str, x: str, y: str) {
 fn env_or(key: str, fallback: str) -> str {
     // Explicitly empty asset URLs suppress external scripts for inline HTML.
     if sys.has_env(key) { return sys.env(key) }
-    fallback
+    str.concat(fallback, "")
 }
 
 fn server_port(value: str) -> i64 {

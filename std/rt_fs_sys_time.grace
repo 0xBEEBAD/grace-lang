@@ -1142,7 +1142,7 @@ pub struct BufReader {
 
 impl BufReader {
     /// Creates an 8 KiB `BufReader` wrapping `file`.
-    pub fn new(file: File) -> BufReader {
+    pub fn new(take file: File) -> BufReader {
         BufReader {
             file: file,
             buf: Bytes.zeroed(BUF_IO_DEFAULT),
@@ -1154,7 +1154,7 @@ impl BufReader {
     }
 
     /// Creates a `BufReader` with explicit buffer capacity `cap` (minimum 64 bytes).
-    pub fn with_capacity(file: File, cap: i64) -> BufReader {
+    pub fn with_capacity(take file: File, cap: i64) -> BufReader {
         var c = cap
         if c < 64 { c = 64 }
         BufReader {
@@ -1304,7 +1304,7 @@ pub struct BufWriter {
 
 impl BufWriter {
     /// Creates an 8 KiB `BufWriter` wrapping `file`.
-    pub fn new(file: File) -> BufWriter {
+    pub fn new(take file: File) -> BufWriter {
         BufWriter {
             file: file,
             buf: Bytes.with_capacity(BUF_IO_DEFAULT),
@@ -1313,7 +1313,7 @@ impl BufWriter {
     }
 
     /// Creates a `BufWriter` with explicit buffer capacity `cap` (minimum 64 bytes).
-    pub fn with_capacity(file: File, cap: i64) -> BufWriter {
+    pub fn with_capacity(take file: File, cap: i64) -> BufWriter {
         var c = cap
         if c < 64 { c = 64 }
         BufWriter {

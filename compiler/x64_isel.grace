@@ -6262,7 +6262,7 @@ fn x64_codegen_shard(m: MirMod, fid_lo: i64, fid_hi: i64, mut a: X64Asm) {
 fn x64_merge_shard(mut dst: X64Asm, src: X64Asm, fid_lo: i64, fid_hi: i64) {
     if str.len(dst.error) != 0 { return }
     if str.len(src.error) != 0 {
-        dst.error = src.error
+        dst.error = str.concat(src.error, "")
         return
     }
     if src.code.len() == 0 { return }

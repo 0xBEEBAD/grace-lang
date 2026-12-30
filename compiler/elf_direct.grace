@@ -25,7 +25,7 @@ static mut g_sc_reason: str = ""
 pub fn sc_last_reject_reason() -> str { g_sc_reason }
 
 fn sc_reject(reason: str) -> bool {
-    if str.len(g_sc_reason) == 0 { g_sc_reason = reason }
+    if str.len(g_sc_reason) == 0 { g_sc_reason = str.concat(reason, "") }
     false
 }
 

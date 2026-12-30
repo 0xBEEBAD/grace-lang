@@ -913,7 +913,7 @@ fn mac_reuse(mut host: MacHost, node: PureUiNode, kind: str, index: i64) -> MacC
         i += 1
     }
     let c = MacControl {
-        id: id, key: key, kind: kind, index: index, live: true,
+        id: id, key: key, kind: str.concat(kind, ""), index: index, live: true,
         container: 0, view: 0, editor: 0, source: "", html: false, image: 0, syncing: false,
     }
     host.controls.push(MacSlot { control: c })
@@ -1418,7 +1418,7 @@ fn mac_create(mut win: NuiWindow) -> bool {
     let root = rect(msg(mac_root_class, "alloc"), "initWithFrame:", 0.0, 0.0, w, h)
     let overlay = rect(msg(mac_overlay_class, "alloc"), "initWithFrame:", 0.0, 0.0, w, h)
     var host = MacHost {
-        win: win, next: mac_hosts, window: window, root: root, overlay: overlay, controls: Vec[MacSlot].new(),
+        win: (__mem.ptr_of(win) as NuiWindow), next: mac_hosts, window: window, root: root, overlay: overlay, controls: Vec[MacSlot].new(),
         revision: -1, mask: mask, width: win.width, height: win.height, min_w: 0, min_h: 0,
         max_w: 0, max_h: 0, title: "", appearance: 0, focus: 0, closing: false,
     }

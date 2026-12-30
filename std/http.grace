@@ -590,13 +590,13 @@ impl HttpClient {
     }
 
     /// Sets connect/read timeout in milliseconds.
-    pub fn with_timeout(mut self, timeout_ms: i64) -> HttpClient {
+    pub fn with_timeout(take self, timeout_ms: i64) -> HttpClient {
         self.tls_cfg.timeout_ms = timeout_ms
         self
     }
 
     /// Appends a default request header sent on every HTTP, SSE, and WebSocket call.
-    pub fn with_header(mut self, name: str, value: str) -> HttpClient {
+    pub fn with_header(take self, name: str, value: str) -> HttpClient {
         var sb = StringBuilder.with_capacity(str.len(self.default_headers) + str.len(name) + str.len(value) + 8)
         sb.push_str(self.default_headers)
         sb.push_str(name); sb.push_str(": "); sb.push_str(value); sb.push_str("\r\n")
@@ -605,39 +605,39 @@ impl HttpClient {
     }
 
     /// Sets `Authorization: Bearer <token>` on every request.
-    pub fn with_bearer(mut self, token: str) -> HttpClient {
+    pub fn with_bearer(take self, token: str) -> HttpClient {
         self.with_header("Authorization", str.concat("Bearer ", token))
     }
 
     /// Pins TLS verification to a custom PEM Root CA bundle.
-    pub fn with_ca_pem(mut self, ca_pem: str) -> HttpClient {
+    pub fn with_ca_pem(take self, ca_pem: str) -> HttpClient {
         self.tls_cfg.ca_pem = str.concat(ca_pem, "")
         self.tls_cfg.verify_peer = true
         self
     }
 
     /// Disables or re-enables peer certificate verification (local dev/tests only).
-    pub fn with_insecure_tls(mut self, skip_verify: bool) -> HttpClient {
+    pub fn with_insecure_tls(take self, skip_verify: bool) -> HttpClient {
         self.tls_cfg.verify_peer = !skip_verify
         self
     }
 
     /// Enables (`"h2,http/1.1"`) or disables (`"http/1.1"`) HTTP/2 ALPN negotiation.
-    pub fn with_http2(mut self, enabled: bool) -> HttpClient {
+    pub fn with_http2(take self, enabled: bool) -> HttpClient {
         self.use_http2 = enabled
         self.tls_cfg.alpn_csv = if enabled { "h2,http/1.1" } else { "http/1.1" }
         self
     }
 
     /// Enables automatic redirect following up to `max_hops` (e.g. `5`).
-    pub fn with_redirects(mut self, max_hops: i64) -> HttpClient {
+    pub fn with_redirects(take self, max_hops: i64) -> HttpClient {
         self.max_redirects = max_hops
         self
     }
 
     fn merge_headers(self, extra: str) -> str {
-        if str.len(self.default_headers) == 0 { return extra }
-        if str.len(extra) == 0 { return self.default_headers }
+        if str.len(self.default_headers) == 0 { return str.concat(extra, "") }
+        if str.len(extra) == 0 { return str.concat(self.default_headers, "") }
         str.concat(self.default_headers, extra)
     }
 

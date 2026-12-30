@@ -829,7 +829,7 @@ pub fn host_webview_cmd(mut win: NuiWindow, id: str, cmd: str, x: str, y: str) {
     }
 }
 
-fn gtk_make_control(mut host: GtkWindow, tag: str, id: str, i: i64) -> GtkControl {
+fn gtk_make_control(mut host: GtkWindow, tag: str, id: str, i: i64) -> GtkControl of(host) {
     var c: GtkControl = grace_calloc(1, sizeof(GtkControl)) as GtkControl
     c.next = host.controls
     c.win = host.win
@@ -1088,7 +1088,7 @@ fn gtk_scroll(controller: i64, dx: f64, dy: f64, mut host: GtkWindow) -> i64 {
     1
 }
 
-fn gtk_key_name(name: str) -> str {
+fn gtk_key_name(name: str) -> ref str of(name) {
     if str.eq(name, "Return") || str.eq(name, "KP_Enter") { return "Enter" }
     if str.eq(name, "Up") { return "ArrowUp" }
     if str.eq(name, "Down") { return "ArrowDown" }
@@ -1215,7 +1215,7 @@ fn gtk_refresh(mut host: GtkWindow) {
 
 fn gtk_present(mut win: NuiWindow) {
     var host = GtkWindow {
-        next: gtk_windows, win: win, controls: 0 as GtkControl,
+        next: gtk_windows, win: (__mem.ptr_of(win) as NuiWindow), controls: 0 as GtkControl,
         window: g0("gtk_window_new"), overlay: g0("gtk_overlay_new"), area: g0("gtk_drawing_area_new"), foreground: 0,
         title: "", width: 0, height: 0, min_w: 0, min_h: 0, decorated: false, resizable: false,
         mouse_x: (win.width as f64) * 0.5, mouse_y: (win.height as f64) * 0.5, revision: -1,

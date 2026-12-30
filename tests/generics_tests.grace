@@ -8,11 +8,11 @@ use std.sys
 // ---------------------------------------------------------------------------
 // 1. Generic Functions (explicit args, call-site inference, tuples, closures)
 // ---------------------------------------------------------------------------
-fn id[T](x: T) -> T {
+fn id[T](take x: T) -> T {
     x
 }
 
-fn swap[A, B](a: A, b: B) -> (B, A) {
+fn swap[A, B](take a: A, take b: B) -> (B, A) {
     (b, a)
 }
 
@@ -22,16 +22,16 @@ fn apply_twice[T](x: T, f: fn(T) -> T) -> T {
     f(f(x))
 }
 
-fn countdown_keep[T](n: i64, val: T) -> T {
+fn countdown_keep[T](n: i64, take val: T) -> T {
     if n <= 0 { return val }
-    countdown_keep(n - 1, val)
+    countdown_keep(n - 1, take val)
 }
 
 fn type_bytes[T]() -> i64 {
     sizeof(T)
 }
 
-struct Point {
+copy struct Point {
     x: i64,
     y: i64,
 }
@@ -50,15 +50,15 @@ struct Box[T] {
 }
 
 impl[T] Box[T] {
-    fn new(v: T) -> Self {
+    fn new(take v: T) -> Self {
         Self { val: v }
     }
 
-    fn get(self) -> T {
+    fn get(self) -> T of(self) {
         self.val
     }
 
-    fn set(mut self, v: T) {
+    fn set(mut self, take v: T) {
         self.val = v
     }
 
@@ -81,13 +81,13 @@ struct Pair[A, B] {
 type IntPair[T] = Pair[i64, T]
 
 impl Point {
-    fn tagged[T](self, tag: T) -> Pair[i64, T] {
+    fn tagged[T](self, take tag: T) -> Pair[i64, T] {
         Pair { first: self.sum(), second: tag }
     }
 }
 
 impl[A, B] Pair[A, B] {
-    fn flip(self) -> Pair[B, A] {
+    fn flip(self) -> Pair[B, A] of(self) {
         Pair[B, A] { first: self.second, second: self.first }
     }
 }
@@ -115,15 +115,15 @@ impl[T] Stack[T] {
 }
 
 // Transitive generic functions & deep unification
-fn wrap[T](x: T) -> Box[T] {
+fn wrap[T](take x: T) -> Box[T] {
     Box[T] { val: x }
 }
 
-fn double_wrap[T](x: T) -> Box[Box[T]] {
-    wrap(wrap(x))
+fn double_wrap[T](take x: T) -> Box[Box[T]] {
+    wrap(wrap(take x))
 }
 
-fn unbox[T](b: Box[T]) -> T {
+fn unbox[T](b: Box[T]) -> T of(b) {
     b.val
 }
 
@@ -144,7 +144,7 @@ enum Maybe[T] {
 }
 
 impl[T] Maybe[T] {
-    fn unwrap_or(self, def: T) -> T {
+    fn unwrap_or(self, def: T) -> T of(self, def) {
         match self {
             .Some(v) => v,
             .None => def,

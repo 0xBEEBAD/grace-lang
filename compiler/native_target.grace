@@ -93,5 +93,5 @@ pub fn platform_module(target: i64, key: str) -> str {
         if target_windows(target) { return "std.rt_windows_fs" }
         if target_mac(target) { return "std.rt_darwin_fs" }
     }
-    key
+    str.concat(key, "")
 }

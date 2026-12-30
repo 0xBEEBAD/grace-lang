@@ -615,7 +615,7 @@ struct Author {
 
 impl Author {
     pub fn new(name: str, score: i64) -> Author {
-        Author { name: name, score: score }
+        Author { name: str.concat(name, ""), score: score }
     }
     pub fn badge(self) -> str {
         self.name + ":" + str.from_i64(self.score)
@@ -628,7 +628,7 @@ struct Article {
 }
 
 fn make_article(title: str, who: str) -> Article {
-    Article { title: title, author: Author.new(who, 99) }
+    Article { title: str.concat(title, ""), author: Author.new(who, 99) }
 }
 
 fn pair_result(x: i64) -> (i64, str, bool) {

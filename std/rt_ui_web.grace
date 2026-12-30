@@ -64,7 +64,7 @@ pub fn grace_nui_window_open_file_dialog(mut win: NuiWindow, title: str, filters
 pub fn grace_nui_window_save_file_dialog(mut win: NuiWindow, title: str, default_name: str) -> str { "" }
 pub fn grace_nui_window_screenshot(mut win: NuiWindow, path: str) -> bool { false }
 
-fn web_router(win: NuiWindow) -> NuiRouter {
+fn web_router(win: NuiWindow) -> NuiRouter of(win, static) {
     if __mem.ptr_of(win.router) != 0 { return win.router }
     if __mem.ptr_of(win.app.router) != 0 { return win.app.router }
     nui_active_router()
@@ -216,7 +216,7 @@ pub fn grace_nui_app_run(mut a: NuiApp) -> i64 {
     var w = nui_first_window(a)
     while __mem.ptr_of(w) != 0 && w.closed { w = w.next }
     if __mem.ptr_of(w) == 0 { return 0 }
-    web_window = w
+    web_window = (__mem.ptr_of(w) as NuiWindow)
     web_renders = -1
     web_paint = -1
     web_nav = -1

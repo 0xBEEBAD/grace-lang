@@ -73,7 +73,7 @@ pub fn nui_watch_begin(mut w: NuiWatch) {
     w.revision = g_nui_revision
     w.invalidation = g_nui_invalidation
     w.reads.clear()
-    g_nui_watches.push(w)
+    g_nui_watches.push(__mem.ptr_of(w) as NuiWatch)
 }
 
 pub fn nui_watch_end() {
@@ -269,7 +269,7 @@ pub fn nui_draw_canvas(width: f64, height: f64, cb: i64) -> str {
 
 // The returned slot is valid until the next append. Fill it in place to
 // avoid a separate allocation for every point in a path.
-fn nui_command(mut c: NuiCanvas, op: str) -> NuiCanvasCmd {
+fn nui_command(mut c: NuiCanvas, op: str) -> ref mut NuiCanvasCmd of(c) {
     let i = c.cmds.push_zeroed()
     c.cmds[i].op = op
     c.cmds[i]
@@ -283,7 +283,7 @@ pub fn grace_nui_canvas_clear(mut c: NuiCanvas, color: PureColor) {
     cmd.color = color.packed
 }
 
-fn nui_box(mut c: NuiCanvas, op: str, x: f64, y: f64, w: f64, h: f64, color: PureColor) -> NuiCanvasCmd {
+fn nui_box(mut c: NuiCanvas, op: str, x: f64, y: f64, w: f64, h: f64, color: PureColor) -> ref mut NuiCanvasCmd of(c) {
     var cmd = nui_command(mut c, op)
     cmd.x = x
     cmd.y = y

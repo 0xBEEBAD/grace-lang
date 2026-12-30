@@ -413,8 +413,8 @@ fn sse_drain_wire_to_parser(mut s: SseStream) {
 impl SseStream {
     pub fn is_valid(self) -> bool { self.ok }
     pub fn status(self) -> i64 { self.status_code }
-    pub fn last_event_id(self) -> str { self.parser.last_id }
-    pub fn last_error(self) -> str { self.err }
+    pub fn last_event_id(self) -> str { str.concat(self.parser.last_id, "") }
+    pub fn last_error(self) -> str { str.concat(self.err, "") }
 
     /// Blocks until the next Server-Sent Event arrives (or returns `!ev.ok` on stream EOF).
     pub fn next(mut self) -> SseEvent {
@@ -614,7 +614,7 @@ impl SseWriter {
     }
 
     /// Creates an `SseWriter` on an encrypted `TlsStream` (emitting headers immediately).
-    pub fn from_tls(stream: TlsStream) -> SseWriter {
+    pub fn from_tls(take stream: TlsStream) -> SseWriter {
         let ok = stream.is_valid()
         var w = SseWriter {
             is_tls: true,

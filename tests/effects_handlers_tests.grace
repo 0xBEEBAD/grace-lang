@@ -232,7 +232,7 @@ test "inline handle with single, rich multi-op, and multiple with clauses" {
         fn tag(prefix: str, n: i64) -> str { prefix + str.from_i64(n) }
         fn flag(x: i64) -> bool { x > 0 }
         fn scale(x: f64) -> f64 { x * 2.0 }
-        fn make_pair(a: i64, b: str) -> Pair { Pair { a: a, b: b } }
+        fn make_pair(a: i64, b: str) -> Pair { Pair { a: a, b: str.concat(b, "") } }
         fn note(msg: str) { notes.push(msg) }
     }
     assert(summary == "v42")
@@ -381,7 +381,7 @@ test "stateful capturing inline handlers mutate outer locals across multiple cal
             count += x + y
             count
         }
-        fn tag(prefix: str, n: i64) -> str { prefix }
+        fn tag(prefix: str, n: i64) -> str { str.concat(prefix, "") }
         fn flag(x: i64) -> bool {
             tripped = x > 0
             tripped
@@ -390,7 +390,7 @@ test "stateful capturing inline handlers mutate outer locals across multiple cal
             sum_f += x
             sum_f
         }
-        fn make_pair(a: i64, b: str) -> Pair { Pair { a: a, b: b } }
+        fn make_pair(a: i64, b: str) -> Pair { Pair { a: a, b: str.concat(b, "") } }
         fn note(msg: str) {
             if acc.len() > 0 { acc += "," }
             acc += msg

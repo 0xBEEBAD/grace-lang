@@ -1850,7 +1850,7 @@ pub struct GgufFile {
 
 impl GgufFile {
     /// Parses a GGUF v2/v3 binary buffer without copying tensor weights.
-    pub fn parse(data: Bytes) -> GgufFile {
+    pub fn parse(data: Bytes) -> GgufFile of(data) {
         var kv_i64 = StrMap.with_capacity(64)
         var kv_f64_bits = StrMap.with_capacity(32)
         var kv_str = Dict.with_capacity(32)
@@ -2598,7 +2598,7 @@ impl Qwen35Model {
     /// Hydrates a ready-to-run `Qwen35Model` from a parsed `GgufFile` (`general.architecture == "qwen35"`).
     /// Supports both merged (`attn_qkv_gate`/`ssm_beta_alpha`) and separate GGUF weight conventions,
     /// repacks quantized matrices into 4-row cache-line tiles, and transposes Conv1D kernels tap-major for SIMD.
-    pub fn from_gguf(gguf: GgufFile) -> Qwen35Model {
+    pub fn from_gguf(gguf: GgufFile) -> Qwen35Model of(gguf) {
         let arch = gguf.get_str("general.architecture", "")
         var valid: i64 = 1
         if !gguf.is_valid() || !str.eq(arch, "qwen35") { valid = 0 }
@@ -3388,7 +3388,7 @@ impl Qwen35Model {
 
     /// Runs one autoregressive forward step for `token` at `pos`, updating `self.logits` (zero alloc).
     @hot
-    pub fn forward(mut self, token: i64, pos: i64) -> Vec[f32] {
+    pub fn forward(mut self, token: i64, pos: i64) -> ref Vec[f32] of(self) {
         if self.valid == 0 || pos < 0 || pos >= self.max_seq_len { return self.logits }
         self.forward_hidden(token, pos)
         var x_q8 = self.x_q8

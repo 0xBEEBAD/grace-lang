@@ -647,6 +647,12 @@ fn mono_save_subst(snames: Vec, stys: Vec) -> i64 {
 }
 
 fn mono_clone_ty_exact(ty: i64) -> i64 {
+    let res = mono_clone_ty_exact_inner(ty)
+    ast_copy_ty_prov(ty, res)
+    res
+}
+
+fn mono_clone_ty_exact_inner(ty: i64) -> i64 {
     if ty < 0 { return -1 }
     let k: i64 = g_n_kind[ty]
     let st: i64 = g_n_start[ty]
@@ -661,6 +667,7 @@ fn mono_clone_ty_exact(ty: i64) -> i64 {
             ast_set_children(id, kids)
         }
         if ast_is_dyn_ty(ty) { ast_mark_dyn_ty(id) }
+        ast_copy_ty_prov(ty, id)
         return id
     }
     if k == NK_TY_REF {
@@ -1194,6 +1201,7 @@ fn mono_lower_nonstruct_impl(impl_node: i64, target_ty: i64, cur_mod: i64) {
                     }
                     ci += 1
                 }
+                if has_self { mono_rewrite_prov_self(new_rty) }
                 let new_fn = ast_new_sym(NK_FN, st, en, g_n_i0[mf] | FN_PUB, new_rty, -1, new_tty, fn_sym, 0)
                 ast_set_children(new_fn, pkids)
                 if g_ast_tail_fns.contains(mf) { g_ast_tail_fns.insert(new_fn, 1) }
@@ -1222,10 +1230,33 @@ fn mono_lower_nonstruct_impl(impl_node: i64, target_ty: i64, cur_mod: i64) {
     g_m_nonstruct_impls.insert(impl_node)
 }
 
+fn mono_rewrite_prov_self(rty: i64) {
+    let psym = ast_ty_prov_sym(rty)
+    if psym <= 0 { return }
+    let parts = str.split(sym_str(psym), ",")
+    var sb = StringBuilder.new()
+    var changed = false
+    var i: i64 = 0
+    while i < parts.len() {
+        let p = str.trim(parts.get(i))
+        if i > 0 { sb.push_byte(44) }
+        if str.eq(p, "self") { sb.push_str("__dself"); changed = true }
+        else { sb.push_str(p) }
+        i += 1
+    }
+    if changed { ast_set_ty_prov(rty, sym_intern_str(sb.finish())) }
+}
+
 // ---------------------------------------------------------------------------
 // Type Substitution & On-Demand Monomorphization of Structs / Enums
 // ---------------------------------------------------------------------------
 fn mono_subst_ty(ty: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
+    let res = mono_subst_ty_inner(ty, cur_mod, snames, stys)
+    ast_copy_ty_prov(ty, res)
+    res
+}
+
+fn mono_subst_ty_inner(ty: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
     if ty < 0 { return -1 }
     let k: i64 = g_n_kind[ty]
     let st: i64 = g_n_start[ty]
@@ -1321,6 +1352,7 @@ fn mono_subst_ty(ty: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
             while i < n { kids.push(mono_subst_ty(ast_child(ty, i), cur_mod, snames, stys)); i += 1 }
             ast_set_children(id, kids)
         }
+        ast_copy_ty_prov(ty, id)
         return id
     }
 
@@ -1682,7 +1714,9 @@ fn mono_instantiate_one_impl(imp: i64, conc_ty: i64, use_mod: i64, pnames: Vec, 
                         }
                         pi += 1
                     }
-                    let free_fn = ast_new_sym(NK_FN, g_n_start[mf], g_n_end[mf], g_n_i0[mf] | FN_PUB, g_n_i1[mf], -1, g_n_i3[mf], fn_sym, 0)
+                    let free_rty = mono_clone_ty_exact(g_n_i1[mf])
+                    if has_self { mono_rewrite_prov_self(free_rty) }
+                    let free_fn = ast_new_sym(NK_FN, g_n_start[mf], g_n_end[mf], g_n_i0[mf] | FN_PUB, free_rty, -1, g_n_i3[mf], fn_sym, 0)
                     ast_set_children(free_fn, pkids)
                     g_cur_parse_mod = saved2
 

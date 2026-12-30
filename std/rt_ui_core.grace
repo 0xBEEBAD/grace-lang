@@ -47,10 +47,10 @@ pub struct NuiEvent {
     x: f64, y: f64, dx: f64, dy: f64,
 }
 
-pub fn grace_nui_event_kind(e: NuiEvent) -> str { e.kind }
-pub fn grace_nui_event_target_id(e: NuiEvent) -> str { e.target }
-pub fn grace_nui_event_key(e: NuiEvent) -> str { e.key }
-pub fn grace_nui_event_text(e: NuiEvent) -> str { e.text }
+pub fn grace_nui_event_kind(e: NuiEvent) -> ref str of(e) { e.kind }
+pub fn grace_nui_event_target_id(e: NuiEvent) -> ref str of(e) { e.target }
+pub fn grace_nui_event_key(e: NuiEvent) -> ref str of(e) { e.key }
+pub fn grace_nui_event_text(e: NuiEvent) -> ref str of(e) { e.text }
 pub fn grace_nui_event_x(e: NuiEvent) -> f64 { e.x }
 pub fn grace_nui_event_y(e: NuiEvent) -> f64 { e.y }
 pub fn grace_nui_event_dx(e: NuiEvent) -> f64 { e.dx }
@@ -77,11 +77,11 @@ pub fn grace_nui_app_new(name: str) -> NuiApp {
     a
 }
 
-pub fn nui_first_window(a: NuiApp) -> NuiWindow { a.first }
+pub fn nui_first_window(a: NuiApp) -> NuiWindow of(a) { a.first }
 
-pub fn grace_nui_app_window(mut a: NuiApp, title: str, width: i64, height: i64) -> NuiWindow {
+pub fn grace_nui_app_window(mut a: NuiApp, title: str, width: i64, height: i64) -> NuiWindow of(a) {
     let w = NuiWindow {
-        app: a, next: 0 as NuiWindow, title: if str.len(title) > 0 { nui_owned(title) } else { a.name },
+        app: (__mem.ptr_of(a) as NuiApp), next: 0 as NuiWindow, title: if str.len(title) > 0 { nui_owned(title) } else { nui_owned(a.name) },
         description: "", status: 200, width: if width > 0 { width } else { 960 },
         height: if height > 0 { height } else { 640 }, scale: 1.0,
         min_width: 0, min_height: 0, max_width: 0, max_height: 0,
@@ -92,10 +92,11 @@ pub fn grace_nui_app_window(mut a: NuiApp, title: str, width: i64, height: i64) 
         styles: PureStyleFrame.new(), dispatch_depth: 0, retired: Vec[NuiRetired].new(),
         rendering: false, drawings: Vec[NuiDrawing].new(), renders: 0, on_key: 0, on_close: 0,
     }
-    if __mem.ptr_of(a.last) == 0 { a.first = w }
-    else { a.last.next = w }
-    a.last = w
-    w
+    let wp = (__mem.ptr_of(w) as NuiWindow)
+    if __mem.ptr_of(a.last) == 0 { a.first = wp }
+    else { a.last.next = wp }
+    a.last = wp
+    a.last
 }
 
 fn nui_theme(mode: str) -> i64 {
@@ -245,8 +246,9 @@ fn nui_sync_meta(mut w: NuiWindow) {
 }
 
 pub fn grace_nui_window_set_router(mut w: NuiWindow, router: NuiRouter) {
-    w.router = router
-    w.app.router = router
+    let rp = (__mem.ptr_of(router) as NuiRouter)
+    w.router = rp
+    w.app.router = rp
     if __mem.ptr_of(router) != 0 {
         nui_route_hydrate(mut w.router, w.app.ssr_data)
         nui_sync_meta(mut w)
@@ -321,7 +323,7 @@ pub fn grace_nui_window_close(mut w: NuiWindow) {
 
 /// Canvas commands belong to a window frame. Display hosts borrow the same
 /// recording for every repaint, so a draw callback runs only once per build.
-pub fn nui_canvas_commands(win: NuiWindow, node: PureUiNode) -> NuiCanvas {
+pub fn nui_canvas_commands(win: NuiWindow, node: PureUiNode) -> NuiCanvas of(win) {
     let src = node.node_index()
     var i = 0
     while i < win.drawings.len() {
@@ -523,7 +525,7 @@ fn nui_external(node: PureUiNode) -> bool {
     str.starts_with(href, "mailto:") || str.starts_with(href, "tel:")
 }
 
-fn nui_link_router(w: NuiWindow) -> NuiRouter {
+fn nui_link_router(w: NuiWindow) -> NuiRouter of(w, static) {
     if __mem.ptr_of(w.router) != 0 { return w.router }
     if __mem.ptr_of(w.app.router) != 0 { return w.app.router }
     nui_active_router()

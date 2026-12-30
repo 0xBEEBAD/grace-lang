@@ -290,8 +290,8 @@ impl HpackCtx {
                 nv.push(self.dyn_v.get(i))
                 i += 1
             }
-            self.dyn_k = nk
-            self.dyn_v = nv
+            self.dyn_k = take nk
+            self.dyn_v = take nv
         }
     }
 
@@ -959,7 +959,7 @@ fn h2c_pump_one(mut c: H2Client) -> bool {
 
 impl H2Client {
     /// Wraps an already-negotiated TLS 1.3 ALPN `"h2"` stream and sends the HTTP/2 preface.
-    pub fn from_tls(stream: TlsStream) -> H2Client {
+    pub fn from_tls(take stream: TlsStream) -> H2Client {
         if !stream.is_valid() { return h2_client_failed("h2_invalid_tls") }
         var c = h2_client_failed("")
         c.is_tls = true
@@ -974,7 +974,7 @@ impl H2Client {
     }
 
     /// Wraps a plaintext `TcpStream` using HTTP/2 prior knowledge (`h2c`).
-    pub fn from_tcp(sock: TcpStream) -> H2Client {
+    pub fn from_tcp(take sock: TcpStream) -> H2Client {
         if !sock.is_valid() { return h2_client_failed("h2_invalid_tcp") }
         var c = h2_client_failed("")
         c.is_tls = false
@@ -1016,7 +1016,7 @@ impl H2Client {
     }
 
     pub fn is_valid(self) -> bool { self.ok && !self.closed }
-    pub fn last_error(self) -> str { self.err }
+    pub fn last_error(self) -> str { str.concat(self.err, "") }
 
     /// Sends a multiplexed HTTP/2 request without waiting for the response.
     /// Returns the assigned odd `stream_id` (> 0), or `-1` on error.
@@ -1604,7 +1604,7 @@ fn h2s_handshake(mut s: H2ServerConn) -> bool {
 
 impl H2ServerConn {
     /// Accepts an HTTP/2 server connection over a negotiated TLS 1.3 ALPN `"h2"` stream.
-    pub fn accept_tls(stream: TlsStream) -> H2ServerConn {
+    pub fn accept_tls(take stream: TlsStream) -> H2ServerConn {
         if !stream.is_valid() { return h2_srv_failed("h2s_invalid_tls") }
         var s = h2_srv_failed("")
         s.is_tls = true
@@ -1619,7 +1619,7 @@ impl H2ServerConn {
     }
 
     /// Accepts an HTTP/2 cleartext (`h2c`) server connection with optional pre-read bytes.
-    pub fn accept_tcp(sock: TcpStream, initial_rx: Bytes) -> H2ServerConn {
+    pub fn accept_tcp(take sock: TcpStream, initial_rx: Bytes) -> H2ServerConn {
         if !sock.is_valid() { return h2_srv_failed("h2s_invalid_tcp") }
         var s = h2_srv_failed("")
         s.is_tls = false

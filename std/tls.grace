@@ -1049,7 +1049,7 @@ impl TlsConfig {
     }
 
     /// Configures a client certificate chain and matching private key in PEM format (Ed25519 or ECDSA P-256).
-    pub fn with_client_cert_pem(mut self, cert_pem: str, key_pem: str) -> TlsConfig {
+    pub fn with_client_cert_pem(take self, cert_pem: str, key_pem: str) -> TlsConfig {
         self.client_cert_pem = str.concat(cert_pem, "")
         self.client_key_pem = str.concat(key_pem, "")
         self.client_cert_err = ""
@@ -1058,7 +1058,7 @@ impl TlsConfig {
 
     /// Loads a client certificate chain and private key from regular PEM files on disk.
     /// On Unix, the private key must be owned by the current effective UID (or root with at most `0640`) and have no group/world permissions (`0600`).
-    pub fn with_client_cert_files(mut self, cert_path: str, key_path: str) -> TlsConfig with fs.Read {
+    pub fn with_client_cert_files(take self, cert_path: str, key_path: str) -> TlsConfig with fs.Read {
         self.client_cert_pem = ""
         self.client_key_pem = ""
         self.client_cert_err = ""
@@ -1078,7 +1078,7 @@ impl TlsConfig {
     }
 
     /// Returns any file-load error captured by `with_client_cert_files`, or `""`.
-    pub fn client_cert_error(self) -> str { self.client_cert_err }
+    pub fn client_cert_error(self) -> str { str.concat(self.client_cert_err, "") }
 }
 
 /// Server TLS 1.3 configuration holding parsed PEM certificate chain and private key (Ed25519 or ECDSA P-256).
@@ -1312,7 +1312,7 @@ fn tls_load_client_identity(cfg: TlsConfig) -> TlsClientIdentity {
     if str.len(cfg.client_cert_err) > 0 {
         empty_id.configured = true
         empty_id.valid = false
-        empty_id.err = cfg.client_cert_err
+        empty_id.err = str.concat(cfg.client_cert_err, "")
         return empty_id
     }
     let has_c = str.len(cfg.client_cert_pem) > 0
@@ -1465,7 +1465,7 @@ impl TlsServerConfig {
     }
 
     /// Requests (and optionally requires) a client certificate verified against `ca_pem`.
-    pub fn with_client_ca(mut self, ca_pem: str, required: bool) -> TlsServerConfig {
+    pub fn with_client_ca(take self, ca_pem: str, required: bool) -> TlsServerConfig {
         self.client_ca_pem = str.concat(ca_pem, "")
         self.request_client_cert = true
         self.require_client_cert = required
@@ -1513,11 +1513,11 @@ pub struct TlsStream {
     pub nonce_buf: Bytes,
 }
 
-fn tls_stream_empty(sock: TcpStream, err: str) -> TlsStream {
+fn tls_stream_empty(take sock: TcpStream, err: str) -> TlsStream {
     TlsStream {
         sock: sock,
         ok: false,
-        err: err,
+        err: str.concat(err, ""),
         cipher: 0,
         alpn_proto: "",
         peer_cn: "",
@@ -2141,8 +2141,8 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig, bind: bool
     let s_hs_sec = crypto.hkdf_expand_label(hlen, hs_sec, "s hs traffic", th_ch_sh, hlen)
 
     // Switch record reader to server handshake keys (server messages are now encrypted!)
-    st.r_secret = s_hs_sec
-    tls_derive_traffic_keys(cipher, s_hs_sec, mut st.r_key, mut st.r_iv)
+    st.r_secret = take s_hs_sec
+    tls_derive_traffic_keys(cipher, st.r_secret, mut st.r_key, mut st.r_iv)
     st.r_seq = 0
     st.encrypted_r = true
 
@@ -2254,7 +2254,7 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig, bind: bool
     }
     if hs.len() != 4 + hlen { st.err = "tls_bad_server_finished_len"; return false }
     let srv_vdata = hs.slice_copy(4, hlen)
-    let exp_srv_vdata = tls_finished_verify_data(hlen, s_hs_sec, th_before_sf)
+    let exp_srv_vdata = tls_finished_verify_data(hlen, st.r_secret, th_before_sf)
     if !crypto.ct_eq_bytes(srv_vdata, exp_srv_vdata) {
         st.err = "tls_server_finished_mismatch"
         return false
@@ -2272,8 +2272,8 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig, bind: bool
     var ccs = Bytes.with_capacity(1); ccs.push(1)
     let _ = tls_write_record(mut st, CT_CHANGE_CIPHER_SPEC, ccs, 0, 1)
 
-    st.w_secret = c_hs_sec
-    tls_derive_traffic_keys(cipher, c_hs_sec, mut st.w_key, mut st.w_iv)
+    st.w_secret = take c_hs_sec
+    tls_derive_traffic_keys(cipher, st.w_secret, mut st.w_key, mut st.w_iv)
     st.w_seq = 0
     st.encrypted_w = true
 
@@ -2330,7 +2330,7 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig, bind: bool
     }
 
     let th_before_cf = tls_hash(hlen, transcript)
-    let cli_vdata = tls_finished_verify_data(hlen, c_hs_sec, th_before_cf)
+    let cli_vdata = tls_finished_verify_data(hlen, st.w_secret, th_before_cf)
     var cf = Bytes.with_capacity(4 + hlen)
     cf.push(HS_FINISHED)
     cf.push_u24_be(hlen)
@@ -2342,11 +2342,11 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig, bind: bool
     }
 
     // Switch both directions to Application Traffic Keys!
-    st.r_secret = s_app_sec
-    tls_derive_traffic_keys(cipher, s_app_sec, mut st.r_key, mut st.r_iv)
+    st.r_secret = take s_app_sec
+    tls_derive_traffic_keys(cipher, st.r_secret, mut st.r_key, mut st.r_iv)
     st.r_seq = 0
-    st.w_secret = c_app_sec
-    tls_derive_traffic_keys(cipher, c_app_sec, mut st.w_key, mut st.w_iv)
+    st.w_secret = take c_app_sec
+    tls_derive_traffic_keys(cipher, st.w_secret, mut st.w_key, mut st.w_iv)
     st.w_seq = 0
     if bind { endpoint.push_bytes(tls_server_end_point(leaf_der, leaf.sig_alg)) }
     st.ok = true
@@ -2920,7 +2920,7 @@ impl TlsStream {
     }
 
     /// Performs a TLS 1.3 client handshake over an already-connected `TcpStream`.
-    pub fn wrap_client(sock: TcpStream, host: str, cfg: TlsConfig) -> TlsStream {
+    pub fn wrap_client(take sock: TcpStream, host: str, cfg: TlsConfig) -> TlsStream {
         var st = tls_stream_empty(sock, "")
         var unused = Bytes.new()
         if !tls_client_handshake(mut st, host, cfg, false, mut unused) {
@@ -2931,7 +2931,7 @@ impl TlsStream {
 
     /// Like wrap_client, with the raw RFC 5929 tls-server-end-point digest
     /// in endpoint. The buffer is empty on failure or an unsupported signature.
-    pub fn wrap_client_bound(sock: TcpStream, host: str, cfg: TlsConfig, mut endpoint: Bytes) -> TlsStream {
+    pub fn wrap_client_bound(take sock: TcpStream, host: str, cfg: TlsConfig, mut endpoint: Bytes) -> TlsStream {
         endpoint.clear()
         var st = tls_stream_empty(sock, "")
         if !tls_client_handshake(mut st, host, cfg, true, mut endpoint) {
@@ -2941,7 +2941,7 @@ impl TlsStream {
     }
 
     /// Performs a TLS 1.3 server handshake over an accepted `TcpStream`.
-    pub fn accept(sock: TcpStream, cfg: TlsServerConfig) -> TlsStream {
+    pub fn accept(take sock: TcpStream, cfg: TlsServerConfig) -> TlsStream {
         var st = tls_stream_empty(sock, "")
         if !tls_server_handshake(mut st, cfg) {
             st.sock.close()
@@ -2961,10 +2961,10 @@ impl TlsStream {
     pub fn is_valid(self) -> bool { self.ok && self.sock.is_valid() }
     pub fn fd(self) -> i64 { self.sock.fd }
     pub fn has_buffered(self) -> bool { self.rx_app.len() > 0 || self.rx_wire.len() > 0 }
-    pub fn last_error(self) -> str { self.err }
-    pub fn alpn(self) -> str { self.alpn_proto }
+    pub fn last_error(self) -> str { str.concat(self.err, "") }
+    pub fn alpn(self) -> str { str.concat(self.alpn_proto, "") }
     pub fn cipher_name(self) -> str { cipher_suite_name(self.cipher) }
-    pub fn peer_cn(self) -> str { self.peer_cn }
+    pub fn peer_cn(self) -> str { str.concat(self.peer_cn, "") }
 
     /// Reads decrypted application bytes onto the end of `buf` (up to `max_bytes`).
     /// Transparently handles post-handshake `NewSessionTicket` and `KeyUpdate` messages.

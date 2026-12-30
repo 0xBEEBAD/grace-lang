@@ -601,7 +601,7 @@ impl PureStyleFrame {
         self.used = 0
         self.merged = 0
         let i = g_style_stack.push_zeroed()
-        g_style_stack[i].frame = self
+        g_style_stack[i].frame = (__mem.ptr_of(self) as PureStyleFrame)
     }
 
     pub fn finish(mut self) {
@@ -682,7 +682,7 @@ fn sb_has(b: StyleBase, bit: i64) -> bool {
 }
 
 @inline
-fn sb_set_bit(b: StyleBase, bit: i64) -> StyleBase {
+fn sb_set_bit(b: StyleBase, bit: i64) -> StyleBase of(b) {
     var out = b
     if bit == SB_FONT_SIZE { out = sb_clr_bit(out, SB_FS_CLAMP) }
     if bit == SB_PT { out = sb_clr_bit(out, SB_PT_CLAMP) }
@@ -702,7 +702,7 @@ fn sb_set_bit(b: StyleBase, bit: i64) -> StyleBase {
 }
 
 @inline
-fn sb_clr_bit(b: StyleBase, bit: i64) -> StyleBase {
+fn sb_clr_bit(b: StyleBase, bit: i64) -> StyleBase of(b) {
     var out = b
     if bit < 32 {
         out.mask_lo = out.mask_lo & (~(1 << bit))
@@ -712,14 +712,14 @@ fn sb_clr_bit(b: StyleBase, bit: i64) -> StyleBase {
     out
 }
 
-fn sb_alloc(b: StyleBase) -> i64 {
+fn sb_alloc(take b: StyleBase) -> i64 {
     ensure_ui_init()
     let id = g_style_bases.len()
-    g_style_bases.push(b)
+    g_style_bases.push(take b)
     id
 }
 
-fn sb_merge_vals(dst0: StyleBase, src: StyleBase) -> StyleBase {
+fn sb_merge_vals(dst0: StyleBase, src: StyleBase) -> StyleBase of(dst0) {
     if src.mask_lo == 0 && src.mask_hi == 0 { return dst0 }
     var d = dst0
     if sb_has(src, SB_HIDDEN)         { d.hidden = src.hidden }
@@ -813,7 +813,7 @@ fn spec_get_slot(sp: StyleSpec, slot: i64) -> i64 {
     -1
 }
 
-fn spec_set_slot(sp0: StyleSpec, slot: i64, idx: i64) -> StyleSpec {
+fn spec_set_slot(sp0: StyleSpec, slot: i64, idx: i64) -> StyleSpec of(sp0) {
     var sp = sp0
     if slot == ST_HOVER        { sp.st_hover = idx }
     else if slot == ST_ACTIVE       { sp.st_active = idx }
@@ -1764,7 +1764,7 @@ impl PureStyle {
 }
 
 // CSS declaration order is stable across builder and merge order.
-fn ui_style_base(id: i64) -> StyleBase {
+fn ui_style_base(id: i64) -> StyleBase of(static) {
     ensure_ui_init()
     if id <= 0 || id >= g_style_specs.len() { return g_style_bases[0] }
     g_style_bases[g_style_specs[id].base_idx]
@@ -2358,7 +2358,7 @@ fn bounded_h(b: StyleBase, h: f64) -> f64 {
 
 // Apply defaults before the explicit style so users can override even the
 // built-in dimensions and animation behavior of a control.
-fn widget_style(mut b: StyleBase, tag: str, dark: bool, parent: StyleBase) -> StyleBase {
+fn widget_style(mut b: StyleBase, tag: str, dark: bool, parent: StyleBase) -> StyleBase of(b) {
     if dark { b.color = color_pack_u8(244, 244, 245, 255) }
     else { b.color = color_pack_u8(24, 24, 27, 255) }
     b.font_weight = 400
@@ -2436,12 +2436,12 @@ fn widget_style(mut b: StyleBase, tag: str, dark: bool, parent: StyleBase) -> St
     b
 }
 
-fn style_slot(base: StyleBase, idx: i64) -> StyleBase {
+fn style_slot(base: StyleBase, idx: i64) -> StyleBase of(base) {
     if idx < 0 { return base }
     sb_merge_vals(base, g_style_bases[idx])
 }
 
-fn resolved_style(mut slot: StyleBase, node: PureUiNode, widget: str, theme: i64, parent: StyleBase, hover: bool, focus: bool, pressed: bool) -> StyleBase {
+fn resolved_style(mut slot: StyleBase, node: PureUiNode, widget: str, theme: i64, parent: StyleBase, hover: bool, focus: bool, pressed: bool) -> StyleBase of(slot) {
     let id = node.style()
     let base = ui_style_base(id)
     if theme < 0 { return sb_merge_vals(slot, base) }
@@ -2497,7 +2497,7 @@ fn motion_toggle(box: LayoutBox) -> f64 {
     lerp(box.toggle_from, if box.checked { 1.0 } else { 0.0 }, motion_t(box))
 }
 
-fn motion_style(box: LayoutBox) -> StyleBase {
+fn motion_style(box: LayoutBox) -> StyleBase of(box) {
     if box.duration <= 0.0 { return box.style }
     let t = motion_t(box)
     let start = box.from_style
@@ -2560,7 +2560,7 @@ fn measure_node(mut layout: PureLayout, node: PureUiNode, viewport: f64, parent:
     let style_index = styles.len()
     styles.push(g_style_bases[0])
     var slot = styles[style_index]
-    let b = resolved_style(mut slot, node, widget, layout.theme, inherited, hover, focus, pressed)
+    var b = resolved_style(mut slot, node, widget, layout.theme, inherited, hover, focus, pressed)
 
     if b.hidden != 0 { return -1 }
     var flow = FLOW_COLUMN
@@ -2630,9 +2630,12 @@ fn measure_node(mut layout: PureLayout, node: PureUiNode, viewport: f64, parent:
         if box.duration > 0.0 {
             let start = styles.len()
             styles.push(box.from_style)
-            styles.push(b)
+            let paint_idx = styles.push_zeroed()
+            b = styles[style_index]
+            styles[paint_idx] = b
+            box.style = b
             box.from_style = styles[start]
-            box.paint = styles[start + 1]
+            box.paint = styles[paint_idx]
             layout.animations += 1
         }
     }
@@ -3011,7 +3014,7 @@ impl PureLayout {
         ensure_ui_init()
         self.boxes.reserve(root.node_slots())
         self.styles.reserve(root.node_slots() * 3)
-        self.root = root
+        self.root = (__mem.ptr_of(root) as PureUiNode)
         self.theme = theme
         self.focus = -1; self.hover = -1; self.pressed = -1; self.primary = -1; self.animations = 0
         let idx = measure_node(mut self, root, width, -1, "", 0, lookup)
@@ -3042,8 +3045,8 @@ impl PureLayout {
     pub fn node_count(self) -> i64 { self.boxes.len() }
 
     /// Views borrow the window tree. The host consumes them during this frame.
-    pub fn node_at(self, i: i64) -> PureUiNode { self.root.view(self.boxes[i].source) }
-    pub fn style_at(self, i: i64) -> StyleBase { motion_style(self.boxes[i]) }
+    pub fn node_at(self, i: i64) -> PureUiNode of(self) { self.root.view(self.boxes[i].source) }
+    pub fn style_at(self, i: i64) -> StyleBase of(self) { motion_style(self.boxes[i]) }
     pub fn index_of(self, node: PureUiNode) -> i64 {
         let i = node.node_index()
         if i < 0 || i >= self.by_source.len() { return -1 }

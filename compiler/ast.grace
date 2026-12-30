@@ -56,6 +56,7 @@ pub const FN_ABORT: i64      = 8192
 pub const STRUCT_PUB: i64    = 1
 pub const STRUCT_PACKED: i64 = 2
 pub const STRUCT_VALUE: i64  = 4
+pub const STRUCT_COPY: i64   = 8
 
 // Param modes
 pub const PM_READ: i64       = 0
@@ -577,6 +578,7 @@ pub static mut g_targ_nodes: Vec         = 0 // AST type node IDs for explicit t
 pub static mut g_impl_target_ty: HashMap = 0 // NK_IMPL node_id -> target NK_TY_* node ID
 pub static mut g_impl_trait_ty: HashMap  = 0 // NK_IMPL node_id -> trait NK_TY_* node ID
 pub static mut g_dyn_ty_set: HashSet     = 0 // NK_TY_PATH node_ids marked with `dyn`
+pub static mut g_ast_ty_prov: HashMap    = 0 // NK_TY_* node_id -> prov SymId (trailing `of(...)`)
 pub static mut g_ast_has_trait: i64      = 0
 pub static mut g_ast_has_generic: i64    = 0
 
@@ -1395,6 +1397,7 @@ pub fn ast_init() {
         g_impl_target_ty.clear()
         g_impl_trait_ty.clear()
         g_dyn_ty_set.clear()
+        g_ast_ty_prov.clear()
         g_ast_has_trait = 0
         g_ast_has_generic = 0
         return
@@ -1515,9 +1518,32 @@ pub fn ast_init() {
     g_impl_target_ty   = HashMap.with_capacity(8)
     g_impl_trait_ty    = HashMap.with_capacity(8)
     g_dyn_ty_set       = HashSet.with_capacity(8)
+    g_ast_ty_prov      = HashMap.with_capacity(8)
     g_ast_has_trait    = 0
     g_ast_has_generic  = 0
     g_ast_inited = 1
+}
+
+pub fn ast_set_ty_prov(ty: i64, prov_sym: i64) {
+    if ty < 0 || prov_sym <= 0 { return }
+    if g_n_kind[ty] == NK_TY_REF {
+        g_n_sym0[ty] = prov_sym
+    } else {
+        g_ast_ty_prov.insert(ty, prov_sym)
+    }
+}
+
+pub fn ast_ty_prov_sym(ty: i64) -> i64 {
+    if ty < 0 { return 0 }
+    if g_n_kind[ty] == NK_TY_REF && g_n_sym0[ty] > 0 { return g_n_sym0[ty] }
+    if g_ast_ty_prov.len() == 0 { return 0 }
+    g_ast_ty_prov.get_or(ty, 0)
+}
+
+pub fn ast_copy_ty_prov(src: i64, dst: i64) {
+    if src < 0 || dst < 0 || g_ast_ty_prov.len() == 0 { return }
+    let p = g_ast_ty_prov.get_or(src, 0)
+    if p > 0 { g_ast_ty_prov.insert(dst, p) }
 }
 
 pub fn ast_attach_derives(node_id: i64, start_idx: i64, count: i64) {

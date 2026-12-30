@@ -262,6 +262,24 @@ fn parse_type_args_brackets() -> i64 {
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+fn parse_of_prov_clause() -> i64 {
+    if !p_at_sym(SYM_OF) || p_peek_kind(1) != TK_LPAREN { return 0 }
+    g_p_pos += 2
+    var sb = StringBuilder.with_capacity(32)
+    var depth: i64 = 1
+    while !p_eof() && depth > 0 {
+        if p_at(TK_LPAREN) { depth += 1; sb.push_byte(40); g_p_pos += 1 }
+        else if p_at(TK_RPAREN) {
+            depth -= 1
+            if depth > 0 { sb.push_byte(41) }
+            g_p_pos += 1
+        } else if p_at(TK_COMMA) { sb.push_byte(44); g_p_pos += 1 }
+        else if p_at(TK_DOT) { sb.push_byte(46); g_p_pos += 1 }
+        else { sb.push_str(p_text()); p_bump() }
+    }
+    sym_intern_str(sb.finish())
+}
+
 fn parse_type() -> i64 {
     let st = p_start()
     var base = parse_base_type()
@@ -271,8 +289,8 @@ fn parse_type() -> i64 {
     }
     // Optional trailing provenance clause `of(static)` / `of(a, b)` on any type
     if p_at_sym(SYM_OF) && p_peek_kind(1) == TK_LPAREN {
-        p_bump()
-        p_skip_balanced(TK_LPAREN, TK_RPAREN)
+        let ps = parse_of_prov_clause()
+        if ps > 0 { ast_set_ty_prov(base, ps) }
     }
     // Optional union `A | B` (suppressed inside `|param: Ty|` closure param lists)
     while g_p_no_pipe_type == 0 && p_at(TK_PIPE) {
@@ -2765,7 +2783,7 @@ fn parse_item() -> i64 {
     let amask = parse_item_attrs()
     let drv_cnt = g_derive_syms.len() - drv_st_idx
     var flags: i64 = amask & 0xFFFF
-    let sflags: i64 = (amask >> 16) & 0xFFFF
+    var sflags: i64 = (amask >> 16) & 0xFFFF
     var is_pub: i64 = 0
     if p_eat(TK_PUB) {
         is_pub = 1
@@ -2774,7 +2792,7 @@ fn parse_item() -> i64 {
     }
     if p_eat(TK_COMPTIME) { flags = flags | FN_COMPTIME }
     if p_eat(TK_MUST) { flags = flags | FN_MUST }
-    if p_eat(TK_COPY) { }
+    if p_eat(TK_COPY) { sflags = sflags | STRUCT_COPY }
 
     let k = g_tok_kind[g_p_pos]
     if k == TK_STRUCT {
@@ -3034,8 +3052,6 @@ pub fn parse_file_into_ast(src: str, file_dir: str, span_base: i64) -> i64 {
     g_p_pos = 0
     g_p_no_struct = 0
     g_p_span_base = span_base
-    g_p_cur_dir = file_dir
-    g_p_src = src
     g_p_has_include = 0
 
     let mark = g_kid_stk.len()
@@ -3134,7 +3150,7 @@ fn path_last_segment(path: str) -> str {
         }
         i -= 1
     }
-    path
+    str.concat(path, "")
 }
 
 fn path_strip_last_segment(path: str) -> str {

@@ -355,7 +355,7 @@ impl WsConn {
     }
 
     /// Wraps an already-upgraded `TlsStream` as a `WsConn`.
-    pub fn from_tls(stream: TlsStream, is_client: bool, initial_rx: Bytes) -> WsConn {
+    pub fn from_tls(take stream: TlsStream, is_client: bool, initial_rx: Bytes) -> WsConn {
         var rx = Bytes.with_capacity(4096 + initial_rx.len())
         if initial_rx.len() > 0 { rx.push_bytes(initial_rx) }
         let valid = stream.is_valid()
@@ -377,7 +377,7 @@ impl WsConn {
     pub fn is_open(self) -> bool { self.ok && !self.closed }
 
     /// Returns the last error description (empty if healthy).
-    pub fn last_error(self) -> str { self.err }
+    pub fn last_error(self) -> str { str.concat(self.err, "") }
 
     /// Returns the underlying OS socket file descriptor.
     pub fn fd(self) -> i64 {
@@ -687,7 +687,7 @@ pub fn accept_tcp(sock: TcpStream, sec_ws_key: str, initial_rx: Bytes) -> WsConn
 }
 
 /// Completes a server-side RFC 6455 WebSocket upgrade on a `TlsStream` (`wss://`).
-pub fn accept_tls(mut stream: TlsStream, sec_ws_key: str, initial_rx: Bytes) -> WsConn {
+pub fn accept_tls(take stream: TlsStream, sec_ws_key: str, initial_rx: Bytes) -> WsConn {
     if !stream.is_valid() || str.len(str.trim(sec_ws_key)) == 0 {
         return ws_failed("ws_missing_key")
     }

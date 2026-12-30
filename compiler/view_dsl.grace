@@ -49,7 +49,7 @@ fn map_island_attr(name: str) -> str {
     if str.eq(name, "wasm") { return "data-wasm" }
     if str.eq(name, "trigger") { return "data-trigger" }
     if str.eq(name, "props") { return "data-props" }
-    name
+    str.concat(name, "")
 }
 
 // Lowered HTML op pools (reset per `html { ... }` expression)

@@ -167,13 +167,13 @@ impl LogRecord {
     }
 
     /// Overrides the record's Unix timestamp (in seconds) — useful for deterministic formatting/tests.
-    pub fn at_timestamp(mut self, unix_sec: i64) -> LogRecord {
+    pub fn at_timestamp(take self, unix_sec: i64) -> LogRecord {
         self.ts_sec = unix_sec
         self
     }
 
     /// Attaches a string structured field `k = v`.
-    pub fn kv_str(mut self, k: str, v: str) -> LogRecord {
+    pub fn kv_str(take self, k: str, v: str) -> LogRecord {
         if !self.enabled { return self }
         var b = self.kv_buf
         log_push_kv_prefix(mut b, self.fmt, self.ansi, k)
@@ -186,7 +186,7 @@ impl LogRecord {
     }
 
     /// Attaches a 64-bit integer structured field `k = v`.
-    pub fn kv_i64(mut self, k: str, v: i64) -> LogRecord {
+    pub fn kv_i64(take self, k: str, v: i64) -> LogRecord {
         if !self.enabled { return self }
         var b = self.kv_buf
         log_push_kv_prefix(mut b, self.fmt, self.ansi, k)
@@ -195,7 +195,7 @@ impl LogRecord {
     }
 
     /// Attaches a floating-point structured field `k = v` (encodes non-finite values as `null` in JSON).
-    pub fn kv_f64(mut self, k: str, v: f64) -> LogRecord {
+    pub fn kv_f64(take self, k: str, v: f64) -> LogRecord {
         if !self.enabled { return self }
         var b = self.kv_buf
         log_push_kv_prefix(mut b, self.fmt, self.ansi, k)
@@ -208,7 +208,7 @@ impl LogRecord {
     }
 
     /// Attaches a boolean structured field `k = true|false`.
-    pub fn kv_bool(mut self, k: str, v: bool) -> LogRecord {
+    pub fn kv_bool(take self, k: str, v: bool) -> LogRecord {
         if !self.enabled { return self }
         var b = self.kv_buf
         log_push_kv_prefix(mut b, self.fmt, self.ansi, k)
@@ -217,7 +217,7 @@ impl LogRecord {
     }
 
     /// Attaches a `null` structured field `k = null`.
-    pub fn kv_null(mut self, k: str) -> LogRecord {
+    pub fn kv_null(take self, k: str) -> LogRecord {
         if !self.enabled { return self }
         var b = self.kv_buf
         log_push_kv_prefix(mut b, self.fmt, self.ansi, k)
@@ -353,7 +353,7 @@ impl Logger {
             fmt: LOG_FMT_TEXT,
             ansi: false,
             timestamps: true,
-            name: name,
+            name: str.concat(name, ""),
         }
     }
 
@@ -394,8 +394,8 @@ impl Logger {
             ansi: self.ansi,
             timestamps: self.timestamps,
             ts_sec: ts,
-            name: self.name,
-            msg: msg,
+            name: str.concat(self.name, ""),
+            msg: str.concat(msg, ""),
             kv_buf: Bytes.with_capacity(cap),
         }
     }

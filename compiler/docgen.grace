@@ -927,7 +927,7 @@ fn doc_strip_root(root_dir: str, full_path: str) -> str {
     if str.starts_with(full_path, pfx2) {
         return str.slice(full_path, str.len(pfx2), str.len(full_path))
     }
-    full_path
+    str.concat(full_path, "")
 }
 
 fn doc_collect_dir(target_path: str, include_private: bool, mut files: StrVec, mut rels: StrVec) with fs.Read {

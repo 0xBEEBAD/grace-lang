@@ -608,7 +608,6 @@ impl DateTime {
     /// Converts this instant to UTC (`offset_secs == 0`), preserving `nanos`.
     pub fn to_utc(self) -> DateTime {
         if !self.valid { return DateTime.invalid() }
-        if self.offset_secs == 0 { return self }
         var dt = DateTime.from_unix_sec(self.to_unix_sec())
         dt.nanos = self.nanos
         dt

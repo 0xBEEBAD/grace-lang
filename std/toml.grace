@@ -1940,7 +1940,7 @@ impl TomlDoc {
         var p: i64 = 0
         let cap = (end / 12) + 64
         var doc = TomlDoc {
-            src: s,
+            src: str.concat(s, ""),
             src_len: end,
             nodes: Vec[CfgNode].with_capacity(cap),
             nums: Vec.new(),

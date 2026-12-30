@@ -1323,6 +1323,49 @@ fn drv_clone_expr(val: i64, ty: i64, mid: i64, st: i64, en: i64) -> i64 {
     let fk = g_ft_kind
     let fnid = g_ft_node
     let fty = g_ft_ty
+    if fk == FTK_STR {
+        return d_bin(BOP_ADD, val, d_lit_str("", st, en), st, en)
+    }
+    if fk == FTK_BYTES {
+        let src_s = d_fresh_sym("__drv_bsrc_")
+        let dst_s = d_fresh_sym("__drv_bdst_")
+        var stmts = Vec.with_capacity(3)
+        stmts.push(d_stmt_let(src_s, -1, val, false, st, en))
+        let cap = d_mcall0(d_path(src_s, st, en), SYM_LEN, st, en)
+        let init = d_mcall1(d_path(SYM_BYTES, st, en), SYM_WITH_CAPACITY, cap, st, en)
+        stmts.push(d_stmt_let(dst_s, -1, init, true, st, en))
+        stmts.push(d_stmt_expr(d_mcall1(d_path(dst_s, st, en), sym_intern_str("push_bytes"), d_path(src_s, st, en), st, en), st, en))
+        return d_block(stmts, d_path(dst_s, st, en), st, en)
+    }
+    if fk == FTK_STRVEC || fk == FTK_VEC {
+        let src_s = d_fresh_sym("__drv_vsrc_")
+        let dst_s = d_fresh_sym("__drv_vdst_")
+        let idx_s = d_fresh_sym("__drv_vi_")
+        var stmts = Vec.with_capacity(4)
+        stmts.push(d_stmt_let(src_s, -1, val, false, st, en))
+        let cap = d_mcall0(d_path(src_s, st, en), SYM_LEN, st, en)
+        var ctor_recv = d_path(if fk == FTK_STRVEC { SYM_STRVEC } else { SYM_VEC }, st, en)
+        if fk == FTK_VEC && fty >= 0 && g_n_kind[fty] == NK_TY_PATH && ast_clen(fty) > 0 {
+            ctor_recv = ast_new_sym(NK_INDEX, st, en, ctor_recv, cf_clone_node(ast_child(fty, 0)), 0, 0, 0, 0)
+        }
+        let init = d_mcall1(ctor_recv, SYM_WITH_CAPACITY, cap, st, en)
+        stmts.push(d_stmt_let(dst_s, -1, init, true, st, en))
+        stmts.push(d_stmt_let(idx_s, d_ty_path(DS_I64_TY, DS_I64_TY, st, en), d_lit_int(0, st, en), true, st, en))
+        let cond = d_bin(BOP_LT, d_path(idx_s, st, en), d_mcall0(d_path(src_s, st, en), SYM_LEN, st, en), st, en)
+        var elem = if fk == FTK_STRVEC {
+            d_mcall1(d_path(src_s, st, en), sym_intern_str("get"), d_path(idx_s, st, en), st, en)
+        } else {
+            ast_new_sym(NK_INDEX, st, en, d_path(src_s, st, en), d_path(idx_s, st, en), 0, 0, 0, 0)
+        }
+        if fk == FTK_VEC && fty >= 0 && g_n_kind[fty] == NK_TY_PATH && ast_clen(fty) > 0 {
+            elem = drv_clone_expr(elem, ast_child(fty, 0), mid, st, en)
+        }
+        var lbody = Vec.with_capacity(2)
+        lbody.push(d_stmt_expr(d_mcall1(d_path(dst_s, st, en), SYM_PUSH, elem, st, en), st, en))
+        lbody.push(d_stmt_expr(ast_new_sym(NK_ASSIGN, st, en, AOP_ADD, d_path(idx_s, st, en), d_lit_int(1, st, en), 0, 0, 0), st, en))
+        stmts.push(d_stmt_expr(ast_new_sym(NK_WHILE, st, en, cond, d_block(lbody, -1, st, en), 0, 0, 0, 0), st, en))
+        return d_block(stmts, d_path(dst_s, st, en), st, en)
+    }
     if fk == FTK_STRUCT && drv_type_has_method(fnid, DRV_CLONE, DS_CLONE) {
         return drv_call_type_method1(fty, fnid, false, DS_CLONE, val, mid, st, en)
     }
@@ -1952,7 +1995,9 @@ fn drv_gen_enum_clone_body(enode: i64, self_sym: i64, mid: i64) -> i64 {
         arms.push(drv_match_arm(pat, ctor, st, en))
         vi += 1
     }
-    arms.push(drv_match_arm(drv_pat_wild(st, en), d_path(self_sym, st, en), st, en))
+    if nv == 0 {
+        arms.push(drv_match_arm(drv_pat_wild(st, en), d_path(self_sym, st, en), st, en))
+    }
     let m = ast_new_sym(NK_MATCH, st, en, d_path(self_sym, st, en), 0, 0, 0, 0, 0)
     ast_set_children(m, arms)
     d_block(Vec.new(), m, st, en)

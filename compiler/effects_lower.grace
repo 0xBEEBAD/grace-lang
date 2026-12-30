@@ -322,6 +322,7 @@ fn el_clone_type(ty: i64, st: i64, en: i64) -> i64 {
             while i < n { kids.push(el_clone_type(ast_child(ty, i), st, en)); i += 1 }
             ast_set_children(nid, kids)
         }
+        ast_copy_ty_prov(ty, nid)
         return nid
     }
     if k == NK_TY_REF {

@@ -171,8 +171,8 @@ fn has_relative_href(html: str) -> bool {
 }
 
 fn rewrite_editorial_links(html: str) -> str {
-    if !has_relative_href(html) { return html }
-    var out = html
+    if !has_relative_href(html) { return str.concat(html, "") }
+    var out = str.concat(html, "")
     if str.contains(out, "href=\"./std/INDEX.md") { out = str.replace_all(out, "href=\"./std/INDEX.md", "href=\"/std") }
     if str.contains(out, "href=\"../STDLIB.md") { out = str.replace_all(out, "href=\"../STDLIB.md", "href=\"/spec/stdlib") }
     if str.contains(out, "href=\"../GRACE.md") { out = str.replace_all(out, "href=\"../GRACE.md", "href=\"/spec/grammar") }

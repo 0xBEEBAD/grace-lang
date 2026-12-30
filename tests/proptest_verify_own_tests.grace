@@ -502,6 +502,18 @@ fn lower_and_verify_own(src: str) -> StrVec with fs.Read {
     mir_own_verify(m)
 }
 
+// Defense-in-depth helper: lowers to MIR bypassing frontend checker errors
+// so mir_own's independent backend guarantees can be verified directly.
+fn lower_and_verify_own_bypass_checker(src: str) -> StrVec with fs.Read {
+    let path = "mir_own_bypass.grace"
+    let root = parse_program_for_target(path, src, false, "mir", native_host())
+    let _ = check_module(root)
+    diag_clear()
+    let m = mir_lower_module(root, false, false)
+    assert(diag_error_count() == 0, diag_render_all(src, path))
+    mir_own_verify(m)
+}
+
 test "mir_own rejects local stack-alloca escape across branches/phis/slots and accepts safe returns" {
     // 1. Synthetic MIR: phi merging local alloca and caller param -> mir_stack_escape
     {
@@ -551,13 +563,13 @@ test "mir_own rejects local stack-alloca escape across branches/phis/slots and a
         assert msgs.len() == 0
     }
 
-    // 3. End-to-end Grace source: branch stack escape missed by AST checker -> caught by mir_own!
+    // 3. End-to-end Grace source: branch stack escape caught by BOTH checker and mir_own!
     let bad_src = "fn bad_escape(cond: bool, p: ref i64) -> ref i64 {\n" +
         "    let x = 42\n" +
         "    if cond { x } else { p }\n" +
         "}\n" +
         "pub fn main() -> i64 { var k = 1; let _ = bad_escape(false, k); 0 }\n"
-    let bad_msgs = lower_and_verify_own(bad_src)
+    let bad_msgs = lower_and_verify_own_bypass_checker(bad_src)
     assert msgs_contain(bad_msgs, "mir_stack_escape")
 
     // 4. End-to-end Grace source: returning caller-passed ref across branches -> SAFE
@@ -567,6 +579,15 @@ test "mir_own rejects local stack-alloca escape across branches/phis/slots and a
         "pub fn main() -> i64 { var a = 1; var b = 2; let _ = ok_ref(true, a, b); 0 }\n"
     let ok_msgs = lower_and_verify_own(ok_src)
     assert ok_msgs.len() == 0
+
+    // 5. Interprocedural stack escape via identity helper -> caught by mir_own!
+    let interp_esc_src = "fn id_ref(p: ref i64) -> ref i64 of(p) { p }\n" +
+        "fn bad_interp() -> ref i64 {\n" +
+        "    let x = 42\n" +
+        "    id_ref(x)\n" +
+        "}\n" +
+        "pub fn main() -> i64 { let _ = bad_interp(); 0 }\n"
+    assert msgs_contain(lower_and_verify_own_bypass_checker(interp_esc_src), "mir_stack_escape")
 }
 
 test "mir_own detects CFG use-after-free & double-free while accepting reinit and null-guarded drops" {
@@ -736,7 +757,7 @@ test "mir_own catches container borrow invalidation across realloc/loop/return a
         "    v[0]\n" +
         "}\n" +
         "pub fn main() -> i64 { let _ = dangling_vec_ret(); 0 }\n"
-    assert msgs_contain(lower_and_verify_own(bad_ret_src), "mir_borrow_invalidated")
+    assert msgs_contain(lower_and_verify_own_bypass_checker(bad_ret_src), "mir_borrow_invalidated")
 
     // 5. End-to-end Grace: loop-carried Vec element ref invalidated by push on backedge!
     let bad_loop_src = "fn loop_vec_inval(cond: bool) -> i64 {\n" +
@@ -860,4 +881,76 @@ test "mir_own catches container borrow invalidation across realloc/loop/return a
         assert diag_error_count() == 1
         diag_clear()
     }
+}
+
+test "mir_own interprocedural ichor#7 UAF, container borrow, and arena escape verification" {
+    // 1. Interprocedural UAF (ichor#7 at MIR level): s.me() aliases s, s dropped -> mir_use_after_free!
+    let ichor7_src = "struct Cell { b: Bytes }\n" +
+        "impl Cell {\n" +
+        "    fn me(self) -> Cell { self }\n" +
+        "    fn __drop(mut self) { self.b.clear() }\n" +
+        "}\n" +
+        "fn make_uaf() -> Cell {\n" +
+        "    let s = Cell { b: Bytes.from_str(\"hi\") }\n" +
+        "    s.me()\n" +
+        "}\n" +
+        "pub fn main() -> i64 { let _ = make_uaf(); 0 }\n"
+    assert msgs_contain(lower_and_verify_own_bypass_checker(ichor7_src), "mir_use_after_free")
+
+    // 2. Interprocedural container borrow invalidation through identity ref helper
+    let interp_borrow_src = "fn id_ref(p: ref i64) -> ref i64 of(p) { p }\n" +
+        "fn bad_borrow() -> i64 {\n" +
+        "    var v = Vec[i64].new()\n" +
+        "    v.push(10)\n" +
+        "    let &r = id_ref(v[0])\n" +
+        "    v.push(20)\n" +
+        "    r\n" +
+        "}\n" +
+        "pub fn main() -> i64 { bad_borrow() }\n"
+    assert msgs_contain(lower_and_verify_own_bypass_checker(interp_borrow_src), "mir_borrow_invalidated")
+
+    // 3. Synthetic MIR: arena allocation escaping grace_arena_pop -> mir_arena_escape!
+    {
+        var m = mir_new()
+        let f_push = mir_add_fn(mut m, "grace_arena_push", 1, MT_VOID, 0)
+        let f_alloc = mir_add_fn(mut m, "grace_arena_alloc", 1, MT_PTR, 0)
+        let f_pop = mir_add_fn(mut m, "grace_arena_pop", 0, MT_VOID, 0)
+        let fid = mir_add_fn(mut m, "arena_leak_ret", 1, MT_PTR, 0)
+        let b0 = mir_add_bb(mut m, fid)
+        let ar = mir_new_vreg(mut m, MT_PTR)
+        let sz = mir_new_vreg(mut m, MT_I64)
+        let obj = mir_new_vreg(mut m, MT_PTR)
+        let _ = mir_emit(mut m, b0, MOP_ARG, MT_PTR, 0, ar, -1, -1, -1, 0)
+        var pa = Vec[i64].new(); pa.push(ar)
+        let _ = mir_emit_call(mut m, b0, MOP_CALL, MT_VOID, -1, -1, f_push, pa)
+        let _ = mir_emit(mut m, b0, MOP_CONST_I64, MT_I64, 0, sz, -1, -1, -1, 16)
+        var aa = Vec[i64].new(); aa.push(sz)
+        let _ = mir_emit_call(mut m, b0, MOP_CALL, MT_PTR, obj, -1, f_alloc, aa)
+        let empty = Vec[i64].new()
+        let _ = mir_emit_call(mut m, b0, MOP_CALL, MT_VOID, -1, -1, f_pop, empty)
+        let _ = mir_emit(mut m, b0, MOP_RET, MT_VOID, 0, -1, obj, -1, -1, 0)
+        let msgs = mir_own_verify(m)
+        assert msgs_contain(msgs, "mir_arena_escape")
+    }
+
+    // 4. End-to-end Grace: returning arena-allocated struct across `with Arena.new()` -> mir_arena_escape!
+    let arena_bad_src = "struct Node { x: i64 }\n" +
+        "fn bad_arena() -> Node {\n" +
+        "    with Arena.new() {\n" +
+        "        Node { x: 7 }\n" +
+        "    }\n" +
+        "}\n" +
+        "pub fn main() -> i64 { let n = bad_arena(); n.x }\n"
+    assert msgs_contain(lower_and_verify_own_bypass_checker(arena_bad_src), "mir_arena_escape")
+
+    // 5. End-to-end Grace: scoped `with Arena.new()` returning scalar -> SAFE (0 errors)
+    let arena_ok_src = "struct Node { x: i64 }\n" +
+        "fn ok_arena() -> i64 {\n" +
+        "    with Arena.new() {\n" +
+        "        let n = Node { x: 7 }\n" +
+        "        n.x + 1\n" +
+        "    }\n" +
+        "}\n" +
+        "pub fn main() -> i64 { ok_arena() }\n"
+    assert lower_and_verify_own(arena_ok_src).len() == 0
 }

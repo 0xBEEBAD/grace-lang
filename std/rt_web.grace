@@ -196,7 +196,7 @@ pub fn web_read(key: str) -> str {
 
 static mut g_web_env: Dict = 0
 
-fn web_env() -> Dict {
+fn web_env() -> ref mut Dict of(static) {
     if __mem.ptr_of(g_web_env) == 0 {
         g_web_env = Dict.new()
         var url = web_read("url")
@@ -229,7 +229,7 @@ pub fn grace_sys_unset_env(name: str) -> i64 {
 // There is no synchronous filesystem or process-shared file locking here.
 // SQLite file operations return SQLITE_CANTOPEN before acquiring a handle.
 pub fn fs_read_regular_text(path: str, limit: i64, private_file: bool) -> str { "" }
-pub fn pager_path(path: str) -> str { path }
+pub fn pager_path(path: str) -> str { str.concat(path, "") }
 pub fn pager_exists(path: str) -> bool { false }
 pub fn pager_backup(source: str, path: str, data: Bytes) -> bool { false }
 pub fn pager_read(path: str, readonly: bool, ms: i64, previous: Bytes, mut image: Bytes) -> i64 { 14 }

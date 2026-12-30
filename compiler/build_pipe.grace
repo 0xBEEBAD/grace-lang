@@ -115,7 +115,7 @@ pub fn bp_target_arch(triple: str) -> str {
     if str.starts_with(triple, "x86_64") { return "x86_64" }
     let dash = str.find(triple, "-")
     if dash > 0 { return str.slice(triple, 0, dash) }
-    triple
+    str.concat(triple, "")
 }
 
 pub fn bp_cache_dir() -> str with fs.Read + fs.Write {

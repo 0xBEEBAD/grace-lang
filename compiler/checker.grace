@@ -3,7 +3,7 @@
 // and Zero-Allocation Octagon/DBM Bounds & Div0 Prover.
 
 use std.str
-use std.collections.{HashMap}
+use std.collections.{HashMap, HashSet}
 use compiler.ast.*
 use compiler.view_dsl.*
 
@@ -23,6 +23,9 @@ static mut g_impl_fn: HashMap    = 0 // (mid << 32) | sym_concat_dot(target, met
 static mut g_var_seen: HashMap   = 0 // (mid << 32) | vsym -> first enum node
 static mut g_var_ambig: HashMap  = 0 // (mid << 32) | vsym -> 1 if ambiguous across enums in mid
 static mut g_chk_has_alias: i64  = 0 // 1 if any NK_TYPE_ALIAS exists in the program
+static mut g_struct_has_drop: HashSet  = 0 // NK_STRUCT node_id -> has fn __drop
+static mut g_struct_is_copy: HashSet   = 0 // NK_STRUCT node_id -> valid `copy struct`
+static mut g_enum_has_payload: HashSet = 0 // NK_ENUM node_id -> has >= 1 payload variant
 
 // Static checker type tags
 const TY_ANY: i64   = 0
@@ -73,6 +76,8 @@ static mut g_loc_ity: Vec       = 0 // narrow/unsigned integer subtype (ITY_*)
 static mut g_loc_refine: Vec    = 0 // NK_TY_REFINED AST node (-1 if none)
 static mut g_loc_velem: Vec     = 0 // Vec element TY_* (TY_ANY if unresolved / non-Vec)
 static mut g_loc_stmt_id: Vec   = 0 // NK_STMT_LET/VAR node for bare Vec.new() (-1 otherwise)
+static mut g_loc_blk_depth: Vec = 0 // lexical block depth at local declaration
+static mut g_loc_arena_src: Vec = 0 // active arena depth (>0) if local holds arena-allocated value
 static mut g_chk_fn_has_velem: i64 = 0
 
 // Overflow string pool for multi-vec DBM lists ("a|b") & multi-proj borrows ("p.x,q.y")
@@ -84,16 +89,29 @@ static mut g_snap_lt: Vec = 0
 static mut g_snap_hr: Vec = 0
 static mut g_snap_lo: Vec = 0
 static mut g_call_mproj_stk: Vec = 0
+static mut g_call_arg_provs: Vec = 0
+static mut g_call_arg_arenas: Vec = 0
+static mut g_arena_loc_marks: Vec = 0
 
-const LF_MUT: i64       = 1
-const LF_MOVED: i64     = 2
-const LF_REF: i64       = 4
-const LF_PARAM: i64     = 8
-const LF_NONNEG: i64    = 16
-const LF_NONZERO: i64   = 32
-const LF_POS: i64       = 64
-const LF_HAS_CONST: i64 = 128
-const LF_DBM_MASK: i64  = 240 // LF_NONNEG | LF_NONZERO | LF_POS | LF_HAS_CONST
+const LF_MUT: i64        = 1
+const LF_MOVED: i64      = 2
+const LF_REF: i64        = 4
+const LF_PARAM: i64      = 8
+const LF_NONNEG: i64     = 16
+const LF_NONZERO: i64    = 32
+const LF_POS: i64        = 64
+const LF_HAS_CONST: i64  = 128
+const LF_DBM_MASK: i64   = 240 // LF_NONNEG | LF_NONZERO | LF_POS | LF_HAS_CONST
+const LF_TAKE_PARAM: i64 = 256
+const LF_BORROWED: i64   = 512
+const LF_OWNED_VAL: i64  = 1024
+
+// Encoded provenance origins (1..999999 = local/param slot index + 1; immune to shadowing!)
+const PROV_SLOT_MAX: i64    = 999999
+const PROV_TEMP: i64        = 1000001
+const PROV_STATIC_OWN: i64  = 1000002
+const PROV_ESCAPED_LOC: i64 = 1000003
+const PROV_STATIC_REF: i64  = 1000004
 
 // 3-valued static precondition verdict
 const REQ_VIOLATED: i64 = -1
@@ -108,6 +126,12 @@ static mut g_cur_fn_has_ens: i64 = 0
 static mut g_cur_fn_body: i64 = -1
 static mut g_cur_fn_is_main_or_test: i64 = 0
 static mut g_cur_fn_ret_is_ref: i64 = 0
+static mut g_cur_fn_ret_is_mut_ref: i64 = 0
+static mut g_cur_fn_ret_prov: i64 = 0
+static mut g_cur_fn_ret_allows_static: i64 = 0
+static mut g_cur_fn_ret_has_prov: i64 = 0
+static mut g_cur_fn_is_drop: i64 = 0
+static mut g_cur_fn_is_generic_tmpl: i64 = 0
 static mut g_cur_fn_ret_ty: i64 = 0
 static mut g_cur_fn_ret_ty_node: i64 = -1
 static mut g_cur_fn_ret_tnode: i64 = 0
@@ -116,6 +140,8 @@ static mut g_cur_fn_ret_ity: i64 = 0
 static mut g_cur_fn_ret_refine: i64 = -1
 static mut g_cur_owner_sym: i64 = 0
 static mut g_cur_owner_tnode: i64 = 0
+static mut g_cur_blk_depth: i64 = 0
+static mut g_cur_arena_depth: i64 = 0
 static mut g_cur_fn_effs: Vec = 0      // SymIds
 static mut g_active_with_effs: Vec = 0 // SymIds
 static mut g_loop_starts: Vec = 0
@@ -129,7 +155,13 @@ static mut g_chk_last_tnode: i64 = 0  // auxiliary return channel -> canonical t
 static mut g_chk_last_tup: i64 = 0    // auxiliary return channel -> tuple signature SymId
 static mut g_chk_last_ity: i64 = 0    // auxiliary return channel -> ITY_*
 static mut g_chk_last_field_ty: i64 = -1 // auxiliary return channel -> NK_FIELD type node
+static mut g_chk_last_prov: i64 = 0   // auxiliary return channel -> provenance origin set
+static mut g_chk_last_arena: i64 = 0  // auxiliary return channel -> active arena depth (>0)
+static mut g_chk_last_is_ref_val: i64 = 0 // 1 if expr returns a ref / borrowed handle
+static mut g_chk_last_is_mut: i64 = 0 // 1 if expr is a mutable place / ref mut
+static mut g_chk_last_escaped_name: str = ""
 static mut g_chk_checking_tail: i64 = 0
+static mut g_chk_in_ret_pos: i64 = 0
 static mut g_chk_bind_sym: i64 = 0
 static mut g_chk_bind_expr: i64 = -1
 static mut g_dbm_subst_from: i64 = 0
@@ -368,6 +400,9 @@ fn chk_init() {
         g_impl_fn.clear()
         g_var_seen.clear()
         g_var_ambig.clear()
+        g_struct_has_drop.clear()
+        g_struct_is_copy.clear()
+        g_enum_has_payload.clear()
         loc_truncate(0)
         g_chk_str_pool.clear()
         g_snap_fl.clear()
@@ -375,6 +410,9 @@ fn chk_init() {
         g_snap_hr.clear()
         g_snap_lo.clear()
         g_call_mproj_stk.clear()
+        g_call_arg_provs.clear()
+        g_call_arg_arenas.clear()
+        g_arena_loc_marks.clear()
         g_cur_fn_effs.clear()
         g_active_with_effs.clear()
         g_loop_starts.clear()
@@ -387,10 +425,22 @@ fn chk_init() {
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = 0
+        g_chk_last_arena = 0
+        g_chk_last_is_ref_val = 0
+        g_chk_last_is_mut = 0
+        g_chk_last_escaped_name = ""
         g_cur_mod = 0
         g_cur_fn_node = -1
         g_cur_fn_has_ens = 0
         g_cur_fn_body = -1
+        g_cur_fn_ret_is_ref = 0
+        g_cur_fn_ret_is_mut_ref = 0
+        g_cur_fn_ret_prov = 0
+        g_cur_fn_ret_allows_static = 0
+        g_cur_fn_ret_has_prov = 0
+        g_cur_fn_is_drop = 0
+        g_cur_fn_is_generic_tmpl = 0
         g_cur_fn_ret_ty = TY_ANY
         g_cur_fn_ret_ty_node = -1
         g_cur_fn_ret_tnode = 0
@@ -399,7 +449,10 @@ fn chk_init() {
         g_cur_fn_ret_refine = -1
         g_cur_owner_sym = 0
         g_cur_owner_tnode = 0
+        g_cur_blk_depth = 0
+        g_cur_arena_depth = 0
         g_chk_checking_tail = 0
+        g_chk_in_ret_pos = 0
         g_chk_bind_sym = 0
         g_chk_bind_expr = -1
         g_dbm_subst_from = 0
@@ -417,6 +470,9 @@ fn chk_init() {
     g_impl_fn      = HashMap.with_capacity(256)
     g_var_seen     = HashMap.with_capacity(64)
     g_var_ambig    = HashMap.with_capacity(16)
+    g_struct_has_drop  = HashSet.with_capacity(32)
+    g_struct_is_copy   = HashSet.with_capacity(16)
+    g_enum_has_payload = HashSet.with_capacity(32)
     g_sym_to_loc = Vec.with_capacity(sym_count() + 256)
     g_loc_sym    = Vec.with_capacity(128)
     g_loc_prev   = Vec.with_capacity(128)
@@ -437,12 +493,17 @@ fn chk_init() {
     g_loc_refine = Vec.with_capacity(128)
     g_loc_velem  = Vec.with_capacity(128)
     g_loc_stmt_id = Vec.with_capacity(128)
+    g_loc_blk_depth = Vec.with_capacity(128)
+    g_loc_arena_src = Vec.with_capacity(128)
     g_chk_str_pool = StrVec.with_capacity(64)
     g_snap_fl    = Vec.with_capacity(512)
     g_snap_lt    = Vec.with_capacity(512)
     g_snap_hr    = Vec.with_capacity(512)
     g_snap_lo    = Vec.with_capacity(512)
     g_call_mproj_stk = Vec.with_capacity(32)
+    g_call_arg_provs = Vec.with_capacity(64)
+    g_call_arg_arenas = Vec.with_capacity(64)
+    g_arena_loc_marks = Vec.with_capacity(8)
     g_cur_fn_effs = Vec.with_capacity(16)
     g_active_with_effs = Vec.with_capacity(16)
     g_loop_starts = Vec.with_capacity(16)
@@ -455,10 +516,22 @@ fn chk_init() {
     g_chk_last_tnode = 0
     g_chk_last_tup = 0
     g_chk_last_ity = 0
+    g_chk_last_prov = 0
+    g_chk_last_arena = 0
+    g_chk_last_is_ref_val = 0
+    g_chk_last_is_mut = 0
+    g_chk_last_escaped_name = ""
     g_cur_mod = 0
     g_cur_fn_node = -1
     g_cur_fn_has_ens = 0
     g_cur_fn_body = -1
+    g_cur_fn_ret_is_ref = 0
+    g_cur_fn_ret_is_mut_ref = 0
+    g_cur_fn_ret_prov = 0
+    g_cur_fn_ret_allows_static = 0
+    g_cur_fn_ret_has_prov = 0
+    g_cur_fn_is_drop = 0
+    g_cur_fn_is_generic_tmpl = 0
     g_cur_fn_ret_ty = TY_ANY
     g_cur_fn_ret_ty_node = -1
     g_cur_fn_ret_tnode = 0
@@ -467,6 +540,8 @@ fn chk_init() {
     g_cur_fn_ret_refine = -1
     g_cur_owner_sym = 0
     g_cur_owner_tnode = 0
+    g_cur_blk_depth = 0
+    g_cur_arena_depth = 0
     g_chk_checking_tail = 0
     g_chk_bind_sym = 0
     g_chk_bind_expr = -1
@@ -510,6 +585,8 @@ fn loc_push_ty(sym: i64, flags: i64, prov: i64, lt_len: i64, len_of: i64, cval: 
     g_loc_refine.push(-1)
     g_loc_velem.push(TY_ANY)
     g_loc_stmt_id.push(-1)
+    g_loc_blk_depth.push(g_cur_blk_depth)
+    g_loc_arena_src.push(0)
 }
 
 fn loc_push_full(sym: i64, flags: i64, prov: i64, lt_len: i64, len_of: i64, cval: i64, ty: i64, tname: i64, tnode: i64, tup: i64, ity: i64, refine: i64) {
@@ -554,6 +631,8 @@ fn loc_truncate(mark: i64) {
     g_loc_refine.set_len(mark)
     g_loc_velem.set_len(mark)
     g_loc_stmt_id.set_len(mark)
+    g_loc_blk_depth.set_len(mark)
+    g_loc_arena_src.set_len(mark)
 }
 
 fn chk_pool_put(s: str) -> i64 {
@@ -698,6 +777,7 @@ fn chk_tname_from_type_node(ty: i64) -> i64 {
     }
     if k == NK_TY_REF { return chk_tname_from_type_node(g_n_i1[t]) }
     if k == NK_TY_REFINED { return chk_tname_from_type_node(g_n_i0[t]) }
+    if k == NK_TY_SLICE || k == NK_TY_ARRAY { return SYM_VEC }
     0
 }
 
@@ -1846,6 +1926,848 @@ fn check_active_borrows(target: i64, only_mut_refs: bool, st: i64, en: i64) {
 }
 
 // ---------------------------------------------------------------------------
+// Unified Modular Provenance, Ownership, Copy-Struct & Arena Safety Helpers
+// ---------------------------------------------------------------------------
+fn prov_has(pset: i64, orig: i64) -> bool {
+    if pset == 0 || orig <= 0 { return false }
+    if pset > 0 { return pset == orig }
+    let s = g_chk_str_pool.get(0 - pset - 1)
+    let hay = str.concat(",", str.concat(s, ","))
+    let ned = str.concat(",", str.concat(str.from_i64(orig), ","))
+    str.find(hay, ned) >= 0
+}
+
+fn prov_add(pset: i64, orig: i64) -> i64 {
+    if orig <= 0 { return pset }
+    if pset == 0 { return orig }
+    if pset == orig { return pset }
+    if prov_has(pset, orig) { return pset }
+    if pset > 0 {
+        return chk_pool_put(str.concat(str.from_i64(pset), str.concat(",", str.from_i64(orig))))
+    }
+    chk_pool_put(str.concat(g_chk_str_pool.get(0 - pset - 1), str.concat(",", str.from_i64(orig))))
+}
+
+fn prov_union(a: i64, b: i64) -> i64 {
+    if a == 0 { return b }
+    if b == 0 || a == b { return a }
+    if b > 0 { return prov_add(a, b) }
+    if a > 0 { return prov_add(b, a) }
+    var res = a
+    let parts = str.split(g_chk_str_pool.get(0 - b - 1), ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let v = str.parse_i64_or(parts.get(i), 0)
+        if v > 0 { res = prov_add(res, v) }
+        i += 1
+    }
+    res
+}
+
+fn prov_escape_inner_locals(pset: i64, mark: i64) -> i64 {
+    if pset == 0 { return 0 }
+    if pset > 0 {
+        if pset <= PROV_SLOT_MAX && (pset - 1) >= mark {
+            let slot = pset - 1
+            if slot < g_loc_sym.len() { g_chk_last_escaped_name = sym_str(g_loc_sym[slot]) }
+            return PROV_ESCAPED_LOC
+        }
+        return pset
+    }
+    let parts = str.split(g_chk_str_pool.get(0 - pset - 1), ",")
+    var res: i64 = 0
+    var i: i64 = 0
+    while i < parts.len() {
+        let v = str.parse_i64_or(parts.get(i), 0)
+        if v > 0 && v <= PROV_SLOT_MAX && (v - 1) >= mark {
+            let slot = v - 1
+            if slot < g_loc_sym.len() { g_chk_last_escaped_name = sym_str(g_loc_sym[slot]) }
+            res = prov_add(res, PROV_ESCAPED_LOC)
+        } else if v > 0 {
+            res = prov_add(res, v)
+        }
+        i += 1
+    }
+    res
+}
+
+fn prov_to_borrow_projs(pset: i64) -> i64 {
+    if pset == 0 { return 0 }
+    if pset > 0 {
+        if pset <= PROV_SLOT_MAX {
+            let slot = pset - 1
+            if slot >= 0 && slot < g_loc_sym.len() {
+                if (g_loc_flags[slot] & LF_REF) != 0 && g_loc_borrow[slot] != 0 {
+                    return g_loc_borrow[slot]
+                }
+                return g_loc_sym[slot]
+            }
+        }
+        return 0
+    }
+    var sb = StringBuilder.with_capacity(32)
+    let parts = str.split(g_chk_str_pool.get(0 - pset - 1), ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let v = str.parse_i64_or(parts.get(i), 0)
+        if v > 0 && v <= PROV_SLOT_MAX {
+            let slot = v - 1
+            if slot >= 0 && slot < g_loc_sym.len() {
+                let s = if (g_loc_flags[slot] & LF_REF) != 0 && g_loc_borrow[slot] != 0 {
+                    chk_pool_str(g_loc_borrow[slot])
+                } else {
+                    sym_str(g_loc_sym[slot])
+                }
+                if str.len(s) > 0 {
+                    if sb.len() > 0 { sb.push_byte(44) }
+                    sb.push_str(s)
+                }
+            }
+        }
+        i += 1
+    }
+    let out = sb.finish()
+    if str.len(out) == 0 { return 0 }
+    chk_pool_put(out)
+}
+
+fn chk_is_droppable_builtin_sym(sym: i64) -> bool {
+    if sym <= 0 { return false }
+    if sym == SYM_VEC || sym == SYM_BYTES || sym == SYM_STRVEC || sym == SYM_SB || sym == SYM_ARENA {
+        return true
+    }
+    let s = sym_str(sym)
+    str.eq(s, "HashMap") || str.eq(s, "HashSet") || str.eq(s, "StrMap") ||
+        str.eq(s, "BitSet") || str.eq(s, "Deque") || str.eq(s, "Heap") ||
+        str.eq(s, "Dict") || str.eq(s, "Html") || str.eq(s, "UiNode") ||
+        str.eq(s, "HttpServer") || str.eq(s, "HttpResponse") || str.eq(s, "HttpClientResp") ||
+        str.eq(s, "JsonDoc") || str.eq(s, "JsonBuilder") || str.eq(s, "Rng") ||
+        str.eq(s, "Atomic") || str.eq(s, "Mutex") || str.eq(s, "Regex") ||
+        str.eq(s, "Cli") || str.eq(s, "EventLoop")
+}
+
+fn chk_is_len_container_sym(sym: i64) -> bool {
+    if sym <= 0 { return false }
+    if sym == SYM_VEC || sym == SYM_BYTES || sym == SYM_STRVEC || sym == SYM_SB { return true }
+    let s = sym_str(sym)
+    str.eq(s, "HashMap") || str.eq(s, "HashSet") || str.eq(s, "StrMap") ||
+        str.eq(s, "BitSet") || str.eq(s, "Deque") || str.eq(s, "Heap") ||
+        str.eq(s, "Dict") || str.eq(s, "str")
+}
+
+fn chk_is_builtin_len_call(e: i64) -> bool {
+    if e < 0 || g_n_kind[e] != NK_METHOD_CALL || g_n_sym0[e] != SYM_LEN { return false }
+    let r: i64 = g_n_i0[e]
+    let cl = ast_clen(e)
+    if cl == 1 {
+        return r >= 0 && g_n_kind[r] == NK_PATH && loc_find_sym(g_n_sym0[r]) < 0 &&
+            mod_resolve_alias_sym(g_cur_mod, g_n_sym0[r]) == g_chk_mod_std_str
+    }
+    if cl != 0 || r < 0 { return false }
+    let rk: i64 = g_n_kind[r]
+    if rk == NK_LIT_STR || rk == NK_LIT_CSTR || rk == NK_INTERP_STR || rk == NK_LIT_BSTR || rk == NK_ARRAY_LIT {
+        return true
+    }
+    if rk == NK_PATH {
+        let idx = loc_find_sym(g_n_sym0[r])
+        if idx >= 0 {
+            if g_loc_ty[idx] == TY_STR { return true }
+            if chk_is_len_container_sym(g_loc_tname[idx]) { return true }
+            return false
+        }
+        let gsym = mod_resolve_local_sym(g_cur_mod, g_n_sym0[r])
+        if gsym >= 0 && (g_n_kind[gsym] == NK_STATIC || g_n_kind[gsym] == NK_CONST) {
+            let gk = (g_res_mod << 32) | (g_res_sym & 0xFFFFFFFF)
+            if g_global_ty.get_or(gk, TY_ANY) == TY_STR { return true }
+            return chk_is_len_container_sym(g_global_tn.get_or(gk, 0))
+        }
+        return false
+    }
+    let rt = chk_infer_expr_ty(r)
+    if rt == TY_STR { return true }
+    chk_is_len_container_sym(chk_infer_expr_tname(r))
+}
+
+fn chk_is_droppable_type(ty: i64, tname: i64, tnode: i64) -> bool {
+    if tnode >= 1 && g_n_kind[tnode - 1] == NK_STRUCT {
+        if g_struct_has_drop.contains(tnode - 1) { return true }
+    }
+    if tnode <= -101 { return chk_is_droppable_builtin_sym(0 - tnode - 100) }
+    if ty == TY_NAMED && tname > 0 { return chk_is_droppable_builtin_sym(tname) }
+    false
+}
+
+fn chk_is_noncopy_type(ty: i64, tname: i64, tnode: i64, tup: i64) -> bool {
+    if ty == TY_INT || ty == TY_FLOAT || ty == TY_BOOL || ty == TY_SIMD || ty == TY_ANY { return false }
+    if ty == TY_STR { return true }
+    if ty == TY_FN { return false }
+    if tnode >= 1 {
+        let def = tnode - 1
+        let dk: i64 = g_n_kind[def]
+        if dk == NK_STRUCT {
+            return !g_struct_is_copy.contains(def)
+        }
+        if dk == NK_ENUM {
+            return g_enum_has_payload.contains(def)
+        }
+        return false
+    }
+    if tnode <= -101 {
+        return chk_is_droppable_builtin_sym(0 - tnode - 100)
+    }
+    if tnode == TNODE_TUPLE || tup > 0 {
+        return true
+    }
+    if tname > 0 && chk_is_droppable_builtin_sym(tname) { return true }
+    if ty == TY_NAMED && tnode == 0 { return true }
+    false
+}
+
+fn chk_is_arena_alloc_type(ty: i64, tname: i64, tnode: i64, tup: i64) -> bool {
+    if ty == TY_INT || ty == TY_FLOAT || ty == TY_BOOL || ty == TY_SIMD || ty == TY_STR || ty == TY_ANY {
+        return false
+    }
+    if ty == TY_FN { return true }
+    if tnode >= 1 {
+        let def = tnode - 1
+        let dk: i64 = g_n_kind[def]
+        if dk == NK_STRUCT {
+            return !g_struct_has_drop.contains(def) && !chk_is_droppable_builtin_sym(g_n_sym0[def])
+        }
+        if dk == NK_ENUM {
+            return g_enum_has_payload.contains(def)
+        }
+        return false
+    }
+    if tnode == TNODE_TUPLE || tup > 0 { return true }
+    false
+}
+
+fn chk_is_copy_type_node(ty_n: i64) -> bool {
+    if ty_n < 0 { return true }
+    let t = chk_unwrap_type_alias(ty_n)
+    let k: i64 = g_n_kind[t]
+    if k == NK_TY_REF || k == NK_TY_FN || k == NK_TY_SLICE { return false }
+    if k == NK_TY_REFINED { return chk_is_copy_type_node(g_n_i0[t]) }
+    if k == NK_TY_UNIT || k == NK_TY_NEVER { return true }
+    let ty = chk_ty_from_type_node(t)
+    if ty == TY_INT || ty == TY_FLOAT || ty == TY_BOOL || ty == TY_SIMD { return true }
+    if ty == TY_STR { return false }
+    let tn = chk_tnode_from_type_node(t)
+    if tn >= 1 {
+        let def = tn - 1
+        if g_n_kind[def] == NK_STRUCT { return g_struct_is_copy.contains(def) }
+        if g_n_kind[def] == NK_ENUM { return !g_enum_has_payload.contains(def) }
+    }
+    false
+}
+
+fn chk_expr_is_static_str(e: i64) -> bool {
+    if e < 0 { return false }
+    let k: i64 = g_n_kind[e]
+    k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_TAGSTR
+}
+
+fn chk_expr_may_mutate(e: i64) -> bool {
+    if e < 0 { return false }
+    let k: i64 = g_n_kind[e]
+    if k == NK_LIT_INT || k == NK_LIT_FLOAT || k == NK_LIT_BOOL || k == NK_LIT_CHAR ||
+        k == NK_LIT_BYTE || k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_BSTR ||
+        k == NK_LIT_TAGSTR || k == NK_PATH
+    {
+        return false
+    }
+    if k == NK_ASSIGN { return true }
+    if k == NK_BINARY {
+        return chk_expr_may_mutate(g_n_i1[e]) || chk_expr_may_mutate(g_n_i2[e])
+    }
+    if k == NK_UNARY {
+        return g_n_i0[e] == UOP_MUT || g_n_i0[e] == UOP_TAKE || chk_expr_may_mutate(g_n_i1[e])
+    }
+    if k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS || k == NK_TRY || k == NK_COMPTIME {
+        return chk_expr_may_mutate(g_n_i0[e])
+    }
+    if k == NK_INDEX || k == NK_RANGE {
+        return chk_expr_may_mutate(g_n_i0[e]) || chk_expr_may_mutate(g_n_i1[e])
+    }
+    if k == NK_BLOCK {
+        if ast_clen(e) > 0 { return true }
+        return chk_expr_may_mutate(g_n_i0[e])
+    }
+    if k == NK_METHOD_CALL {
+        let mfl = sym_flags(g_n_sym0[e])
+        if (mfl & SYMF_MUTATING_MTH) != 0 { return true }
+        if chk_expr_may_mutate(g_n_i0[e]) { return true }
+        var i: i64 = 0
+        while i < ast_clen(e) {
+            let a = ast_child(e, i)
+            if g_n_i1[a] != PM_READ || chk_expr_may_mutate(g_n_i0[a]) { return true }
+            i += 1
+        }
+        return false
+    }
+    if k == NK_CALL {
+        var i: i64 = 0
+        while i < ast_clen(e) {
+            let a = ast_child(e, i)
+            if g_n_i1[a] != PM_READ || chk_expr_may_mutate(g_n_i0[a]) { return true }
+            i += 1
+        }
+        return false
+    }
+    true
+}
+
+// Resolve declared provenance for a function signature `fn_node`.
+// When `in_cur_fn` is true, maps names into current function's `slot + 1` origins and validates them;
+// also sets `g_cur_fn_ret_allows_static` and `g_cur_fn_ret_has_prov`.
+fn chk_setup_cur_fn_ret_prov(f: i64) {
+    g_cur_fn_ret_prov = 0
+    g_cur_fn_ret_allows_static = 0
+    g_cur_fn_ret_has_prov = 0
+    let rty: i64 = g_n_i1[f]
+    if rty < 0 { return }
+    let is_ref = g_n_kind[rty] == NK_TY_REF
+    let psym = ast_ty_prov_sym(rty)
+    if psym > 0 {
+        g_cur_fn_ret_has_prov = 1
+        let parts = str.split(sym_str(psym), ",")
+        var i: i64 = 0
+        while i < parts.len() {
+            let raw = str.trim(parts.get(i))
+            if str.len(raw) > 0 {
+                if str.eq(raw, "static") {
+                    g_cur_fn_ret_allows_static = 1
+                } else {
+                    let tsym = sym_intern_str(raw)
+                    let idx = loc_find_sym(tsym)
+                    if idx < 0 || (g_loc_flags[idx] & LF_PARAM) == 0 {
+                        diag_error(
+                            "invalid_provenance",
+                            str.concat("provenance `of(", str.concat(raw, ")` does not match any parameter of this function")),
+                            g_n_start[rty], g_n_end[rty],
+                            "list borrowing parameter names (e.g. `of(self)` or `of(a, b)`) or `of(static)`"
+                        )
+                    } else if (g_loc_flags[idx] & LF_TAKE_PARAM) != 0 {
+                        diag_error(
+                            "invalid_provenance",
+                            str.concat("cannot return borrow `of(", str.concat(raw, ")` from consuming `take` parameter")),
+                            g_n_start[rty], g_n_end[rty],
+                            "borrow the parameter instead of using `take`, or return an owned value"
+                        )
+                    } else {
+                        g_cur_fn_ret_prov = prov_add(g_cur_fn_ret_prov, idx + 1)
+                    }
+                }
+            }
+            i += 1
+        }
+        return
+    }
+    if !is_ref { return }
+    // Elided `-> ref T`: apply single-source elision rules (self, then ref params, then borrowing params)
+    g_cur_fn_ret_has_prov = 1
+    let n = ast_clen(f)
+    var i: i64 = 0
+    while i < n {
+        let ch = ast_child(f, i)
+        if g_n_kind[ch] == NK_PARAM && g_n_i2[ch] != 0 {
+            if g_n_i0[ch] != PM_TAKE {
+                let sidx = loc_find_sym(g_n_sym0[ch])
+                if sidx >= 0 { g_cur_fn_ret_prov = prov_add(0, sidx + 1) }
+            }
+            return
+        }
+        i += 1
+    }
+    var ref_prov: i64 = 0
+    var borrow_prov: i64 = 0
+    i = 0
+    while i < n {
+        let ch = ast_child(f, i)
+        if g_n_kind[ch] == NK_PARAM && g_n_i0[ch] != PM_TAKE {
+            let pidx = loc_find_sym(g_n_sym0[ch])
+            if pidx >= 0 {
+                let pty: i64 = g_n_i1[ch]
+                if (pty >= 0 && g_n_kind[pty] == NK_TY_REF) || g_n_i0[ch] == PM_MUT {
+                    ref_prov = prov_add(ref_prov, pidx + 1)
+                }
+                borrow_prov = prov_add(borrow_prov, pidx + 1)
+            }
+        }
+        i += 1
+    }
+    if ref_prov != 0 { g_cur_fn_ret_prov = ref_prov }
+    else { g_cur_fn_ret_prov = borrow_prov }
+}
+
+// Compute the caller-side provenance origin contributed by actual argument `arg_e` with `arg_prov`.
+fn chk_arg_borrow_origin(arg_e: i64, arg_prov: i64) -> i64 {
+    if arg_e < 0 { return arg_prov }
+    if chk_expr_is_static_str(arg_e) { return PROV_STATIC_REF }
+    var res = arg_prov
+    let rsym = root_place_sym(arg_e)
+    if rsym > 0 {
+        let idx = loc_find_sym(rsym)
+        if idx >= 0 {
+            if (g_loc_flags[idx] & (LF_REF | LF_BORROWED)) != 0 {
+                if g_loc_prov[idx] != 0 { res = prov_union(res, g_loc_prov[idx]) }
+                else { res = prov_add(res, idx + 1) }
+            } else {
+                res = prov_add(res, idx + 1)
+            }
+            return res
+        }
+        let gsym = mod_resolve_local_sym(g_cur_mod, rsym)
+        if gsym >= 0 && (g_n_kind[gsym] == NK_STATIC || g_n_kind[gsym] == NK_CONST) {
+            if res == PROV_STATIC_OWN || res == PROV_STATIC_REF { return res }
+            return prov_add(res, PROV_STATIC_REF)
+        }
+    }
+    if res != 0 { return res }
+    PROV_TEMP
+}
+
+// Substitute callee `fn_node`'s signature provenance (`of(...)` or elided `-> ref T`)
+// with caller actual arguments stored in `g_call_arg_provs[arg_base .. arg_base + nargs]`.
+fn chk_call_subst_ret_prov(fn_node: i64, call_e: i64, recv_e: i64, recv_prov: i64, arg_base: i64, nargs: i64) -> i64 {
+    if fn_node < 0 { return 0 }
+    let rty: i64 = g_n_i1[fn_node]
+    if rty < 0 { return 0 }
+    let is_ref = g_n_kind[rty] == NK_TY_REF
+    let psym = ast_ty_prov_sym(rty)
+    if psym <= 0 && !is_ref { return 0 }
+
+    var res: i64 = 0
+    if psym > 0 {
+        let parts = str.split(sym_str(psym), ",")
+        var pi: i64 = 0
+        while pi < parts.len() {
+            let raw = str.trim(parts.get(pi))
+            if str.len(raw) > 0 {
+                if str.eq(raw, "static") {
+                    res = prov_add(res, PROV_STATIC_REF)
+                } else {
+                    let tsym = sym_intern_str(raw)
+                    var p_idx: i64 = 0
+                    var has_self = false
+                    var fi: i64 = 0
+                    let fcl = ast_clen(fn_node)
+                    while fi < fcl {
+                        let ch = ast_child(fn_node, fi)
+                        if g_n_kind[ch] == NK_PARAM {
+                            if p_idx == 0 && g_n_i2[ch] != 0 && recv_e >= 0 {
+                                has_self = true
+                                if g_n_sym0[ch] == tsym || str.eq(raw, "self") {
+                                    res = prov_union(res, chk_arg_borrow_origin(recv_e, recv_prov))
+                                    break
+                                }
+                            } else if g_n_sym0[ch] == tsym {
+                                let ai = if has_self { p_idx - 1 } else { p_idx }
+                                if ai >= 0 && ai < nargs {
+                                    let ae: i64 = g_n_i0[ast_child(call_e, ai)]
+                                    res = prov_union(res, chk_arg_borrow_origin(ae, g_call_arg_provs[arg_base + ai]))
+                                }
+                                break
+                            }
+                            p_idx += 1
+                        }
+                        fi += 1
+                    }
+                }
+            }
+            pi += 1
+        }
+        return res
+    }
+    // Elided `-> ref T`: mirror elision rules
+    let fcl = ast_clen(fn_node)
+    var p_idx: i64 = 0
+    var has_self = false
+    var fi: i64 = 0
+    while fi < fcl {
+        let ch = ast_child(fn_node, fi)
+        if g_n_kind[ch] == NK_PARAM {
+            if p_idx == 0 && g_n_i2[ch] != 0 && recv_e >= 0 {
+                if g_n_i0[ch] != PM_TAKE {
+                    return chk_arg_borrow_origin(recv_e, recv_prov)
+                }
+                return 0
+            }
+            break
+        }
+        fi += 1
+    }
+    var ref_res: i64 = 0
+    var all_res: i64 = 0
+    p_idx = 0
+    fi = 0
+    while fi < fcl {
+        let ch = ast_child(fn_node, fi)
+        if g_n_kind[ch] == NK_PARAM {
+            if p_idx == 0 && g_n_i2[ch] != 0 && recv_e >= 0 {
+                has_self = true
+            } else if g_n_i0[ch] != PM_TAKE {
+                let ai = if has_self { p_idx - 1 } else { p_idx }
+                if ai >= 0 && ai < nargs {
+                    let ae: i64 = g_n_i0[ast_child(call_e, ai)]
+                    let ao = chk_arg_borrow_origin(ae, g_call_arg_provs[arg_base + ai])
+                    let pty: i64 = g_n_i1[ch]
+                    if (pty >= 0 && g_n_kind[pty] == NK_TY_REF) || g_n_i0[ch] == PM_MUT {
+                        ref_res = prov_union(ref_res, ao)
+                    }
+                    all_res = prov_union(all_res, ao)
+                }
+            }
+            p_idx += 1
+        }
+        fi += 1
+    }
+    if ref_res != 0 { return ref_res }
+    all_res
+}
+
+fn check_take_source(aval: i64, st: i64, en: i64) {
+    if aval < 0 { return }
+    let k: i64 = g_n_kind[aval]
+    if k == NK_UNARY && g_n_i0[aval] == UOP_TAKE {
+        check_take_source(g_n_i1[aval], st, en)
+        return
+    }
+    if k == NK_PATH {
+        let nsym: i64 = g_n_sym0[aval]
+        let idx = loc_find_sym(nsym)
+        if idx >= 0 {
+            let fl: i64 = g_loc_flags[idx]
+            let is_nc = chk_is_noncopy_type(g_loc_ty[idx], g_loc_tname[idx], g_loc_tnode[idx], g_loc_tup[idx])
+            if (fl & LF_REF) != 0 {
+                diag_error(
+                    "cannot_move_borrowed",
+                    str.concat("cannot move out of borrowed reference `", str.concat(sym_str(nsym), "`")),
+                    st, en,
+                    "pass an owned value or clone explicitly"
+                )
+            } else if is_nc && (fl & LF_PARAM) != 0 && (fl & LF_TAKE_PARAM) == 0 {
+                diag_error(
+                    "cannot_move_borrowed",
+                    str.concat("cannot move out of borrowed parameter `", str.concat(sym_str(nsym), "`")),
+                    st, en,
+                    "declare the parameter with `take` to transfer ownership"
+                )
+            } else if is_nc && (fl & LF_BORROWED) != 0 {
+                diag_error(
+                    "cannot_move_borrowed",
+                    str.concat("cannot move out of borrowed alias `", str.concat(sym_str(nsym), "`")),
+                    st, en,
+                    "move the owning binding with `take` or clone explicitly"
+                )
+            }
+        }
+        return
+    }
+    if k == NK_FIELD_ACCESS && g_cur_fn_is_drop == 0 {
+        let rsym = root_place_sym(aval)
+        if rsym > 0 {
+            let idx = loc_find_sym(rsym)
+            if idx >= 0 {
+                let fl: i64 = g_loc_flags[idx]
+                if ((fl & LF_PARAM) != 0 && (fl & LF_TAKE_PARAM) == 0) || (fl & LF_REF) != 0 || (fl & LF_BORROWED) != 0 {
+                    diag_error(
+                        "cannot_move_borrowed",
+                        str.concat("cannot move field out of borrowed value `", str.concat(sym_str(rsym), "`")),
+                        st, en,
+                        "accept ownership with `take` or clone the field explicitly"
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn chk_origin_label(orig: i64) -> str {
+    if orig == PROV_TEMP { return "<temporary>" }
+    if orig == PROV_STATIC_OWN { return "static" }
+    if orig == PROV_ESCAPED_LOC {
+        if str.len(g_chk_last_escaped_name) > 0 { return g_chk_last_escaped_name }
+        return "<local>"
+    }
+    if orig == PROV_STATIC_REF { return "static" }
+    if orig > 0 && orig <= PROV_SLOT_MAX {
+        let slot = orig - 1
+        if slot >= 0 && slot < g_loc_sym.len() { return sym_str(g_loc_sym[slot]) }
+    }
+    "<local>"
+}
+
+fn chk_check_single_ret_origin(orig: i64, rv: i64, st: i64, en: i64) -> bool {
+    if orig <= 0 { return true }
+    if orig == PROV_STATIC_REF {
+        if g_cur_fn_ret_is_ref != 0 && g_cur_fn_ret_has_prov != 0 && g_cur_fn_ret_prov != 0 && g_cur_fn_ret_allows_static == 0 {
+            // Static literals outlive every scope; allow returning static into any `ref` return
+            return true
+        }
+        return true
+    }
+    if orig == PROV_STATIC_OWN {
+        if g_cur_fn_ret_is_ref != 0 || g_cur_fn_ret_allows_static != 0 { return true }
+        diag_error(
+            "borrowed_value_escape",
+            "cannot return `static` owned value by value",
+            st, en,
+            "return a borrow (`-> ref T of(static)`) or clone the value explicitly"
+        )
+        return false
+    }
+    if orig == PROV_TEMP {
+        if g_cur_fn_ret_is_ref != 0 || g_cur_fn_ret_has_prov != 0 {
+            diag_error(
+                "dangling_ref_escape",
+                "cannot return reference borrowing a temporary value",
+                st, en,
+                "return an owned value or borrow from a function parameter"
+            )
+            return false
+        }
+        return true
+    }
+    if orig == PROV_ESCAPED_LOC {
+        diag_error(
+            "dangling_ref_escape",
+            str.concat("cannot return value borrowing local `", str.concat(chk_origin_label(orig), "`")),
+            st, en,
+            "return an owned value or borrow from a function parameter"
+        )
+        return false
+    }
+    if orig <= PROV_SLOT_MAX {
+        let slot = orig - 1
+        if slot < 0 || slot >= g_loc_flags.len() {
+            diag_error("dangling_ref_escape", "cannot return value borrowing a local variable", st, en, "return an owned value instead")
+            return false
+        }
+        let fl: i64 = g_loc_flags[slot]
+        let nm = sym_str(g_loc_sym[slot])
+        let is_borrow_param = (fl & LF_PARAM) != 0 && (fl & LF_TAKE_PARAM) == 0
+        if !is_borrow_param {
+            diag_error(
+                "dangling_ref_escape",
+                str.concat("cannot return reference or borrowed value pointing to local `", str.concat(nm, "`")),
+                st, en,
+                "return an owned value (or transfer ownership with `take`) instead"
+            )
+            return false
+        }
+        // Origin is a borrowing parameter (`PM_READ` / `PM_MUT` / `ref`)
+        if prov_has(g_cur_fn_ret_prov, orig) { return true }
+        if g_cur_fn_ret_is_ref != 0 || g_cur_fn_ret_has_prov != 0 {
+            diag_error(
+                "provenance_mismatch",
+                str.concat("cannot return borrow of parameter `", str.concat(nm, "` not listed in return provenance `of(...)`")),
+                st, en,
+                str.concat("add `", str.concat(nm, "` to the return type's `of(...)` clause"))
+            )
+            return false
+        }
+        diag_error(
+            "borrowed_value_escape",
+            str.concat("cannot return borrowed parameter `", str.concat(nm, "` as an owned value")),
+            st, en,
+            str.concat("take ownership with `take ", str.concat(nm, str.concat("`, return a borrow with `ref ... of(", str.concat(nm, ")`, or construct/clone a fresh value"))))
+        )
+        return false
+    }
+    true
+}
+
+fn check_return_ownership_and_escape(rv: i64, rty: i64, rtn: i64, rtnode: i64, rtup: i64, rprov: i64, rarena: i64, ris_mut: i64, st: i64, en: i64) {
+    if rv < 0 { return }
+    if g_cur_fn_is_generic_tmpl != 0 { return }
+    // 1. Arena escape check: returning an arena-allocated value from inside `with Arena.new()`
+    if g_cur_arena_depth > 0 {
+        if rarena > 0 || chk_is_arena_alloc_type(rty, rtn, rtnode, rtup) || chk_is_arena_alloc_type(g_cur_fn_ret_ty, 0, g_cur_fn_ret_tnode, g_cur_fn_ret_tup) {
+            if !chk_is_droppable_type(rty, rtn, rtnode) && !chk_is_droppable_type(g_cur_fn_ret_ty, 0, g_cur_fn_ret_tnode) {
+                diag_error(
+                    "arena_escape",
+                    "cannot return arena-allocated value out of `with Arena.new()` scope",
+                    st, en,
+                    "return a scalar/heap-owned value or allocate outside `with Arena.new()`"
+                )
+                return
+            }
+        }
+    }
+    // 2. If returning `ref T` / `ref mut T`: compute full borrow origin of `rv`
+    if expr_always_exits(rv) { return }
+    var check_p = rprov
+    if g_cur_fn_ret_is_ref != 0 {
+        if check_p == 0 { check_p = chk_arg_borrow_origin(rv, rprov) }
+        if g_cur_fn_ret_is_mut_ref != 0 && ris_mut == 0 {
+            let rs = root_place_sym(rv)
+            let ridx = if rs > 0 { loc_find_sym(rs) } else { -1 }
+            if ridx >= 0 && (g_loc_flags[ridx] & LF_MUT) == 0 {
+                diag_error(
+                    "cannot_mutate_ref",
+                    str.concat("cannot return immutable binding `", str.concat(sym_str(rs), "` as `ref mut`")),
+                    st, en,
+                    "declare the source `mut` or return an immutable `ref`"
+                )
+            }
+        }
+    } else if g_cur_fn_ret_has_prov == 0 && !chk_is_noncopy_type(rty, rtn, rtnode, rtup) &&
+        !chk_is_noncopy_type(g_cur_fn_ret_ty, 0, g_cur_fn_ret_tnode, g_cur_fn_ret_tup) && rty != TY_FN
+    {
+        // Returning a pure Copy primitive (`i64`, `f64`, `bool`, unit enum, `copy struct`) by value
+        return
+    }
+    if check_p == 0 { return }
+    if check_p > 0 {
+        let _ = chk_check_single_ret_origin(check_p, rv, st, en)
+        return
+    }
+    let parts = str.split(g_chk_str_pool.get(0 - check_p - 1), ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let v = str.parse_i64_or(parts.get(i), 0)
+        if v > 0 && !chk_check_single_ret_origin(v, rv, st, en) { return }
+        i += 1
+    }
+}
+
+fn chk_prov_has_local_at_or_above(pset: i64, min_blk_depth: i64) -> i64 {
+    if pset == 0 { return 0 }
+    if pset > 0 {
+        if pset == PROV_TEMP || pset == PROV_ESCAPED_LOC { return pset }
+        if pset <= PROV_SLOT_MAX {
+            let slot = pset - 1
+            if slot >= 0 && slot < g_loc_blk_depth.len() && g_loc_blk_depth[slot] >= min_blk_depth && (g_loc_flags[slot] & LF_PARAM) == 0 {
+                return pset
+            }
+        }
+        return 0
+    }
+    let parts = str.split(g_chk_str_pool.get(0 - pset - 1), ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let v = str.parse_i64_or(parts.get(i), 0)
+        if v > 0 {
+            let hit = chk_prov_has_local_at_or_above(v, min_blk_depth)
+            if hit > 0 { return hit }
+        }
+        i += 1
+    }
+    0
+}
+
+fn chk_prov_has_non_self_origin(pset: i64, allowed_slot: i64) -> i64 {
+    if pset == 0 { return 0 }
+    if pset > 0 {
+        if pset == PROV_STATIC_REF { return 0 }
+        if allowed_slot >= 0 && pset == allowed_slot + 1 { return 0 }
+        return pset
+    }
+    let parts = str.split(g_chk_str_pool.get(0 - pset - 1), ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let v = str.parse_i64_or(parts.get(i), 0)
+        if v > 0 {
+            let hit = chk_prov_has_non_self_origin(v, allowed_slot)
+            if hit > 0 { return hit }
+        }
+        i += 1
+    }
+    0
+}
+
+fn chk_scan_closure_free_prov(node: i64, param_mark: i64) -> i64 {
+    if node < 0 { return 0 }
+    let k: i64 = g_n_kind[node]
+    if k == NK_PATH {
+        let idx = loc_find_sym(g_n_sym0[node])
+        if idx >= 0 && idx < param_mark {
+            let fl: i64 = g_loc_flags[idx]
+            if (fl & LF_REF) != 0 {
+                if g_loc_prov[idx] != 0 { return g_loc_prov[idx] }
+                return idx + 1
+            }
+            if chk_is_noncopy_type(g_loc_ty[idx], g_loc_tname[idx], g_loc_tnode[idx], g_loc_tup[idx]) {
+                if g_loc_prov[idx] != 0 { return g_loc_prov[idx] }
+                if (fl & LF_PARAM) != 0 && (fl & LF_TAKE_PARAM) == 0 { return idx + 1 }
+                if (fl & LF_OWNED_VAL) != 0 || (fl & LF_TAKE_PARAM) != 0 { return idx + 1 }
+            }
+        }
+        return 0
+    }
+    if k == NK_LIT_INT || k == NK_LIT_FLOAT || k == NK_LIT_BOOL || k == NK_LIT_CHAR ||
+        k == NK_LIT_BYTE || k == NK_LIT_STR || k == NK_LIT_CSTR || k == NK_LIT_BSTR ||
+        k == NK_LIT_TAGSTR || k == NK_CONTINUE
+    {
+        return 0
+    }
+    var res: i64 = 0
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            res = prov_union(res, chk_scan_closure_free_prov(ast_child(node, i), param_mark))
+            i += 1
+        }
+        return prov_union(res, chk_scan_closure_free_prov(g_n_i0[node], param_mark))
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR { return chk_scan_closure_free_prov(g_n_i1[node], param_mark) }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_RETURN || k == NK_THROW ||
+        k == NK_BECOME || k == NK_BREAK || k == NK_TRY || k == NK_COMPTIME ||
+        k == NK_LOOP || k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS
+    {
+        return chk_scan_closure_free_prov(g_n_i0[node], param_mark)
+    }
+    if k == NK_UNARY { return chk_scan_closure_free_prov(g_n_i1[node], param_mark) }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        return prov_union(chk_scan_closure_free_prov(g_n_i1[node], param_mark), chk_scan_closure_free_prov(g_n_i2[node], param_mark))
+    }
+    if k == NK_INDEX || k == NK_WHILE || k == NK_FOR || k == NK_RANGE || k == NK_CATCH ||
+        k == NK_STMT_CHECK || k == NK_STMT_ASSERT
+    {
+        return prov_union(chk_scan_closure_free_prov(g_n_i0[node], param_mark), chk_scan_closure_free_prov(g_n_i1[node], param_mark))
+    }
+    if k == NK_IF {
+        res = chk_scan_closure_free_prov(g_n_i0[node], param_mark)
+        res = prov_union(res, chk_scan_closure_free_prov(g_n_i1[node], param_mark))
+        return prov_union(res, chk_scan_closure_free_prov(g_n_i2[node], param_mark))
+    }
+    if k == NK_CALL || k == NK_METHOD_CALL {
+        res = chk_scan_closure_free_prov(g_n_i0[node], param_mark)
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            res = prov_union(res, chk_scan_closure_free_prov(g_n_i0[ast_child(node, i)], param_mark))
+            i += 1
+        }
+        return res
+    }
+    if k == NK_MATCH {
+        res = chk_scan_closure_free_prov(g_n_i0[node], param_mark)
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let arm = ast_child(node, i)
+            res = prov_union(res, chk_scan_closure_free_prov(g_n_i1[arm], param_mark))
+            res = prov_union(res, chk_scan_closure_free_prov(g_n_i2[arm], param_mark))
+            i += 1
+        }
+        return res
+    }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_INTERP_STR {
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let ch = ast_child(node, i)
+            let ev = if g_n_kind[ch] == NK_ARG { g_n_i0[ch] } else { ch }
+            res = prov_union(res, chk_scan_closure_free_prov(ev, param_mark))
+            i += 1
+        }
+        return res
+    }
+    if k == NK_CLOSURE { return chk_scan_closure_free_prov(g_n_i0[node], param_mark) }
+    0
+}
+
+// ---------------------------------------------------------------------------
 // Zero-Allocation Sound DBM Fact Helpers (Integer SymIds for single vecs!)
 // ---------------------------------------------------------------------------
 @inline
@@ -2100,6 +3022,29 @@ fn dbm_prescan_loop_mutations(node: i64, limit: i64) {
         }
         return
     }
+    if k == NK_BINARY {
+        dbm_prescan_loop_mutations(g_n_i1[node], limit)
+        dbm_prescan_loop_mutations(g_n_i2[node], limit)
+        return
+    }
+    if k == NK_UNARY { dbm_prescan_loop_mutations(g_n_i1[node], limit); return }
+    if k == NK_INDEX || k == NK_RANGE {
+        dbm_prescan_loop_mutations(g_n_i0[node], limit)
+        dbm_prescan_loop_mutations(g_n_i1[node], limit)
+        return
+    }
+    if k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS {
+        dbm_prescan_loop_mutations(g_n_i0[node], limit)
+        return
+    }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_INTERP_STR {
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let ch = ast_child(node, i)
+            dbm_prescan_loop_mutations(if g_n_kind[ch] == NK_ARG { g_n_i0[ch] } else { ch }, limit)
+            i += 1
+        }
+    }
 }
 
 fn check_place_mutable(e: i64, st: i64, en: i64) {
@@ -2168,6 +3113,7 @@ fn expr_len_of_vec(e: i64) -> i64 {
         return 0
     }
     if k == NK_METHOD_CALL && g_n_sym0[e] == SYM_LEN {
+        if !chk_is_builtin_len_call(e) { return 0 }
         let cl = ast_clen(e)
         if cl == 0 {
             let r: i64 = g_n_i0[e]
@@ -2286,6 +3232,7 @@ fn apply_dbm_guard(cond: i64) {
 
     if op == BOP_AND {
         apply_dbm_guard(lhs)
+        dbm_prescan_loop_mutations(rhs, g_loc_sym.len())
         apply_dbm_guard(rhs)
         return
     }
@@ -2371,6 +3318,7 @@ fn apply_dbm_neg_guard(cond: i64) {
     let rhs: i64 = g_n_i2[cond]
     if op == BOP_OR {
         apply_dbm_neg_guard(lhs)
+        dbm_prescan_loop_mutations(rhs, g_loc_sym.len())
         apply_dbm_neg_guard(rhs)
         return
     }
@@ -2442,7 +3390,7 @@ fn is_expr_nonneg(e: i64) -> bool {
         if idx >= 0 { return (g_loc_flags[idx] & LF_NONNEG) != 0 }
         return false
     }
-    if k == NK_METHOD_CALL && g_n_sym0[e] == SYM_LEN { return true }
+    if k == NK_METHOD_CALL && g_n_sym0[e] == SYM_LEN { return chk_is_builtin_len_call(e) }
     false
 }
 
@@ -2657,17 +3605,26 @@ fn chk_req_expr_flags(e: i64, depth: i64) -> i64 {
         return 0
     }
     if k == NK_METHOD_CALL && g_n_sym0[e] == SYM_LEN {
-        return LF_NONNEG
+        if chk_is_builtin_len_call(e) { return LF_NONNEG }
+        return 0
     }
     if k == NK_CAST {
         return chk_req_expr_flags(g_n_i0[e], depth + 1)
     }
     if k == NK_BINARY && g_n_i0[e] == BOP_ADD {
-        let lf = chk_req_expr_flags(g_n_i1[e], depth + 1)
-        let rf = chk_req_expr_flags(g_n_i2[e], depth + 1)
-        if (lf & LF_NONNEG) != 0 && (rf & LF_POS) != 0 { return LF_NONNEG | LF_POS | LF_NONZERO }
-        if (lf & LF_POS) != 0 && (rf & LF_NONNEG) != 0 { return LF_NONNEG | LF_POS | LF_NONZERO }
-        if (lf & LF_NONNEG) != 0 && (rf & LF_NONNEG) != 0 { return LF_NONNEG }
+        let bl: i64 = g_n_i1[e]
+        let br: i64 = g_n_i2[e]
+        // Only prove positive sum when overflow is impossible (e.g. builtin container `.len() + small_pos_const`)
+        let lc = chk_eval_req_int(bl, -1, -1, -1, depth + 1)
+        let lok = g_chk_ce_ok
+        let rc = chk_eval_req_int(br, -1, -1, -1, depth + 1)
+        let rok = g_chk_ce_ok
+        if chk_is_builtin_len_call(bl) && rok != 0 && rc >= 1 && rc <= 1048576 {
+            return LF_NONNEG | LF_POS | LF_NONZERO
+        }
+        if chk_is_builtin_len_call(br) && lok != 0 && lc >= 1 && lc <= 1048576 {
+            return LF_NONNEG | LF_POS | LF_NONZERO
+        }
     }
     0
 }
@@ -3115,6 +4072,8 @@ fn chk_check_variant_call(en_node: i64, vnode: i64, call_e: i64, label: str) {
         )
     }
     let nf = ast_clen(vnode)
+    var vprov: i64 = 0
+    var varena: i64 = if g_cur_arena_depth > 0 && expected > 0 { g_cur_arena_depth } else { 0 }
     var i: i64 = 0
     while i < nargs {
         let arg = ast_child(call_e, i)
@@ -3123,6 +4082,10 @@ fn chk_check_variant_call(en_node: i64, vnode: i64, call_e: i64, label: str) {
         let atnode = g_chk_last_tnode
         let atup = g_chk_last_tup
         let aity = g_chk_last_ity
+        let aprov = g_chk_last_prov
+        let aarena = g_chk_last_arena
+        if aprov != 0 { vprov = prov_union(vprov, aprov) }
+        if aarena > varena { varena = aarena }
         if i < nf {
             let fnode = ast_child(vnode, i)
             let fty: i64 = g_n_i0[fnode]
@@ -3136,6 +4099,8 @@ fn chk_check_variant_call(en_node: i64, vnode: i64, call_e: i64, label: str) {
         }
         i += 1
     }
+    g_chk_last_prov = vprov
+    g_chk_last_arena = varena
 }
 
 fn chk_pat_is_irrefutable(pat: i64) -> bool {
@@ -3315,13 +4280,20 @@ fn chk_check_fn_ensures(rv: i64, st: i64, en: i64) {
 // ---------------------------------------------------------------------------
 fn check_block_with_void(blk: i64, discard_tail: bool) -> i64 {
     let is_tail = g_chk_checking_tail
+    let in_ret = g_chk_in_ret_pos
     if is_tail != 0 { g_chk_checking_tail = 0 }
+    if in_ret != 0 { g_chk_in_ret_pos = 0 }
     g_chk_last_tn = 0
     g_chk_last_tnode = 0
     g_chk_last_tup = 0
     g_chk_last_ity = 0
+    g_chk_last_prov = 0
+    g_chk_last_arena = 0
+    g_chk_last_is_ref_val = 0
+    g_chk_last_is_mut = 0
     if blk < 0 { return TY_ANY }
     let mark = g_loc_flags.len()
+    g_cur_blk_depth += 1
     let n = ast_clen(blk)
     var i: i64 = 0
     while i < n {
@@ -3333,23 +4305,39 @@ fn check_block_with_void(blk: i64, discard_tail: bool) -> i64 {
     var tail_tnode: i64 = 0
     var tail_tup: i64 = 0
     var tail_ity: i64 = 0
+    var tail_prov: i64 = 0
+    var tail_arena: i64 = 0
+    var tail_is_ref: i64 = 0
+    var tail_is_mut: i64 = 0
     let tail: i64 = g_n_i0[blk]
     if tail >= 0 {
         g_chk_checking_tail = is_tail
+        g_chk_in_ret_pos = if !discard_tail { in_ret } else { 0 }
         tail_ty = check_expr(tail, discard_tail)
         g_chk_checking_tail = 0
+        g_chk_in_ret_pos = 0
         tail_tn = g_chk_last_tn
         tail_tnode = g_chk_last_tnode
         tail_tup = g_chk_last_tup
         tail_ity = g_chk_last_ity
+        tail_prov = g_chk_last_prov
+        tail_arena = g_chk_last_arena
+        tail_is_ref = g_chk_last_is_ref_val
+        tail_is_mut = g_chk_last_is_mut
+        if !discard_tail && tail_prov != 0 {
+            tail_prov = prov_escape_inner_locals(tail_prov, mark)
+        }
     }
+    g_cur_blk_depth -= 1
     loc_truncate(mark)
-    g_cur_fn_body = -1
-    g_loop_starts.clear()
     g_chk_last_tn = tail_tn
     g_chk_last_tnode = tail_tnode
     g_chk_last_tup = tail_tup
     g_chk_last_ity = tail_ity
+    g_chk_last_prov = tail_prov
+    g_chk_last_arena = tail_arena
+    g_chk_last_is_ref_val = tail_is_ref
+    g_chk_last_is_mut = tail_is_mut
     tail_ty
 }
 
@@ -3372,12 +4360,18 @@ fn check_stmt(st_id: i64) {
         var init_tnode: i64 = 0
         var init_tup: i64 = 0
         var init_ity: i64 = 0
+        var init_prov: i64 = 0
+        var init_arena: i64 = 0
+        var init_is_ref_val: i64 = 0
         if init_e >= 0 {
             init_ty = check_expr(init_e, false)
             init_tn = g_chk_last_tn
             init_tnode = g_chk_last_tnode
             init_tup = g_chk_last_tup
             init_ity = g_chk_last_ity
+            init_prov = g_chk_last_prov
+            init_arena = g_chk_last_arena
+            init_is_ref_val = g_chk_last_is_ref_val
         }
 
         let bsym: i64 = g_n_sym0[st_id]
@@ -3386,7 +4380,8 @@ fn check_stmt(st_id: i64) {
         if ty_node >= 0 { check_type_node(ty_node) }
         var fl: i64 = 0
         if k == NK_STMT_VAR { fl = fl | LF_MUT }
-        if is_ref != 0 { fl = fl | LF_REF }
+        let decl_is_ref = is_ref != 0 || (ty_node >= 0 && g_n_kind[ty_node] == NK_TY_REF)
+        if decl_is_ref { fl = fl | LF_REF }
 
         var prov: i64 = 0
         var len_of: i64 = 0
@@ -3410,19 +4405,9 @@ fn check_stmt(st_id: i64) {
                 }
             }
             len_of = expr_len_of_vec(init_e)
-            if is_ref != 0 || (ty_node >= 0 && g_n_kind[ty_node] == NK_TY_REF) {
+            if decl_is_ref {
                 check_active_borrows(init_e, k == NK_STMT_LET, g_n_start[st_id], g_n_end[st_id])
-                let rsym = root_place_sym(init_e)
-                if rsym > 0 {
-                    let ridx = loc_find_sym(rsym)
-                    if ridx >= 0 {
-                        if (g_loc_flags[ridx] & LF_REF) != 0 && g_loc_prov[ridx] > 0 {
-                            prov = g_loc_prov[ridx]
-                        } else if (g_loc_flags[ridx] & LF_PARAM) == 0 {
-                            prov = rsym
-                        }
-                    }
-                }
+                prov = chk_arg_borrow_origin(init_e, init_prov)
             }
         }
         let decl_ty = chk_ty_from_type_node(ty_node)
@@ -3447,25 +4432,68 @@ fn check_stmt(st_id: i64) {
             final_tn = SYM_VEC
             if final_tnode == TNODE_NONE { final_tnode = 0 - SYM_VEC - 100 }
         }
+        if !decl_is_ref && init_e >= 0 &&
+            (chk_is_noncopy_type(final_ty, final_tn, final_tnode, final_tup) || final_ty == TY_FN ||
+             (final_ty == TY_ANY && init_prov != 0))
+        {
+            if init_prov != 0 {
+                prov = init_prov
+                fl = fl | LF_BORROWED
+            } else if init_is_ref_val != 0 {
+                fl = fl | LF_BORROWED
+            } else if g_n_kind[init_e] == NK_PATH {
+                let sidx = loc_find_sym(g_n_sym0[init_e])
+                if sidx >= 0 && ((g_loc_flags[sidx] & LF_OWNED_VAL) != 0 || (g_loc_flags[sidx] & LF_TAKE_PARAM) != 0) {
+                    if chk_is_droppable_type(g_loc_ty[sidx], g_loc_tname[sidx], g_loc_tnode[sidx]) ||
+                        g_loc_ty[sidx] == TY_STR || g_loc_arena_src[sidx] > 0
+                    {
+                        // Aliasing a droppable/heap-str/arena local (`let t = s` without `take`) borrows `s`
+                        prov = sidx + 1
+                        fl = fl | LF_BORROWED
+                    }
+                }
+            } else if g_n_kind[init_e] == NK_FIELD_ACCESS {
+                let rsym = root_place_sym(init_e)
+                let ridx = if rsym > 0 { loc_find_sym(rsym) } else { -1 }
+                if ridx >= 0 && (g_loc_flags[ridx] & LF_OWNED_VAL) != 0 &&
+                    chk_is_droppable_type(g_loc_ty[ridx], g_loc_tname[ridx], g_loc_tnode[ridx])
+                {
+                    prov = ridx + 1
+                    fl = fl | LF_BORROWED
+                }
+            } else if !chk_expr_is_static_str(init_e) {
+                fl = fl | LF_OWNED_VAL
+            }
+        }
         let pat_node: i64 = g_n_i3[st_id]
         if pat_node >= 0 && g_n_kind[pat_node] == NK_PAT_TUPLE {
             bind_tuple_pat_locals(pat_node, final_tup, k == NK_STMT_VAR)
         } else if bsym > 0 {
             loc_push_full(bsym, fl, prov, 0, len_of, cval, final_ty, final_tn, final_tnode, final_tup, final_ity, decl_refine)
+            let lidx = g_loc_flags.len() - 1
+            if init_arena > 0 { g_loc_arena_src[lidx] = init_arena }
+            else if g_cur_arena_depth > 0 && chk_is_arena_alloc_type(final_ty, final_tn, final_tnode, final_tup) && init_e >= 0 && g_n_kind[init_e] != NK_PATH {
+                g_loc_arena_src[lidx] = g_cur_arena_depth
+            }
             if decl_refine >= 0 {
                 apply_dbm_guard_subst(g_n_i1[decl_refine], g_n_sym0[decl_refine], bsym)
             }
             if final_tn == SYM_VEC {
-                let vidx = g_loc_flags.len() - 1
                 var ve_ty = chk_vec_elem_ty_from_type(ty_node)
                 if ve_ty == TY_ANY { ve_ty = chk_vec_elem_ty_from_init(init_e) }
-                g_loc_velem[vidx] = ve_ty
+                g_loc_velem[lidx] = ve_ty
                 if ve_ty != TY_ANY { g_chk_fn_has_velem = 1 }
-                else if ty_node < 0 { g_loc_stmt_id[vidx] = st_id }
+                else if ty_node < 0 { g_loc_stmt_id[lidx] = st_id }
             }
             if (fl & LF_REF) != 0 && init_e >= 0 {
-                let lidx = g_loc_flags.len() - 1
-                let bprojs = collect_ref_borrow_projs(init_e)
+                var bprojs: i64 = 0
+                let ik2: i64 = g_n_kind[init_e]
+                if ik2 == NK_CALL || ik2 == NK_METHOD_CALL {
+                    bprojs = prov_to_borrow_projs(prov)
+                } else {
+                    bprojs = collect_ref_borrow_projs(init_e)
+                    if bprojs == 0 && prov != 0 { bprojs = prov_to_borrow_projs(prov) }
+                }
                 let de: i64 = g_n_end[st_id]
                 let lu = find_last_use_after(g_cur_fn_body, bsym, de)
                 g_loc_borrow[lidx] = bprojs
@@ -3483,8 +4511,51 @@ fn check_stmt(st_id: i64) {
         let cond: i64 = g_n_i0[st_id]
         let else_e: i64 = g_n_i1[st_id]
         let _ = check_expr(cond, false)
+        let nloc = g_loc_flags.len()
+        let smark = g_snap_fl.len()
+        var si: i64 = 0
+        while si < nloc {
+            g_snap_fl.push(g_loc_flags[si])
+            g_snap_lt.push(g_loc_lt_len[si])
+            g_snap_hr.push(g_loc_headroom[si])
+            g_snap_lo.push(g_loc_len_of[si])
+            si += 1
+        }
+        apply_dbm_neg_guard(cond)
         let _ = check_expr(else_e, false)
-        apply_dbm_guard(cond)
+        if expr_always_exits(else_e) {
+            si = 0
+            while si < nloc {
+                let pi = smark + si
+                g_loc_flags[si] = g_snap_fl[pi]
+                g_loc_lt_len[si] = g_snap_lt[pi]
+                g_loc_headroom[si] = g_snap_hr[pi]
+                g_loc_len_of[si] = g_snap_lo[pi]
+                si += 1
+            }
+            apply_dbm_guard(cond)
+        } else {
+            // Non-diverging `check cond else { ... }` falls through: join DBM states!
+            si = 0
+            while si < nloc {
+                let efl: i64 = g_loc_flags[si]
+                let pfl: i64 = g_snap_fl[smark + si]
+                let joined_dbm = (pfl & efl) & LF_DBM_MASK
+                g_loc_flags[si] = (pfl & ~LF_DBM_MASK) | ((pfl | efl) & LF_MOVED) | joined_dbm
+                if !dbm_id_eq(g_snap_lt[smark + si], g_loc_lt_len[si]) {
+                    g_loc_lt_len[si] = 0
+                    g_loc_headroom[si] = 0
+                } else if g_snap_hr[smark + si] < g_loc_headroom[si] {
+                    g_loc_headroom[si] = g_snap_hr[smark + si]
+                }
+                if !dbm_id_eq(g_snap_lo[smark + si], g_loc_len_of[si]) { g_loc_len_of[si] = 0 }
+                si += 1
+            }
+        }
+        g_snap_fl.set_len(smark)
+        g_snap_lt.set_len(smark)
+        g_snap_hr.set_len(smark)
+        g_snap_lo.set_len(smark)
         return
     }
     if k == NK_STMT_ASSERT {
@@ -3587,19 +4658,40 @@ fn check_builtin_effect_call_sym(rsym: i64, msym: i64, st: i64, en: i64) {
 }
 
 fn check_expr(e: i64, discarded: bool) -> i64 {
-    if g_chk_checking_tail == 0 { return check_expr_inner(e, discarded) }
+    if g_chk_checking_tail == 0 && g_chk_in_ret_pos == 0 { return check_expr_inner(e, discarded) }
     let k: i64 = if e >= 0 { g_n_kind[e] } else { 0 }
     if k == NK_BLOCK || k == NK_IF || k == NK_MATCH {
         return check_expr_inner(e, discarded)
     }
+    let was_tail = g_chk_checking_tail
+    let was_ret = g_chk_in_ret_pos
     g_chk_checking_tail = 0
+    g_chk_in_ret_pos = 0
     let ty = check_expr_inner(e, discarded)
     if e >= 0 && k != NK_RETURN && k != NK_THROW && k != NK_BECOME && k != NK_BREAK && k != NK_CONTINUE {
-        if g_cur_fn_ret_refine >= 0 {
-            chk_check_refinement(g_cur_fn_ret_refine, e, g_cur_fn_node, "return value: ")
+        if was_ret != 0 && g_cur_fn_ret_is_ref != 0 {
+            g_chk_last_prov = chk_arg_borrow_origin(e, g_chk_last_prov)
+            if g_cur_fn_ret_is_mut_ref != 0 && g_chk_last_is_mut == 0 {
+                let rs = root_place_sym(e)
+                let ridx = if rs > 0 { loc_find_sym(rs) } else { -1 }
+                if ridx >= 0 && (g_loc_flags[ridx] & LF_MUT) == 0 {
+                    diag_error(
+                        "cannot_mutate_ref",
+                        str.concat("cannot return immutable binding `", str.concat(sym_str(rs), "` as `ref mut`")),
+                        g_n_start[e], g_n_end[e],
+                        "declare the source `mut` or return an immutable `ref`"
+                    )
+                    g_chk_last_is_mut = 1
+                }
+            }
         }
-        if g_cur_fn_has_ens != 0 {
-            chk_check_fn_ensures(e, g_n_start[e], g_n_end[e])
+        if was_tail != 0 {
+            if g_cur_fn_ret_refine >= 0 {
+                chk_check_refinement(g_cur_fn_ret_refine, e, g_cur_fn_node, "return value: ")
+            }
+            if g_cur_fn_has_ens != 0 {
+                chk_check_fn_ensures(e, g_n_start[e], g_n_end[e])
+            }
         }
     }
     ty
@@ -3611,6 +4703,10 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
     g_chk_last_tup = 0
     g_chk_last_ity = 0
     g_chk_last_field_ty = -1
+    g_chk_last_prov = 0
+    g_chk_last_arena = 0
+    g_chk_last_is_ref_val = 0
+    g_chk_last_is_mut = 0
     if e < 0 { return TY_ANY }
     let k: i64 = g_n_kind[e]
 
@@ -3640,14 +4736,30 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let nsym: i64 = g_n_sym0[e]
         let idx = loc_find_sym(nsym)
         if idx >= 0 {
-            if (g_loc_flags[idx] & LF_MOVED) != 0 {
+            let fl: i64 = g_loc_flags[idx]
+            if (fl & LF_MOVED) != 0 {
                 diag_error("use_after_move", str.concat("use of moved value `", str.concat(sym_str(nsym), "`")), g_n_start[e], g_n_end[e], "")
             }
-            g_chk_last_tn = g_loc_tname[idx]
-            g_chk_last_tnode = g_loc_tnode[idx]
-            g_chk_last_tup = g_loc_tup[idx]
+            let lty: i64 = g_loc_ty[idx]
+            let ltn: i64 = g_loc_tname[idx]
+            let ltnode: i64 = g_loc_tnode[idx]
+            let ltup: i64 = g_loc_tup[idx]
+            g_chk_last_tn = ltn
+            g_chk_last_tnode = ltnode
+            g_chk_last_tup = ltup
             g_chk_last_ity = g_loc_ity[idx]
-            return g_loc_ty[idx]
+            g_chk_last_arena = g_loc_arena_src[idx]
+            g_chk_last_is_mut = if (fl & LF_MUT) != 0 { 1 } else { 0 }
+            if (fl & LF_REF) != 0 {
+                g_chk_last_is_ref_val = 1
+                g_chk_last_prov = if g_loc_prov[idx] != 0 { g_loc_prov[idx] } else { idx + 1 }
+            } else if g_loc_prov[idx] != 0 {
+                g_chk_last_prov = g_loc_prov[idx]
+                if (fl & LF_BORROWED) != 0 { g_chk_last_is_ref_val = 1 }
+            } else if (fl & LF_PARAM) != 0 && (fl & LF_TAKE_PARAM) == 0 && chk_is_noncopy_type(lty, ltn, ltnode, ltup) {
+                g_chk_last_prov = idx + 1
+            }
+            return lty
         }
         let sym = mod_resolve_local_sym(g_cur_mod, nsym)
         if sym >= 0 {
@@ -3659,11 +4771,18 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             }
             if sk == NK_CONST || sk == NK_STATIC {
                 let gk = (g_res_mod << 32) | (g_res_sym & 0xFFFFFFFF)
-                g_chk_last_tn = g_global_tn.get_or(gk, 0)
-                g_chk_last_tnode = g_global_tnode.get_or(gk, 0)
+                let gty = g_global_ty.get_or(gk, TY_ANY)
+                let gtn = g_global_tn.get_or(gk, 0)
+                let gtnode = g_global_tnode.get_or(gk, 0)
+                g_chk_last_tn = gtn
+                g_chk_last_tnode = gtnode
                 g_chk_last_tup = g_global_tup.get_or(gk, 0)
                 g_chk_last_ity = g_global_ity.get_or(gk, 0)
-                return g_global_ty.get_or(gk, TY_ANY)
+                if sk == NK_STATIC && chk_is_droppable_type(gty, gtn, gtnode) {
+                    g_chk_last_prov = PROV_STATIC_OWN
+                }
+                if sk == NK_STATIC && g_n_i2[sym] != 0 { g_chk_last_is_mut = 1 }
+                return gty
             }
             return TY_ANY
         }
@@ -3699,11 +4818,17 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let rhs: i64 = g_n_i2[e]
         let lt = check_expr(lhs, false)
         let ltn = g_chk_last_tn
+        let ltnode = g_chk_last_tnode
+        let ltup = g_chk_last_tup
         let lity = g_chk_last_ity
+        let lprov = g_chk_last_prov
+        let larena = g_chk_last_arena
         var rt: i64 = TY_ANY
         var rtn: i64 = 0
         var rity: i64 = 0
-        if op == BOP_AND && cond_can_narrow_or_bind(lhs) {
+        var rprov: i64 = 0
+        var rarena: i64 = 0
+        if op == BOP_AND || op == BOP_OR {
             let nloc = g_loc_flags.len()
             let smark = g_snap_fl.len()
             var si: i64 = 0
@@ -3714,19 +4839,33 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 g_snap_lo.push(g_loc_len_of[si])
                 si += 1
             }
-            apply_dbm_guard(lhs)
-            bind_condition_locals(lhs)
+            if op == BOP_AND {
+                apply_dbm_guard(lhs)
+                bind_condition_locals(lhs)
+            } else {
+                apply_dbm_neg_guard(lhs)
+            }
             rt = check_expr(rhs, false)
             rtn = g_chk_last_tn
             rity = g_chk_last_ity
+            rprov = g_chk_last_prov
+            rarena = g_chk_last_arena
             loc_truncate(nloc)
+            // Sound join: rhs may or may not execute, so intersect pre-rhs and post-rhs DBM facts!
             si = 0
             while si < nloc {
                 let sidx = smark + si
-                g_loc_flags[si] = g_snap_fl[sidx]
-                g_loc_lt_len[si] = g_snap_lt[sidx]
-                g_loc_headroom[si] = g_snap_hr[sidx]
-                g_loc_len_of[si] = g_snap_lo[sidx]
+                let pfl: i64 = g_snap_fl[sidx]
+                let rfl: i64 = g_loc_flags[si]
+                let joined_dbm = (pfl & rfl) & LF_DBM_MASK
+                g_loc_flags[si] = (pfl & ~LF_DBM_MASK) | ((pfl | rfl) & LF_MOVED) | joined_dbm
+                if !dbm_id_eq(g_snap_lt[sidx], g_loc_lt_len[si]) {
+                    g_loc_lt_len[si] = 0
+                    g_loc_headroom[si] = 0
+                } else if g_snap_hr[sidx] < g_loc_headroom[si] {
+                    g_loc_headroom[si] = g_snap_hr[sidx]
+                }
+                if !dbm_id_eq(g_snap_lo[sidx], g_loc_len_of[si]) { g_loc_len_of[si] = 0 }
                 si += 1
             }
             g_snap_fl.set_len(smark)
@@ -3737,6 +4876,8 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             rt = check_expr(rhs, false)
             rtn = g_chk_last_tn
             rity = g_chk_last_ity
+            rprov = g_chk_last_prov
+            rarena = g_chk_last_arena
         }
         if op == BOP_ADD {
             if lt != TY_ANY && rt != TY_ANY && lt != TY_SIMD && rt != TY_SIMD {
@@ -3758,9 +4899,13 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         }
         if op == BOP_COALESCE {
             g_chk_last_tn = if (sym_flags(ltn) & SYMF_SIMD) != 0 { ltn } else { rtn }
-            g_chk_last_tnode = 0
-            g_chk_last_tup = 0
+            g_chk_last_tnode = ltnode
+            g_chk_last_tup = ltup
             g_chk_last_ity = 0
+            g_chk_last_prov = prov_union(lprov, rprov)
+            g_chk_last_arena = if larena > rarena { larena } else { rarena }
+            g_chk_last_is_ref_val = 0
+            g_chk_last_is_mut = 0
             return lt
         }
         if op >= BOP_EQ && op <= BOP_OR {
@@ -3768,12 +4913,20 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             g_chk_last_tnode = 0
             g_chk_last_tup = 0
             g_chk_last_ity = 0
+            g_chk_last_prov = 0
+            g_chk_last_arena = 0
+            g_chk_last_is_ref_val = 0
+            g_chk_last_is_mut = 0
             return TY_BOOL
         }
         g_chk_last_tn = if (sym_flags(ltn) & SYMF_SIMD) != 0 { ltn } else { rtn }
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = if lity != ITY_NONE && lity == rity { lity } else { ITY_NONE }
+        g_chk_last_prov = 0
+        g_chk_last_arena = 0
+        g_chk_last_is_ref_val = 0
+        g_chk_last_is_mut = 0
         if lt == TY_SIMD || rt == TY_SIMD { return TY_SIMD }
         if op == BOP_ADD && lt == TY_STR && rt == TY_STR { return TY_STR }
         if lt == TY_FLOAT || rt == TY_FLOAT { return TY_FLOAT }
@@ -3796,15 +4949,35 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             return TY_ANY
         }
         let _ = check_expr(base, false)
+        let b_tn = g_chk_last_tn
+        let b_prov = g_chk_last_prov
+        let b_arena = g_chk_last_arena
+        let b_is_mut = g_chk_last_is_mut
         let _ = check_expr(idx_e, false)
         try_prove_index(e, base, idx_e)
         g_chk_last_tn = 0
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_is_ref_val = 0
+        g_chk_last_is_mut = b_is_mut
+        // StrVec / Dict indexing allocates a fresh owned `str` copy
+        if b_tn == SYM_STRVEC || (b_tn > 0 && str.eq(sym_str(b_tn), "Dict")) {
+            g_chk_last_prov = 0
+            g_chk_last_arena = 0
+            return TY_STR
+        }
+        g_chk_last_prov = b_prov
+        g_chk_last_arena = b_arena
         if g_chk_fn_has_velem != 0 && base >= 0 && g_n_kind[base] == NK_PATH {
             let bi = loc_find_sym(g_n_sym0[base])
-            if bi >= 0 && g_loc_velem[bi] != TY_ANY { return g_loc_velem[bi] }
+            if bi >= 0 && g_loc_velem[bi] != TY_ANY {
+                if g_loc_velem[bi] == TY_INT || g_loc_velem[bi] == TY_FLOAT || g_loc_velem[bi] == TY_BOOL {
+                    g_chk_last_prov = 0
+                    g_chk_last_arena = 0
+                }
+                return g_loc_velem[bi]
+            }
         }
         return TY_ANY
     }
@@ -3814,11 +4987,86 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let val: i64 = g_n_i2[e]
         let aop: i64 = g_n_i0[e]
         let vt = check_expr(val, false)
+        let vtn = g_chk_last_tn
         let vtnode = g_chk_last_tnode
         let vtup = g_chk_last_tup
         let vity = g_chk_last_ity
+        let vprov = g_chk_last_prov
+        let varena = g_chk_last_arena
         check_place_mutable(target, g_n_start[target], g_n_end[target])
         check_active_borrows(target, false, g_n_start[target], g_n_end[target])
+        if aop == AOP_ASSIGN && g_cur_fn_is_generic_tmpl == 0 {
+            let trs = root_place_sym(target)
+            let tidx = if trs > 0 { loc_find_sym(trs) } else { -1 }
+            let val_is_arena = varena > 0 || (g_cur_arena_depth > 0 && chk_is_arena_alloc_type(vt, vtn, vtnode, vtup))
+            let val_is_nc = chk_is_noncopy_type(vt, vtn, vtnode, vtup) || vt == TY_FN
+            if tidx < 0 && trs > 0 {
+                // Target is a `static mut` global!
+                if val_is_arena {
+                    diag_error("arena_escape", "cannot store arena-allocated value into `static mut`", g_n_start[e], g_n_end[e], "allocate outside `with Arena.new()`")
+                } else if val_is_nc && vprov != 0 && vprov != PROV_STATIC_REF &&
+                    !(vprov == PROV_STATIC_OWN && !chk_is_droppable_type(vt, vtn, vtnode))
+                {
+                    diag_error("borrowed_value_escape", "cannot store borrowed value into `static mut`", g_n_start[e], g_n_end[e], "pass ownership with `take` or clone/construct a fresh value")
+                }
+            } else if tidx >= 0 {
+                let tfl: i64 = g_loc_flags[tidx]
+                // Outer arena escape check
+                if val_is_arena && g_arena_loc_marks.len() > 0 {
+                    let top_amark: i64 = g_arena_loc_marks[g_arena_loc_marks.len() - 1]
+                    if tidx < top_amark {
+                        diag_error("arena_escape", str.concat("cannot store arena-allocated value into outer variable `", str.concat(sym_str(trs), "`")), g_n_start[e], g_n_end[e], "keep arena-allocated values within `with Arena.new()`")
+                    }
+                }
+                if (tfl & LF_PARAM) != 0 && (tfl & LF_TAKE_PARAM) == 0 && (tfl & LF_MUT) != 0 {
+                    // Assigning into a `mut` parameter (`out = val` or `out.field = val`)!
+                    if val_is_nc && vprov != 0 {
+                        let bad_o = chk_prov_has_non_self_origin(vprov, tidx)
+                        if bad_o > 0 {
+                            let is_local_o = bad_o == PROV_TEMP || bad_o == PROV_ESCAPED_LOC ||
+                                (bad_o <= PROV_SLOT_MAX && (g_loc_flags[bad_o - 1] & LF_PARAM) == 0)
+                            let is_drop_val = chk_is_droppable_type(vt, vtn, vtnode) ||
+                                (bad_o <= PROV_SLOT_MAX && chk_is_droppable_type(g_loc_ty[bad_o - 1], g_loc_tname[bad_o - 1], g_loc_tnode[bad_o - 1]))
+                            if is_local_o || (target >= 0 && g_n_kind[target] == NK_PATH) || is_drop_val || vt != TY_STR {
+                                diag_error(
+                                    "borrowed_value_escape",
+                                    str.concat("cannot store borrowed value `", str.concat(chk_origin_label(bad_o), str.concat("` into `mut` parameter `", str.concat(sym_str(trs), "`")))),
+                                    g_n_start[e], g_n_end[e],
+                                    "take ownership with `take` or clone/construct a fresh value"
+                                )
+                            }
+                        }
+                    } else if val_is_nc && val >= 0 && g_n_kind[val] == NK_PATH {
+                        let vidx = loc_find_sym(g_n_sym0[val])
+                        if vidx >= 0 && (g_loc_flags[vidx] & LF_OWNED_VAL) != 0 && chk_is_droppable_type(g_loc_ty[vidx], g_loc_tname[vidx], g_loc_tnode[vidx]) {
+                            diag_error(
+                                "borrowed_value_escape",
+                                str.concat("cannot store local owned value `", str.concat(sym_str(g_n_sym0[val]), str.concat("` into `mut` parameter `", str.concat(sym_str(trs), "` without `take`")))),
+                                g_n_start[e], g_n_end[e],
+                                str.concat("transfer ownership explicitly with `take ", str.concat(sym_str(g_n_sym0[val]), "`"))
+                            )
+                        }
+                    }
+                } else if val_is_nc {
+                    // Assigning into a local `var`: check inner-block borrow escape & propagate provenance!
+                    let bad_inner = chk_prov_has_local_at_or_above(vprov, g_loc_blk_depth[tidx] + 1)
+                    if bad_inner > 0 {
+                        diag_error(
+                            "dangling_ref_escape",
+                            str.concat("cannot store value borrowing inner local `", str.concat(chk_origin_label(bad_inner), str.concat("` into outer variable `", str.concat(sym_str(trs), "`")))),
+                            g_n_start[e], g_n_end[e],
+                            "declare the value in the outer scope or clone it"
+                        )
+                    } else if vprov != 0 {
+                        g_loc_prov[tidx] = prov_union(g_loc_prov[tidx], vprov)
+                        g_loc_flags[tidx] = g_loc_flags[tidx] | LF_BORROWED
+                    }
+                    if val_is_arena && g_loc_arena_src[tidx] < g_cur_arena_depth {
+                        g_loc_arena_src[tidx] = if varena > 0 { varena } else { g_cur_arena_depth }
+                    }
+                }
+            }
+        }
         if target >= 0 && g_n_kind[target] == NK_PATH {
             let vsym: i64 = g_n_sym0[target]
             let idx = loc_find_sym(vsym)
@@ -3836,6 +5084,10 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                         g_n_start[e], g_n_end[e]
                     )
                     var fl: i64 = g_loc_flags[idx] & ~(LF_MOVED | LF_DBM_MASK)
+                    if vprov == 0 && (fl & LF_REF) == 0 {
+                        g_loc_prov[idx] = 0
+                        fl = fl & ~LF_BORROWED
+                    }
                     if is_expr_nonneg(val) { fl = fl | LF_NONNEG }
                     if is_expr_nonzero(val) { fl = fl | LF_NONZERO }
                     let vk: i64 = g_n_kind[val]
@@ -4020,6 +5272,8 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         }
 
         let mproj_mark: i64 = g_call_mproj_stk.len()
+        let aprov_mark: i64 = g_call_arg_provs.len()
+        var args_may_mutate = false
         var fcl_cached: i64 = if fn_node >= 0 { ast_clen(fn_node) } else { 0 }
         var p_cursor: i64 = 0
         var p_idx: i64 = 0
@@ -4047,10 +5301,15 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                     }
                 }
             }
+            if fn_node >= 0 && (g_n_i0[fn_node] & FN_HAS_REQ) != 0 && !args_may_mutate && chk_expr_may_mutate(aval) {
+                args_may_mutate = true
+            }
             let aty = check_expr(aval, false)
             let atnode = g_chk_last_tnode
             let atup = g_chk_last_tup
             let aity = g_chk_last_ity
+            g_call_arg_provs.push(g_chk_last_prov)
+            g_call_arg_arenas.push(g_chk_last_arena)
             if param_ty_node >= 0 {
                 let ptk: i64 = g_n_kind[param_ty_node]
                 let pty_c = chk_ty_from_type_node(param_ty_node)
@@ -4091,6 +5350,7 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                     g_call_mproj_stk.push(psym)
                 }
             } else if amode == PM_TAKE {
+                check_take_source(aval, g_n_start[aval], g_n_end[aval])
                 check_active_borrows(aval, false, g_n_start[aval], g_n_end[aval])
                 dbm_invalidate_var(root_place_sym(aval))
                 mark_moved(aval, g_n_start[aval], g_n_end[aval])
@@ -4119,19 +5379,41 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 ci += 1
             }
             if (g_n_i0[fn_node] & FN_HAS_REQ) != 0 {
-                check_call_preconds(fn_node, e, -1, sym_str(csym))
+                if args_may_mutate {
+                    g_req_called_fns.insert(fn_node)
+                    g_req_unproved_fns.insert(fn_node)
+                } else {
+                    check_call_preconds(fn_node, e, -1, sym_str(csym))
+                }
             }
             let rty_n: i64 = g_n_i1[fn_node]
-            g_chk_last_tn = chk_tname_from_type_node(rty_n)
-            g_chk_last_tnode = chk_tnode_from_type_node(rty_n)
-            g_chk_last_tup = chk_tup_from_type_node(rty_n)
+            let rprov = chk_call_subst_ret_prov(fn_node, e, -1, 0, aprov_mark, nargs)
+            g_call_arg_provs.set_len(aprov_mark)
+            g_call_arg_arenas.set_len(aprov_mark)
+            let res_ty = chk_ty_from_type_node(rty_n)
+            let res_tn = chk_tname_from_type_node(rty_n)
+            let res_tnode = chk_tnode_from_type_node(rty_n)
+            let res_tup = chk_tup_from_type_node(rty_n)
+            g_chk_last_tn = res_tn
+            g_chk_last_tnode = res_tnode
+            g_chk_last_tup = res_tup
             g_chk_last_ity = chk_ity_from_type_node(rty_n)
-            return chk_ty_from_type_node(rty_n)
+            g_chk_last_prov = rprov
+            g_chk_last_is_ref_val = if rty_n >= 0 && g_n_kind[rty_n] == NK_TY_REF { 1 } else { 0 }
+            g_chk_last_is_mut = if rty_n >= 0 && g_n_kind[rty_n] == NK_TY_REF && g_n_i0[rty_n] != 0 { 1 } else { 0 }
+            g_chk_last_arena = if g_cur_arena_depth > 0 && chk_is_arena_alloc_type(res_ty, res_tn, res_tnode, res_tup) { g_cur_arena_depth } else { 0 }
+            return res_ty
         }
+        g_call_arg_provs.set_len(aprov_mark)
+        g_call_arg_arenas.set_len(aprov_mark)
         g_chk_last_tn = 0
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = 0
+        g_chk_last_arena = 0
+        g_chk_last_is_ref_val = 0
+        g_chk_last_is_mut = 0
         return TY_ANY
     }
 
@@ -4239,6 +5521,10 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let recv_ty = check_expr(recv, false)
         let r_tn = g_chk_last_tn
         let r_tnode = g_chk_last_tnode
+        let r_prov = g_chk_last_prov
+        let r_arena = g_chk_last_arena
+        let r_is_ref = g_chk_last_is_ref_val
+        let r_is_mut = g_chk_last_is_mut
         var mod_fn_node: i64 = -1
         var static_impl_fn: i64 = -1
         var is_mod_call = false
@@ -4379,6 +5665,7 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             }
         }
         var is_user_mut_self = false
+        var is_user_take_self = false
         var declared_read = false
         var is_ui_handle = false
         var ui_method: i64 = -1
@@ -4400,6 +5687,7 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 let p0 = ast_child(imf, 0)
                 if g_n_kind[p0] == NK_PARAM && g_n_i2[p0] != 0 {
                     is_user_mut_self = g_n_i0[p0] == PM_MUT
+                    is_user_take_self = g_n_i0[p0] == PM_TAKE
                     declared_read = g_n_i0[p0] == PM_READ
                 }
             }
@@ -4407,10 +5695,24 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let mfl = sym_flags(msym)
         let is_readonly_overload = declared_read || (msym == SYM_KEY && nargs == 0) ||
             (msym == SYM_TEXT && nargs == 0) || (msym == SYM_CLEAR && nargs == 1)
-        if !is_mod_call && !is_ui_handle && !is_readonly_overload && recv_ty != TY_SIMD &&
+        if is_user_take_self {
+            check_take_source(recv, g_n_start[recv], g_n_end[recv])
+            check_active_borrows(recv, false, g_n_start[recv], g_n_end[recv])
+            dbm_invalidate_var(root_place_sym(recv))
+            mark_moved(recv, g_n_start[recv], g_n_end[recv])
+        } else if !is_mod_call && !is_ui_handle && !is_readonly_overload && recv_ty != TY_SIMD &&
             ((mfl & SYMF_MUTATING_MTH) != 0 || is_user_mut_self)
         {
-            check_place_mutable(recv, g_n_start[recv], g_n_end[recv])
+            if r_is_ref != 0 && r_is_mut == 0 {
+                diag_error(
+                    "cannot_mutate_ref",
+                    str.concat("cannot call mutating method `", str.concat(sym_str(msym), "` on immutable reference")),
+                    g_n_start[recv], g_n_end[recv],
+                    "return or bind a `ref mut` instead"
+                )
+            } else {
+                check_place_mutable(recv, g_n_start[recv], g_n_end[recv])
+            }
             check_active_borrows(recv, false, g_n_start[recv], g_n_end[recv])
             let rroot = root_place_sym(recv)
             if (mfl & SYMF_SHRINKING_MTH) != 0 || is_user_mut_self {
@@ -4448,6 +5750,8 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 )
             }
         }
+        let maprov_mark: i64 = g_call_arg_provs.len()
+        var margs_may_mutate = false
         var mp_cursor: i64 = 0
         var mp_idx: i64 = 0
         var i: i64 = 0
@@ -4474,6 +5778,9 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                     }
                 }
             }
+            if chk_fn_node >= 0 && (g_n_i0[chk_fn_node] & FN_HAS_REQ) != 0 && !margs_may_mutate && chk_expr_may_mutate(aval) {
+                margs_may_mutate = true
+            }
             let sh0 = g_chk_cl_hint_p0
             let sh1 = g_chk_cl_hint_p1
             let stn0 = g_chk_cl_hint_tn0
@@ -4488,9 +5795,14 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 }
             }
             let aty = check_expr(aval, false)
+            let atn = g_chk_last_tn
             let atnode = g_chk_last_tnode
             let atup = g_chk_last_tup
             let aity = g_chk_last_ity
+            let aprov = g_chk_last_prov
+            let aarena = g_chk_last_arena
+            g_call_arg_provs.push(aprov)
+            g_call_arg_arenas.push(aarena)
             g_chk_cl_hint_p0 = sh0
             g_chk_cl_hint_p1 = sh1
             g_chk_cl_hint_tn0 = stn0
@@ -4544,8 +5856,50 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                         )
                     }
                 }
+                // Guard against pushing arena-allocated or escaping borrowed/local values into outer Vec
+                if g_cur_fn_is_generic_tmpl == 0 {
+                    if (aarena > 0 || (g_cur_arena_depth > 0 && chk_is_arena_alloc_type(aty, atn, atnode, atup))) && g_arena_loc_marks.len() > 0 {
+                        if rli < 0 || rli < g_arena_loc_marks[g_arena_loc_marks.len() - 1] {
+                            diag_error("arena_escape", "cannot push arena-allocated value into outer `Vec`", g_n_start[aval], g_n_end[aval], "allocate outside `with Arena.new()`")
+                        }
+                    }
+                    if amode != PM_TAKE && chk_is_noncopy_type(aty, atn, atnode, atup) {
+                        var aorig: i64 = aprov
+                        if aorig == 0 && aval >= 0 && g_n_kind[aval] == NK_PATH &&
+                            (chk_is_droppable_type(aty, atn, atnode) || aty == TY_STR)
+                        {
+                            let alidx = loc_find_sym(g_n_sym0[aval])
+                            if alidx >= 0 && ((g_loc_flags[alidx] & LF_OWNED_VAL) != 0 || (g_loc_flags[alidx] & LF_TAKE_PARAM) != 0) {
+                                aorig = alidx + 1
+                            }
+                        }
+                        if aorig != 0 && aorig != PROV_STATIC_REF {
+                            if rli < 0 {
+                                diag_error("borrowed_value_escape", "cannot push borrowed or local value into `static mut` `Vec`", g_n_start[aval], g_n_end[aval], "transfer ownership with `take` or clone it")
+                            } else if (g_loc_flags[rli] & LF_PARAM) != 0 && (g_loc_flags[rli] & LF_TAKE_PARAM) == 0 {
+                                let bad_o = chk_prov_has_non_self_origin(aorig, rli)
+                                if bad_o > 0 {
+                                    diag_error("borrowed_value_escape", "cannot push borrowed or local value into `mut` parameter `Vec`", g_n_start[aval], g_n_end[aval], "transfer ownership with `take` or clone it")
+                                }
+                            } else {
+                                let bad_inner = chk_prov_has_local_at_or_above(aorig, g_loc_blk_depth[rli] + 1)
+                                if bad_inner > 0 {
+                                    diag_error(
+                                        "dangling_ref_escape",
+                                        str.concat("cannot push value borrowing inner local `", str.concat(chk_origin_label(bad_inner), "` into outer `Vec`")),
+                                        g_n_start[aval], g_n_end[aval],
+                                        "declare the value in the outer scope or clone it"
+                                    )
+                                } else {
+                                    g_loc_prov[rli] = prov_union(g_loc_prov[rli], aorig)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if amode == PM_TAKE {
+                check_take_source(aval, g_n_start[aval], g_n_end[aval])
                 check_active_borrows(aval, false, g_n_start[aval], g_n_end[aval])
                 dbm_invalidate_var(root_place_sym(aval))
                 mark_moved(aval, g_n_start[aval], g_n_end[aval])
@@ -4575,20 +5929,44 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 ci += 1
             }
             if (g_n_i0[mod_fn_node] & FN_HAS_REQ) != 0 {
-                let lbl = if recv_is_path { str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))) } else { sym_str(msym) }
-                check_call_preconds(mod_fn_node, e, -1, lbl)
+                if margs_may_mutate {
+                    g_req_called_fns.insert(mod_fn_node)
+                    g_req_unproved_fns.insert(mod_fn_node)
+                } else {
+                    let lbl = if recv_is_path { str.concat(sym_str(recv_sym), str.concat(".", sym_str(msym))) } else { sym_str(msym) }
+                    check_call_preconds(mod_fn_node, e, -1, lbl)
+                }
             }
             let rty_n: i64 = g_n_i1[mod_fn_node]
-            g_chk_last_tn = chk_tname_from_type_node(rty_n)
-            g_chk_last_tnode = chk_tnode_from_type_node(rty_n)
-            g_chk_last_tup = chk_tup_from_type_node(rty_n)
+            let rprov = chk_call_subst_ret_prov(mod_fn_node, e, -1, 0, maprov_mark, nargs)
+            g_call_arg_provs.set_len(maprov_mark)
+            g_call_arg_arenas.set_len(maprov_mark)
+            let res_ty = chk_ty_from_type_node(rty_n)
+            let res_tn = chk_tname_from_type_node(rty_n)
+            let res_tnode = chk_tnode_from_type_node(rty_n)
+            let res_tup = chk_tup_from_type_node(rty_n)
+            g_chk_last_tn = res_tn
+            g_chk_last_tnode = res_tnode
+            g_chk_last_tup = res_tup
             g_chk_last_ity = chk_ity_from_type_node(rty_n)
-            return chk_ty_from_type_node(rty_n)
+            g_chk_last_prov = rprov
+            g_chk_last_is_ref_val = if rty_n >= 0 && g_n_kind[rty_n] == NK_TY_REF { 1 } else { 0 }
+            g_chk_last_is_mut = if rty_n >= 0 && g_n_kind[rty_n] == NK_TY_REF && g_n_i0[rty_n] != 0 { 1 } else { 0 }
+            g_chk_last_arena = if g_cur_arena_depth > 0 && chk_is_arena_alloc_type(res_ty, res_tn, res_tnode, res_tup) { g_cur_arena_depth } else { 0 }
+            return res_ty
         } else if static_impl_fn >= 0 {
             if (g_n_i0[static_impl_fn] & FN_HAS_REQ) != 0 {
-                check_call_preconds(static_impl_fn, e, -1, sym_str(msym))
+                if margs_may_mutate {
+                    g_req_called_fns.insert(static_impl_fn)
+                    g_req_unproved_fns.insert(static_impl_fn)
+                } else {
+                    check_call_preconds(static_impl_fn, e, -1, sym_str(msym))
+                }
             }
             let rty_n: i64 = g_n_i1[static_impl_fn]
+            let rprov = chk_call_subst_ret_prov(static_impl_fn, e, -1, 0, maprov_mark, nargs)
+            g_call_arg_provs.set_len(maprov_mark)
+            g_call_arg_arenas.set_len(maprov_mark)
             if rty_n >= 0 {
                 let saved_osym = g_cur_owner_sym
                 let saved_otn = g_cur_owner_tnode
@@ -4598,19 +5976,34 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                     let od = mod_resolve_local_sym(g_n_mod[static_impl_fn], osym)
                     if od >= 0 && (g_n_kind[od] == NK_STRUCT || g_n_kind[od] == NK_ENUM) { g_cur_owner_tnode = od + 1 }
                 }
-                g_chk_last_tn = chk_tname_from_type_node(rty_n)
-                g_chk_last_tnode = chk_tnode_from_type_node(rty_n)
-                g_chk_last_tup = chk_tup_from_type_node(rty_n)
+                let res_tn = chk_tname_from_type_node(rty_n)
+                let res_tnode = chk_tnode_from_type_node(rty_n)
+                let res_tup = chk_tup_from_type_node(rty_n)
+                g_chk_last_tn = res_tn
+                g_chk_last_tnode = res_tnode
+                g_chk_last_tup = res_tup
                 g_chk_last_ity = chk_ity_from_type_node(rty_n)
                 let res_ty = chk_ty_from_type_node(rty_n)
                 g_cur_owner_sym = saved_osym
                 g_cur_owner_tnode = saved_otn
+                g_chk_last_prov = rprov
+                g_chk_last_is_ref_val = if g_n_kind[rty_n] == NK_TY_REF { 1 } else { 0 }
+                g_chk_last_is_mut = if g_n_kind[rty_n] == NK_TY_REF && g_n_i0[rty_n] != 0 { 1 } else { 0 }
+                g_chk_last_arena = if g_cur_arena_depth > 0 && chk_is_arena_alloc_type(res_ty, res_tn, res_tnode, res_tup) { g_cur_arena_depth } else { 0 }
                 return res_ty
             }
         } else if impl_fn_node >= 0 {
             if (g_n_i0[impl_fn_node] & FN_HAS_REQ) != 0 {
-                check_call_preconds(impl_fn_node, e, recv, sym_str(msym))
+                if margs_may_mutate {
+                    g_req_called_fns.insert(impl_fn_node)
+                    g_req_unproved_fns.insert(impl_fn_node)
+                } else {
+                    check_call_preconds(impl_fn_node, e, recv, sym_str(msym))
+                }
             }
+            let rprov = chk_call_subst_ret_prov(impl_fn_node, e, recv, r_prov, maprov_mark, nargs)
+            g_call_arg_provs.set_len(maprov_mark)
+            g_call_arg_arenas.set_len(maprov_mark)
             if r_tnode >= 1 && !is_ui_handle {
                 let rty_n: i64 = g_n_i1[impl_fn_node]
                 if rty_n >= 0 {
@@ -4618,16 +6011,26 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                     let saved_otn = g_cur_owner_tnode
                     g_cur_owner_sym = g_n_sym0[r_tnode - 1]
                     g_cur_owner_tnode = r_tnode
-                    g_chk_last_tn = chk_tname_from_type_node(rty_n)
-                    g_chk_last_tnode = chk_tnode_from_type_node(rty_n)
-                    g_chk_last_tup = chk_tup_from_type_node(rty_n)
+                    let res_tn = chk_tname_from_type_node(rty_n)
+                    let res_tnode = chk_tnode_from_type_node(rty_n)
+                    let res_tup = chk_tup_from_type_node(rty_n)
+                    g_chk_last_tn = res_tn
+                    g_chk_last_tnode = res_tnode
+                    g_chk_last_tup = res_tup
                     g_chk_last_ity = chk_ity_from_type_node(rty_n)
                     let res_ty = chk_ty_from_type_node(rty_n)
                     g_cur_owner_sym = saved_osym
                     g_cur_owner_tnode = saved_otn
+                    g_chk_last_prov = rprov
+                    g_chk_last_is_ref_val = if g_n_kind[rty_n] == NK_TY_REF { 1 } else { 0 }
+                    g_chk_last_is_mut = if g_n_kind[rty_n] == NK_TY_REF && g_n_i0[rty_n] != 0 { 1 } else { 0 }
+                    g_chk_last_arena = if g_cur_arena_depth > 0 && chk_is_arena_alloc_type(res_ty, res_tn, res_tnode, res_tup) { g_cur_arena_depth } else if rprov != 0 { r_arena } else { 0 }
                     return res_ty
                 }
             }
+        } else {
+            g_call_arg_provs.set_len(maprov_mark)
+            g_call_arg_arenas.set_len(maprov_mark)
         }
         // Ambient builtin constructors (`Vec.new()`, `Bytes.new()`, `StrVec.new()`, `StringBuilder.new()`, `Arena.new()`)
         if chk_is_vec_init(e) {
@@ -4635,27 +6038,47 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             g_chk_last_tnode = 0 - SYM_VEC - 100
             g_chk_last_tup = 0
             g_chk_last_ity = 0
+            g_chk_last_prov = 0
+            g_chk_last_arena = 0
+            g_chk_last_is_ref_val = 0
+            g_chk_last_is_mut = 0
             return TY_NAMED
         }
         if recv_is_path && loc_find_sym(recv_sym) < 0 {
             if recv_sym == SYM_BYTES && (msym == SYM_NEW || msym == SYM_WITH_CAPACITY || msym == SYM_ZEROED || msym == CS_FROM_STR) {
                 g_chk_last_tn = SYM_BYTES
                 g_chk_last_tnode = 0 - SYM_BYTES - 100
+                g_chk_last_prov = 0
+                g_chk_last_arena = 0
+                g_chk_last_is_ref_val = 0
+                g_chk_last_is_mut = 0
                 return TY_NAMED
             }
             if recv_sym == SYM_STRVEC && (msym == SYM_NEW || msym == SYM_WITH_CAPACITY) {
                 g_chk_last_tn = SYM_STRVEC
                 g_chk_last_tnode = 0 - SYM_STRVEC - 100
+                g_chk_last_prov = 0
+                g_chk_last_arena = 0
+                g_chk_last_is_ref_val = 0
+                g_chk_last_is_mut = 0
                 return TY_NAMED
             }
             if recv_sym == SYM_SB && (msym == SYM_NEW || msym == SYM_WITH_CAPACITY) {
                 g_chk_last_tn = SYM_SB
                 g_chk_last_tnode = 0 - SYM_SB - 100
+                g_chk_last_prov = 0
+                g_chk_last_arena = 0
+                g_chk_last_is_ref_val = 0
+                g_chk_last_is_mut = 0
                 return TY_NAMED
             }
             if recv_sym == SYM_ARENA && msym == SYM_NEW {
                 g_chk_last_tn = SYM_ARENA
                 g_chk_last_tnode = 0 - SYM_ARENA - 100
+                g_chk_last_prov = 0
+                g_chk_last_arena = 0
+                g_chk_last_is_ref_val = 0
+                g_chk_last_is_mut = 0
                 return TY_NAMED
             }
         }
@@ -4664,6 +6087,10 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         g_chk_last_tnode = if ret_tn > 0 && chk_is_ambient_builtin_sym(ret_tn) { 0 - ret_tn - 100 } else { TNODE_NONE }
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = 0
+        g_chk_last_arena = 0
+        g_chk_last_is_ref_val = 0
+        g_chk_last_is_mut = 0
         return chk_method_ret_ty(recv, msym, recv_ty, r_tn, mod_fn_node)
     }
 
@@ -4674,6 +6101,9 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let base_tn = g_chk_last_tn
         let base_tnode = g_chk_last_tnode
         let base_tup = g_chk_last_tup
+        let base_prov = g_chk_last_prov
+        let base_arena = g_chk_last_arena
+        let base_is_mut = g_chk_last_is_mut
         if base >= 0 && g_n_kind[base] == NK_PATH {
             let bsym: i64 = g_n_sym0[base]
             if loc_find_sym(bsym) < 0 {
@@ -4777,11 +6207,23 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             if tidx >= 0 {
                 let tok = chk_tup_elem_slice(sym_str(base_tup), tidx)
                 if str.len(tok) > 0 {
-                    g_chk_last_tn = chk_tup_elem_tname(tok)
-                    g_chk_last_tnode = chk_tup_elem_tnode(tok)
-                    g_chk_last_tup = chk_tup_elem_tup(tok)
+                    let fty = chk_tup_elem_ty(tok)
+                    let ftn = chk_tup_elem_tname(tok)
+                    let ftnode = chk_tup_elem_tnode(tok)
+                    let ftup = chk_tup_elem_tup(tok)
+                    g_chk_last_tn = ftn
+                    g_chk_last_tnode = ftnode
+                    g_chk_last_tup = ftup
                     g_chk_last_ity = ITY_NONE
-                    return chk_tup_elem_ty(tok)
+                    g_chk_last_is_mut = base_is_mut
+                    if chk_is_noncopy_type(fty, ftn, ftnode, ftup) {
+                        g_chk_last_prov = base_prov
+                        g_chk_last_arena = base_arena
+                    } else {
+                        g_chk_last_prov = 0
+                        g_chk_last_arena = 0
+                    }
+                    return fty
                 }
             }
         }
@@ -4795,18 +6237,38 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             let fnode = chk_find_struct_field(snode, fsym)
             if fnode >= 0 {
                 let fty: i64 = g_n_i0[fnode]
-                g_chk_last_tn = chk_tname_from_type_node(fty)
-                g_chk_last_tnode = chk_tnode_from_type_node(fty)
-                g_chk_last_tup = chk_tup_from_type_node(fty)
+                let rft = chk_ty_from_type_node(fty)
+                let rftn = chk_tname_from_type_node(fty)
+                let rftnode = chk_tnode_from_type_node(fty)
+                let rftup = chk_tup_from_type_node(fty)
+                g_chk_last_tn = rftn
+                g_chk_last_tnode = rftnode
+                g_chk_last_tup = rftup
                 g_chk_last_ity = chk_ity_from_type_node(fty)
                 g_chk_last_field_ty = fty
-                return chk_ty_from_type_node(fty)
+                g_chk_last_is_mut = base_is_mut
+                if chk_is_noncopy_type(rft, rftn, rftnode, rftup) {
+                    var fp = base_prov
+                    if fp == 0 && base >= 0 && g_n_kind[base] == NK_PATH && g_struct_has_drop.contains(snode) {
+                        let bidx = loc_find_sym(g_n_sym0[base])
+                        if bidx >= 0 { fp = bidx + 1 }
+                    }
+                    g_chk_last_prov = fp
+                    g_chk_last_arena = base_arena
+                } else {
+                    g_chk_last_prov = 0
+                    g_chk_last_arena = 0
+                }
+                return rft
             }
         }
         g_chk_last_tn = 0
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = 0
+        g_chk_last_arena = 0
+        g_chk_last_is_mut = base_is_mut
         return TY_ANY
     }
 
@@ -4826,9 +6288,15 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let itnode = g_chk_last_tnode
         let itup = g_chk_last_tup
         let iity = g_chk_last_ity
-        if op == UOP_TAKE { mark_moved(inner, g_n_start[e], g_n_end[e]) }
-        else if op == UOP_MUT { check_place_mutable(inner, g_n_start[e], g_n_end[e]) }
-        else if op == UOP_NOT {
+        let iprov = g_chk_last_prov
+        let iarena = g_chk_last_arena
+        if op == UOP_TAKE {
+            check_take_source(inner, g_n_start[e], g_n_end[e])
+            check_active_borrows(inner, false, g_n_start[e], g_n_end[e])
+            mark_moved(inner, g_n_start[e], g_n_end[e])
+        } else if op == UOP_MUT {
+            check_place_mutable(inner, g_n_start[e], g_n_end[e])
+        } else if op == UOP_NOT {
             if it != TY_ANY && it != TY_BOOL {
                 diag_error("type_mismatch", str.concat("cannot apply `!` to `", str.concat(chk_ty_label(it), "`")), g_n_start[e], g_n_end[e], "")
             }
@@ -4836,12 +6304,16 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             g_chk_last_tnode = 0
             g_chk_last_tup = 0
             g_chk_last_ity = 0
+            g_chk_last_prov = 0
+            g_chk_last_arena = 0
             return TY_BOOL
         } else if op == UOP_BITNOT {
             g_chk_last_tn = if it == TY_SIMD { itn } else { 0 }
             g_chk_last_tnode = 0
             g_chk_last_tup = 0
             g_chk_last_ity = 0
+            g_chk_last_prov = 0
+            g_chk_last_arena = 0
             return if it == TY_SIMD { TY_SIMD } else { TY_INT }
         }
         if op == UOP_MUT || op == UOP_TAKE {
@@ -4849,18 +6321,25 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             g_chk_last_tnode = itnode
             g_chk_last_tup = itup
             g_chk_last_ity = iity
+            g_chk_last_prov = if op == UOP_TAKE { 0 } else { iprov }
+            g_chk_last_arena = iarena
+            g_chk_last_is_mut = if op == UOP_MUT { 1 } else { 0 }
         } else {
             g_chk_last_tn = 0
             g_chk_last_tnode = 0
             g_chk_last_tup = 0
             g_chk_last_ity = 0
+            g_chk_last_prov = 0
+            g_chk_last_arena = 0
         }
         return it
     }
 
     if k == NK_IF {
         let is_tail = g_chk_checking_tail
+        let in_ret = g_chk_in_ret_pos
         if is_tail != 0 { g_chk_checking_tail = 0 }
+        if in_ret != 0 { g_chk_in_ret_pos = 0 }
         let cond: i64 = g_n_i0[e]
         let then_b: i64 = g_n_i1[e]
         let else_e: i64 = g_n_i2[e]
@@ -4880,13 +6359,21 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         }
         apply_dbm_guard(cond)
         bind_condition_locals(cond)
-        if else_e >= 0 { g_chk_checking_tail = is_tail }
+        if else_e >= 0 {
+            g_chk_checking_tail = is_tail
+            g_chk_in_ret_pos = in_ret
+        }
         let then_ty = check_block_with_void(then_b, discarded)
         g_chk_checking_tail = 0
+        g_chk_in_ret_pos = 0
         let then_tn = g_chk_last_tn
         let then_tnode = g_chk_last_tnode
         let then_tup = g_chk_last_tup
         let then_ity = g_chk_last_ity
+        let then_prov = g_chk_last_prov
+        let then_arena = g_chk_last_arena
+        let then_is_ref = g_chk_last_is_ref_val
+        let then_is_mut = g_chk_last_is_mut
         loc_truncate(nloc)
         let then_mark = g_snap_fl.len()
         i = 0
@@ -4913,6 +6400,10 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             g_chk_last_tnode = then_tnode
             g_chk_last_tup = then_tup
             g_chk_last_ity = then_ity
+            g_chk_last_prov = then_prov
+            g_chk_last_arena = then_arena
+            g_chk_last_is_ref_val = then_is_ref
+            g_chk_last_is_mut = then_is_mut
             return then_ty
         }
         if else_e < 0 && is_tail != 0 {
@@ -4927,15 +6418,25 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         var else_tnode: i64 = 0
         var else_tup: i64 = 0
         var else_ity: i64 = 0
+        var else_prov: i64 = 0
+        var else_arena: i64 = 0
+        var else_is_ref: i64 = 0
+        var else_is_mut: i64 = 0
         if else_e >= 0 {
             apply_dbm_neg_guard(cond)
             g_chk_checking_tail = is_tail
+            g_chk_in_ret_pos = in_ret
             else_ty = check_expr(else_e, discarded)
             g_chk_checking_tail = 0
+            g_chk_in_ret_pos = 0
             else_tn = g_chk_last_tn
             else_tnode = g_chk_last_tnode
             else_tup = g_chk_last_tup
             else_ity = g_chk_last_ity
+            else_prov = g_chk_last_prov
+            else_arena = g_chk_last_arena
+            else_is_ref = g_chk_last_is_ref_val
+            else_is_mut = g_chk_last_is_mut
         }
         i = 0
         while i < nloc {
@@ -4960,14 +6461,19 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         g_snap_lt.set_len(pre_mark)
         g_snap_hr.set_len(pre_mark)
         g_snap_lo.set_len(pre_mark)
+        let else_exits = else_e >= 0 && expr_always_exits(else_e)
         if then_exits && else_e >= 0 {
             g_chk_last_tn = else_tn
             g_chk_last_tnode = else_tnode
             g_chk_last_tup = else_tup
             g_chk_last_ity = else_ity
+            g_chk_last_prov = else_prov
+            g_chk_last_arena = else_arena
+            g_chk_last_is_ref_val = else_is_ref
+            g_chk_last_is_mut = else_is_mut
             return else_ty
         }
-        if !discarded && else_e >= 0 && !then_exits && !expr_always_exits(else_e) {
+        if !discarded && else_e >= 0 && !then_exits && !else_exits {
             chk_check_value_against_type(
                 then_ty, then_tnode, then_tup, then_ity, -1,
                 else_ty, else_tnode, else_tup, else_ity, -1,
@@ -4978,6 +6484,10 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         g_chk_last_tnode = then_tnode
         g_chk_last_tup = then_tup
         g_chk_last_ity = then_ity
+        g_chk_last_prov = if else_e >= 0 && !else_exits { prov_union(then_prov, else_prov) } else { then_prov }
+        g_chk_last_arena = if else_e >= 0 && !else_exits && else_arena > then_arena { else_arena } else { then_arena }
+        g_chk_last_is_ref_val = if then_is_ref != 0 || (else_e >= 0 && !else_exits && else_is_ref != 0) { 1 } else { 0 }
+        g_chk_last_is_mut = if then_is_mut != 0 && (else_e < 0 || else_exits || else_is_mut != 0) { 1 } else { 0 }
         return then_ty
     }
 
@@ -4986,12 +6496,18 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         if rv >= 0 {
             let need_tail = if g_cur_fn_has_ens != 0 || g_cur_fn_ret_refine >= 0 { 1 } else { 0 }
             g_chk_checking_tail = need_tail
+            g_chk_in_ret_pos = 1
             let rty = check_expr(rv, false)
             g_chk_checking_tail = 0
+            g_chk_in_ret_pos = 0
+            let rtn = g_chk_last_tn
             let rtnode = g_chk_last_tnode
             let rtup = g_chk_last_tup
             let rity = g_chk_last_ity
-            check_return_escape(rv, g_n_start[e], g_n_end[e])
+            let rprov = g_chk_last_prov
+            let rarena = g_chk_last_arena
+            let ris_mut = g_chk_last_is_mut
+            check_return_ownership_and_escape(rv, rty, rtn, rtnode, rtup, rprov, rarena, ris_mut, g_n_start[e], g_n_end[e])
             let pass_ty_node: i64 = if g_cur_fn_ret_refine >= 0 { -1 } else { g_cur_fn_ret_ty_node }
             chk_check_value_against_type(
                 g_cur_fn_ret_ty, g_cur_fn_ret_tnode, g_cur_fn_ret_tup, g_cur_fn_ret_ity, pass_ty_node,
@@ -5012,6 +6528,8 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = 0
+        g_chk_last_arena = 0
         return TY_ANY
     }
 
@@ -5020,12 +6538,15 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
     if k == NK_WHILE {
         let cond: i64 = g_n_i0[e]
         let body: i64 = g_n_i1[e]
+        let nloc = g_loc_flags.len()
+        if dbm_has_any_facts(nloc) {
+            dbm_prescan_loop_mutations(cond, nloc)
+            dbm_prescan_loop_mutations(body, nloc)
+        }
         let ct = check_expr(cond, false)
         if ct != TY_ANY && ct != TY_BOOL {
             diag_error("type_mismatch", str.concat("`while` condition must be `bool`, found `", str.concat(chk_ty_label(ct), "`")), g_n_start[cond], g_n_end[cond], "")
         }
-        let nloc = g_loc_flags.len()
-        if dbm_has_any_facts(nloc) { dbm_prescan_loop_mutations(body, nloc) }
         let smark = g_snap_fl.len()
         var i: i64 = 0
         while i < nloc {
@@ -5107,7 +6628,9 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
 
     if k == NK_MATCH {
         let is_tail = g_chk_checking_tail
+        let in_ret = g_chk_in_ret_pos
         if is_tail != 0 { g_chk_checking_tail = 0 }
+        if in_ret != 0 { g_chk_in_ret_pos = 0 }
         let _ = check_expr(g_n_i0[e], false)
         let scrut_tnode = g_chk_last_tnode
         let scrut_tup = g_chk_last_tup
@@ -5116,28 +6639,117 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             scrut_en = scrut_tnode - 1
             chk_check_enum_exhaustiveness(e, scrut_en)
         }
+        let nloc = g_loc_flags.len()
+        let pre_mark = g_snap_fl.len()
+        var si: i64 = 0
+        while si < nloc {
+            g_snap_fl.push(g_loc_flags[si])
+            g_snap_lt.push(g_loc_lt_len[si])
+            g_snap_hr.push(g_loc_headroom[si])
+            g_snap_lo.push(g_loc_len_of[si])
+            si += 1
+        }
+        // Accumulator slice in g_snap_* for sound pointwise-intersection across arms
+        let acc_mark = g_snap_fl.len()
+        si = 0
+        while si < nloc {
+            g_snap_fl.push(g_snap_fl[pre_mark + si])
+            g_snap_lt.push(g_snap_lt[pre_mark + si])
+            g_snap_hr.push(g_snap_hr[pre_mark + si])
+            g_snap_lo.push(g_snap_lo[pre_mark + si])
+            si += 1
+        }
+        var acc_inited = false
         let n = ast_clen(e)
         var res_ty: i64 = TY_ANY
         var res_tn: i64 = 0
         var res_tnode: i64 = 0
         var res_tup: i64 = 0
+        var res_prov: i64 = 0
+        var res_arena: i64 = 0
+        var res_is_ref: i64 = 0
+        var res_is_mut: i64 = 1
         var res_set = false
         var res_mixed = false
+        var has_irrefut = scrut_en >= 0
         var i: i64 = 0
         while i < n {
+            // Restore pre-match DBM state before EVERY arm!
+            si = 0
+            while si < nloc {
+                let pi = pre_mark + si
+                g_loc_flags[si] = g_snap_fl[pi]
+                g_loc_lt_len[si] = g_snap_lt[pi]
+                g_loc_headroom[si] = g_snap_hr[pi]
+                g_loc_len_of[si] = g_snap_lo[pi]
+                si += 1
+            }
             let arm = ast_child(e, i)
             let mark = g_loc_flags.len()
-            bind_match_pat_locals(g_n_i0[arm], scrut_en, scrut_tup)
+            g_cur_blk_depth += 1
             let gd: i64 = g_n_i1[arm]
+            if gd < 0 && chk_pat_is_irrefutable(g_n_i0[arm]) { has_irrefut = true }
+            bind_match_pat_locals(g_n_i0[arm], scrut_en, scrut_tup)
             if gd >= 0 { let _ = check_expr(gd, false) }
             let abody: i64 = g_n_i2[arm]
             g_chk_checking_tail = is_tail
+            g_chk_in_ret_pos = in_ret
             let aty = check_expr(abody, false)
             g_chk_checking_tail = 0
+            g_chk_in_ret_pos = 0
             let atn = g_chk_last_tn
             let atnode = g_chk_last_tnode
             let atup = g_chk_last_tup
-            if !expr_always_exits(abody) && aty != TY_ANY {
+            let arm_exits = expr_always_exits(abody)
+            var aprov = g_chk_last_prov
+            let aarena = g_chk_last_arena
+            let ais_ref = g_chk_last_is_ref_val
+            let ais_mut = g_chk_last_is_mut
+            if !arm_exits {
+                if aprov != 0 { aprov = prov_escape_inner_locals(aprov, mark) }
+                if g_cur_fn_ret_is_ref != 0 {
+                    let ars = root_place_sym(abody)
+                    if ars > 0 && loc_find_sym(ars) >= mark {
+                        g_chk_last_escaped_name = sym_str(ars)
+                        aprov = prov_add(aprov, PROV_ESCAPED_LOC)
+                    }
+                }
+                res_prov = prov_union(res_prov, aprov)
+                if aarena > res_arena { res_arena = aarena }
+                if ais_ref != 0 { res_is_ref = 1 }
+                if ais_mut == 0 { res_is_mut = 0 }
+                // Join this arm's DBM state into accumulator
+                if !acc_inited {
+                    si = 0
+                    while si < nloc {
+                        let ai = acc_mark + si
+                        g_snap_fl[ai] = g_loc_flags[si]
+                        g_snap_lt[ai] = g_loc_lt_len[si]
+                        g_snap_hr[ai] = g_loc_headroom[si]
+                        g_snap_lo[ai] = g_loc_len_of[si]
+                        si += 1
+                    }
+                    acc_inited = true
+                } else {
+                    si = 0
+                    while si < nloc {
+                        let ai = acc_mark + si
+                        let afl: i64 = g_snap_fl[ai]
+                        let bfl: i64 = g_loc_flags[si]
+                        let joined_dbm = (afl & bfl) & LF_DBM_MASK
+                        g_snap_fl[ai] = (afl & ~LF_DBM_MASK) | ((afl | bfl) & LF_MOVED) | joined_dbm
+                        if !dbm_id_eq(g_snap_lt[ai], g_loc_lt_len[si]) {
+                            g_snap_lt[ai] = 0
+                            g_snap_hr[ai] = 0
+                        } else if g_loc_headroom[si] < g_snap_hr[ai] {
+                            g_snap_hr[ai] = g_loc_headroom[si]
+                        }
+                        if !dbm_id_eq(g_snap_lo[ai], g_loc_len_of[si]) { g_snap_lo[ai] = 0 }
+                        si += 1
+                    }
+                }
+            }
+            if !arm_exits && aty != TY_ANY {
                 if !res_set {
                     res_ty = aty
                     res_tn = atn
@@ -5160,9 +6772,52 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                     }
                 }
             }
+            g_cur_blk_depth -= 1
             loc_truncate(mark)
             i += 1
         }
+        // Install joined DBM state (if non-exhaustive, also intersect with pre-match state!)
+        si = 0
+        while si < nloc {
+            if acc_inited {
+                let ai = acc_mark + si
+                if !has_irrefut {
+                    let pi = pre_mark + si
+                    let afl: i64 = g_snap_fl[ai]
+                    let pfl: i64 = g_snap_fl[pi]
+                    let joined_dbm = (afl & pfl) & LF_DBM_MASK
+                    g_loc_flags[si] = (pfl & ~LF_DBM_MASK) | ((afl | pfl) & LF_MOVED) | joined_dbm
+                    if !dbm_id_eq(g_snap_lt[ai], g_snap_lt[pi]) {
+                        g_loc_lt_len[si] = 0
+                        g_loc_headroom[si] = 0
+                    } else {
+                        g_loc_lt_len[si] = g_snap_lt[ai]
+                        g_loc_headroom[si] = if g_snap_hr[ai] < g_snap_hr[pi] { g_snap_hr[ai] } else { g_snap_hr[pi] }
+                    }
+                    g_loc_len_of[si] = if dbm_id_eq(g_snap_lo[ai], g_snap_lo[pi]) { g_snap_lo[ai] } else { 0 }
+                } else {
+                    g_loc_flags[si] = g_snap_fl[ai]
+                    g_loc_lt_len[si] = g_snap_lt[ai]
+                    g_loc_headroom[si] = g_snap_hr[ai]
+                    g_loc_len_of[si] = g_snap_lo[ai]
+                }
+            } else {
+                let pi = pre_mark + si
+                g_loc_flags[si] = g_snap_fl[pi]
+                g_loc_lt_len[si] = g_snap_lt[pi]
+                g_loc_headroom[si] = g_snap_hr[pi]
+                g_loc_len_of[si] = g_snap_lo[pi]
+            }
+            si += 1
+        }
+        g_snap_fl.set_len(pre_mark)
+        g_snap_lt.set_len(pre_mark)
+        g_snap_hr.set_len(pre_mark)
+        g_snap_lo.set_len(pre_mark)
+        g_chk_last_prov = res_prov
+        g_chk_last_arena = res_arena
+        g_chk_last_is_ref_val = res_is_ref
+        g_chk_last_is_mut = if res_set { res_is_mut } else { 0 }
         if res_set && !res_mixed {
             g_chk_last_tn = res_tn
             g_chk_last_tnode = res_tnode
@@ -5194,6 +6849,8 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         }
         let n = ast_clen(e)
         var seen_syms = Vec.with_capacity(n)
+        var lit_prov: i64 = 0
+        var lit_arena: i64 = 0
         var i: i64 = 0
         while i < n {
             let ch = ast_child(e, i)
@@ -5201,9 +6858,16 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 let fsym: i64 = g_n_sym0[ch]
                 let fval: i64 = g_n_i0[ch]
                 let act_ty = check_expr(fval, false)
+                let act_tn = g_chk_last_tn
                 let act_tnode = g_chk_last_tnode
                 let act_tup = g_chk_last_tup
                 let act_ity = g_chk_last_ity
+                let act_prov = g_chk_last_prov
+                let act_arena = g_chk_last_arena
+                if act_prov != 0 && chk_is_noncopy_type(act_ty, act_tn, act_tnode, act_tup) {
+                    lit_prov = prov_union(lit_prov, act_prov)
+                }
+                if act_arena > lit_arena { lit_arena = act_arena }
                 if snode >= 0 && ast_clen(snode) > 0 && fsym > 0 {
                     var dup = false
                     var si: i64 = 0
@@ -5273,15 +6937,22 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         if enum_owner >= 0 {
             g_chk_last_tn = g_n_sym0[enum_owner]
             g_chk_last_tnode = enum_owner + 1
+            if g_cur_arena_depth > 0 { lit_arena = g_cur_arena_depth }
         } else if snode >= 0 {
             g_chk_last_tn = g_n_sym0[snode]
             g_chk_last_tnode = snode + 1
+            if g_cur_arena_depth > 0 && !g_struct_has_drop.contains(snode) { lit_arena = g_cur_arena_depth }
         } else {
             g_chk_last_tn = ssym
             g_chk_last_tnode = TNODE_NONE
+            if g_cur_arena_depth > 0 { lit_arena = g_cur_arena_depth }
         }
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = lit_prov
+        g_chk_last_arena = lit_arena
+        g_chk_last_is_ref_val = 0
+        g_chk_last_is_mut = 0
         return TY_NAMED
     }
 
@@ -5294,17 +6965,30 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = 0
+        g_chk_last_arena = 0
         return if is_html { TY_STR } else { TY_NAMED }
     }
 
     if k == NK_ARRAY_LIT {
         let n = ast_clen(e)
+        var aprov: i64 = 0
+        var aarena: i64 = 0
         var i: i64 = 0
-        while i < n { let _ = check_expr(ast_child(e, i), false); i += 1 }
+        while i < n {
+            let et = check_expr(ast_child(e, i), false)
+            if g_chk_last_prov != 0 && chk_is_noncopy_type(et, g_chk_last_tn, g_chk_last_tnode, g_chk_last_tup) {
+                aprov = prov_union(aprov, g_chk_last_prov)
+            }
+            if g_chk_last_arena > aarena { aarena = g_chk_last_arena }
+            i += 1
+        }
         g_chk_last_tn = 0
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = aprov
+        g_chk_last_arena = aarena
         return TY_NAMED
     }
 
@@ -5315,14 +6999,22 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             g_chk_last_tnode = 0
             g_chk_last_tup = 0
             g_chk_last_ity = 0
+            g_chk_last_prov = 0
+            g_chk_last_arena = 0
             return TY_ANY
         }
         var sb = StringBuilder.with_capacity(n * 4 + 2)
         sb.push_byte(40)
+        var tprov: i64 = 0
+        var tarena: i64 = if g_cur_arena_depth > 0 { g_cur_arena_depth } else { 0 }
         var i: i64 = 0
         while i < n {
             if i > 0 { sb.push_byte(44) }
             let ety = check_expr(ast_child(e, i), false)
+            if g_chk_last_prov != 0 && chk_is_noncopy_type(ety, g_chk_last_tn, g_chk_last_tnode, g_chk_last_tup) {
+                tprov = prov_union(tprov, g_chk_last_prov)
+            }
+            if g_chk_last_arena > tarena { tarena = g_chk_last_arena }
             chk_tup_encode_elem(ety, g_chk_last_tnode, g_chk_last_tup, mut sb)
             i += 1
         }
@@ -5331,6 +7023,8 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         g_chk_last_tnode = TNODE_TUPLE
         g_chk_last_tup = sym_intern_str(sb.finish())
         g_chk_last_ity = 0
+        g_chk_last_prov = tprov
+        g_chk_last_arena = tarena
         return TY_NAMED
     }
 
@@ -5369,17 +7063,70 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
     }
 
     if k == NK_CATCH {
-        let _ = check_expr(g_n_i0[e], false)
+        let nloc = g_loc_flags.len()
+        let smark = g_snap_fl.len()
+        var si: i64 = 0
+        while si < nloc {
+            g_snap_fl.push(g_loc_flags[si])
+            g_snap_lt.push(g_loc_lt_len[si])
+            g_snap_hr.push(g_loc_headroom[si])
+            g_snap_lo.push(g_loc_len_of[si])
+            si += 1
+        }
+        let ok_ty = check_expr(g_n_i0[e], false)
+        let ok_tn = g_chk_last_tn
+        let ok_tnode = g_chk_last_tnode
+        let ok_tup = g_chk_last_tup
+        let ok_prov = g_chk_last_prov
+        let ok_arena = g_chk_last_arena
+        let post_mark = g_snap_fl.len()
+        si = 0
+        while si < nloc {
+            g_snap_fl.push(g_loc_flags[si])
+            g_snap_lt.push(g_loc_lt_len[si])
+            g_snap_hr.push(g_loc_headroom[si])
+            g_snap_lo.push(g_loc_len_of[si])
+            let pi = smark + si
+            g_loc_flags[si] = g_snap_fl[pi]
+            g_loc_lt_len[si] = g_snap_lt[pi]
+            g_loc_headroom[si] = g_snap_hr[pi]
+            g_loc_len_of[si] = g_snap_lo[pi]
+            si += 1
+        }
+        if dbm_has_any_facts(nloc) { dbm_prescan_loop_mutations(g_n_i0[e], nloc) }
         let mark = g_loc_flags.len()
         let bsym: i64 = g_n_sym0[e]
         if bsym > 0 { loc_push(bsym, 0, 0, 0, 0, 0) }
         let _ = check_expr(g_n_i1[e], false)
+        let c_prov = g_chk_last_prov
+        let c_arena = g_chk_last_arena
         loc_truncate(mark)
-        g_chk_last_tn = 0
-        g_chk_last_tnode = 0
-        g_chk_last_tup = 0
+        si = 0
+        while si < nloc {
+            let afl: i64 = g_snap_fl[post_mark + si]
+            let bfl: i64 = g_loc_flags[si]
+            let joined_dbm = (afl & bfl) & LF_DBM_MASK
+            g_loc_flags[si] = (g_snap_fl[smark + si] & ~LF_DBM_MASK) | ((afl | bfl) & LF_MOVED) | joined_dbm
+            if !dbm_id_eq(g_snap_lt[post_mark + si], g_loc_lt_len[si]) {
+                g_loc_lt_len[si] = 0
+                g_loc_headroom[si] = 0
+            } else if g_snap_hr[post_mark + si] < g_loc_headroom[si] {
+                g_loc_headroom[si] = g_snap_hr[post_mark + si]
+            }
+            if !dbm_id_eq(g_snap_lo[post_mark + si], g_loc_len_of[si]) { g_loc_len_of[si] = 0 }
+            si += 1
+        }
+        g_snap_fl.set_len(smark)
+        g_snap_lt.set_len(smark)
+        g_snap_hr.set_len(smark)
+        g_snap_lo.set_len(smark)
+        g_chk_last_tn = ok_tn
+        g_chk_last_tnode = ok_tnode
+        g_chk_last_tup = ok_tup
         g_chk_last_ity = 0
-        return TY_ANY
+        g_chk_last_prov = prov_union(ok_prov, c_prov)
+        g_chk_last_arena = if c_arena > ok_arena { c_arena } else { ok_arena }
+        return ok_ty
     }
 
     if k == NK_RANGE {
@@ -5389,6 +7136,8 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = 0
+        g_chk_last_arena = 0
         return TY_ANY
     }
 
@@ -5396,6 +7145,12 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let mark = g_loc_flags.len()
         let saved_fn_node = g_cur_fn_node
         let saved_has_ens = g_cur_fn_has_ens
+        let saved_ret_is_ref = g_cur_fn_ret_is_ref
+        let saved_ret_is_mut_ref = g_cur_fn_ret_is_mut_ref
+        let saved_ret_prov = g_cur_fn_ret_prov
+        let saved_ret_allows_static = g_cur_fn_ret_allows_static
+        let saved_ret_has_prov = g_cur_fn_ret_has_prov
+        let saved_is_drop = g_cur_fn_is_drop
         let saved_ret_ty = g_cur_fn_ret_ty
         let saved_ret_ty_node = g_cur_fn_ret_ty_node
         let saved_ret_tnode = g_cur_fn_ret_tnode
@@ -5403,29 +7158,47 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         let saved_ret_ity = g_cur_fn_ret_ity
         let saved_ret_refine = g_cur_fn_ret_refine
         let saved_tail = g_chk_checking_tail
+        let saved_in_ret = g_chk_in_ret_pos
         let hp0 = g_chk_cl_hint_p0
         let hp1 = g_chk_cl_hint_p1
         let htn0 = g_chk_cl_hint_tn0
         g_chk_cl_hint_p0 = TY_ANY
         g_chk_cl_hint_p1 = TY_ANY
         g_chk_cl_hint_tn0 = 0
+        let cl_rty_raw: i64 = g_n_i1[e]
+        let cl_rty: i64 = if cl_rty_raw > 0 && g_n_kind[cl_rty_raw] >= NK_TY_PATH && g_n_kind[cl_rty_raw] <= NK_TY_REFINED { cl_rty_raw } else { -1 }
+        if cl_rty >= 0 { check_type_node(cl_rty) }
         g_cur_fn_node = -1
         g_cur_fn_has_ens = 0
-        g_cur_fn_ret_ty = TY_ANY
-        g_cur_fn_ret_ty_node = -1
-        g_cur_fn_ret_tnode = 0
-        g_cur_fn_ret_tup = 0
-        g_cur_fn_ret_ity = 0
-        g_cur_fn_ret_refine = -1
+        g_cur_fn_ret_is_ref = if cl_rty >= 0 && g_n_kind[cl_rty] == NK_TY_REF { 1 } else { 0 }
+        g_cur_fn_ret_is_mut_ref = if g_cur_fn_ret_is_ref != 0 && g_n_i0[cl_rty] != 0 { 1 } else { 0 }
+        g_cur_fn_ret_prov = 0
+        g_cur_fn_ret_allows_static = 0
+        g_cur_fn_ret_has_prov = g_cur_fn_ret_is_ref
+        g_cur_fn_is_drop = 0
+        g_cur_fn_ret_ty = chk_ty_from_type_node(cl_rty)
+        g_cur_fn_ret_ty_node = cl_rty
+        g_cur_fn_ret_tnode = chk_tnode_from_type_node(cl_rty)
+        g_cur_fn_ret_tup = chk_tup_from_type_node(cl_rty)
+        g_cur_fn_ret_ity = chk_ity_from_type_node(cl_rty)
+        g_cur_fn_ret_refine = chk_refine_from_type_node(cl_rty)
         g_chk_checking_tail = 0
+        g_chk_in_ret_pos = 0
         let n = ast_clen(e)
         var i: i64 = 0
         while i < n {
             let p = ast_child(e, i)
             var fl: i64 = LF_PARAM
-            if g_n_i0[p] == PM_MUT { fl = fl | LF_MUT }
+            if g_n_i0[p] == PM_MUT || g_n_i0[p] == PM_TAKE { fl = fl | LF_MUT }
+            if g_n_i0[p] == PM_TAKE { fl = fl | LF_TAKE_PARAM }
             let pty: i64 = g_n_i1[p]
-            if pty >= 0 { check_type_node(pty) }
+            if pty >= 0 {
+                check_type_node(pty)
+                if g_n_kind[pty] == NK_TY_REF {
+                    fl = fl | LF_REF
+                    if g_n_i0[pty] != 0 { fl = fl | LF_MUT }
+                }
+            }
             var cty = chk_ty_from_type_node(pty)
             var ctn = chk_tname_from_type_node(pty)
             let ctnode = chk_tnode_from_type_node(pty)
@@ -5440,9 +7213,28 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             loc_push_full(g_n_sym0[p], fl, 0, 0, 0, 0, cty, ctn, ctnode, ctup, city, cref)
             i += 1
         }
-        let _ = check_expr(g_n_i0[e], false)
+        let cl_body: i64 = g_n_i0[e]
+        g_chk_in_ret_pos = 1
+        let cl_bty = check_expr(cl_body, false)
+        g_chk_in_ret_pos = 0
+        let cl_btn = g_chk_last_tn
+        let cl_btnode = g_chk_last_tnode
+        let cl_btup = g_chk_last_tup
+        let cl_bprov = g_chk_last_prov
+        let cl_barena = g_chk_last_arena
+        let cl_bmut = g_chk_last_is_mut
+        if cl_body >= 0 && !expr_always_exits(cl_body) {
+            check_return_ownership_and_escape(cl_body, cl_bty, cl_btn, cl_btnode, cl_btup, cl_bprov, cl_barena, cl_bmut, g_n_start[cl_body], g_n_end[cl_body])
+        }
+        let cap_prov = chk_scan_closure_free_prov(cl_body, mark)
         g_cur_fn_node = saved_fn_node
         g_cur_fn_has_ens = saved_has_ens
+        g_cur_fn_ret_is_ref = saved_ret_is_ref
+        g_cur_fn_ret_is_mut_ref = saved_ret_is_mut_ref
+        g_cur_fn_ret_prov = saved_ret_prov
+        g_cur_fn_ret_allows_static = saved_ret_allows_static
+        g_cur_fn_ret_has_prov = saved_ret_has_prov
+        g_cur_fn_is_drop = saved_is_drop
         g_cur_fn_ret_ty = saved_ret_ty
         g_cur_fn_ret_ty_node = saved_ret_ty_node
         g_cur_fn_ret_tnode = saved_ret_tnode
@@ -5450,17 +7242,21 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
         g_cur_fn_ret_ity = saved_ret_ity
         g_cur_fn_ret_refine = saved_ret_refine
         g_chk_checking_tail = saved_tail
+        g_chk_in_ret_pos = saved_in_ret
         loc_truncate(mark)
         g_chk_last_tn = 0
         g_chk_last_tnode = 0
         g_chk_last_tup = 0
         g_chk_last_ity = 0
+        g_chk_last_prov = cap_prov
+        g_chk_last_arena = if g_cur_arena_depth > 0 { g_cur_arena_depth } else { 0 }
         return TY_FN
     }
 
     if k == NK_WITH {
         let nh = ast_clen(e)
         let mark = g_active_with_effs.len()
+        var is_arena_with = false
         var i: i64 = 0
         while i < nh {
             let h = ast_child(e, i)
@@ -5469,6 +7265,7 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
                 let r: i64 = g_n_i0[h]
                 if r >= 0 && g_n_kind[r] == NK_PATH {
                     let rsym: i64 = g_n_sym0[r]
+                    if rsym == SYM_ARENA { is_arena_with = true }
                     if rsym == SYM_FS {
                         g_active_with_effs.push(CS_FS_READ)
                         g_active_with_effs.push(CS_FS_WRITE)
@@ -5481,10 +7278,44 @@ fn check_expr_inner(e: i64, discarded: bool) -> i64 {
             }
             i += 1
         }
-        let _ = check_block(g_n_i0[e])
+        if is_arena_with {
+            g_cur_arena_depth += 1
+            g_arena_loc_marks.push(g_loc_flags.len())
+        }
+        let wblk: i64 = g_n_i0[e]
+        let wty = check_block_with_void(wblk, discarded)
+        let wtn = g_chk_last_tn
+        let wtnode = g_chk_last_tnode
+        let wtup = g_chk_last_tup
+        let wity = g_chk_last_ity
+        let wprov = g_chk_last_prov
+        var warena = g_chk_last_arena
+        if is_arena_with {
+            let this_depth = g_cur_arena_depth
+            if !discarded && wblk >= 0 && g_n_i0[wblk] >= 0 && !expr_always_exits(wblk) {
+                if warena >= this_depth || chk_is_arena_alloc_type(wty, wtn, wtnode, wtup) {
+                    if !chk_is_droppable_type(wty, wtn, wtnode) {
+                        diag_error(
+                            "arena_escape",
+                            "cannot return arena-allocated value from `with Arena.new()` block",
+                            g_n_start[e], g_n_end[e],
+                            "return a scalar/heap-owned value or allocate outside `with Arena.new()`"
+                        )
+                    }
+                }
+            }
+            let _ = g_arena_loc_marks.pop()
+            g_cur_arena_depth -= 1
+            if warena >= this_depth { warena = 0 }
+        }
         g_active_with_effs.set_len(mark)
-        g_chk_last_tn = 0
-        return TY_ANY
+        g_chk_last_tn = wtn
+        g_chk_last_tnode = wtnode
+        g_chk_last_tup = wtup
+        g_chk_last_ity = wity
+        g_chk_last_prov = wprov
+        g_chk_last_arena = warena
+        return wty
     }
 
     if k == NK_INTERP_STR {
@@ -5662,32 +7493,6 @@ fn bind_pattern_locals(pat: i64) {
     while i < n { bind_pattern_locals(ast_child(pat, i)); i += 1 }
 }
 
-fn check_return_escape(rv: i64, st: i64, en: i64) {
-    if g_cur_fn_ret_is_ref == 0 { return }
-    if rv >= 0 && g_n_kind[rv] == NK_PATH {
-        let nsym: i64 = g_n_sym0[rv]
-        let idx = loc_find_sym(nsym)
-        if idx >= 0 {
-            let prov: i64 = g_loc_prov[idx]
-            if prov > 0 {
-                diag_error(
-                    "dangling_ref_escape",
-                    str.concat("cannot return reference `", str.concat(sym_str(nsym), str.concat("` borrowing local `", str.concat(sym_str(prov), "`")))),
-                    st, en,
-                    "return an owned value or borrow from a function parameter"
-                )
-            } else if (g_loc_flags[idx] & LF_PARAM) == 0 && (g_loc_flags[idx] & LF_REF) == 0 {
-                diag_error(
-                    "dangling_ref_escape",
-                    str.concat("cannot return reference to local variable `", str.concat(sym_str(nsym), "`")),
-                    st, en,
-                    "return an owned value instead"
-                )
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Function & Module Driver
 // ---------------------------------------------------------------------------
@@ -5710,6 +7515,11 @@ fn check_fn_node(f: i64, owner_sym: i64) {
             if od >= 0 { g_cur_owner_tnode = od + 1 }
         }
     }
+    g_cur_fn_is_drop = if g_n_sym0[f] == SYM_DROP { 1 } else { 0 }
+    g_cur_fn_is_generic_tmpl = if g_gp_map.contains(f) || (g_cur_owner_tnode >= 1 && g_gp_map.contains(g_cur_owner_tnode - 1)) { 1 } else { 0 }
+    g_cur_blk_depth = 0
+    g_cur_arena_depth = 0
+    g_arena_loc_marks.clear()
     g_chk_fn_has_velem = 0
     g_loop_starts.clear()
 
@@ -5718,6 +7528,7 @@ fn check_fn_node(f: i64, owner_sym: i64) {
     let ret_ty: i64 = g_n_i1[f]
     if ret_ty >= 0 { check_type_node(ret_ty) }
     g_cur_fn_ret_is_ref = if ret_ty >= 0 && g_n_kind[ret_ty] == NK_TY_REF { 1 } else { 0 }
+    g_cur_fn_ret_is_mut_ref = if g_cur_fn_ret_is_ref != 0 && g_n_i0[ret_ty] != 0 { 1 } else { 0 }
     g_cur_fn_ret_ty_node = ret_ty
     g_cur_fn_ret_ty = chk_ty_from_type_node(ret_ty)
     g_cur_fn_ret_tnode = chk_tnode_from_type_node(ret_ty)
@@ -5734,13 +7545,19 @@ fn check_fn_node(f: i64, owner_sym: i64) {
     var i: i64 = 0
     while i < n {
         let ch = ast_child(f, i)
-        let ck: i64 = g_n_kind[ch]
-        if ck == NK_PARAM {
+        if g_n_kind[ch] == NK_PARAM {
             let psym: i64 = g_n_sym0[ch]
             var fl: i64 = LF_PARAM
             if g_n_i0[ch] == PM_MUT || g_n_i0[ch] == PM_TAKE { fl = fl | LF_MUT }
+            if g_n_i0[ch] == PM_TAKE { fl = fl | LF_TAKE_PARAM }
             let pty: i64 = g_n_i1[ch]
-            if pty >= 0 { check_type_node(pty) }
+            if pty >= 0 {
+                check_type_node(pty)
+                if g_n_kind[pty] == NK_TY_REF {
+                    fl = fl | LF_REF
+                    if g_n_i0[pty] != 0 { fl = fl | LF_MUT }
+                }
+            }
             var pt = chk_ty_from_type_node(pty)
             var ptn = chk_tname_from_type_node(pty)
             var ptnode = chk_tnode_from_type_node(pty)
@@ -5767,7 +7584,16 @@ fn check_fn_node(f: i64, owner_sym: i64) {
                     g_chk_fn_has_velem = 1
                 }
             }
-        } else if ck == NK_CLAUSE_EFF {
+        }
+        i += 1
+    }
+    chk_setup_cur_fn_ret_prov(f)
+
+    i = 0
+    while i < n {
+        let ch = ast_child(f, i)
+        let ck: i64 = g_n_kind[ch]
+        if ck == NK_CLAUSE_EFF {
             g_cur_fn_effs.push(g_n_sym0[ch])
         } else if ck == NK_CLAUSE_REQ {
             let req_e: i64 = g_n_i0[ch]
@@ -5804,12 +7630,20 @@ fn check_fn_node(f: i64, owner_sym: i64) {
     let need_tail = if g_cur_fn_has_ens != 0 || g_cur_fn_ret_refine >= 0 { 1 } else { 0 }
     if (g_n_i0[f] & FN_EXPR_BODY) != 0 {
         g_chk_checking_tail = need_tail
+        g_chk_in_ret_pos = if ret_ty >= 0 { 1 } else { 0 }
         let bt = check_expr(body, ret_ty < 0)
         g_chk_checking_tail = 0
+        g_chk_in_ret_pos = 0
+        let btn = g_chk_last_tn
         let btnode = g_chk_last_tnode
         let btup = g_chk_last_tup
         let bity = g_chk_last_ity
-        check_return_escape(body, g_n_start[body], g_n_end[body])
+        let bprov = g_chk_last_prov
+        let barena = g_chk_last_arena
+        let bmut = g_chk_last_is_mut
+        if ret_ty >= 0 {
+            check_return_ownership_and_escape(body, bt, btn, btnode, btup, bprov, barena, bmut, g_n_start[body], g_n_end[body])
+        }
         let pass_ty_node: i64 = if g_cur_fn_ret_refine >= 0 { -1 } else { ret_ty }
         chk_check_value_against_type(
             g_cur_fn_ret_ty, g_cur_fn_ret_tnode, g_cur_fn_ret_tup, g_cur_fn_ret_ity, pass_ty_node,
@@ -5821,14 +7655,22 @@ fn check_fn_node(f: i64, owner_sym: i64) {
         }
     } else {
         g_chk_checking_tail = need_tail
+        g_chk_in_ret_pos = if ret_ty >= 0 { 1 } else { 0 }
         let tt = check_block_with_void(body, ret_ty < 0)
         g_chk_checking_tail = 0
+        g_chk_in_ret_pos = 0
+        let ttn = g_chk_last_tn
         let ttnode = g_chk_last_tnode
         let ttup = g_chk_last_tup
         let tity = g_chk_last_ity
+        let tprov = g_chk_last_prov
+        let tarena = g_chk_last_arena
+        let tmut = g_chk_last_is_mut
         let tail: i64 = g_n_i0[body]
         if tail >= 0 {
-            check_return_escape(tail, g_n_start[tail], g_n_end[tail])
+            if ret_ty >= 0 {
+                check_return_ownership_and_escape(tail, tt, ttn, ttnode, ttup, tprov, tarena, tmut, g_n_start[tail], g_n_end[tail])
+            }
             let pass_ty_node: i64 = if g_cur_fn_ret_refine >= 0 { -1 } else { ret_ty }
             chk_check_value_against_type(
                 g_cur_fn_ret_ty, g_cur_fn_ret_tnode, g_cur_fn_ret_tup, g_cur_fn_ret_ity, pass_ty_node,
@@ -5850,6 +7692,13 @@ fn check_fn_node(f: i64, owner_sym: i64) {
     g_cur_fn_node = -1
     g_cur_fn_has_ens = 0
     g_cur_fn_body = -1
+    g_cur_fn_ret_is_ref = 0
+    g_cur_fn_ret_is_mut_ref = 0
+    g_cur_fn_ret_prov = 0
+    g_cur_fn_ret_allows_static = 0
+    g_cur_fn_ret_has_prov = 0
+    g_cur_fn_is_drop = 0
+    g_cur_fn_is_generic_tmpl = 0
     g_cur_fn_ret_ty_node = -1
     g_cur_fn_ret_tnode = 0
     g_cur_fn_ret_tup = 0
@@ -5857,14 +7706,18 @@ fn check_fn_node(f: i64, owner_sym: i64) {
     g_cur_fn_ret_refine = -1
     g_cur_owner_sym = 0
     g_cur_owner_tnode = 0
+    g_cur_blk_depth = 0
+    g_cur_arena_depth = 0
+    g_arena_loc_marks.clear()
     g_chk_checking_tail = 0
+    g_chk_in_ret_pos = 0
     g_loop_starts.clear()
 }
 
 pub fn check_module(mod_node: i64) -> i64 {
     chk_init()
     let n = ast_clen(mod_node)
-    // Pass 1: register top-level effects, type aliases, enum variant ambiguity, globals, and impl methods
+    // Pass 1: register top-level effects, type aliases, enum variant ambiguity, globals, drop/copy metadata, and impl methods
     var i: i64 = 0
     while i < n {
         let it = ast_child(mod_node, i)
@@ -5873,15 +7726,19 @@ pub fn check_module(mod_node: i64) -> i64 {
         else if k == NK_ENUM {
             let mid: i64 = g_n_mod[it]
             let nv = ast_clen(it)
+            var has_pl = false
             var vi: i64 = 0
             while vi < nv {
-                let vsym: i64 = g_n_sym0[ast_child(it, vi)]
+                let vn = ast_child(it, vi)
+                if g_n_i0[vn] > 0 { has_pl = true }
+                let vsym: i64 = g_n_sym0[vn]
                 let vk = (mid << 32) | (vsym & 0xFFFFFFFF)
                 let prev = g_var_seen.get_or(vk, -1)
                 if prev >= 0 && prev != it { g_var_ambig.insert(vk, 1) }
                 else { g_var_seen.insert(vk, it) }
                 vi += 1
             }
+            if has_pl { g_enum_has_payload.insert(it) }
         }
         i += 1
     }
@@ -5925,12 +7782,71 @@ pub fn check_module(mod_node: i64) -> i64 {
         } else if k == NK_IMPL {
             let target_sym: i64 = g_n_sym0[it]
             let mn = ast_clen(it)
+            var has_drop = false
             var j: i64 = 0
             while j < mn {
                 let mf = ast_child(it, j)
-                let pair = sym_concat_dot(target_sym, g_n_sym0[mf])
+                let msym: i64 = g_n_sym0[mf]
+                if msym == SYM_DROP { has_drop = true }
+                let pair = sym_concat_dot(target_sym, msym)
                 g_impl_fn.insert((mid << 32) | (pair & 0xFFFFFFFF), mf)
                 j += 1
+            }
+            if has_drop {
+                let snode = mod_resolve_local_sym(mid, target_sym)
+                if snode >= 0 && g_n_kind[snode] == NK_STRUCT {
+                    g_struct_has_drop.insert(snode)
+                }
+            }
+        }
+        i += 1
+    }
+
+    // Pass 1.5: resolve and validate `copy struct` declarations (fixpoint for nested copy structs)
+    var cp_iter: i64 = 0
+    var cp_changed = true
+    while cp_changed && cp_iter < 8 {
+        cp_changed = false
+        cp_iter += 1
+        i = 0
+        while i < n {
+            let it = ast_child(mod_node, i)
+            if g_n_kind[it] == NK_STRUCT && (g_n_i0[it] & STRUCT_COPY) != 0 && !g_struct_is_copy.contains(it) {
+                if !g_struct_has_drop.contains(it) {
+                    var all_copy = true
+                    var fi: i64 = 0
+                    while fi < ast_clen(it) {
+                        if !chk_is_copy_type_node(g_n_i0[ast_child(it, fi)]) { all_copy = false; break }
+                        fi += 1
+                    }
+                    if all_copy {
+                        g_struct_is_copy.insert(it)
+                        cp_changed = true
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    i = 0
+    while i < n {
+        let it = ast_child(mod_node, i)
+        let mid: i64 = g_n_mod[it]
+        if g_n_kind[it] == NK_STRUCT && (g_n_i0[it] & STRUCT_COPY) != 0 && g_mod_from_gmeta[mid] == 0 {
+            if g_struct_has_drop.contains(it) {
+                diag_error(
+                    "invalid_copy_struct",
+                    str.concat("`copy struct ", str.concat(sym_str(g_n_sym0[it]), "` cannot implement `__drop`")),
+                    g_n_start[it], g_n_end[it],
+                    "remove `copy` or remove `fn __drop`"
+                )
+            } else if !g_struct_is_copy.contains(it) {
+                diag_error(
+                    "invalid_copy_struct",
+                    str.concat("`copy struct ", str.concat(sym_str(g_n_sym0[it]), "` contains a non-copy field")),
+                    g_n_start[it], g_n_end[it],
+                    "every field of a `copy struct` must be a primitive, unit enum, or another `copy struct`"
+                )
             }
         }
         i += 1
@@ -6004,6 +7920,12 @@ pub fn check_module(mod_node: i64) -> i64 {
             g_loop_starts.clear()
             g_cur_fn_is_main_or_test = 1
             g_cur_fn_ret_is_ref = 0
+            g_cur_fn_ret_is_mut_ref = 0
+            g_cur_fn_ret_prov = 0
+            g_cur_fn_ret_allows_static = 0
+            g_cur_fn_ret_has_prov = 0
+            g_cur_fn_is_drop = 0
+            g_cur_fn_is_generic_tmpl = 0
             g_cur_fn_ret_ty = TY_ANY
             g_cur_fn_ret_ty_node = -1
             g_cur_fn_ret_tnode = 0
@@ -6012,7 +7934,11 @@ pub fn check_module(mod_node: i64) -> i64 {
             g_cur_fn_ret_refine = -1
             g_cur_owner_sym = 0
             g_cur_owner_tnode = 0
+            g_cur_blk_depth = 0
+            g_cur_arena_depth = 0
+            g_arena_loc_marks.clear()
             g_chk_checking_tail = 0
+            g_chk_in_ret_pos = 0
             g_cur_fn_effs.clear()
             g_active_with_effs.clear()
             let _ = check_block(g_n_i0[it])

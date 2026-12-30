@@ -10,7 +10,7 @@ static mut hits: i64 = 0
 static mut calls: i64 = 0
 
 @server
-fn echo(value: str) -> str { value }
+fn echo(value: str) -> str { str.concat(value, "") }
 
 @server
 fn format_message(author: str, message: str) -> str {

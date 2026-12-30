@@ -915,10 +915,15 @@ fn pg_config_hex(c: i64) -> i64 {
     -1
 }
 
+fn pg_sdup(s: str) -> str {
+    if str.len(s) == 0 { return "" }
+    str.concat(s, "")
+}
+
 // Decode individual components only after splitting URI delimiters. '+' is literal.
 fn pg_url_decode(mut cfg: PgConfig, s: str) -> str {
     let n = str.len(s)
-    if str.find(s, "%") < 0 { return s }
+    if str.find(s, "%") < 0 { return pg_sdup(s) }
     var sb = StringBuilder.with_capacity(n)
     var i: i64 = 0
     while i < n {
@@ -1153,13 +1158,13 @@ impl PgConfig {
     /// Number of endpoints in connection order. Index zero is the primary host field.
     pub fn host_count(self) -> i64 { self.alternates.len() + 1 }
 
-    pub fn host_at(self, i: i64) -> str {
+    pub fn host_at(self, i: i64) -> ref str of(self) {
         if i == 0 { return self.host }
         if i < 1 || i > self.alternates.len() { return "" }
         self.alternates[i - 1].host
     }
 
-    pub fn hostaddr_at(self, i: i64) -> str {
+    pub fn hostaddr_at(self, i: i64) -> ref str of(self) {
         if i == 0 { return self.hostaddr }
         if i < 1 || i > self.alternates.len() { return "" }
         self.alternates[i - 1].addr
@@ -1213,7 +1218,7 @@ impl PgConfig {
 
     /// A stable diagnostic with no connection values, or "" for a usable configuration.
     pub fn validation_error(self) -> str {
-        if self.parse_error != "" { return self.parse_error }
+        if self.parse_error != "" { return pg_sdup(self.parse_error) }
         let target = self.target_session_attrs
         if target != "any" && target != "read-write" && target != "read-only" &&
            target != "primary" && target != "standby" && target != "prefer-standby" {
@@ -1467,7 +1472,7 @@ impl PgConfig {
 
     /// Sets custom TLS configuration (e.g. custom CA PEM or client certificates).
     /// Non-empty CA or client credentials on `tls_cfg` override `PGSSLROOTCERT` / `PGSSLCERT` / `PGSSLKEY`.
-    pub fn with_tls(mut self, tls_cfg: TlsConfig) -> PgConfig {
+    pub fn with_tls(take self, tls_cfg: TlsConfig) -> PgConfig {
         self.tls_cfg = tls_cfg.copy()
         if str.len(tls_cfg.ca_pem) > 0 { self.sslrootcert = "" }
         if str.len(tls_cfg.client_cert_pem) > 0 || str.len(tls_cfg.client_key_pem) > 0 ||
@@ -1479,23 +1484,23 @@ impl PgConfig {
     }
 
     /// Sets the PEM root CA file path (`sslrootcert`) used to verify the server certificate.
-    pub fn with_sslrootcert(mut self, path: str) -> PgConfig {
-        self.sslrootcert = path
+    pub fn with_sslrootcert(take self, path: str) -> PgConfig {
+        self.sslrootcert = pg_sdup(path)
         self
     }
 
     /// Configures mutual TLS client certificate and private key file paths (`sslcert` and `sslkey`).
     /// Ignored when `sslmode=disable`. On Unix, the key file must have private permissions (`0600`, or `0640` if owned by root).
-    pub fn with_client_cert(mut self, cert_path: str, key_path: str) -> PgConfig {
-        self.sslcert = cert_path
-        self.sslkey = key_path
+    pub fn with_client_cert(take self, cert_path: str, key_path: str) -> PgConfig {
+        self.sslcert = pg_sdup(cert_path)
+        self.sslkey = pg_sdup(key_path)
         self.tls_cfg = self.tls_cfg.copy().with_client_cert_pem("", "")
         self
     }
 
     /// Configures mutual TLS client certificate chain and private key directly from PEM strings.
     /// Overrides any `sslcert`/`sslkey` file paths or `PGSSLCERT`/`PGSSLKEY` environment variables.
-    pub fn with_client_cert_pem(mut self, cert_pem: str, key_pem: str) -> PgConfig {
+    pub fn with_client_cert_pem(take self, cert_pem: str, key_pem: str) -> PgConfig {
         self.sslcert = ""
         self.sslkey = ""
         self.tls_cfg = self.tls_cfg.copy().with_client_cert_pem(cert_pem, key_pem)
@@ -1503,37 +1508,37 @@ impl PgConfig {
     }
 
     /// Sets connection timeout in milliseconds.
-    pub fn with_timeout_ms(mut self, ms: i64) -> PgConfig {
+    pub fn with_timeout_ms(take self, ms: i64) -> PgConfig {
         self.timeout_ms = ms
         self
     }
 
     /// Sets `sslmode` (`SSL_DISABLE`, `SSL_PREFER`, `SSL_REQUIRE`, `SSL_VERIFY_CA`, `SSL_VERIFY_FULL`).
-    pub fn with_sslmode(mut self, mode: i64) -> PgConfig {
+    pub fn with_sslmode(take self, mode: i64) -> PgConfig {
         self.sslmode = mode
         self
     }
 
     /// Sets the SCRAM channel binding policy ("disable", "prefer", or "require").
-    pub fn with_channel_binding(mut self, policy: str) -> PgConfig {
-        self.channel_binding = policy
+    pub fn with_channel_binding(take self, policy: str) -> PgConfig {
+        self.channel_binding = pg_sdup(policy)
         self
     }
 
     /// Sets the `.pgpass` file path (`passfile`).
-    pub fn with_passfile(mut self, path: str) -> PgConfig {
-        self.passfile = path
+    pub fn with_passfile(take self, path: str) -> PgConfig {
+        self.passfile = pg_sdup(path)
         self
     }
 
     /// Sets PostgreSQL server startup options (`options` / `PGOPTIONS`).
-    pub fn with_options(mut self, opts: str) -> PgConfig {
-        self.options = opts
+    pub fn with_options(take self, opts: str) -> PgConfig {
+        self.options = pg_sdup(opts)
         self
     }
 
     /// Configures TCP keepalives (`enable`, `idle_sec`, `interval_sec`, `count`).
-    pub fn with_keepalives(mut self, enable: bool, idle_sec: i64, interval_sec: i64, count: i64) -> PgConfig {
+    pub fn with_keepalives(take self, enable: bool, idle_sec: i64, interval_sec: i64, count: i64) -> PgConfig {
         self.keepalives = if enable { 1 } else { 0 }
         self.keepalives_idle = idle_sec
         self.keepalives_interval = interval_sec
@@ -1542,8 +1547,8 @@ impl PgConfig {
     }
 
     /// Sets multi-host load balancing mode ("disable" or "random").
-    pub fn with_load_balance_hosts(mut self, mode: str) -> PgConfig {
-        self.load_balance_hosts = mode
+    pub fn with_load_balance_hosts(take self, mode: str) -> PgConfig {
+        self.load_balance_hosts = pg_sdup(mode)
         self
     }
 }
@@ -1564,11 +1569,11 @@ pub struct PgNotice {
 
 impl PgNotice {
     pub fn is_valid(self) -> bool { self.valid }
-    pub fn severity(self) -> str { self.sev }
-    pub fn sqlstate(self) -> str { self.code }
-    pub fn message(self) -> str { self.msg }
-    pub fn detail(self) -> str { self.det }
-    pub fn hint(self) -> str { self.hnt }
+    pub fn severity(self) -> ref str of(self) { self.sev }
+    pub fn sqlstate(self) -> ref str of(self) { self.code }
+    pub fn message(self) -> ref str of(self) { self.msg }
+    pub fn detail(self) -> ref str of(self) { self.det }
+    pub fn hint(self) -> ref str of(self) { self.hnt }
 }
 
 fn pg_notice_empty() -> PgNotice {
@@ -1586,8 +1591,8 @@ pub struct PgNotify {
 impl PgNotify {
     pub fn is_valid(self) -> bool { self.valid }
     pub fn pid(self) -> i64 { self.backend_pid }
-    pub fn channel(self) -> str { self.chan }
-    pub fn payload(self) -> str { self.data }
+    pub fn channel(self) -> ref str of(self) { self.chan }
+    pub fn payload(self) -> ref str of(self) { self.data }
 }
 
 fn pg_notify_empty() -> PgNotify {
@@ -1793,8 +1798,8 @@ impl PgArray {
         var dims = Vec.with_capacity(sizes.len())
         var bounds = Vec.with_capacity(lower.len())
         for i in 0..sizes.len() { dims.push(sizes[i]); bounds.push(lower[i]) }
-        self.dimensions = dims
-        self.lower_bounds = bounds
+        self.dimensions = take dims
+        self.lower_bounds = take bounds
         true
     }
 
@@ -2713,20 +2718,20 @@ pub struct PgConn {
     open_portals: i64,
 }
 
-fn pg_conn_empty(cfg: PgConfig) -> PgConn {
-    pg_conn_init(cfg, true)
+fn pg_conn_empty(take cfg: PgConfig) -> PgConn {
+    pg_conn_init(take cfg, true)
 }
 
 // A failed pool checkout still has a normal, inspectable connection object,
 // but it never needs space for network traffic or prepared statements.
-fn pg_conn_init(cfg: PgConfig, reserve: bool) -> PgConn {
+fn pg_conn_init(take cfg: PgConfig, reserve: bool) -> PgConn {
     let statements = if reserve { 32 } else { 0 }
     let columns = if reserve { 128 } else { 0 }
     PgConn {
         valid: false, closed: true, is_tls: false, channel_bound: false,
         sock: TcpStream.from_fd(-1),
         tls: TlsStream.empty(),
-        cfg: cfg,
+        cfg: take cfg,
         rx_buf: Bytes.with_capacity(if reserve { 262144 } else { 0 }),
         rx_pos: 0,
         tx_buf: Bytes.with_capacity(if reserve { 32768 } else { 0 }),
@@ -2975,8 +2980,8 @@ fn pg_parse_error_fields(mut c: PgConn, body_off: i64, body_len: i64, is_err: bo
                     nd.push(c.notice_dets.get(i))
                     nh.push(c.notice_hints.get(i))
                 }
-                c.notice_sevs = ns; c.notice_codes = nc; c.notice_msgs = nm
-                c.notice_dets = nd; c.notice_hints = nh; c.notice_head = 0
+                c.notice_sevs = take ns; c.notice_codes = take nc; c.notice_msgs = take nm
+                c.notice_dets = take nd; c.notice_hints = take nh; c.notice_head = 0
             }
         }
         c.notice_sevs.push(final_sev)
@@ -3536,8 +3541,10 @@ fn pg_do_handshake(mut c: PgConn, mut auth_failed: bool) -> bool {
         }
         if upgrade {
             let tcfg = tls_prep.cfg
-            let ts = if cfg.channel_binding == "disable" { TlsStream.wrap_client(c.sock, cfg.host, tcfg) }
-                else { TlsStream.wrap_client_bound(c.sock, cfg.host, tcfg, mut endpoint) }
+            let sock = TcpStream.from_fd(c.sock.fd)
+            c.sock.fd = -1
+            let ts = if cfg.channel_binding == "disable" { TlsStream.wrap_client(take sock, cfg.host, tcfg) }
+                else { TlsStream.wrap_client_bound(take sock, cfg.host, tcfg, mut endpoint) }
             if !ts.is_valid() {
                 let prefix = if cfg.ssl_direct { "PostgreSQL direct TLS 1.3 handshake failed: " }
                     else { "PostgreSQL TLS 1.3 handshake failed: " }
@@ -3744,39 +3751,39 @@ fn pg_do_handshake(mut c: PgConn, mut auth_failed: bool) -> bool {
 // always uses that endpoint, even when the original configuration is reused.
 fn pg_endpoint_config(cfg: PgConfig, i: i64) -> PgConfig {
     PgConfig {
-        host: cfg.host_at(i), hostaddr: cfg.hostaddr_at(i), port: cfg.port_at(i),
-        target_session_attrs: cfg.target_session_attrs,
-        channel_binding: cfg.channel_binding,
-        sslrootcert: cfg.sslrootcert, sslcert: cfg.sslcert, sslkey: cfg.sslkey,
-        passfile: cfg.passfile, options: cfg.options, gssencmode: cfg.gssencmode,
+        host: pg_sdup(cfg.host_at(i)), hostaddr: pg_sdup(cfg.hostaddr_at(i)), port: cfg.port_at(i),
+        target_session_attrs: pg_sdup(cfg.target_session_attrs),
+        channel_binding: pg_sdup(cfg.channel_binding),
+        sslrootcert: pg_sdup(cfg.sslrootcert), sslcert: pg_sdup(cfg.sslcert), sslkey: pg_sdup(cfg.sslkey),
+        passfile: pg_sdup(cfg.passfile), options: pg_sdup(cfg.options), gssencmode: pg_sdup(cfg.gssencmode),
         keepalives: cfg.keepalives, keepalives_idle: cfg.keepalives_idle,
         keepalives_interval: cfg.keepalives_interval, keepalives_count: cfg.keepalives_count,
-        load_balance_hosts: cfg.load_balance_hosts,
+        load_balance_hosts: pg_sdup(cfg.load_balance_hosts),
         alternates: Vec[PgEndpoint].new(), port_list: "",
-        user: cfg.user, password: cfg.password, database: cfg.database,
+        user: pg_sdup(cfg.user), password: pg_sdup(cfg.password), database: pg_sdup(cfg.database),
         sslmode: cfg.sslmode, ssl_direct: cfg.ssl_direct, timeout_ms: cfg.timeout_ms,
-        app_name: cfg.app_name, tls_cfg: cfg.tls_cfg.copy(), parse_error: "",
+        app_name: pg_sdup(cfg.app_name), tls_cfg: cfg.tls_cfg.copy(), parse_error: "",
     }
 }
 
 fn pg_config_clone(cfg: PgConfig) -> PgConfig {
     var alts = Vec[PgEndpoint].with_capacity(cfg.alternates.len())
     for e in cfg.alternates {
-        alts.push(PgEndpoint { host: e.host, addr: e.addr, port: e.port })
+        alts.push(PgEndpoint { host: pg_sdup(e.host), addr: pg_sdup(e.addr), port: e.port })
     }
     PgConfig {
-        host: cfg.host, hostaddr: cfg.hostaddr, port: cfg.port,
-        target_session_attrs: cfg.target_session_attrs,
-        channel_binding: cfg.channel_binding,
-        sslrootcert: cfg.sslrootcert, sslcert: cfg.sslcert, sslkey: cfg.sslkey,
-        passfile: cfg.passfile, options: cfg.options, gssencmode: cfg.gssencmode,
+        host: pg_sdup(cfg.host), hostaddr: pg_sdup(cfg.hostaddr), port: cfg.port,
+        target_session_attrs: pg_sdup(cfg.target_session_attrs),
+        channel_binding: pg_sdup(cfg.channel_binding),
+        sslrootcert: pg_sdup(cfg.sslrootcert), sslcert: pg_sdup(cfg.sslcert), sslkey: pg_sdup(cfg.sslkey),
+        passfile: pg_sdup(cfg.passfile), options: pg_sdup(cfg.options), gssencmode: pg_sdup(cfg.gssencmode),
         keepalives: cfg.keepalives, keepalives_idle: cfg.keepalives_idle,
         keepalives_interval: cfg.keepalives_interval, keepalives_count: cfg.keepalives_count,
-        load_balance_hosts: cfg.load_balance_hosts,
-        alternates: alts, port_list: cfg.port_list,
-        user: cfg.user, password: cfg.password, database: cfg.database,
+        load_balance_hosts: pg_sdup(cfg.load_balance_hosts),
+        alternates: take alts, port_list: pg_sdup(cfg.port_list),
+        user: pg_sdup(cfg.user), password: pg_sdup(cfg.password), database: pg_sdup(cfg.database),
         sslmode: cfg.sslmode, ssl_direct: cfg.ssl_direct, timeout_ms: cfg.timeout_ms,
-        app_name: cfg.app_name, tls_cfg: cfg.tls_cfg.copy(), parse_error: cfg.parse_error,
+        app_name: pg_sdup(cfg.app_name), tls_cfg: cfg.tls_cfg.copy(), parse_error: pg_sdup(cfg.parse_error),
     }
 }
 
@@ -3808,8 +3815,8 @@ fn pg_session_matches(mut c: PgConn, target: str) -> bool {
 
 // Attempts share the wire buffers but no authentication, status or unread
 // messages from a failed peer. Each transport is closed before the next dial.
-fn pg_next_endpoint(mut c: PgConn, peer: PgConfig) {
-    c.cfg = peer
+fn pg_next_endpoint(mut c: PgConn, take peer: PgConfig) {
+    c.cfg = take peer
     c.is_tls = false
     c.channel_bound = false
     c.backend_pid = 0
@@ -3938,7 +3945,7 @@ fn pg_compact_params(mut p: PgParams) {
         p.slots[i] = (compact.len() << 1) | (entry & 1)
         compact.push_bytes_slice(p.wire, off, pg_value_span(p.wire, off))
     }
-    p.wire = compact
+    p.wire = take compact
     p.discarded = 0
 }
 
@@ -4420,7 +4427,7 @@ impl PgStmt {
     pub fn ok(self) -> bool { self.is_valid() && self.params.error == "" && self.conn.last_ok }
 
     /// Returns the last error message.
-    pub fn last_error(self) -> str {
+    pub fn last_error(self) -> ref str of(self) {
         if self.params.error != "" { return self.params.error }
         self.conn.last_err
     }
@@ -4441,7 +4448,7 @@ impl PgStmt {
 
     /// Clears all slots to NULL, rewinds the argument cursor and clears binding errors.
     @inline
-    pub fn reset(mut self) -> PgStmt {
+    pub fn reset(mut self) -> ref mut PgStmt of(self) {
         self.next_bind = 1
         self.bound_count = 0
         self.params.wire.set_len(PG_WIRE_PAD)
@@ -4454,7 +4461,7 @@ impl PgStmt {
         self
     }
 
-    pub fn clear_bindings(mut self) -> PgStmt { self.reset() }
+    pub fn clear_bindings(mut self) -> ref mut PgStmt of(self) { self.reset() }
 
     fn bind_error(mut self, msg: str) {
         self.params.error = msg
@@ -4496,7 +4503,7 @@ impl PgStmt {
     /// range go through PostgreSQL's parser so overflow cannot silently wrap.
     @hot
     @inline
-    pub fn bind_i64(mut self, idx: i64, v: i64) -> PgStmt {
+    pub fn bind_i64(mut self, idx: i64, v: i64) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if hint.unlikely(oid < 0) { return self }
         if ((oid == OID_INT4 || oid == OID_DATE) && v >= -2147483648 && v <= 2147483647) ||
@@ -4521,7 +4528,7 @@ impl PgStmt {
 
     /// Bind DATE and TIMESTAMP in local calendar time, TIMESTAMPTZ as a UTC
     /// instant. Sub-microsecond precision is truncated on the wire.
-    pub fn bind_datetime(mut self, idx: i64, dt: DateTime) -> PgStmt {
+    pub fn bind_datetime(mut self, idx: i64, dt: DateTime) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         if !dt.is_valid() || dt.year < -4713 || dt.year > 5874897 ||
@@ -4549,7 +4556,7 @@ impl PgStmt {
         self.bind_i64(idx, seconds * 1000000 + sub)
     }
 
-    pub fn arg_datetime(mut self, dt: DateTime) -> PgStmt {
+    pub fn arg_datetime(mut self, dt: DateTime) -> ref mut PgStmt of(self) {
         let idx = self.next_bind
         self.next_bind += 1
         self.bind_datetime(idx, dt)
@@ -4558,7 +4565,7 @@ impl PgStmt {
     /// Bind a floating-point number in the server's declared precision.
     @hot
     @inline
-    pub fn bind_f64(mut self, idx: i64, v: f64) -> PgStmt {
+    pub fn bind_f64(mut self, idx: i64, v: f64) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if hint.unlikely(oid < 0) { return self }
         if oid == OID_FLOAT8 {
@@ -4576,7 +4583,7 @@ impl PgStmt {
     /// Bind a boolean to one-based $idx.
     @hot
     @inline
-    pub fn bind_bool(mut self, idx: i64, v: bool) -> PgStmt {
+    pub fn bind_bool(mut self, idx: i64, v: bool) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if hint.unlikely(oid < 0) { return self }
         let binary = oid == OID_BOOL || oid == 0
@@ -4589,7 +4596,7 @@ impl PgStmt {
     /// automatically for TEXT, VARCHAR, BPCHAR, NAME, JSON, JSONB, XML and UUID parameters.
     @hot
     @inline
-    pub fn bind_str(mut self, idx: i64, s: str) -> PgStmt {
+    pub fn bind_str(mut self, idx: i64, s: str) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if hint.unlikely(oid < 0) { return self }
         if hint.likely(oid == OID_TEXT || oid == OID_VARCHAR || oid == OID_BPCHAR || oid == OID_NAME || oid == OID_JSON || oid == OID_XML || oid == OID_CHAR) {
@@ -4624,7 +4631,7 @@ impl PgStmt {
     }
 
     /// Bind a UUID string in binary 16-byte wire format.
-    pub fn bind_uuid(mut self, idx: i64, s: str) -> PgStmt {
+    pub fn bind_uuid(mut self, idx: i64, s: str) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         if oid != OID_UUID && oid != 0 {
@@ -4642,13 +4649,13 @@ impl PgStmt {
         self
     }
 
-    pub fn arg_uuid(mut self, s: str) -> PgStmt {
+    pub fn arg_uuid(mut self, s: str) -> ref mut PgStmt of(self) {
         let idx = self.next_bind; self.next_bind += 1
         self.bind_uuid(idx, s)
     }
 
     /// Bind a JSON/JSONB UTF-8 document in binary wire format (`0x01` + UTF-8 for JSONB).
-    pub fn bind_jsonb(mut self, idx: i64, s: str) -> PgStmt {
+    pub fn bind_jsonb(mut self, idx: i64, s: str) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         if oid == OID_JSON { return self.bind_str(idx, s) }
@@ -4670,13 +4677,13 @@ impl PgStmt {
         self
     }
 
-    pub fn arg_jsonb(mut self, s: str) -> PgStmt {
+    pub fn arg_jsonb(mut self, s: str) -> ref mut PgStmt of(self) {
         let idx = self.next_bind; self.next_bind += 1
         self.bind_jsonb(idx, s)
     }
 
     /// Bind an exact decimal string (`"123.4500"`, `"NaN"`, `"Infinity"`, `"-Infinity"`) in PostgreSQL binary NUMERIC format.
-    pub fn bind_numeric(mut self, idx: i64, s: str) -> PgStmt {
+    pub fn bind_numeric(mut self, idx: i64, s: str) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         if oid != OID_NUMERIC && oid != 0 {
@@ -4694,14 +4701,14 @@ impl PgStmt {
         self
     }
 
-    pub fn arg_numeric(mut self, s: str) -> PgStmt {
+    pub fn arg_numeric(mut self, s: str) -> ref mut PgStmt of(self) {
         let idx = self.next_bind; self.next_bind += 1
         self.bind_numeric(idx, s)
     }
 
     /// Copy raw binary data (e.g. BYTEA) into the statement at one-based $idx.
     @inline
-    pub fn bind_bytes(mut self, idx: i64, b: Bytes) -> PgStmt {
+    pub fn bind_bytes(mut self, idx: i64, b: Bytes) -> ref mut PgStmt of(self) {
         if self.param_oid(idx) < 0 { return self }
         self.start_param(idx, true)
         if b.len() > PG_BIND_LIMIT - 4 - (self.params.wire.len() - PG_WIRE_PAD - self.params.discarded) {
@@ -4746,7 +4753,7 @@ impl PgStmt {
 
     // Preserve a valid length prefix for indexed replacements even when a
     // later element fails. The binding error prevents execution until reset.
-    fn array_error(mut self, pos: i64, msg: str) -> PgStmt {
+    fn array_error(mut self, pos: i64, msg: str) -> ref mut PgStmt of(self) {
         self.params.wire.truncate(pos)
         self.params.wire.push_u32_be(-1)
         self.bind_error(msg)
@@ -4756,7 +4763,7 @@ impl PgStmt {
     /// Bind an owned snapshot of a smallint[], integer[], bigint[] or oid[].
     /// Reject elements outside the declared PostgreSQL type's range.
     @hot
-    pub fn bind_i64_array(mut self, idx: i64, values: Vec[i64]) -> PgStmt {
+    pub fn bind_i64_array(mut self, idx: i64, values: Vec[i64]) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         let elem = pg_array_element(oid)
@@ -4802,7 +4809,7 @@ impl PgStmt {
     /// Bind real[] or double precision[]. Reject finite values that would
     /// overflow real or round a nonzero value to zero.
     @hot
-    pub fn bind_f64_array(mut self, idx: i64, values: Vec[f64]) -> PgStmt {
+    pub fn bind_f64_array(mut self, idx: i64, values: Vec[f64]) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         let elem = pg_array_element(oid)
@@ -4837,7 +4844,7 @@ impl PgStmt {
     }
 
     /// Bind boolean[] in binary wire format (pass `Bytes` with 0/1 flags or `Vec[i64]` via `bind_bool_array`).
-    pub fn bind_bool_array(mut self, idx: i64, values: Vec[bool]) -> PgStmt {
+    pub fn bind_bool_array(mut self, idx: i64, values: Vec[bool]) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         if pg_array_element(oid) != OID_BOOL {
@@ -4856,7 +4863,7 @@ impl PgStmt {
     }
 
     /// Bind bytea[] in binary wire format.
-    pub fn bind_bytes_array(mut self, idx: i64, values: Vec[Bytes]) -> PgStmt {
+    pub fn bind_bytes_array(mut self, idx: i64, values: Vec[Bytes]) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         if pg_array_element(oid) != OID_BYTEA {
@@ -4880,7 +4887,7 @@ impl PgStmt {
     }
 
     /// Bind uuid[] in binary 16-byte-per-element wire format.
-    pub fn bind_uuid_array(mut self, idx: i64, values: StrVec) -> PgStmt {
+    pub fn bind_uuid_array(mut self, idx: i64, values: StrVec) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         if pg_array_element(oid) != OID_UUID {
@@ -4903,7 +4910,7 @@ impl PgStmt {
     }
 
     /// Bind UTF-8 text[], varchar[] or character[] without SQL or array-literal escaping.
-    pub fn bind_str_array(mut self, idx: i64, values: StrVec) -> PgStmt {
+    pub fn bind_str_array(mut self, idx: i64, values: StrVec) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         let elem = pg_array_element(oid)
@@ -4922,7 +4929,7 @@ impl PgStmt {
     }
 
     // Binary matrix encoder for rectangular `PgArray` of TEXT, BYTEA, BOOL, UUID, JSONB, NUMERIC, etc.
-    fn bind_binary_matrix(mut self, idx: i64, a: PgArray) -> PgStmt {
+    fn bind_binary_matrix(mut self, idx: i64, a: PgArray) -> ref mut PgStmt of(self) {
         self.start_param(idx, true)
         let start = self.params.wire.len()
         let dims = a.dimensions.len()
@@ -4999,7 +5006,7 @@ impl PgStmt {
     }
 
     /// Bind a rectangular PostgreSQL array, preserving NULLs and lower bounds.
-    pub fn bind_array(mut self, idx: i64, a: PgArray) -> PgStmt {
+    pub fn bind_array(mut self, idx: i64, a: PgArray) -> ref mut PgStmt of(self) {
         let oid = self.param_oid(idx)
         if oid < 0 { return self }
         if !a.is_valid() || pg_array_element(oid) != a.element_oid ||
@@ -5038,7 +5045,7 @@ impl PgStmt {
     }
 
     /// Bind the next parameter from an owned array.
-    pub fn arg_array(mut self, values: PgArray) -> PgStmt {
+    pub fn arg_array(mut self, values: PgArray) -> ref mut PgStmt of(self) {
         let idx = self.next_bind
         self.next_bind += 1
         self.bind_array(idx, values)
@@ -5046,7 +5053,7 @@ impl PgStmt {
 
     /// Bind the next parameter as a PostgreSQL integer array.
     @inline
-    pub fn arg_i64_array(mut self, values: Vec[i64]) -> PgStmt {
+    pub fn arg_i64_array(mut self, values: Vec[i64]) -> ref mut PgStmt of(self) {
         let idx = self.next_bind
         self.next_bind += 1
         self.bind_i64_array(idx, values)
@@ -5054,7 +5061,7 @@ impl PgStmt {
 
     /// Bind the next parameter as a PostgreSQL floating-point array.
     @inline
-    pub fn arg_f64_array(mut self, values: Vec[f64]) -> PgStmt {
+    pub fn arg_f64_array(mut self, values: Vec[f64]) -> ref mut PgStmt of(self) {
         let idx = self.next_bind
         self.next_bind += 1
         self.bind_f64_array(idx, values)
@@ -5062,7 +5069,7 @@ impl PgStmt {
 
     /// Bind the next parameter as a PostgreSQL boolean array.
     @inline
-    pub fn arg_bool_array(mut self, values: Vec[bool]) -> PgStmt {
+    pub fn arg_bool_array(mut self, values: Vec[bool]) -> ref mut PgStmt of(self) {
         let idx = self.next_bind
         self.next_bind += 1
         self.bind_bool_array(idx, values)
@@ -5070,7 +5077,7 @@ impl PgStmt {
 
     /// Bind the next parameter as a PostgreSQL bytea array.
     @inline
-    pub fn arg_bytes_array(mut self, values: Vec[Bytes]) -> PgStmt {
+    pub fn arg_bytes_array(mut self, values: Vec[Bytes]) -> ref mut PgStmt of(self) {
         let idx = self.next_bind
         self.next_bind += 1
         self.bind_bytes_array(idx, values)
@@ -5078,7 +5085,7 @@ impl PgStmt {
 
     /// Bind the next parameter as a PostgreSQL uuid array.
     @inline
-    pub fn arg_uuid_array(mut self, values: StrVec) -> PgStmt {
+    pub fn arg_uuid_array(mut self, values: StrVec) -> ref mut PgStmt of(self) {
         let idx = self.next_bind
         self.next_bind += 1
         self.bind_uuid_array(idx, values)
@@ -5086,7 +5093,7 @@ impl PgStmt {
 
     /// Bind the next parameter as a PostgreSQL string array.
     @inline
-    pub fn arg_str_array(mut self, values: StrVec) -> PgStmt {
+    pub fn arg_str_array(mut self, values: StrVec) -> ref mut PgStmt of(self) {
         let idx = self.next_bind
         self.next_bind += 1
         self.bind_str_array(idx, values)
@@ -5094,7 +5101,7 @@ impl PgStmt {
 
     /// Bind NULL to one-based $idx.
     @inline
-    pub fn bind_null(mut self, idx: i64) -> PgStmt {
+    pub fn bind_null(mut self, idx: i64) -> ref mut PgStmt of(self) {
         if self.param_oid(idx) < 0 { return self }
         self.start_param(idx, true)
         self.params.wire.push_u32_be(-1)
@@ -5104,40 +5111,40 @@ impl PgStmt {
     /// Auto-positional fluent binding (`$1`, `$2`, ...): `stmt.reset().arg_i64(1).arg_str("alice")`.
     @hot
     @inline
-    pub fn arg_i64(mut self, v: i64) -> PgStmt {
+    pub fn arg_i64(mut self, v: i64) -> ref mut PgStmt of(self) {
         let i = self.next_bind; self.next_bind = i + 1
         self.bind_i64(i, v)
     }
 
     @hot
     @inline
-    pub fn arg_f64(mut self, v: f64) -> PgStmt {
+    pub fn arg_f64(mut self, v: f64) -> ref mut PgStmt of(self) {
         let i = self.next_bind; self.next_bind = i + 1
         self.bind_f64(i, v)
     }
 
     @hot
     @inline
-    pub fn arg_bool(mut self, v: bool) -> PgStmt {
+    pub fn arg_bool(mut self, v: bool) -> ref mut PgStmt of(self) {
         let i = self.next_bind; self.next_bind = i + 1
         self.bind_bool(i, v)
     }
 
     @hot
     @inline
-    pub fn arg_str(mut self, s: str) -> PgStmt {
+    pub fn arg_str(mut self, s: str) -> ref mut PgStmt of(self) {
         let i = self.next_bind; self.next_bind = i + 1
         self.bind_str(i, s)
     }
 
     @inline
-    pub fn arg_bytes(mut self, b: Bytes) -> PgStmt {
+    pub fn arg_bytes(mut self, b: Bytes) -> ref mut PgStmt of(self) {
         let i = self.next_bind; self.next_bind = i + 1
         self.bind_bytes(i, b)
     }
 
     @inline
-    pub fn arg_null(mut self) -> PgStmt {
+    pub fn arg_null(mut self) -> ref mut PgStmt of(self) {
         let i = self.next_bind; self.next_bind = i + 1
         self.bind_null(i)
     }
@@ -5593,7 +5600,7 @@ impl PgStmt {
 
     /// Opens a streaming PostgreSQL Extended Query portal cursor for bounded-memory batch fetching
     /// (`while cursor.fetch(1000) { let batch = cursor.rows(); ... }`).
-    pub fn open_cursor(mut self) -> PgCursor {
+    pub fn open_cursor(mut self) -> PgCursor of(self) {
         if !self.usable() {
             return PgCursor { conn: self.conn, generation: self.generation, epoch: self.epoch, sid: -1, portal: "", done: true, cur_rows: pg_rows_empty() }
         }
@@ -5780,7 +5787,7 @@ impl PgCursor {
     }
 
     /// Returns the batch fetched by the last `fetch()` call.
-    pub fn rows(self) -> PgRows { self.cur_rows }
+    pub fn rows(self) -> ref PgRows of(self) { self.cur_rows }
 
     /// Closes the portal and sends `Sync` to restore connection ReadyForQuery state.
     pub fn close(mut self) {
@@ -5833,7 +5840,7 @@ pub struct PgPipeline {
 impl PgPipeline {
     /// Queue a snapshot of the bound statement. Invalid input cancels the batch.
     @hot
-    pub fn push_stmt(mut self, stmt: PgStmt) -> PgPipeline {
+    pub fn push_stmt(mut self, stmt: PgStmt) -> ref mut PgPipeline of(self) {
         if self.flushed || self.failed { return self }
         if self.epoch != self.conn.stmt_epoch || !stmt.is_valid() || stmt.conn != self.conn ||
            self.conn.in_copy || self.conn.out_copy {
@@ -6046,7 +6053,7 @@ impl PgPipeline {
     }
 
     /// Returns the `PgRows` from the most recent `pipe.next()` result.
-    pub fn rows(self) -> PgRows { self.cur_rows }
+    pub fn rows(self) -> ref PgRows of(self) { self.cur_rows }
 
     /// Returns affected row count from the most recent `pipe.next()` result.
     @inline
@@ -6555,7 +6562,7 @@ impl PgBinaryCopy {
     /// Start a row. A short previous row aborts the stream.
     @hot
     @inline
-    pub fn row(mut self) -> PgBinaryCopy {
+    pub fn row(mut self) -> ref mut PgBinaryCopy of(self) {
         if hint.unlikely(!self.is_valid()) { return self }
         if hint.unlikely(self.remaining != 0) { self.fail("binary COPY row missing fields"); return self }
         let threshold = if self.flushed_first { 32768 } else { 8192 }
@@ -6587,13 +6594,13 @@ impl PgBinaryCopy {
     }
 
     @inline
-    pub fn null(mut self) -> PgBinaryCopy {
+    pub fn null(mut self) -> ref mut PgBinaryCopy of(self) {
         if self.field(-1) { self.buf.push_u32_be(-1) }
         self
     }
 
     @inline
-    pub fn i16(mut self, v: i64) -> PgBinaryCopy {
+    pub fn i16(mut self, v: i64) -> ref mut PgBinaryCopy of(self) {
         if hint.unlikely(v < -32768 || v > 32767) { self.fail("binary COPY int2 out of range") }
         else if self.field(2) { self.buf.push_u32_be(2); self.buf.push_u16_be(v) }
         self
@@ -6601,7 +6608,7 @@ impl PgBinaryCopy {
 
     @hot
     @inline
-    pub fn i32(mut self, v: i64) -> PgBinaryCopy {
+    pub fn i32(mut self, v: i64) -> ref mut PgBinaryCopy of(self) {
         if hint.unlikely(v < -2147483648 || v > 2147483647) { self.fail("binary COPY int4 out of range") }
         else if hint.likely(self.field(4)) { pg_wire_push_len_u32_be(mut self.buf, v) }
         self
@@ -6609,41 +6616,41 @@ impl PgBinaryCopy {
 
     @hot
     @inline
-    pub fn i64(mut self, v: i64) -> PgBinaryCopy {
+    pub fn i64(mut self, v: i64) -> ref mut PgBinaryCopy of(self) {
         if hint.likely(self.field(8)) { pg_wire_push_len_u64_be(mut self.buf, v) }
         self
     }
 
     @inline
-    pub fn f32(mut self, v: f64) -> PgBinaryCopy {
+    pub fn f32(mut self, v: f64) -> ref mut PgBinaryCopy of(self) {
         if self.field(4) { pg_wire_push_len_u32_be(mut self.buf, math.f32_to_bits(v)) }
         self
     }
 
     @hot
     @inline
-    pub fn f64(mut self, v: f64) -> PgBinaryCopy {
+    pub fn f64(mut self, v: f64) -> ref mut PgBinaryCopy of(self) {
         if hint.likely(self.field(8)) { pg_wire_push_len_u64_be(mut self.buf, math.f64_to_bits(v)) }
         self
     }
 
     @hot
     @inline
-    pub fn bool(mut self, v: bool) -> PgBinaryCopy {
+    pub fn bool(mut self, v: bool) -> ref mut PgBinaryCopy of(self) {
         if hint.likely(self.field(1)) { pg_wire_push_len_u8(mut self.buf, if v { 1 } else { 0 }) }
         self
     }
 
     @hot
     @inline
-    pub fn str(mut self, v: str) -> PgBinaryCopy {
+    pub fn str(mut self, v: str) -> ref mut PgBinaryCopy of(self) {
         let n = str.len(v)
         if hint.likely(self.field(n)) { pg_wire_push_len_str(mut self.buf, v, n) }
         self
     }
 
     /// Write a DATE column in 4-byte binary format.
-    pub fn date(mut self, dt: DateTime) -> PgBinaryCopy {
+    pub fn date(mut self, dt: DateTime) -> ref mut PgBinaryCopy of(self) {
         if !dt.is_valid() { self.fail("invalid binary COPY date"); return self }
         let seconds = dt.to_unix_sec() - 946684800 + dt.offset_secs
         var days = seconds / 86400
@@ -6652,21 +6659,21 @@ impl PgBinaryCopy {
     }
 
     /// Write a TIMESTAMP column (wall calendar time) in 8-byte binary format.
-    pub fn timestamp(mut self, dt: DateTime) -> PgBinaryCopy {
+    pub fn timestamp(mut self, dt: DateTime) -> ref mut PgBinaryCopy of(self) {
         if !dt.is_valid() { self.fail("invalid binary COPY timestamp"); return self }
         let seconds = dt.to_unix_sec() - 946684800 + dt.offset_secs
         self.i64(seconds * 1000000 + dt.nanos / 1000)
     }
 
     /// Write a TIMESTAMPTZ column (UTC instant) in 8-byte binary format.
-    pub fn timestamptz(mut self, dt: DateTime) -> PgBinaryCopy {
+    pub fn timestamptz(mut self, dt: DateTime) -> ref mut PgBinaryCopy of(self) {
         if !dt.is_valid() { self.fail("invalid binary COPY timestamptz"); return self }
         let seconds = dt.to_unix_sec() - 946684800
         self.i64(seconds * 1000000 + dt.nanos / 1000)
     }
 
     /// Write a UUID column in 16-byte binary format.
-    pub fn uuid(mut self, s: str) -> PgBinaryCopy {
+    pub fn uuid(mut self, s: str) -> ref mut PgBinaryCopy of(self) {
         var u16 = Bytes.with_capacity(16)
         if !pg_parse_uuid_bytes(s, mut u16) { self.fail("invalid binary COPY UUID"); return self }
         if self.field(16) { self.buf.push_u32_be(16); self.buf.push_bytes(u16) }
@@ -6674,7 +6681,7 @@ impl PgBinaryCopy {
     }
 
     /// Write a JSONB column in binary format (`0x01` + UTF-8 JSON).
-    pub fn jsonb(mut self, s: str) -> PgBinaryCopy {
+    pub fn jsonb(mut self, s: str) -> ref mut PgBinaryCopy of(self) {
         let n = str.len(s)
         if self.field(1 + n) {
             self.buf.reserve(5 + n)
@@ -6686,7 +6693,7 @@ impl PgBinaryCopy {
     }
 
     /// Write a NUMERIC column in PostgreSQL binary numeric format.
-    pub fn numeric(mut self, s: str) -> PgBinaryCopy {
+    pub fn numeric(mut self, s: str) -> ref mut PgBinaryCopy of(self) {
         var enc_buf = Bytes.with_capacity(32)
         if !pg_encode_numeric_binary(s, mut enc_buf) { self.fail("invalid binary COPY numeric"); return self }
         if self.field(enc_buf.len()) { self.buf.push_u32_be(enc_buf.len()); self.buf.push_bytes(enc_buf) }
@@ -6694,7 +6701,7 @@ impl PgBinaryCopy {
     }
 
     /// Write a 1-D integer/oid array column (`elem_oid`: `OID_INT2`, `OID_INT4`, `OID_INT8`, or `OID_OID`).
-    pub fn i64_array(mut self, elem_oid: i64, values: Vec[i64]) -> PgBinaryCopy {
+    pub fn i64_array(mut self, elem_oid: i64, values: Vec[i64]) -> ref mut PgBinaryCopy of(self) {
         if elem_oid != OID_INT2 && elem_oid != OID_INT4 && elem_oid != OID_INT8 && elem_oid != OID_OID {
             self.fail("invalid binary COPY integer array element OID"); return self
         }
@@ -6721,7 +6728,7 @@ impl PgBinaryCopy {
     }
 
     /// Write a 1-D floating-point array column (`elem_oid`: `OID_FLOAT4` or `OID_FLOAT8`).
-    pub fn f64_array(mut self, elem_oid: i64, values: Vec[f64]) -> PgBinaryCopy {
+    pub fn f64_array(mut self, elem_oid: i64, values: Vec[f64]) -> ref mut PgBinaryCopy of(self) {
         if elem_oid != OID_FLOAT4 && elem_oid != OID_FLOAT8 {
             self.fail("invalid binary COPY float array element OID"); return self
         }
@@ -6746,7 +6753,7 @@ impl PgBinaryCopy {
     }
 
     /// Write a 1-D UTF-8 text/varchar array column (`elem_oid`: `OID_TEXT`, `OID_VARCHAR`, etc.).
-    pub fn str_array(mut self, elem_oid: i64, values: StrVec) -> PgBinaryCopy {
+    pub fn str_array(mut self, elem_oid: i64, values: StrVec) -> ref mut PgBinaryCopy of(self) {
         let count = values.len()
         var total_bytes: i64 = 0
         for i in 0..count { total_bytes += 4 + str.len(values.get(i)) }
@@ -6770,7 +6777,7 @@ impl PgBinaryCopy {
 
     /// Raw bytea data or a custom type's binary wire representation.
     @inline
-    pub fn bytes(mut self, v: Bytes) -> PgBinaryCopy {
+    pub fn bytes(mut self, v: Bytes) -> ref mut PgBinaryCopy of(self) {
         let n = v.len()
         if self.field(n) { self.buf.push_u32_be(n); self.buf.push_bytes(v) }
         self
@@ -6815,7 +6822,7 @@ impl PgConn {
     pub fn connect_config(cfg: PgConfig) -> PgConn {
         let err = cfg.validation_error()
         if err != "" {
-            var invalid = pg_conn_init(cfg, false)
+            var invalid = pg_conn_init(pg_config_clone(cfg), false)
             pg_set_err(mut invalid, err)
             return invalid
         }
@@ -6835,7 +6842,7 @@ impl PgConn {
                 }
             }
         }
-        var c = pg_conn_empty(if count == 1 { cfg } else { pg_endpoint_config(cfg, order[0]) })
+        var c = pg_conn_empty(if count == 1 { pg_config_clone(cfg) } else { pg_endpoint_config(cfg, order[0]) })
         let prefer = cfg.target_session_attrs == "prefer-standby"
         let passes = if prefer && count > 1 { 2 } else { 1 }
         for pass in 0..passes {
@@ -6870,37 +6877,37 @@ impl PgConn {
     pub fn ok(self) -> bool { self.valid && self.last_ok }
 
     /// Returns the last PostgreSQL error message (or `""`).
-    pub fn last_error(self) -> str { self.last_err }
+    pub fn last_error(self) -> ref str of(self) { self.last_err }
 
     /// Returns the 5-character PostgreSQL SQLSTATE error code (e.g. `"23505"` unique violation).
-    pub fn sqlstate(self) -> str { self.last_sqlstate }
+    pub fn sqlstate(self) -> ref str of(self) { self.last_sqlstate }
 
     /// Returns the PostgreSQL `DETAIL` error field (or `""`).
-    pub fn error_detail(self) -> str { self.last_detail }
+    pub fn error_detail(self) -> ref str of(self) { self.last_detail }
 
     /// Returns the PostgreSQL `HINT` error field (or `""`).
-    pub fn error_hint(self) -> str { self.last_hint }
+    pub fn error_hint(self) -> ref str of(self) { self.last_hint }
 
     /// Returns the violated PostgreSQL constraint name (or `""`).
-    pub fn error_constraint(self) -> str { self.last_constraint }
+    pub fn error_constraint(self) -> ref str of(self) { self.last_constraint }
 
     /// Returns the non-localized error severity (`"ERROR"`, `"FATAL"`, etc.) or `""`.
-    pub fn error_severity(self) -> str { self.last_severity }
+    pub fn error_severity(self) -> ref str of(self) { self.last_severity }
 
     /// Returns the PostgreSQL `WHERE` context of the last error (or `""`).
-    pub fn error_where(self) -> str { self.last_where }
+    pub fn error_where(self) -> ref str of(self) { self.last_where }
 
     /// Returns the 1-based SQL character position of the last error (or `0`).
     pub fn error_position(self) -> i64 { self.last_position }
 
     /// Returns the PostgreSQL schema name associated with the last error (or `""`).
-    pub fn error_schema(self) -> str { self.last_schema }
+    pub fn error_schema(self) -> ref str of(self) { self.last_schema }
 
     /// Returns the PostgreSQL table name associated with the last error (or `""`).
-    pub fn error_table(self) -> str { self.last_table }
+    pub fn error_table(self) -> ref str of(self) { self.last_table }
 
     /// Returns the PostgreSQL column name associated with the last error (or `""`).
-    pub fn error_column(self) -> str { self.last_column }
+    pub fn error_column(self) -> ref str of(self) { self.last_column }
 
     /// Returns `true` if any server `NoticeResponse` messages (`RAISE NOTICE`, etc.) are queued.
     pub fn has_pending_notice(self) -> bool {
@@ -7066,13 +7073,13 @@ impl PgConn {
     }
 
     /// Prepares (or returns cached!) server-side prepared statement with binary codecs.
-    pub fn prepare(mut self, sql: str) -> PgStmt {
+    pub fn prepare(mut self, sql: str) -> PgStmt of(self) {
         let sid = pg_prepare_cached(mut self, sql)
         let pcnt = if sid >= 0 { self.stmt_p_count[sid] } else { 0 }
         PgStmt {
             conn: self,
             sid: sid, generation: if sid < 0 { -1 } else { self.stmt_generation[sid] }, epoch: self.stmt_epoch,
-            sql: sql,
+            sql: pg_sdup(sql),
             params: pg_params_new(self, sid, pcnt),
             next_bind: 1,
             bound_count: 0,
@@ -7080,7 +7087,7 @@ impl PgConn {
     }
 
     /// Starts a true wire-level pipeline batch (`PgPipeline`) over this connection!
-    pub fn pipeline(self) -> PgPipeline {
+    pub fn pipeline(self) -> PgPipeline of(self) {
         PgPipeline {
             conn: self,
             sids: Vec.with_capacity(128), generations: Vec.with_capacity(128),
@@ -7416,14 +7423,15 @@ impl PgConn {
     }
 
     /// Open COPY ... TO STDOUT (FORMAT binary) and consume its file header.
-    pub fn copy_binary_out(mut self, sql: str) -> PgBinaryReader {
+    pub fn copy_binary_out(mut self, sql: str) -> PgBinaryReader of(self) {
         let active = self.copy_out_begin(sql)
         let n = if active { pg_binary_fields(self) } else { -1 }
         let rvec = Vec.zeroed(if n >= 0 { n } else { 0 })
+        let rptr = __mem.load_i64(__mem.ptr_of(rvec), 0)
         var reader = PgBinaryReader {
             conn: self, epoch: self.copy_epoch, fields: if n >= 0 { n } else { 0 },
-            buf: Bytes.new(), data: Bytes.new(), data_ptr: 0, pos: 0, refs: rvec,
-            refs_ptr: __mem.load_i64(__mem.ptr_of(rvec), 0),
+            buf: Bytes.new(), data: Bytes.new(), data_ptr: 0, pos: 0, refs: take rvec,
+            refs_ptr: rptr,
             count: 0, done: !active, result: -1,
         }
         if active {
@@ -7434,15 +7442,15 @@ impl PgConn {
     }
 
     /// Start a typed writer with COPY ... FROM STDIN (FORMAT binary).
-    pub fn copy_binary(mut self, sql: str) -> PgBinaryCopy {
+    pub fn copy_binary(mut self, sql: str) -> PgBinaryCopy of(self) {
         let active = self.copy_begin(sql)
         // Keep the partially encoded frame separate from commands rejected
         // while COPY is active. No large allocation is needed to start COPY.
-        let frame = if active { self.tx_buf } else { Bytes.new() }
+        let frame = if active { (__mem.ptr_of(self.tx_buf) as Bytes) } else { Bytes.new() }
         if active { self.tx_buf = Bytes.new() }
         var writer = PgBinaryCopy {
             conn: self, epoch: self.copy_epoch, fields: 0, remaining: 0,
-            buf: frame, flushed_first: false, done: !active,
+            buf: take frame, flushed_first: false, done: !active,
         }
         if !active { return writer }
         writer.fields = pg_binary_fields(self)
@@ -7705,25 +7713,35 @@ fn pg_inactive_config() -> PgConfig {
 fn pg_transfer(mut source: PgConn) -> PgConn {
     let next = PgConn {
         valid: true, closed: false, is_tls: source.is_tls, channel_bound: source.channel_bound,
-        sock: source.sock, tls: source.tls, cfg: source.cfg,
-        rx_buf: source.rx_buf, rx_pos: source.rx_pos, tx_buf: source.tx_buf,
+        sock: (__mem.ptr_of(source.sock) as TcpStream), tls: (__mem.ptr_of(source.tls) as TlsStream),
+        cfg: pg_config_clone(source.cfg),
+        rx_buf: (__mem.ptr_of(source.rx_buf) as Bytes), rx_pos: source.rx_pos,
+        tx_buf: (__mem.ptr_of(source.tx_buf) as Bytes),
         tx_state: source.tx_state, backend_pid: source.backend_pid, secret_key: source.secret_key,
-        server_params: source.server_params,
+        server_params: (__mem.ptr_of(source.server_params) as Dict),
         last_ok: true, last_err: "", last_sqlstate: "", last_detail: "",
         last_hint: "", last_constraint: "", last_severity: "", last_where: "",
         last_position: 0, last_schema: "", last_table: "", last_column: "", last_affected: 0,
         stmt_seq: source.stmt_seq, stmt_epoch: source.stmt_epoch, invalidate_on_ready: false,
-        stmt_sql_map: source.stmt_sql_map, stmt_names: source.stmt_names,
-        stmt_p_start: source.stmt_p_start, stmt_p_count: source.stmt_p_count,
-        stmt_param_oids: source.stmt_param_oids,
-        stmt_c_start: source.stmt_c_start, stmt_c_count: source.stmt_c_count,
-        stmt_col_names: source.stmt_col_names, stmt_col_oids: source.stmt_col_oids,
-        stmt_col_fmts: source.stmt_col_fmts, stmt_generation: source.stmt_generation,
-        stmt_last_rows: source.stmt_last_rows, stmt_last_slab: source.stmt_last_slab,
-        stmt_row_meta: source.stmt_row_meta,
-        tmp_meta: source.tmp_meta,
-        notify_pids: source.notify_pids, notify_chans: source.notify_chans,
-        notify_payloads: source.notify_payloads, notify_head: source.notify_head,
+        stmt_sql_map: (__mem.ptr_of(source.stmt_sql_map) as StrMap),
+        stmt_names: (__mem.ptr_of(source.stmt_names) as StrVec),
+        stmt_p_start: (__mem.ptr_of(source.stmt_p_start) as Vec),
+        stmt_p_count: (__mem.ptr_of(source.stmt_p_count) as Vec),
+        stmt_param_oids: (__mem.ptr_of(source.stmt_param_oids) as Vec),
+        stmt_c_start: (__mem.ptr_of(source.stmt_c_start) as Vec),
+        stmt_c_count: (__mem.ptr_of(source.stmt_c_count) as Vec),
+        stmt_col_names: (__mem.ptr_of(source.stmt_col_names) as StrVec),
+        stmt_col_oids: (__mem.ptr_of(source.stmt_col_oids) as Vec),
+        stmt_col_fmts: (__mem.ptr_of(source.stmt_col_fmts) as Vec),
+        stmt_generation: (__mem.ptr_of(source.stmt_generation) as Vec),
+        stmt_last_rows: (__mem.ptr_of(source.stmt_last_rows) as Vec),
+        stmt_last_slab: (__mem.ptr_of(source.stmt_last_slab) as Vec),
+        stmt_row_meta: (__mem.ptr_of(source.stmt_row_meta) as Vec[PgRowMeta]),
+        tmp_meta: (__mem.ptr_of(source.tmp_meta) as Vec),
+        notify_pids: (__mem.ptr_of(source.notify_pids) as Vec),
+        notify_chans: (__mem.ptr_of(source.notify_chans) as StrVec),
+        notify_payloads: (__mem.ptr_of(source.notify_payloads) as StrVec),
+        notify_head: source.notify_head,
         notice_sevs: StrVec.new(), notice_codes: StrVec.new(), notice_msgs: StrVec.new(),
         notice_dets: StrVec.new(), notice_hints: StrVec.new(), notice_head: 0,
         in_copy: false, out_copy: false, copy_request: 0, copy_epoch: source.copy_epoch,
@@ -7859,20 +7877,20 @@ impl PgPool {
     }
 
     /// Evicts idle connections that have been unused for longer than `ms` milliseconds (`0` = disabled).
-    pub fn with_max_idle_ms(mut self, ms: i64) -> PgPool {
+    pub fn with_max_idle_ms(take self, ms: i64) -> PgPool {
         self.max_idle_ms = if ms < 0 { 0 } else { ms }
         self
     }
 
     /// Evicts connections older than `ms` milliseconds since initial connect (`0` = disabled).
-    pub fn with_max_lifetime_ms(mut self, ms: i64) -> PgPool {
+    pub fn with_max_lifetime_ms(take self, ms: i64) -> PgPool {
         self.max_lifetime_ms = if ms < 0 { 0 } else { ms }
         self
     }
 
     /// When enabled, runs `DISCARD ALL` and clears pending notifications on every `release()`
     /// to ensure full session isolation between tenants.
-    pub fn with_reset_on_release(mut self, enable: bool) -> PgPool {
+    pub fn with_reset_on_release(take self, enable: bool) -> PgPool {
         self.reset_on_release = enable
         self
     }
@@ -7977,15 +7995,22 @@ impl PgPool {
             conn.notify_head = 0
             conn.clear_notices()
         }
-        let idle = if reusable { pg_transfer(mut conn) } else { conn.close(); conn }
+        if !reusable {
+            conn.close()
+            conn.cfg = pg_inactive_config()
+            self.mu.lock()
+            self.active -= 1
+            self.mu.unlock()
+            return
+        }
+        var idle = pg_transfer(mut conn)
         conn.cfg = pg_inactive_config()
         self.mu.lock()
         self.active -= 1
-        if reusable && !self.closed {
-            self.idle.push(PgConnSlot { conn: idle, created_ns: created_ns, last_used_ns: now })
-        } else if reusable {
-            var to_close = idle
-            to_close.close()
+        if !self.closed {
+            self.idle.push(PgConnSlot { conn: take idle, created_ns: created_ns, last_used_ns: now })
+        } else {
+            idle.close()
         }
         self.mu.unlock()
     }

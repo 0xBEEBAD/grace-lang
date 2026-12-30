@@ -1323,7 +1323,7 @@ impl PureUiNode {
 
     /// Return a borrowed cursor into this tree. A cursor does not own the
     /// slab, and may only be used while the tree that created it is alive.
-    pub fn view(self, index: i64) -> PureUiNode {
+    pub fn view(self, index: i64) -> PureUiNode of(self) {
         PureUiNode {
             root: index, borrowed: true, slab: self.slab,
             n_tag: self.n_tag, n_id: self.n_id, n_cls: self.n_cls, n_text: self.n_text,
@@ -1341,7 +1341,7 @@ impl PureUiNode {
     pub fn node_slots(self) -> i64 { self.n_tag.len() }
     pub fn first_edge(self) -> i64 { self.n_chead[self.root] }
     pub fn next_edge(self, edge: i64) -> i64 { self.e_next[edge] }
-    pub fn child_view(self, edge: i64) -> PureUiNode { self.view(self.e_child[edge]) }
+    pub fn child_view(self, edge: i64) -> PureUiNode of(self) { self.view(self.e_child[edge]) }
 
     /// Returns the number of direct child nodes.
     pub fn child_count(self) -> i64 {

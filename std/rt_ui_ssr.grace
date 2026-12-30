@@ -49,7 +49,7 @@ struct SsrPage {
 
 // A render closure can read the active router without calling set_router.
 // Explicit window and app associations take precedence.
-fn request_router(win: NuiWindow) -> NuiRouter {
+fn request_router(win: NuiWindow) -> NuiRouter of(win, static) {
     if __mem.ptr_of(win.router) != 0 { return win.router }
     if __mem.ptr_of(win.app.router) != 0 { return win.app.router }
     nui_active_router()
@@ -72,7 +72,7 @@ fn render_page(mut win: NuiWindow, url: str, live: bool, document: bool, js: str
         win.status = 200
         if __mem.ptr_of(r) != 0 {
             nui_route_request(mut r, url)
-            if live { redirect = nui_route_redirect(r) }
+            if live { redirect = str.concat(nui_route_redirect(r), "") }
         }
         if str.is_empty(redirect) && a.on_ssr != 0 {
             let _ = __mem.call_closure1(a.on_ssr, __mem.ptr_of(url))

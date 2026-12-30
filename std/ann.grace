@@ -2392,8 +2392,8 @@ impl IvfPqIndex {
             self.list_offsets[l] = new_offs[l]
             l += 1
         }
-        self.csr_codes = c_codes
-        self.csr_ids = c_ids
+        self.csr_codes = take c_codes
+        self.csr_ids = take c_ids
         __rt.bytes_free(old_codes)
         __rt.bytes_free(old_ids)
         __rt.bytes_drop_buf(self.raw_codes)

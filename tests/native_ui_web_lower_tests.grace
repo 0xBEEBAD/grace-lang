@@ -46,13 +46,13 @@ test "rendering releases copied bytes and fresh components while preserving borr
     let path = "native_ui_ownership.grace"
     let src = "use std.str\nuse std.web.{UiNode}\n" +
         "struct Label { value: str }\n" +
-        "impl Label { fn slice_str(self) -> str { self.value } }\n" +
+        "impl Label { fn slice_str(self) -> ref str of(self) { self.value } }\n" +
         "fn read(buf:Bytes)->str { if buf.len()==0 {return str.concat(\"\",\"\")}; buf.slice_str(0,buf.len()) }\n" +
         "fn copied(buf:Bytes)->str { read(buf) }\n" +
-        "fn borrowed(label:Label)->str { label.slice_str() }\n" +
+        "fn borrowed(label:Label)->ref str of(label) { label.slice_str() }\n" +
         "fn show(buf:Bytes,label:Label){ println(copied(buf)); println(borrowed(label)) }\n" +
         "fn fresh()->UiNode { ui { Text { \"fresh\" } } }\n" +
-        "fn alias(node:UiNode)->UiNode { node }\n" +
+        "fn alias(node:UiNode)->UiNode of(node) { node }\n" +
         "fn render(node:UiNode)->UiNode { ui { VStack { @fresh() @alias(node) } } }\n" +
         "fn main(){ let buf=Bytes.from_str(\"txt\"); show(buf, Label{value:\"label\"}); let v=render(fresh()); println(v.text()) }\n"
     let root = parse_program_for_target(path, src, false, "mir", NATIVE_WEB)

@@ -41,7 +41,7 @@ impl DecompressResult {
 }
 
 fn decomp_err(msg: str) -> DecompressResult {
-    DecompressResult { data: Bytes.new(), ok: false, error: msg }
+    DecompressResult { data: Bytes.new(), ok: false, error: str.concat(msg, "") }
 }
 
 // ===========================================================================

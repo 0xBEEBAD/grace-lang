@@ -85,7 +85,7 @@ fn eval_payload(p: Payload) -> i64 {
 }
 
 fn take_tup(t: (i64, str)) -> i64 { t.0 + str.len(t.1) }
-fn make_tup(n: i64, s: str) -> (i64, str) { (n, s) }
+fn make_tup(n: i64, s: str) -> (i64, str) of(s) { (n, s) }
 fn take_nested_tup(t: ((i64, str), i64)) -> i64 { (t.0).0 + str.len((t.0).1) + t.1 }
 
 fn take_u8(x: u8) -> i64 { x as i64 }
@@ -131,7 +131,7 @@ fn ens_bool_ok() -> bool
     true
 }
 
-fn ens_str_len(s: str) -> str
+fn ens_str_len(s: str) -> ref str of(s)
     ensures result.len() >= 0
 {
     s
@@ -408,4 +408,249 @@ test "negative: static ensures postcondition checking" {
     assert check_must_fail(gbin, "ens_bad_bool", "fn bad() -> bool ensures result { false }", "postcondition_violated")
     assert check_must_fail(gbin, "ens_nonbool", "fn bad(x: i64) -> i64 ensures result + 1 { x }", "type_mismatch")
     assert check_must_fail(gbin, "ens_undef", "fn bad(x: i64) -> i64 ensures nope > 0 { x }", "undefined_name")
+}
+
+// ===========================================================================
+// Modular Ownership, Provenance (`of(...)`), `take`, `copy struct`, Arena
+// Escape, `@derive(Clone)` Deep Clone, and DBM Verifier Soundness (ichor#7)
+// ===========================================================================
+
+copy struct CopyPt {
+    x: i64,
+    y: i64,
+}
+
+fn id_copy_pt(p: CopyPt) -> CopyPt { p }
+
+static mut g_owned_drops: i64 = 0
+
+struct OwnedCell {
+    tag: i64,
+    buf: Bytes,
+}
+
+impl OwnedCell {
+    fn new(tag: i64, text: str) -> OwnedCell {
+        OwnedCell { tag: tag, buf: Bytes.from_str(text) }
+    }
+    fn me(take self) -> OwnedCell { self }
+    fn borrow_me(self) -> ref OwnedCell of(self) { self }
+    fn borrow_buf(self) -> ref Bytes of(self) { self.buf }
+    fn __drop(mut self) {
+        g_owned_drops += 1
+        self.buf.clear()
+    }
+}
+
+fn id_bytes_take(take b: Bytes) -> Bytes { b }
+fn id_str_take(take s: str) -> str { s }
+fn pick_first_ref(a: ref i64, b: ref i64) -> ref i64 of(a) { a }
+
+@derive(Clone)
+struct DeepRecord {
+    name: str,
+    raw: Bytes,
+    nums: Vec[i64],
+    tags: StrVec,
+}
+
+struct PlainPair {
+    a: i64,
+    b: i64,
+}
+
+fn check_must_pass(grace_bin: str, tag: str, src: str) -> bool with fs.Read + fs.Write {
+    let fpath = fs.path_join(sys.temp_dir(), str.concat("grace_ts_pass_", str.concat(tag, ".grace")))
+    let _ = fs.write_text(fpath, src)
+    var argv = StrVec.with_capacity(3)
+    argv.push(grace_bin)
+    argv.push("check")
+    argv.push(fpath)
+    let rc = sys.exec_capture(argv)
+    let _ = fs.remove(fpath)
+    rc == 0
+}
+
+test "positive: copy struct, take move, ref T of(...), deep Clone, stack plain struct, scoped Arena" {
+    // 1. copy struct: independent value copies, safe return by value & from Arena
+    var p1 = CopyPt { x: 10, y: 20 }
+    var p2 = p1
+    p2.x = 99
+    assert p1.x == 10 && p2.x == 99
+    var p3 = id_copy_pt(p1)
+    p3.y = 77
+    assert p1.y == 20 && p3.y == 77
+    let sum_ar = with Arena.new() { let cp = CopyPt { x: 3, y: 4 }; cp.x + cp.y }
+    assert sum_ar == 7
+
+    // 2. OwnedCell with __drop: `take self` moves without double-free or UAF
+    g_owned_drops = 0
+    {
+        let c1 = OwnedCell.new(42, "grace")
+        let c2 = c1.me()
+        assert c2.tag == 42 && str.eq(c2.buf.to_str(), "grace")
+        let c3 = take c2
+        assert c3.tag == 42 && str.eq(c3.buf.to_str(), "grace")
+    }
+    assert g_owned_drops == 1
+
+    // 3. `ref T of(self)` borrow handle stays valid inside owner's scope, drops owner once
+    g_owned_drops = 0
+    {
+        let c = OwnedCell.new(7, "borrowed")
+        let r = c.borrow_me()
+        let rb = c.borrow_buf()
+        assert r.tag == 7 && rb.len() == 8 && str.eq(rb.to_str(), "borrowed")
+    }
+    assert g_owned_drops == 1
+
+    // 4. `take Bytes` and `take str` (both owned computed str and static literal via str_dup)
+    let b0 = Bytes.from_str("hello")
+    let b1 = id_bytes_take(take b0)
+    assert b1.len() == 5 && str.eq(b1.to_str(), "hello")
+    let s_lit = id_str_take("literal")
+    let s_dyn = id_str_take(str.concat("dy", "namic"))
+    assert str.eq(s_lit, "literal") && str.eq(s_dyn, "dynamic")
+
+    // 5. Precise per-param provenance: mutating unreferenced param `b` does NOT conflict with `of(a)`
+    var a = 10
+    var b = 20
+    let &ra = pick_first_ref(a, b)
+    b = 99
+    assert ra == 10 && b == 99
+
+    // 6. @derive(Clone) deep-clones owned fields (no aliasing or double-free!)
+    var orig_nums = Vec[i64].new(); orig_nums.push(1); orig_nums.push(2)
+    var orig_tags = StrVec.new(); orig_tags.push("alpha")
+    let rec = DeepRecord {
+        name: str.concat("rec", "_1"),
+        raw: Bytes.from_str("abc"),
+        nums: take orig_nums,
+        tags: take orig_tags,
+    }
+    var cloned = rec.clone()
+    cloned.raw.push(33)
+    cloned.nums.push(3)
+    cloned.tags.push("beta")
+    assert str.eq(rec.name, "rec_1") && str.eq(cloned.name, "rec_1")
+    assert rec.raw.len() == 3 && cloned.raw.len() == 4
+    assert rec.nums.len() == 2 && cloned.nums.len() == 3
+    assert rec.tags.len() == 1 && cloned.tags.len() == 2
+
+    // 7. Non-escaping plain structs in a loop (stack-allocated, zero leak)
+    var sum: i64 = 0
+    for i in 0..2000 {
+        let pp = PlainPair { a: i, b: i + 1 }
+        sum += pp.a + pp.b
+    }
+    assert sum == 2000 * 2000
+
+    // 8. Scoped `with Arena.new()` returning owned scalar & heap Bytes
+    let ar_b = with Arena.new() {
+        let pp = PlainPair { a: 5, b: 6 }
+        Bytes.from_str(str.from_i64(pp.a + pp.b))
+    }
+    assert str.eq(ar_b.to_str(), "11")
+}
+
+test "negative: ichor#7 ownership escape, indirect smuggling, take/move, and copy struct validation" {
+    let gbin = resolve_test_bin()
+    assert str.len(gbin) > 0
+
+    // 1. Verbatim ichor#7 exploit (both plain struct and __drop struct)
+    let ichor7_plain = "struct Cell { x: i64 }\nimpl Cell { fn me(self) -> Cell { self } }\n"
+    let ichor7_drop = "struct Cell { b: Bytes }\nimpl Cell { fn me(self) -> Cell { self } fn __drop(mut self) { self.b.clear() } }\n"
+    assert check_must_fail(gbin, "ichor7_plain", ichor7_plain, "borrowed_value_escape")
+    assert check_must_fail(gbin, "ichor7_drop", ichor7_drop, "borrowed_value_escape")
+
+    // 2. Identity return smuggling for Bytes, Vec, str
+    assert check_must_fail(gbin, "id_bytes", "fn id(b: Bytes) -> Bytes { b }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "id_vec", "fn id(v: Vec[i64]) -> Vec[i64] { v }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "id_str", "fn id(s: str) -> str { s }", "borrowed_value_escape")
+
+    // 3. Indirect smuggling: static mut, mut out-param, struct/tuple/enum/array/closure/alias/generic
+    let cell_def = "struct Cell { x: i64 }\nstruct Wrap { c: Cell }\nenum Opt { Some(Cell), None }\n"
+    assert check_must_fail(gbin, "smug_static", cell_def + "static mut G: Cell = 0\nfn bad(c: Cell) { G = c }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "smug_out_fld", cell_def + "fn bad(c: Cell, mut out: Wrap) { out.c = c }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "smug_wrap", cell_def + "fn bad(c: Cell) -> Wrap { Wrap { c: c } }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "smug_tup", cell_def + "fn bad(c: Cell) -> (Cell, i64) { (c, 1) }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "smug_enum", cell_def + "fn bad(c: Cell) -> Opt { Opt.Some(c) }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "smug_arr", cell_def + "fn bad(c: Cell) -> [Cell; 1] { [c] }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "smug_alias", cell_def + "fn bad(c: Cell) -> Cell { var t = c; t }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "smug_closure", cell_def + "fn t() { let _ = |c: Cell| -> Cell { c } }", "borrowed_value_escape")
+    assert check_must_fail(gbin, "smug_generic", cell_def + "fn id[T](x: T) -> T { x }\nfn t() { let c = Cell { x: 1 }; let _ = id[Cell](c) }", "borrowed_value_escape")
+    assert check_must_pass(gbin, "ok_generic_i64", "fn id[T](x: T) -> T { x }\nfn t() -> i64 { id[i64](5) }")
+
+    // 4. `take` move & use-after-move / cannot-move-borrowed
+    assert check_must_fail(gbin, "uam_take_let", "fn t() -> i64 { let a = Bytes.new(); let b = take a; a.len() + b.len() }", "use_after_move")
+    assert check_must_fail(gbin, "uam_take_self", "struct C { x: i64 }\nimpl C { fn me(take self) -> C { self } }\nfn t() -> i64 { let c = C { x: 1 }; let d = c.me(); c.x + d.x }", "use_after_move")
+    assert check_must_fail(gbin, "mv_borrowed", "fn bad(b: Bytes) -> Bytes { take b }", "cannot_move_borrowed")
+
+    // 5. `copy struct` validation
+    assert check_must_fail(gbin, "copy_bytes", "copy struct Bad { b: Bytes }", "invalid_copy_struct")
+    assert check_must_fail(gbin, "copy_str", "copy struct Bad { s: str }", "invalid_copy_struct")
+    assert check_must_fail(gbin, "copy_drop", "copy struct Bad { x: i64 }\nimpl Bad { fn __drop(mut self) {} }", "invalid_copy_struct")
+    assert check_must_fail(gbin, "copy_nested", "struct NC { b: Bytes }\ncopy struct Bad { n: NC }", "invalid_copy_struct")
+}
+
+test "negative: explicit ref T of(...) provenance, shadowing, mutability, and arena escape" {
+    let gbin = resolve_test_bin()
+    assert str.len(gbin) > 0
+
+    let id_ref = "fn id_ref(x: ref i64) -> ref i64 of(x) { x }\n"
+    assert check_must_fail(gbin, "prov_local_ret", id_ref + "fn bad() -> ref i64 { let a = 1; id_ref(a) }", "dangling_ref_escape")
+    assert check_must_fail(gbin, "prov_local_let", id_ref + "fn bad() -> ref i64 { let a = 1; let &r = id_ref(a); r }", "dangling_ref_escape")
+    assert check_must_fail(gbin, "prov_temp_ret", id_ref + "fn bad() -> ref i64 { id_ref(42) }", "dangling_ref_escape")
+    assert check_must_fail(gbin, "prov_shadow", "fn sneaky(x: ref i64) -> ref i64 of(x) { let x = 42; x }", "dangling_ref_escape")
+    assert check_must_fail(gbin, "prov_branch", "fn bad(c: bool, p: ref i64) -> ref i64 of(p) { let a = 1; if c { a } else { p } }", "dangling_ref_escape")
+    assert check_must_fail(gbin, "prov_match", "enum E { A(i64), B }\nfn bad(e: E, p: ref i64) -> ref i64 of(p) { match e { E.A(v) => v, E.B => p } }", "dangling_ref_escape")
+    assert check_must_fail(gbin, "prov_lie", "fn lie(a: ref i64, b: ref i64) -> ref i64 of(a) { b }", "provenance_mismatch")
+    assert check_must_fail(gbin, "prov_undef", "fn bad(a: ref i64) -> ref i64 of(nope) { a }", "invalid_provenance")
+    assert check_must_fail(gbin, "prov_take", "fn bad(take a: Bytes) -> ref Bytes of(a) { a }", "invalid_provenance")
+    assert check_must_fail(gbin, "prov_mut", "fn bad(a: ref i64) -> ref mut i64 of(a) { a }", "cannot_mutate_ref")
+    assert check_must_fail(gbin, "prov_cell_esc", "struct Cell { x: i64 }\nimpl Cell { fn me(self) -> ref Cell of(self) { self } }\nfn bad() -> ref Cell { let c = Cell { x: 1 }; c.me() }", "dangling_ref_escape")
+    assert check_must_fail(gbin, "prov_vec_conf", id_ref + "fn bad() -> i64 { var v = Vec[i64].new(); v.push(1); let &r = id_ref(v[0]); v.push(2); r }", "borrow_conflict")
+
+    // Arena escape checks
+    let node_def = "struct Node { x: i64 }\nfn make_node() -> Node { Node { x: 1 } }\n"
+    assert check_must_fail(gbin, "arena_ret_lit", node_def + "fn bad() -> Node { with Arena.new() { Node { x: 1 } } }", "arena_escape")
+    assert check_must_fail(gbin, "arena_ret_copy", "copy struct CP { x: i64 }\nfn bad() -> CP { with Arena.new() { CP { x: 1 } } }", "arena_escape")
+    assert check_must_fail(gbin, "arena_ret_call", node_def + "fn bad() -> Node { with Arena.new() { make_node() } }", "arena_escape")
+    assert check_must_fail(gbin, "arena_early_ret", node_def + "fn bad() -> Node { with Arena.new() { let n = Node { x: 1 }; return n }; Node { x: 0 } }", "arena_escape")
+    assert check_must_fail(gbin, "arena_outer_var", node_def + "fn bad() -> i64 { var out = Node { x: 0 }; with Arena.new() { out = Node { x: 9 } }; out.x }", "arena_escape")
+    assert check_must_fail(gbin, "arena_static", node_def + "static mut G: Node = 0\nfn bad() { with Arena.new() { G = Node { x: 1 } } }", "arena_escape")
+    assert check_must_fail(gbin, "arena_outer_vec", node_def + "fn bad() { var v = Vec[Node].new(); with Arena.new() { v.push(Node { x: 1 }) } }", "arena_escape")
+}
+
+test "soundness: DBM verifier invalidation on match, check, Evil.len, short-circuit, arg-order, catch, while-cond" {
+    let gbin = resolve_test_bin()
+    assert str.len(gbin) > 0
+
+    // 1. match arm mutating x -> must NOT prove 100 / x safe
+    let dbm_match = "enum E { A, B }\nfn f(e: E) -> i64 { var x = 1; let _ = match e { E.A => { x = 0; 1 }, E.B => 2 }; 100 / x }\npub fn main() -> i64 { f(E.B) }\n"
+    assert check_stdout_contains(gbin, "dbm_match_mut", dbm_match, "0 div0")
+
+    // 2. non-diverging `check x > 0 else {}` -> must NOT prove 100 / x safe
+    let dbm_check = "fn f(x: i64) -> i64 { check x > 0 else {}; 100 / x }\npub fn main() -> i64 { f(1) }\n"
+    assert check_stdout_contains(gbin, "dbm_check_nondiv", dbm_check, "0 div0")
+
+    // 3. Evil.len() struct spoofing -> must NOT prove v[i] bounds safe
+    let dbm_evil_len = "struct Evil { n: i64 }\nimpl Evil { fn len(self) -> i64 { 100 } }\nfn f(e: Evil, v: Vec[i64]) -> i64 { var i = 0; var s = 0; while i < e.len() { s += v[i]; i += 1 }; s }\npub fn main() -> i64 { 0 }\n"
+    assert check_stdout_contains(gbin, "dbm_evil_len", dbm_evil_len, "0 bounds")
+
+    // 4. `&&` RHS mutation invalidating LHS fact -> must NOT prove 100 / x safe
+    let dbm_and_mut = "fn f(mut x: i64) -> i64 { if x > 0 && { x = 0; true } { return 100 / x }; 0 }\npub fn main() -> i64 { f(0) }\n"
+    assert check_stdout_contains(gbin, "dbm_and_mut", dbm_and_mut, "0 div0")
+
+    // 5. Call argument mutation (`first_pos(x, { x = 5; 0 })`) -> must NOT prove `requires a > 0`
+    let dbm_arg_mut = "fn first_pos(a: i64, b: i64) -> i64 requires a > 0 { a + b }\nfn f() -> i64 { var x = 0; first_pos(x, { x = 5; 0 }) }\npub fn main() -> i64 { 0 }\n"
+    assert check_stdout_contains(gbin, "dbm_arg_mut", dbm_arg_mut, "0 preconditions")
+
+    // 6. `catch` arm mutating x -> must NOT prove 100 / x safe
+    let dbm_catch_mut = "fn might() -> i64 throws str { 1 }\nfn f() -> i64 { var x = 1; let _ = might() catch _e { x = 0; 0 }; 100 / x }\npub fn main() -> i64 { f() }\n"
+    assert check_stdout_contains(gbin, "dbm_catch_mut", dbm_catch_mut, "0 div0")
+
+    // 7. `while` condition mutating x -> must NOT prove 100 / x safe
+    let dbm_while_cond = "fn f(mut x: i64) -> i64 { if x <= 0 { return 0 }; var k = 0; while ({ x = 0; k < 1 }) { k += 1; return 100 / x }; 0 }\npub fn main() -> i64 { 0 }\n"
+    assert check_stdout_contains(gbin, "dbm_while_cond", dbm_while_cond, "0 div0")
 }

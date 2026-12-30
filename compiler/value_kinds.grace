@@ -95,7 +95,7 @@ pub fn str_owned_method(method: str) -> str {
        method == "slice" || method == "replace_all" || method == "repeat" ||
        method == "strip_prefix" || method == "strip_suffix" ||
        method == "pad_left" || method == "pad_right" {
-        return method
+        return str.concat(method, "")
     }
     ""
 }
