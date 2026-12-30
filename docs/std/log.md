@@ -231,7 +231,7 @@ Returns `true` if this record passes the logger's minimum severity threshold.
 ### `LogRecord.at_timestamp` · [L170](https://github.com/egoist/grace/blob/master/std/log.grace#L170)
 
 ```grace
-pub fn at_timestamp(mut self, unix_sec: i64) -> LogRecord
+pub fn at_timestamp(take self, unix_sec: i64) -> LogRecord
 ```
 
 Overrides the record's Unix timestamp (in seconds) — useful for deterministic formatting/tests.
@@ -239,7 +239,7 @@ Overrides the record's Unix timestamp (in seconds) — useful for deterministic 
 ### `LogRecord.kv_str` · [L176](https://github.com/egoist/grace/blob/master/std/log.grace#L176)
 
 ```grace
-pub fn kv_str(mut self, k: str, v: str) -> LogRecord
+pub fn kv_str(take self, k: str, v: str) -> LogRecord
 ```
 
 Attaches a string structured field `k = v`.
@@ -247,7 +247,7 @@ Attaches a string structured field `k = v`.
 ### `LogRecord.kv_i64` · [L189](https://github.com/egoist/grace/blob/master/std/log.grace#L189)
 
 ```grace
-pub fn kv_i64(mut self, k: str, v: i64) -> LogRecord
+pub fn kv_i64(take self, k: str, v: i64) -> LogRecord
 ```
 
 Attaches a 64-bit integer structured field `k = v`.
@@ -255,7 +255,7 @@ Attaches a 64-bit integer structured field `k = v`.
 ### `LogRecord.kv_f64` · [L198](https://github.com/egoist/grace/blob/master/std/log.grace#L198)
 
 ```grace
-pub fn kv_f64(mut self, k: str, v: f64) -> LogRecord
+pub fn kv_f64(take self, k: str, v: f64) -> LogRecord
 ```
 
 Attaches a floating-point structured field `k = v` (encodes non-finite values as `null` in JSON).
@@ -263,7 +263,7 @@ Attaches a floating-point structured field `k = v` (encodes non-finite values as
 ### `LogRecord.kv_bool` · [L211](https://github.com/egoist/grace/blob/master/std/log.grace#L211)
 
 ```grace
-pub fn kv_bool(mut self, k: str, v: bool) -> LogRecord
+pub fn kv_bool(take self, k: str, v: bool) -> LogRecord
 ```
 
 Attaches a boolean structured field `k = true|false`.
@@ -271,7 +271,7 @@ Attaches a boolean structured field `k = true|false`.
 ### `LogRecord.kv_null` · [L220](https://github.com/egoist/grace/blob/master/std/log.grace#L220)
 
 ```grace
-pub fn kv_null(mut self, k: str) -> LogRecord
+pub fn kv_null(take self, k: str) -> LogRecord
 ```
 
 Attaches a `null` structured field `k = null`.

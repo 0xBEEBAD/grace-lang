@@ -146,7 +146,7 @@ Returns `true` if the CSV parsed without RFC 4180 syntax errors.
 ### `CsvDoc.error_msg` · [L310](https://github.com/egoist/grace/blob/master/std/csv.grace#L310)
 
 ```grace
-pub fn error_msg(self) -> str
+pub fn error_msg(self) -> ref str of(self)
 ```
 
 Returns the parse error message (empty string when valid).

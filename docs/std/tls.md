@@ -267,7 +267,7 @@ Returns a fresh independent copy of this `TlsConfig`.
 ### `TlsConfig.with_client_cert_pem` · [L1052](https://github.com/egoist/grace/blob/master/std/tls.grace#L1052)
 
 ```grace
-pub fn with_client_cert_pem(mut self, cert_pem: str, key_pem: str) -> TlsConfig
+pub fn with_client_cert_pem(take self, cert_pem: str, key_pem: str) -> TlsConfig
 ```
 
 Configures a client certificate chain and matching private key in PEM format (Ed25519 or ECDSA P-256).
@@ -275,7 +275,7 @@ Configures a client certificate chain and matching private key in PEM format (Ed
 ### `TlsConfig.with_client_cert_files` · [L1061](https://github.com/egoist/grace/blob/master/std/tls.grace#L1061)
 
 ```grace
-pub fn with_client_cert_files(mut self, cert_path: str, key_path: str) -> TlsConfig with fs.Read
+pub fn with_client_cert_files(take self, cert_path: str, key_path: str) -> TlsConfig with fs.Read
 ```
 
 **Effects:** `with fs.Read`
@@ -312,7 +312,7 @@ Loads a TLS 1.3 server config directly from PEM files on disk.
 ### `TlsServerConfig.with_client_ca` · [L1468](https://github.com/egoist/grace/blob/master/std/tls.grace#L1468)
 
 ```grace
-pub fn with_client_ca(mut self, ca_pem: str, required: bool) -> TlsServerConfig
+pub fn with_client_ca(take self, ca_pem: str, required: bool) -> TlsServerConfig
 ```
 
 Requests (and optionally requires) a client certificate verified against `ca_pem`.
@@ -350,7 +350,7 @@ Connects to `host:port` using TLS 1.3 with custom `TlsConfig` (ALPN, custom CA, 
 ### `TlsStream.wrap_client` · [L2923](https://github.com/egoist/grace/blob/master/std/tls.grace#L2923)
 
 ```grace
-pub fn wrap_client(sock: TcpStream, host: str, cfg: TlsConfig) -> TlsStream
+pub fn wrap_client(take sock: TcpStream, host: str, cfg: TlsConfig) -> TlsStream
 ```
 
 Performs a TLS 1.3 client handshake over an already-connected `TcpStream`.
@@ -358,7 +358,7 @@ Performs a TLS 1.3 client handshake over an already-connected `TcpStream`.
 ### `TlsStream.wrap_client_bound` · [L2934](https://github.com/egoist/grace/blob/master/std/tls.grace#L2934)
 
 ```grace
-pub fn wrap_client_bound(sock: TcpStream, host: str, cfg: TlsConfig, mut endpoint: Bytes) -> TlsStream
+pub fn wrap_client_bound(take sock: TcpStream, host: str, cfg: TlsConfig, mut endpoint: Bytes) -> TlsStream
 ```
 
 Like wrap_client, with the raw RFC 5929 tls-server-end-point digest
@@ -367,7 +367,7 @@ in endpoint. The buffer is empty on failure or an unsupported signature.
 ### `TlsStream.accept` · [L2944](https://github.com/egoist/grace/blob/master/std/tls.grace#L2944)
 
 ```grace
-pub fn accept(sock: TcpStream, cfg: TlsServerConfig) -> TlsStream
+pub fn accept(take sock: TcpStream, cfg: TlsServerConfig) -> TlsStream
 ```
 
 Performs a TLS 1.3 server handshake over an accepted `TcpStream`.

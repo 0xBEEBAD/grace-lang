@@ -118,7 +118,23 @@ pub fn parse_i64_or(s: str, default_val: i64) -> i64
 
 Parses a signed base-10 integer from `s` (returns `default_val` if invalid).
 
-### `parse_f64_or` · [L73](https://github.com/egoist/grace/blob/master/std/str.grace#L73)
+### `parse_u64_or` · [L73](https://github.com/egoist/grace/blob/master/std/str.grace#L73)
+
+```grace
+pub fn parse_u64_or(s: str, default_val: u64) -> u64
+```
+
+Parses an unsigned base-10 64-bit integer from `s` (returns `default_val` if invalid or out of range).
+
+### `parse_u64` · [L78](https://github.com/egoist/grace/blob/master/std/str.grace#L78)
+
+```grace
+pub fn parse_u64(s: str) -> u64
+```
+
+Parses an unsigned base-10 64-bit integer from `s` (returns `0` if invalid or out of range).
+
+### `parse_f64_or` · [L83](https://github.com/egoist/grace/blob/master/std/str.grace#L83)
 
 ```grace
 pub fn parse_f64_or(s: str, default_val: f64) -> f64
@@ -126,7 +142,7 @@ pub fn parse_f64_or(s: str, default_val: f64) -> f64
 
 Parses an `f64` from `s`, returning `default_val` if invalid.
 
-### `parse_f64_bits` · [L78](https://github.com/egoist/grace/blob/master/std/str.grace#L78)
+### `parse_f64_bits` · [L88](https://github.com/egoist/grace/blob/master/std/str.grace#L88)
 
 ```grace
 pub fn parse_f64_bits(s: str) -> i64
@@ -134,7 +150,7 @@ pub fn parse_f64_bits(s: str) -> i64
 
 Parses a decimal float string to its IEEE-754 f64 bit pattern as `i64`.
 
-### `trim` · [L83](https://github.com/egoist/grace/blob/master/std/str.grace#L83)
+### `trim` · [L93](https://github.com/egoist/grace/blob/master/std/str.grace#L93)
 
 ```grace
 pub fn trim(s: str) -> str
@@ -142,7 +158,7 @@ pub fn trim(s: str) -> str
 
 Trims leading and trailing ASCII whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`).
 
-### `to_lower` · [L88](https://github.com/egoist/grace/blob/master/std/str.grace#L88)
+### `to_lower` · [L98](https://github.com/egoist/grace/blob/master/std/str.grace#L98)
 
 ```grace
 pub fn to_lower(s: str) -> str
@@ -150,7 +166,7 @@ pub fn to_lower(s: str) -> str
 
 Returns an ASCII-lowercased copy of `s`.
 
-### `to_upper` · [L93](https://github.com/egoist/grace/blob/master/std/str.grace#L93)
+### `to_upper` · [L103](https://github.com/egoist/grace/blob/master/std/str.grace#L103)
 
 ```grace
 pub fn to_upper(s: str) -> str
@@ -158,7 +174,7 @@ pub fn to_upper(s: str) -> str
 
 Returns an ASCII-uppercased copy of `s`.
 
-### `from_i64` · [L98](https://github.com/egoist/grace/blob/master/std/str.grace#L98)
+### `from_i64` · [L108](https://github.com/egoist/grace/blob/master/std/str.grace#L108)
 
 ```grace
 pub fn from_i64(n: i64) -> str
@@ -166,7 +182,15 @@ pub fn from_i64(n: i64) -> str
 
 Formats `n` as a decimal string.
 
-### `from_f64` · [L103](https://github.com/egoist/grace/blob/master/std/str.grace#L103)
+### `from_u64` · [L113](https://github.com/egoist/grace/blob/master/std/str.grace#L113)
+
+```grace
+pub fn from_u64(n: u64) -> str
+```
+
+Formats unsigned 64-bit `n` as a decimal string.
+
+### `from_f64` · [L118](https://github.com/egoist/grace/blob/master/std/str.grace#L118)
 
 ```grace
 pub fn from_f64(x: f64, prec: i64) -> str
@@ -174,7 +198,7 @@ pub fn from_f64(x: f64, prec: i64) -> str
 
 Formats an `f64` value with `prec` decimal digits (or compact precision if `prec < 0`).
 
-### `from_byte` · [L108](https://github.com/egoist/grace/blob/master/std/str.grace#L108)
+### `from_byte` · [L123](https://github.com/egoist/grace/blob/master/std/str.grace#L123)
 
 ```grace
 pub fn from_byte(b: i64) -> str
@@ -182,7 +206,7 @@ pub fn from_byte(b: i64) -> str
 
 Returns a 1-byte string containing ASCII byte `b`.
 
-### `byte_at` · [L113](https://github.com/egoist/grace/blob/master/std/str.grace#L113)
+### `byte_at` · [L128](https://github.com/egoist/grace/blob/master/std/str.grace#L128)
 
 ```grace
 pub fn byte_at(s: str, idx: i64) -> i64
@@ -190,7 +214,7 @@ pub fn byte_at(s: str, idx: i64) -> i64
 
 Returns byte value (`0..255`) at `idx` in `s`, or `-1`.
 
-### `slice` · [L118](https://github.com/egoist/grace/blob/master/std/str.grace#L118)
+### `slice` · [L133](https://github.com/egoist/grace/blob/master/std/str.grace#L133)
 
 ```grace
 pub fn slice(s: str, start: i64, end: i64) -> str
@@ -198,7 +222,7 @@ pub fn slice(s: str, start: i64, end: i64) -> str
 
 Returns substring slice `s[start..end]`.
 
-### `concat` · [L123](https://github.com/egoist/grace/blob/master/std/str.grace#L123)
+### `concat` · [L138](https://github.com/egoist/grace/blob/master/std/str.grace#L138)
 
 ```grace
 pub fn concat(a: str, b: str) -> str
@@ -206,7 +230,7 @@ pub fn concat(a: str, b: str) -> str
 
 Concatenates two UTF-8 strings `a` and `b`.
 
-### `replace_all` · [L128](https://github.com/egoist/grace/blob/master/std/str.grace#L128)
+### `replace_all` · [L143](https://github.com/egoist/grace/blob/master/std/str.grace#L143)
 
 ```grace
 pub fn replace_all(s: str, from: str, to: str) -> str
@@ -214,7 +238,7 @@ pub fn replace_all(s: str, from: str, to: str) -> str
 
 Replaces all occurrences of `from` with `to` in `s`.
 
-### `split` · [L133](https://github.com/egoist/grace/blob/master/std/str.grace#L133)
+### `split` · [L148](https://github.com/egoist/grace/blob/master/std/str.grace#L148)
 
 ```grace
 pub fn split(s: str, delim: str) -> StrVec
@@ -222,7 +246,7 @@ pub fn split(s: str, delim: str) -> StrVec
 
 Splits `s` by `delim` into an owned `StrVec`.
 
-### `lines` · [L138](https://github.com/egoist/grace/blob/master/std/str.grace#L138)
+### `lines` · [L153](https://github.com/egoist/grace/blob/master/std/str.grace#L153)
 
 ```grace
 pub fn lines(s: str) -> StrVec
@@ -230,7 +254,7 @@ pub fn lines(s: str) -> StrVec
 
 Splits `s` into lines (handling `\n` and `\r\n`, omitting trailing empty newline).
 
-### `repeat` · [L143](https://github.com/egoist/grace/blob/master/std/str.grace#L143)
+### `repeat` · [L158](https://github.com/egoist/grace/blob/master/std/str.grace#L158)
 
 ```grace
 pub fn repeat(s: str, count: i64) -> str
@@ -238,7 +262,7 @@ pub fn repeat(s: str, count: i64) -> str
 
 Repeats `s` `count` times.
 
-### `pad_left` · [L148](https://github.com/egoist/grace/blob/master/std/str.grace#L148)
+### `pad_left` · [L163](https://github.com/egoist/grace/blob/master/std/str.grace#L163)
 
 ```grace
 pub fn pad_left(s: str, width: i64, pad: str) -> str
@@ -246,7 +270,7 @@ pub fn pad_left(s: str, width: i64, pad: str) -> str
 
 Pads `s` on the left with `pad` up to `width` bytes.
 
-### `pad_right` · [L153](https://github.com/egoist/grace/blob/master/std/str.grace#L153)
+### `pad_right` · [L168](https://github.com/egoist/grace/blob/master/std/str.grace#L168)
 
 ```grace
 pub fn pad_right(s: str, width: i64, pad: str) -> str
@@ -254,7 +278,7 @@ pub fn pad_right(s: str, width: i64, pad: str) -> str
 
 Pads `s` on the right with `pad` up to `width` bytes.
 
-### `strip_prefix` · [L158](https://github.com/egoist/grace/blob/master/std/str.grace#L158)
+### `strip_prefix` · [L173](https://github.com/egoist/grace/blob/master/std/str.grace#L173)
 
 ```grace
 pub fn strip_prefix(s: str, prefix: str) -> str
@@ -262,7 +286,7 @@ pub fn strip_prefix(s: str, prefix: str) -> str
 
 Strips `prefix` from `s` if present, otherwise returns a copy of `s`.
 
-### `strip_suffix` · [L163](https://github.com/egoist/grace/blob/master/std/str.grace#L163)
+### `strip_suffix` · [L178](https://github.com/egoist/grace/blob/master/std/str.grace#L178)
 
 ```grace
 pub fn strip_suffix(s: str, suffix: str) -> str

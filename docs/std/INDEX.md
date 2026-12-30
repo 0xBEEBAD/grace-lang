@@ -16,6 +16,7 @@ Zero-dependency standard library embedded directly in the Grace compiler.
 | [`std.csv`](csv.md) | 39 | Grace Pure-Grace SIMD RFC 4180 CSV & TSV Parser and Writer (`std.csv`). |
 | [`std.datetime`](datetime.md) | 64 | Grace Pure Calendar DateTime, Duration & Monotonic Instant (`std.datetime`). |
 | [`std.effects`](effects.md) | 11 | Grace Standard Library Core Algebraic Effects (`std.effects`). |
+| [`std.effects_rt`](effects_rt.md) | 19 | Thread-Safe Scoped Algebraic Effect Runtime (`std.effects_rt`). |
 | [`std.enc`](enc.md) | 13 | Hexadecimal, Base64, Base64URL and Base32 codecs. |
 | [`std.fs`](fs.md) | 27 | Grace Capability-Gated Filesystem (`std.fs`). |
 | [`std.gguf`](gguf.md) | 87 | Grace Pure-Grace GGUF v3 Parser & Quantized (Q4_0 / Q8_0 / F32) Qwen3.5 Inference Engine (`std.gguf`). |
@@ -28,16 +29,18 @@ Zero-dependency standard library embedded directly in the Grace compiler.
 | [`std.log`](log.md) | 52 | Grace Structured Logging Suite (`std.log`). |
 | [`std.math`](math.md) | 78 | Grace Mathematics & Bitwise Intrinsics (`std.math`). |
 | [`std.mem`](mem.md) | 12 | Grace Memory & Region Allocation (`std.mem`). |
+| [`std.memfs`](memfs.md) | 26 | In-Memory Filesystem Service Handler (`std.memfs`). |
 | [`std.net`](net.md) | 54 | Grace Zero-Dependency Async Networking & OS Event Loop (`std.net`). |
 | [`std.postgres`](postgres.md) | 395 | PostgreSQL client using the version 3 wire protocol over std.net and std.tls. |
-| [`std.prelude`](prelude.md) | 86 | Grace Standard Library Prelude (`std.prelude`). |
+| [`std.prelude`](prelude.md) | 87 | Grace Standard Library Prelude (`std.prelude`). |
+| [`std.prop`](prop.md) | 22 | Grace Property-Based Testing with Choice-Tape Shrinking (`std.prop`). |
 | [`std.rand`](rand.md) | 12 | Grace Fast Deterministic PRNG (`std.rand`). |
 | [`std.regex`](regex.md) | 14 | Grace Extended Regular Expressions (`std.regex`). |
 | [`std.simd`](simd.md) | 351 | Grace Portable Hardware SIMD Vectors (`std.simd`). |
 | [`std.sort`](sort.md) | 12 | Grace 100% Pure-Grace Sorting, Selection & Binary Search (`std.sort`). |
 | [`std.sqlite`](sqlite.md) | 159 | In-memory relational engine with SQLite SQL and binary file I/O. |
 | [`std.sse`](sse.md) | 31 | Pure-Grace WHATWG Server-Sent Events (`std.sse`) — Streaming Client & Server. |
-| [`std.str`](str.md) | 32 | Grace UTF-8 Strings & Zero-Copy Text Utilities (`std.str`). |
+| [`std.str`](str.md) | 35 | Grace UTF-8 Strings & Zero-Copy Text Utilities (`std.str`). |
 | [`std.sync`](sync.md) | 14 | Grace Structured Concurrency & Atomic Primitives (`std.sync`). |
 | [`std.sync_ext`](sync_ext.md) | 34 | Linux synchronization for native threads. These types own their runtime |
 | [`std.sys`](sys.md) | 26 | Grace OS, CLI Arguments, Environment, Process & Stdio (`std.sys`). |
@@ -49,6 +52,7 @@ Zero-dependency standard library embedded directly in the Grace compiler.
 | [`std.ui`](ui.md) | 361 | Grace Native Cross-Platform UI Framework (`std.ui`). |
 | [`std.url`](url.md) | 45 | URL parsing, reference resolution and query parameters in Grace. |
 | [`std.uuid`](uuid.md) | 45 | Grace Pure-Grace RFC 9562 UUID (v4 & v7) and Crockford Base32 ULID (`std.uuid`). |
+| [`std.verify`](verify.md) | 32 | Grace Bounded Finite-State Model Checker (`std.verify`). |
 | [`std.web`](web.md) | 40 | Grace SSR HTML, CSS, Markdown, Syntax Highlighting & WASM Islands (`std.web`). |
 | [`std.ws`](ws.md) | 34 | Pure-Grace RFC 6455 WebSockets (`std.ws`) with Hardware SIMD Masking. |
 | [`std.yaml`](yaml.md) | 43 | Grace Pure-Grace Zero-Copy SIMD YAML 1.2 Parser & Serializer (`std.yaml`). |

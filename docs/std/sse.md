@@ -225,7 +225,7 @@ Creates an `SseWriter` on a `TcpStream` (emitting headers immediately).
 ### `SseWriter.from_tls` · [L617](https://github.com/egoist/grace/blob/master/std/sse.grace#L617)
 
 ```grace
-pub fn from_tls(stream: TlsStream) -> SseWriter
+pub fn from_tls(take stream: TlsStream) -> SseWriter
 ```
 
 Creates an `SseWriter` on an encrypted `TlsStream` (emitting headers immediately).

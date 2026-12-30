@@ -581,7 +581,7 @@ Creates an `HttpClient` with OS Root CA verification, TLS 1.3 + HTTP/2 ALPN (`h2
 ### `HttpClient.with_timeout` · [L593](https://github.com/egoist/grace/blob/master/std/http.grace#L593)
 
 ```grace
-pub fn with_timeout(mut self, timeout_ms: i64) -> HttpClient
+pub fn with_timeout(take self, timeout_ms: i64) -> HttpClient
 ```
 
 Sets connect/read timeout in milliseconds.
@@ -589,7 +589,7 @@ Sets connect/read timeout in milliseconds.
 ### `HttpClient.with_header` · [L599](https://github.com/egoist/grace/blob/master/std/http.grace#L599)
 
 ```grace
-pub fn with_header(mut self, name: str, value: str) -> HttpClient
+pub fn with_header(take self, name: str, value: str) -> HttpClient
 ```
 
 Appends a default request header sent on every HTTP, SSE, and WebSocket call.
@@ -597,7 +597,7 @@ Appends a default request header sent on every HTTP, SSE, and WebSocket call.
 ### `HttpClient.with_bearer` · [L608](https://github.com/egoist/grace/blob/master/std/http.grace#L608)
 
 ```grace
-pub fn with_bearer(mut self, token: str) -> HttpClient
+pub fn with_bearer(take self, token: str) -> HttpClient
 ```
 
 Sets `Authorization: Bearer <token>` on every request.
@@ -605,7 +605,7 @@ Sets `Authorization: Bearer <token>` on every request.
 ### `HttpClient.with_ca_pem` · [L613](https://github.com/egoist/grace/blob/master/std/http.grace#L613)
 
 ```grace
-pub fn with_ca_pem(mut self, ca_pem: str) -> HttpClient
+pub fn with_ca_pem(take self, ca_pem: str) -> HttpClient
 ```
 
 Pins TLS verification to a custom PEM Root CA bundle.
@@ -613,7 +613,7 @@ Pins TLS verification to a custom PEM Root CA bundle.
 ### `HttpClient.with_insecure_tls` · [L620](https://github.com/egoist/grace/blob/master/std/http.grace#L620)
 
 ```grace
-pub fn with_insecure_tls(mut self, skip_verify: bool) -> HttpClient
+pub fn with_insecure_tls(take self, skip_verify: bool) -> HttpClient
 ```
 
 Disables or re-enables peer certificate verification (local dev/tests only).
@@ -621,7 +621,7 @@ Disables or re-enables peer certificate verification (local dev/tests only).
 ### `HttpClient.with_http2` · [L626](https://github.com/egoist/grace/blob/master/std/http.grace#L626)
 
 ```grace
-pub fn with_http2(mut self, enabled: bool) -> HttpClient
+pub fn with_http2(take self, enabled: bool) -> HttpClient
 ```
 
 Enables (`"h2,http/1.1"`) or disables (`"http/1.1"`) HTTP/2 ALPN negotiation.
@@ -629,7 +629,7 @@ Enables (`"h2,http/1.1"`) or disables (`"http/1.1"`) HTTP/2 ALPN negotiation.
 ### `HttpClient.with_redirects` · [L633](https://github.com/egoist/grace/blob/master/std/http.grace#L633)
 
 ```grace
-pub fn with_redirects(mut self, max_hops: i64) -> HttpClient
+pub fn with_redirects(take self, max_hops: i64) -> HttpClient
 ```
 
 Enables automatic redirect following up to `max_hops` (e.g. `5`).

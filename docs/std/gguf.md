@@ -567,7 +567,7 @@ sigmoid output gating) matching `llama.cpp`'s `qwen35` specification bit-for-bit
 ### `GgufFile.parse` · [L1853](https://github.com/egoist/grace/blob/master/std/gguf.grace#L1853)
 
 ```grace
-pub fn parse(data: Bytes) -> GgufFile
+pub fn parse(data: Bytes) -> GgufFile of(data)
 ```
 
 Parses a GGUF v2/v3 binary buffer without copying tensor weights.
@@ -747,7 +747,7 @@ Encodes `text` into token IDs using SentencePiece greedy BPE score merges.
 ### `Qwen35Model.from_gguf` · [L2601](https://github.com/egoist/grace/blob/master/std/gguf.grace#L2601)
 
 ```grace
-pub fn from_gguf(gguf: GgufFile) -> Qwen35Model
+pub fn from_gguf(gguf: GgufFile) -> Qwen35Model of(gguf)
 ```
 
 Hydrates a ready-to-run `Qwen35Model` from a parsed `GgufFile` (`general.architecture == "qwen35"`).
@@ -771,7 +771,7 @@ Clears both the full-attention KV cache and the Gated DeltaNet recurrent states.
 ### `Qwen35Model.forward` · [L3391](https://github.com/egoist/grace/blob/master/std/gguf.grace#L3391)
 
 ```grace
-pub fn forward(mut self, token: i64, pos: i64) -> Vec[f32]
+pub fn forward(mut self, token: i64, pos: i64) -> ref Vec[f32] of(self)
 ```
 
 Runs one autoregressive forward step for `token` at `pos`, updating `self.logits` (zero alloc).

@@ -433,7 +433,7 @@ pub fn to_utc(self) -> DateTime
 
 Converts this instant to UTC (`offset_secs == 0`), preserving `nanos`.
 
-### `DateTime.with_offset_secs` · [L618](https://github.com/egoist/grace/blob/master/std/datetime.grace#L618)
+### `DateTime.with_offset_secs` · [L617](https://github.com/egoist/grace/blob/master/std/datetime.grace#L617)
 
 ```grace
 pub fn with_offset_secs(self, off: i64) -> DateTime
@@ -441,7 +441,7 @@ pub fn with_offset_secs(self, off: i64) -> DateTime
 
 Converts the same instant to display at timezone offset `off` (seconds east of UTC).
 
-### `DateTime.weekday` · [L629](https://github.com/egoist/grace/blob/master/std/datetime.grace#L629)
+### `DateTime.weekday` · [L628](https://github.com/egoist/grace/blob/master/std/datetime.grace#L628)
 
 ```grace
 pub fn weekday(self) -> i64
@@ -450,7 +450,7 @@ pub fn weekday(self) -> i64
 Returns the day of week for this wall-clock date:
 `0 = Sun, 1 = Mon, 2 = Tue, 3 = Wed, 4 = Thu, 5 = Fri, 6 = Sat`.
 
-### `DateTime.iso_weekday` · [L635](https://github.com/egoist/grace/blob/master/std/datetime.grace#L635)
+### `DateTime.iso_weekday` · [L634](https://github.com/egoist/grace/blob/master/std/datetime.grace#L634)
 
 ```grace
 pub fn iso_weekday(self) -> i64
@@ -458,7 +458,7 @@ pub fn iso_weekday(self) -> i64
 
 Returns the ISO-8601 day of week: `1 = Mon, 2 = Tue, ..., 7 = Sun`.
 
-### `DateTime.day_of_year` · [L642](https://github.com/egoist/grace/blob/master/std/datetime.grace#L642)
+### `DateTime.day_of_year` · [L641](https://github.com/egoist/grace/blob/master/std/datetime.grace#L641)
 
 ```grace
 pub fn day_of_year(self) -> i64
@@ -466,7 +466,7 @@ pub fn day_of_year(self) -> i64
 
 Returns the 1-based ordinal day of the year (`1..366`).
 
-### `DateTime.is_leap_year` · [L647](https://github.com/egoist/grace/blob/master/std/datetime.grace#L647)
+### `DateTime.is_leap_year` · [L646](https://github.com/egoist/grace/blob/master/std/datetime.grace#L646)
 
 ```grace
 pub fn is_leap_year(self) -> bool
@@ -474,7 +474,7 @@ pub fn is_leap_year(self) -> bool
 
 Returns `true` iff `self.year` is a Gregorian leap year.
 
-### `DateTime.days_in_month` · [L652](https://github.com/egoist/grace/blob/master/std/datetime.grace#L652)
+### `DateTime.days_in_month` · [L651](https://github.com/egoist/grace/blob/master/std/datetime.grace#L651)
 
 ```grace
 pub fn days_in_month(self) -> i64
@@ -482,7 +482,7 @@ pub fn days_in_month(self) -> i64
 
 Returns the number of days in `self.month` of `self.year`.
 
-### `DateTime.add_secs` · [L657](https://github.com/egoist/grace/blob/master/std/datetime.grace#L657)
+### `DateTime.add_secs` · [L656](https://github.com/egoist/grace/blob/master/std/datetime.grace#L656)
 
 ```grace
 pub fn add_secs(self, s: i64) -> DateTime
@@ -490,7 +490,7 @@ pub fn add_secs(self, s: i64) -> DateTime
 
 Returns a new `DateTime` shifted by `s` seconds, preserving `nanos` and `offset_secs`.
 
-### `DateTime.add_days` · [L667](https://github.com/egoist/grace/blob/master/std/datetime.grace#L667)
+### `DateTime.add_days` · [L666](https://github.com/egoist/grace/blob/master/std/datetime.grace#L666)
 
 ```grace
 pub fn add_days(self, d: i64) -> DateTime
@@ -498,7 +498,7 @@ pub fn add_days(self, d: i64) -> DateTime
 
 Returns a new `DateTime` shifted by `d` 24-hour days, preserving `nanos` and `offset_secs`.
 
-### `DateTime.diff_secs` · [L672](https://github.com/egoist/grace/blob/master/std/datetime.grace#L672)
+### `DateTime.diff_secs` · [L671](https://github.com/egoist/grace/blob/master/std/datetime.grace#L671)
 
 ```grace
 pub fn diff_secs(self, other: DateTime) -> i64
@@ -506,7 +506,7 @@ pub fn diff_secs(self, other: DateTime) -> i64
 
 Returns signed difference in seconds between two instants (`self - other`).
 
-### `DateTime.to_date_str` · [L677](https://github.com/egoist/grace/blob/master/std/datetime.grace#L677)
+### `DateTime.to_date_str` · [L676](https://github.com/egoist/grace/blob/master/std/datetime.grace#L676)
 
 ```grace
 pub fn to_date_str(self) -> str
@@ -514,7 +514,7 @@ pub fn to_date_str(self) -> str
 
 Formats date portion as `"YYYY-MM-DD"`.
 
-### `DateTime.to_time_str` · [L689](https://github.com/egoist/grace/blob/master/std/datetime.grace#L689)
+### `DateTime.to_time_str` · [L688](https://github.com/egoist/grace/blob/master/std/datetime.grace#L688)
 
 ```grace
 pub fn to_time_str(self) -> str
@@ -522,7 +522,7 @@ pub fn to_time_str(self) -> str
 
 Formats time portion as `"HH:MM:SS"`.
 
-### `DateTime.to_iso8601` · [L701](https://github.com/egoist/grace/blob/master/std/datetime.grace#L701)
+### `DateTime.to_iso8601` · [L700](https://github.com/egoist/grace/blob/master/std/datetime.grace#L700)
 
 ```grace
 pub fn to_iso8601(self) -> str
@@ -530,7 +530,7 @@ pub fn to_iso8601(self) -> str
 
 Formats as ISO-8601 / RFC 3339 (`"YYYY-MM-DDTHH:MM:SSZ"` or `"YYYY-MM-DDTHH:MM:SS+HH:MM"`).
 
-### `DateTime.to_iso8601_ms` · [L720](https://github.com/egoist/grace/blob/master/std/datetime.grace#L720)
+### `DateTime.to_iso8601_ms` · [L719](https://github.com/egoist/grace/blob/master/std/datetime.grace#L719)
 
 ```grace
 pub fn to_iso8601_ms(self) -> str
@@ -538,7 +538,7 @@ pub fn to_iso8601_ms(self) -> str
 
 Formats as ISO-8601 with milliseconds (`"YYYY-MM-DDTHH:MM:SS.mmmZ"` or with `+HH:MM`).
 
-### `DateTime.to_http_date` · [L741](https://github.com/egoist/grace/blob/master/std/datetime.grace#L741)
+### `DateTime.to_http_date` · [L740](https://github.com/egoist/grace/blob/master/std/datetime.grace#L740)
 
 ```grace
 pub fn to_http_date(self) -> str

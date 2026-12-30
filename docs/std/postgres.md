@@ -21,7 +21,7 @@ after use. For authenticated TLS select sslmode=verify-full.
 
 ## Types & Structs
 
-### `PgConfig` · [L995](https://github.com/egoist/grace/blob/master/std/postgres.grace#L995)
+### `PgConfig` · [L1000](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1000)
 
 ```grace
 pub struct PgConfig {
@@ -70,7 +70,7 @@ pub struct PgConfig {
 PostgreSQL connection configuration parsed from a `postgres://` URI, libpq conninfo,
 or `PG*` environment variables.
 
-### `PgNotice` · [L1556](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1556)
+### `PgNotice` · [L1561](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1561)
 
 ```grace
 pub struct PgNotice {
@@ -85,7 +85,7 @@ pub struct PgNotice {
 
 Asynchronous PostgreSQL `NoticeResponse` (`RAISE NOTICE`, warnings, info).
 
-### `PgNotify` · [L1579](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1579)
+### `PgNotify` · [L1584](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1584)
 
 ```grace
 pub struct PgNotify {
@@ -98,7 +98,7 @@ pub struct PgNotify {
 
 Real-time PostgreSQL `LISTEN` / `NOTIFY` asynchronous notification payload.
 
-### `PgRows` · [L1599](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1599)
+### `PgRows` · [L1604](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1604)
 
 ```grace
 pub struct PgRows {
@@ -117,7 +117,7 @@ pub struct PgRows {
 Materialized flat-arena PostgreSQL result set (3 contiguous buffers for all rows & cells,
 binary-decoded straight from wire frames with zero per-row or per-cell heap allocations).
 
-### `PgArray` · [L1694](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1694)
+### `PgArray` · [L1699](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1699)
 
 ```grace
 pub struct PgArray {
@@ -133,7 +133,7 @@ pub struct PgArray {
 Owned array in row-major order. Accessors take zero-based flat indexes.
 dimensions and lower_bounds retain the original PostgreSQL subscripts.
 
-### `PgConn` · [L2638](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2638)
+### `PgConn` · [L2643](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2643)
 
 ```grace
 pub struct PgConn {
@@ -218,7 +218,7 @@ pub struct PgConn {
 Live PostgreSQL v3.0 wire-protocol connection with optional pure-Grace TLS 1.3,
 persistent zero-copy RX/TX buffers, prepared statement cache, pipelining, COPY IN/OUT, and LISTEN/NOTIFY.
 
-### `PgStmt` · [L4230](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4230)
+### `PgStmt` · [L4237](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4237)
 
 ```grace
 pub struct PgStmt {
@@ -236,7 +236,7 @@ pub struct PgStmt {
 Cached server-side PostgreSQL prepared statement with automatic binary wire encoding,
 fluent chainable binding, and zero-allocation scalar/exec fast paths.
 
-### `PgCursor` · [L5710](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5710)
+### `PgCursor` · [L5717](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5717)
 
 ```grace
 pub struct PgCursor {
@@ -252,7 +252,7 @@ pub struct PgCursor {
 
 Streaming PostgreSQL Extended Query portal cursor for bounded-memory batch fetching.
 
-### `PgPipeline` · [L5817](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5817)
+### `PgPipeline` · [L5824](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5824)
 
 ```grace
 pub struct PgPipeline {
@@ -275,7 +275,7 @@ pub struct PgPipeline {
 Batch bound statements behind one Sync. After flushing, drain all results
 before using the connection for another command.
 
-### `PgBinaryReader` · [L6167](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6167)
+### `PgBinaryReader` · [L6174](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6174)
 
 ```grace
 pub struct PgBinaryReader {
@@ -297,7 +297,7 @@ pub struct PgBinaryReader {
 Row-oriented binary COPY TO STDOUT. Advance with next(), then read the
 current fields by zero-based index. finish() drains an early exit.
 
-### `PgBinaryCopy` · [L6493](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6493)
+### `PgBinaryCopy` · [L6500](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6500)
 
 ```grace
 pub struct PgBinaryCopy {
@@ -315,7 +315,7 @@ Buffered binary COPY FROM STDIN writer. Start each record with row(),
 then supply fields in server order and finish() once for the whole stream.
 Choose the exact PostgreSQL wire width for each field.
 
-### `PgPool` · [L7779](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7779)
+### `PgPool` · [L7797](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7797)
 
 ```grace
 pub struct PgPool {
@@ -978,7 +978,7 @@ pub const SSL_VERIFY_FULL: i64 = 4
 
 ## Functions
 
-### `connect` · [L8035](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8035)
+### `connect` · [L8060](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8060)
 
 ```grace
 pub fn connect(conn_str: str) -> PgConn
@@ -986,7 +986,7 @@ pub fn connect(conn_str: str) -> PgConn
 
 Connects to PostgreSQL using a `postgres://...` URI, libpq conninfo, or `PG*` env vars.
 
-### `connect_timeout` · [L8038](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8038)
+### `connect_timeout` · [L8063](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8063)
 
 ```grace
 pub fn connect_timeout(conn_str: str, timeout_ms: i64) -> PgConn
@@ -994,7 +994,7 @@ pub fn connect_timeout(conn_str: str, timeout_ms: i64) -> PgConn
 
 Connects to PostgreSQL with an explicit timeout in milliseconds.
 
-### `connect_tls` · [L8041](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8041)
+### `connect_tls` · [L8066](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8066)
 
 ```grace
 pub fn connect_tls(conn_str: str, tls_cfg: TlsConfig) -> PgConn
@@ -1002,7 +1002,7 @@ pub fn connect_tls(conn_str: str, tls_cfg: TlsConfig) -> PgConn
 
 Connects to PostgreSQL using custom `TlsConfig`.
 
-### `parse_config` · [L8044](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8044)
+### `parse_config` · [L8069](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8069)
 
 ```grace
 pub fn parse_config(conn_str: str) -> PgConfig
@@ -1010,7 +1010,7 @@ pub fn parse_config(conn_str: str) -> PgConfig
 
 Parses a PostgreSQL URI or conninfo string into a `PgConfig`.
 
-### `pool` · [L8047](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8047)
+### `pool` · [L8072](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8072)
 
 ```grace
 pub fn pool(conn_str: str, max_conns: i64) -> PgPool
@@ -1020,7 +1020,7 @@ Creates a warm PostgreSQL connection pool with up to `max_conns` idle connection
 
 ## Methods
 
-### `PgConfig.from_env` · [L1147](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1147)
+### `PgConfig.from_env` · [L1152](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1152)
 
 ```grace
 pub fn from_env() -> PgConfig
@@ -1028,7 +1028,7 @@ pub fn from_env() -> PgConfig
 
 Creates a configuration from PostgreSQL environment variables.
 
-### `PgConfig.host_count` · [L1154](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1154)
+### `PgConfig.host_count` · [L1159](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1159)
 
 ```grace
 pub fn host_count(self) -> i64
@@ -1036,25 +1036,25 @@ pub fn host_count(self) -> i64
 
 Number of endpoints in connection order. Index zero is the primary host field.
 
-### `PgConfig.host_at` · [L1156](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1156)
+### `PgConfig.host_at` · [L1161](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1161)
 
 ```grace
-pub fn host_at(self, i: i64) -> str
+pub fn host_at(self, i: i64) -> ref str of(self)
 ```
 
-### `PgConfig.hostaddr_at` · [L1162](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1162)
+### `PgConfig.hostaddr_at` · [L1167](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1167)
 
 ```grace
-pub fn hostaddr_at(self, i: i64) -> str
+pub fn hostaddr_at(self, i: i64) -> ref str of(self)
 ```
 
-### `PgConfig.port_at` · [L1168](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1168)
+### `PgConfig.port_at` · [L1173](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1173)
 
 ```grace
 pub fn port_at(self, i: i64) -> i64
 ```
 
-### `PgConfig.validation_error` · [L1215](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1215)
+### `PgConfig.validation_error` · [L1220](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1220)
 
 ```grace
 pub fn validation_error(self) -> str
@@ -1062,13 +1062,13 @@ pub fn validation_error(self) -> str
 
 A stable diagnostic with no connection values, or "" for a usable configuration.
 
-### `PgConfig.is_valid` · [L1264](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1264)
+### `PgConfig.is_valid` · [L1269](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1269)
 
 ```grace
 pub fn is_valid(self) -> bool
 ```
 
-### `PgConfig.parse` · [L1453](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1453)
+### `PgConfig.parse` · [L1458](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1458)
 
 ```grace
 pub fn parse(conn_str: str) -> PgConfig
@@ -1076,158 +1076,158 @@ pub fn parse(conn_str: str) -> PgConfig
 
 Parses a PostgreSQL URI or libpq keyword string. Check is_valid() before use.
 
-### `PgConfig.with_tls` · [L1470](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1470)
+### `PgConfig.with_tls` · [L1475](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1475)
 
 ```grace
-pub fn with_tls(mut self, tls_cfg: TlsConfig) -> PgConfig
+pub fn with_tls(take self, tls_cfg: TlsConfig) -> PgConfig
 ```
 
 Sets custom TLS configuration (e.g. custom CA PEM or client certificates).
 Non-empty CA or client credentials on `tls_cfg` override `PGSSLROOTCERT` / `PGSSLCERT` / `PGSSLKEY`.
 
-### `PgConfig.with_sslrootcert` · [L1482](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1482)
+### `PgConfig.with_sslrootcert` · [L1487](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1487)
 
 ```grace
-pub fn with_sslrootcert(mut self, path: str) -> PgConfig
+pub fn with_sslrootcert(take self, path: str) -> PgConfig
 ```
 
 Sets the PEM root CA file path (`sslrootcert`) used to verify the server certificate.
 
-### `PgConfig.with_client_cert` · [L1489](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1489)
+### `PgConfig.with_client_cert` · [L1494](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1494)
 
 ```grace
-pub fn with_client_cert(mut self, cert_path: str, key_path: str) -> PgConfig
+pub fn with_client_cert(take self, cert_path: str, key_path: str) -> PgConfig
 ```
 
 Configures mutual TLS client certificate and private key file paths (`sslcert` and `sslkey`).
 Ignored when `sslmode=disable`. On Unix, the key file must have private permissions (`0600`, or `0640` if owned by root).
 
-### `PgConfig.with_client_cert_pem` · [L1498](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1498)
+### `PgConfig.with_client_cert_pem` · [L1503](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1503)
 
 ```grace
-pub fn with_client_cert_pem(mut self, cert_pem: str, key_pem: str) -> PgConfig
+pub fn with_client_cert_pem(take self, cert_pem: str, key_pem: str) -> PgConfig
 ```
 
 Configures mutual TLS client certificate chain and private key directly from PEM strings.
 Overrides any `sslcert`/`sslkey` file paths or `PGSSLCERT`/`PGSSLKEY` environment variables.
 
-### `PgConfig.with_timeout_ms` · [L1506](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1506)
+### `PgConfig.with_timeout_ms` · [L1511](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1511)
 
 ```grace
-pub fn with_timeout_ms(mut self, ms: i64) -> PgConfig
+pub fn with_timeout_ms(take self, ms: i64) -> PgConfig
 ```
 
 Sets connection timeout in milliseconds.
 
-### `PgConfig.with_sslmode` · [L1512](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1512)
+### `PgConfig.with_sslmode` · [L1517](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1517)
 
 ```grace
-pub fn with_sslmode(mut self, mode: i64) -> PgConfig
+pub fn with_sslmode(take self, mode: i64) -> PgConfig
 ```
 
 Sets `sslmode` (`SSL_DISABLE`, `SSL_PREFER`, `SSL_REQUIRE`, `SSL_VERIFY_CA`, `SSL_VERIFY_FULL`).
 
-### `PgConfig.with_channel_binding` · [L1518](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1518)
+### `PgConfig.with_channel_binding` · [L1523](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1523)
 
 ```grace
-pub fn with_channel_binding(mut self, policy: str) -> PgConfig
+pub fn with_channel_binding(take self, policy: str) -> PgConfig
 ```
 
 Sets the SCRAM channel binding policy ("disable", "prefer", or "require").
 
-### `PgConfig.with_passfile` · [L1524](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1524)
+### `PgConfig.with_passfile` · [L1529](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1529)
 
 ```grace
-pub fn with_passfile(mut self, path: str) -> PgConfig
+pub fn with_passfile(take self, path: str) -> PgConfig
 ```
 
 Sets the `.pgpass` file path (`passfile`).
 
-### `PgConfig.with_options` · [L1530](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1530)
+### `PgConfig.with_options` · [L1535](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1535)
 
 ```grace
-pub fn with_options(mut self, opts: str) -> PgConfig
+pub fn with_options(take self, opts: str) -> PgConfig
 ```
 
 Sets PostgreSQL server startup options (`options` / `PGOPTIONS`).
 
-### `PgConfig.with_keepalives` · [L1536](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1536)
+### `PgConfig.with_keepalives` · [L1541](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1541)
 
 ```grace
-pub fn with_keepalives(mut self, enable: bool, idle_sec: i64, interval_sec: i64, count: i64) -> PgConfig
+pub fn with_keepalives(take self, enable: bool, idle_sec: i64, interval_sec: i64, count: i64) -> PgConfig
 ```
 
 Configures TCP keepalives (`enable`, `idle_sec`, `interval_sec`, `count`).
 
-### `PgConfig.with_load_balance_hosts` · [L1545](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1545)
+### `PgConfig.with_load_balance_hosts` · [L1550](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1550)
 
 ```grace
-pub fn with_load_balance_hosts(mut self, mode: str) -> PgConfig
+pub fn with_load_balance_hosts(take self, mode: str) -> PgConfig
 ```
 
 Sets multi-host load balancing mode ("disable" or "random").
 
-### `PgNotice.is_valid` · [L1566](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1566)
+### `PgNotice.is_valid` · [L1571](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1571)
 
 ```grace
 pub fn is_valid(self) -> bool
 ```
 
-### `PgNotice.severity` · [L1567](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1567)
+### `PgNotice.severity` · [L1572](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1572)
 
 ```grace
-pub fn severity(self) -> str
+pub fn severity(self) -> ref str of(self)
 ```
 
-### `PgNotice.sqlstate` · [L1568](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1568)
+### `PgNotice.sqlstate` · [L1573](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1573)
 
 ```grace
-pub fn sqlstate(self) -> str
+pub fn sqlstate(self) -> ref str of(self)
 ```
 
-### `PgNotice.message` · [L1569](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1569)
+### `PgNotice.message` · [L1574](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1574)
 
 ```grace
-pub fn message(self) -> str
+pub fn message(self) -> ref str of(self)
 ```
 
-### `PgNotice.detail` · [L1570](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1570)
+### `PgNotice.detail` · [L1575](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1575)
 
 ```grace
-pub fn detail(self) -> str
+pub fn detail(self) -> ref str of(self)
 ```
 
-### `PgNotice.hint` · [L1571](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1571)
+### `PgNotice.hint` · [L1576](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1576)
 
 ```grace
-pub fn hint(self) -> str
+pub fn hint(self) -> ref str of(self)
 ```
 
-### `PgNotify.is_valid` · [L1587](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1587)
+### `PgNotify.is_valid` · [L1592](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1592)
 
 ```grace
 pub fn is_valid(self) -> bool
 ```
 
-### `PgNotify.pid` · [L1588](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1588)
+### `PgNotify.pid` · [L1593](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1593)
 
 ```grace
 pub fn pid(self) -> i64
 ```
 
-### `PgNotify.channel` · [L1589](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1589)
+### `PgNotify.channel` · [L1594](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1594)
 
 ```grace
-pub fn channel(self) -> str
+pub fn channel(self) -> ref str of(self)
 ```
 
-### `PgNotify.payload` · [L1590](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1590)
+### `PgNotify.payload` · [L1595](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1595)
 
 ```grace
-pub fn payload(self) -> str
+pub fn payload(self) -> ref str of(self)
 ```
 
-### `PgArray.new` · [L1705](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1705)
+### `PgArray.new` · [L1710](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1710)
 
 ```grace
 pub fn new(element_oid: i64) -> PgArray
@@ -1235,7 +1235,7 @@ pub fn new(element_oid: i64) -> PgArray
 
 Construct an empty array using an element OID such as OID_TEXT.
 
-### `PgArray.push_str` · [L1725](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1725)
+### `PgArray.push_str` · [L1730](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1730)
 
 ```grace
 pub fn push_str(mut self, value: str) -> bool
@@ -1244,7 +1244,7 @@ pub fn push_str(mut self, value: str) -> bool
 Append a non-null element in its PostgreSQL text representation.
 Build values in row-major order before calling reshape().
 
-### `PgArray.push_i64` · [L1741](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1741)
+### `PgArray.push_i64` · [L1746](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1746)
 
 ```grace
 pub fn push_i64(mut self, value: i64) -> bool
@@ -1252,7 +1252,7 @@ pub fn push_i64(mut self, value: i64) -> bool
 
 Append a non-null integer element.
 
-### `PgArray.push_f64` · [L1746](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1746)
+### `PgArray.push_f64` · [L1751](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1751)
 
 ```grace
 pub fn push_f64(mut self, value: f64) -> bool
@@ -1260,7 +1260,7 @@ pub fn push_f64(mut self, value: f64) -> bool
 
 Append a non-null floating-point element.
 
-### `PgArray.push_bool` · [L1753](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1753)
+### `PgArray.push_bool` · [L1758](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1758)
 
 ```grace
 pub fn push_bool(mut self, value: bool) -> bool
@@ -1268,7 +1268,7 @@ pub fn push_bool(mut self, value: bool) -> bool
 
 Append a non-null boolean element.
 
-### `PgArray.push_bytes` · [L1758](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1758)
+### `PgArray.push_bytes` · [L1763](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1763)
 
 ```grace
 pub fn push_bytes(mut self, value: Bytes) -> bool
@@ -1276,7 +1276,7 @@ pub fn push_bytes(mut self, value: Bytes) -> bool
 
 Append a non-null binary BYTEA element directly without hex escaping.
 
-### `PgArray.push_datetime` · [L1772](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1772)
+### `PgArray.push_datetime` · [L1777](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1777)
 
 ```grace
 pub fn push_datetime(mut self, dt: DateTime) -> bool
@@ -1284,13 +1284,13 @@ pub fn push_datetime(mut self, dt: DateTime) -> bool
 
 Append a non-null DateTime element formatted for DATE, TIMESTAMP or TIMESTAMPTZ.
 
-### `PgArray.push_null` · [L1783](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1783)
+### `PgArray.push_null` · [L1788](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1788)
 
 ```grace
 pub fn push_null(mut self) -> bool
 ```
 
-### `PgArray.reshape` · [L1791](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1791)
+### `PgArray.reshape` · [L1796](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1796)
 
 ```grace
 pub fn reshape(mut self, sizes: Vec[i64], lower: Vec[i64]) -> bool
@@ -1299,7 +1299,7 @@ pub fn reshape(mut self, sizes: Vec[i64], lower: Vec[i64]) -> bool
 Change dimensions and lower bounds without changing the flat values.
 Invalid sizes leave the shape unchanged.
 
-### `PgArray.is_valid` · [L1802](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1802)
+### `PgArray.is_valid` · [L1807](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1807)
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -1307,19 +1307,19 @@ pub fn is_valid(self) -> bool
 
 False for NULL, unsupported types and malformed arrays. '{}' is valid.
 
-### `PgArray.len` · [L1803](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1803)
+### `PgArray.len` · [L1808](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1808)
 
 ```grace
 pub fn len(self) -> i64
 ```
 
-### `PgArray.is_null` · [L1804](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1804)
+### `PgArray.is_null` · [L1809](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1809)
 
 ```grace
 pub fn is_null(self, i: i64) -> bool
 ```
 
-### `PgArray.str` · [L1808](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1808)
+### `PgArray.str` · [L1813](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1813)
 
 ```grace
 pub fn str(self, i: i64) -> str
@@ -1327,7 +1327,7 @@ pub fn str(self, i: i64) -> str
 
 Exact text after array unescaping. Use is_null to distinguish empty strings.
 
-### `PgArray.bytes` · [L1817](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1817)
+### `PgArray.bytes` · [L1822](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1822)
 
 ```grace
 pub fn bytes(self, i: i64) -> Bytes
@@ -1335,25 +1335,25 @@ pub fn bytes(self, i: i64) -> Bytes
 
 Raw bytes for BYTEA elements, otherwise the UTF-8 text bytes.
 
-### `PgArray.i64` · [L1825](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1825)
+### `PgArray.i64` · [L1830](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1830)
 
 ```grace
 pub fn i64(self, i: i64) -> i64
 ```
 
-### `PgArray.f64` · [L1830](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1830)
+### `PgArray.f64` · [L1835](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1835)
 
 ```grace
 pub fn f64(self, i: i64) -> f64
 ```
 
-### `PgArray.bool` · [L1831](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1831)
+### `PgArray.bool` · [L1836](https://github.com/egoist/grace/blob/master/std/postgres.grace#L1836)
 
 ```grace
 pub fn bool(self, i: i64) -> bool
 ```
 
-### `PgRows.len` · [L2235](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2235)
+### `PgRows.len` · [L2240](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2240)
 
 ```grace
 pub fn len(self) -> i64
@@ -1361,7 +1361,7 @@ pub fn len(self) -> i64
 
 Returns the number of rows returned by the query.
 
-### `PgRows.is_empty` · [L2239](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2239)
+### `PgRows.is_empty` · [L2244](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2244)
 
 ```grace
 pub fn is_empty(self) -> bool
@@ -1369,7 +1369,7 @@ pub fn is_empty(self) -> bool
 
 Returns `true` if zero rows were returned.
 
-### `PgRows.col_count` · [L2243](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2243)
+### `PgRows.col_count` · [L2248](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2248)
 
 ```grace
 pub fn col_count(self) -> i64
@@ -1377,7 +1377,7 @@ pub fn col_count(self) -> i64
 
 Returns the number of columns per row.
 
-### `PgRows.rows_affected` · [L2247](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2247)
+### `PgRows.rows_affected` · [L2252](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2252)
 
 ```grace
 pub fn rows_affected(self) -> i64
@@ -1385,7 +1385,7 @@ pub fn rows_affected(self) -> i64
 
 Returns affected row count reported by `CommandComplete` (e.g. `INSERT 0 5` -> `5`).
 
-### `PgRows.col_name` · [L2250](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2250)
+### `PgRows.col_name` · [L2255](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2255)
 
 ```grace
 pub fn col_name(self, col: i64) -> str
@@ -1393,7 +1393,7 @@ pub fn col_name(self, col: i64) -> str
 
 Returns column name at 0-based index `col`.
 
-### `PgRows.col_oid` · [L2257](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2257)
+### `PgRows.col_oid` · [L2262](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2262)
 
 ```grace
 pub fn col_oid(self, col: i64) -> i64
@@ -1401,7 +1401,7 @@ pub fn col_oid(self, col: i64) -> i64
 
 Returns PostgreSQL type OID of column `col`.
 
-### `PgRows.col_index` · [L2263](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2263)
+### `PgRows.col_index` · [L2268](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2268)
 
 ```grace
 pub fn col_index(self, name: str) -> i64
@@ -1409,7 +1409,7 @@ pub fn col_index(self, name: str) -> i64
 
 Returns the 0-based index of the first column matching `name` (ASCII case-insensitive), or `-1`.
 
-### `PgRows.col_type` · [L2281](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2281)
+### `PgRows.col_type` · [L2286](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2286)
 
 ```grace
 pub fn col_type(self, row: i64, col: i64) -> i64
@@ -1417,7 +1417,7 @@ pub fn col_type(self, row: i64, col: i64) -> i64
 
 Returns decoded value type tag (`PG_NULL..PG_BYTES`) at `(row, col)`.
 
-### `PgRows.is_null` · [L2288](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2288)
+### `PgRows.is_null` · [L2293](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2293)
 
 ```grace
 pub fn is_null(self, row: i64, col: i64) -> bool
@@ -1425,7 +1425,7 @@ pub fn is_null(self, row: i64, col: i64) -> bool
 
 Returns `true` if cell `(row, col)` is `NULL`.
 
-### `PgRows.i64` · [L2294](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2294)
+### `PgRows.i64` · [L2299](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2299)
 
 ```grace
 pub fn i64(self, row: i64, col: i64) -> i64
@@ -1433,7 +1433,7 @@ pub fn i64(self, row: i64, col: i64) -> i64
 
 Reads cell `(row, col)` as `i64` (1-load fast path for binary `INT2/4/8`/`OID`/`TIMESTAMP`!).
 
-### `PgRows.at_i64` · [L2309](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2309)
+### `PgRows.at_i64` · [L2314](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2314)
 
 ```grace
 pub fn at_i64(self, row: i64, col: i64) -> i64
@@ -1441,7 +1441,7 @@ pub fn at_i64(self, row: i64, col: i64) -> i64
 
 Alias for `rows.i64(row, col)`.
 
-### `PgRows.f64` · [L2313](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2313)
+### `PgRows.f64` · [L2318](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2318)
 
 ```grace
 pub fn f64(self, row: i64, col: i64) -> f64
@@ -1449,7 +1449,7 @@ pub fn f64(self, row: i64, col: i64) -> f64
 
 Reads cell `(row, col)` as `f64` (1-load fast path for binary `FLOAT4/8`!).
 
-### `PgRows.at_f64` · [L2328](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2328)
+### `PgRows.at_f64` · [L2333](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2333)
 
 ```grace
 pub fn at_f64(self, row: i64, col: i64) -> f64
@@ -1457,7 +1457,7 @@ pub fn at_f64(self, row: i64, col: i64) -> f64
 
 Alias for `rows.f64(row, col)`.
 
-### `PgRows.bool` · [L2332](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2332)
+### `PgRows.bool` · [L2337](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2337)
 
 ```grace
 pub fn bool(self, row: i64, col: i64) -> bool
@@ -1465,7 +1465,7 @@ pub fn bool(self, row: i64, col: i64) -> bool
 
 Reads cell `(row, col)` as `bool`.
 
-### `PgRows.at_bool` · [L2350](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2350)
+### `PgRows.at_bool` · [L2355](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2355)
 
 ```grace
 pub fn at_bool(self, row: i64, col: i64) -> bool
@@ -1473,7 +1473,7 @@ pub fn at_bool(self, row: i64, col: i64) -> bool
 
 Alias for `rows.bool(row, col)`.
 
-### `PgRows.str` · [L2353](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2353)
+### `PgRows.str` · [L2358](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2358)
 
 ```grace
 pub fn str(self, row: i64, col: i64) -> str
@@ -1481,7 +1481,7 @@ pub fn str(self, row: i64, col: i64) -> str
 
 Reads cell `(row, col)` as UTF-8 `str`.
 
-### `PgRows.at_str` · [L2383](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2383)
+### `PgRows.at_str` · [L2388](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2388)
 
 ```grace
 pub fn at_str(self, row: i64, col: i64) -> str
@@ -1489,7 +1489,7 @@ pub fn at_str(self, row: i64, col: i64) -> str
 
 Alias for `rows.str(row, col)`.
 
-### `PgRows.numeric` · [L2387](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2387)
+### `PgRows.numeric` · [L2392](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2392)
 
 ```grace
 pub fn numeric(self, row: i64, col: i64) -> str
@@ -1498,13 +1498,13 @@ pub fn numeric(self, row: i64, col: i64) -> str
 Exact NUMERIC text, including trailing zeros and nonfinite values.
 Returns "" for NULL or non-NUMERIC cells.
 
-### `PgRows.get_numeric` · [L2392](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2392)
+### `PgRows.get_numeric` · [L2397](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2397)
 
 ```grace
 pub fn get_numeric(self, row: i64, name: str) -> str
 ```
 
-### `PgRows.array` · [L2397](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2397)
+### `PgRows.array` · [L2402](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2402)
 
 ```grace
 pub fn array(self, row: i64, col: i64) -> PgArray
@@ -1512,13 +1512,13 @@ pub fn array(self, row: i64, col: i64) -> PgArray
 
 Decode a built-in array on demand, preserving SQL NULL elements.
 
-### `PgRows.get_array` · [L2412](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2412)
+### `PgRows.get_array` · [L2417](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2417)
 
 ```grace
 pub fn get_array(self, row: i64, name: str) -> PgArray
 ```
 
-### `PgRows.datetime` · [L2418](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2418)
+### `PgRows.datetime` · [L2423](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2423)
 
 ```grace
 pub fn datetime(self, row: i64, col: i64) -> DateTime
@@ -1527,13 +1527,13 @@ pub fn datetime(self, row: i64, col: i64) -> DateTime
 DATE at midnight, TIMESTAMP as wall time or TIMESTAMPTZ in UTC.
 Text queries require ISO DateStyle. NULL and infinities return invalid.
 
-### `PgRows.get_datetime` · [L2440](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2440)
+### `PgRows.get_datetime` · [L2445](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2445)
 
 ```grace
 pub fn get_datetime(self, row: i64, name: str) -> DateTime
 ```
 
-### `PgRows.str_eq` · [L2446](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2446)
+### `PgRows.str_eq` · [L2451](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2451)
 
 ```grace
 pub fn str_eq(self, row: i64, col: i64, expected: str) -> bool
@@ -1541,7 +1541,7 @@ pub fn str_eq(self, row: i64, col: i64, expected: str) -> bool
 
 Zero-allocation string equality comparison against cell `(row, col)`.
 
-### `PgRows.bytes` · [L2456](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2456)
+### `PgRows.bytes` · [L2461](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2461)
 
 ```grace
 pub fn bytes(self, row: i64, col: i64) -> Bytes
@@ -1549,7 +1549,7 @@ pub fn bytes(self, row: i64, col: i64) -> Bytes
 
 Reads cell `(row, col)` as owned `Bytes` (`BYTEA` raw bytes or UTF-8 bytes).
 
-### `PgRows.get_i64` · [L2468](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2468)
+### `PgRows.get_i64` · [L2473](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2473)
 
 ```grace
 pub fn get_i64(self, row: i64, name: str) -> i64
@@ -1557,7 +1557,7 @@ pub fn get_i64(self, row: i64, name: str) -> i64
 
 Reads `i64` by column name (case-insensitive).
 
-### `PgRows.get_f64` · [L2475](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2475)
+### `PgRows.get_f64` · [L2480](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2480)
 
 ```grace
 pub fn get_f64(self, row: i64, name: str) -> f64
@@ -1565,7 +1565,7 @@ pub fn get_f64(self, row: i64, name: str) -> f64
 
 Reads `f64` by column name (case-insensitive).
 
-### `PgRows.get_bool` · [L2482](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2482)
+### `PgRows.get_bool` · [L2487](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2487)
 
 ```grace
 pub fn get_bool(self, row: i64, name: str) -> bool
@@ -1573,7 +1573,7 @@ pub fn get_bool(self, row: i64, name: str) -> bool
 
 Reads `bool` by column name (case-insensitive).
 
-### `PgRows.get_str` · [L2489](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2489)
+### `PgRows.get_str` · [L2494](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2494)
 
 ```grace
 pub fn get_str(self, row: i64, name: str) -> str
@@ -1581,7 +1581,7 @@ pub fn get_str(self, row: i64, name: str) -> str
 
 Reads `str` by column name (case-insensitive).
 
-### `PgRows.get_bytes` · [L2496](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2496)
+### `PgRows.get_bytes` · [L2501](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2501)
 
 ```grace
 pub fn get_bytes(self, row: i64, name: str) -> Bytes
@@ -1589,7 +1589,7 @@ pub fn get_bytes(self, row: i64, name: str) -> Bytes
 
 Reads `Bytes` by column name (case-insensitive).
 
-### `PgRows.get_is_null` · [L2503](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2503)
+### `PgRows.get_is_null` · [L2508](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2508)
 
 ```grace
 pub fn get_is_null(self, row: i64, name: str) -> bool
@@ -1597,7 +1597,7 @@ pub fn get_is_null(self, row: i64, name: str) -> bool
 
 Returns `true` if named column in `row` is `NULL`.
 
-### `PgRows.col_i64_vec` · [L2510](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2510)
+### `PgRows.col_i64_vec` · [L2515](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2515)
 
 ```grace
 pub fn col_i64_vec(self, col: i64) -> Vec[i64]
@@ -1605,7 +1605,7 @@ pub fn col_i64_vec(self, col: i64) -> Vec[i64]
 
 Extracts an entire `i64` column into a contiguous `Vec[i64]`.
 
-### `PgRows.col_str_vec` · [L2525](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2525)
+### `PgRows.col_str_vec` · [L2530](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2530)
 
 ```grace
 pub fn col_str_vec(self, col: i64) -> StrVec
@@ -1613,7 +1613,7 @@ pub fn col_str_vec(self, col: i64) -> StrVec
 
 Extracts an entire string column into a `StrVec`.
 
-### `PgRows.to_json` · [L2536](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2536)
+### `PgRows.to_json` · [L2541](https://github.com/egoist/grace/blob/master/std/postgres.grace#L2541)
 
 ```grace
 pub fn to_json(self) -> str
@@ -1622,7 +1622,7 @@ pub fn to_json(self) -> str
 Directly streams all rows into a compact RFC 8259 JSON array of objects (`[{...},...]`)
 with pre-formatted key prefixes and chunked zero-copy string escaping.
 
-### `PgStmt.is_valid` · [L4408](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4408)
+### `PgStmt.is_valid` · [L4415](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4415)
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -1630,7 +1630,7 @@ pub fn is_valid(self) -> bool
 
 Returns `true` if the statement prepared successfully on the server.
 
-### `PgStmt.ok` · [L4420](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4420)
+### `PgStmt.ok` · [L4427](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4427)
 
 ```grace
 pub fn ok(self) -> bool
@@ -1638,15 +1638,15 @@ pub fn ok(self) -> bool
 
 Returns `true` if the statement and last execution succeeded.
 
-### `PgStmt.last_error` · [L4423](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4423)
+### `PgStmt.last_error` · [L4430](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4430)
 
 ```grace
-pub fn last_error(self) -> str
+pub fn last_error(self) -> ref str of(self)
 ```
 
 Returns the last error message.
 
-### `PgStmt.param_count` · [L4430](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4430)
+### `PgStmt.param_count` · [L4437](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4437)
 
 ```grace
 pub fn param_count(self) -> i64
@@ -1654,7 +1654,7 @@ pub fn param_count(self) -> i64
 
 Returns the expected parameter count inferred by PostgreSQL `ParameterDescription`.
 
-### `PgStmt.col_count` · [L4437](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4437)
+### `PgStmt.col_count` · [L4444](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4444)
 
 ```grace
 pub fn col_count(self) -> i64
@@ -1662,280 +1662,280 @@ pub fn col_count(self) -> i64
 
 Returns the output column count inferred by PostgreSQL `RowDescription`.
 
-### `PgStmt.reset` · [L4444](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4444)
+### `PgStmt.reset` · [L4451](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4451)
 
 ```grace
-pub fn reset(mut self) -> PgStmt
+pub fn reset(mut self) -> ref mut PgStmt of(self)
 ```
 
 Clears all slots to NULL, rewinds the argument cursor and clears binding errors.
 
-### `PgStmt.clear_bindings` · [L4457](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4457)
+### `PgStmt.clear_bindings` · [L4464](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4464)
 
 ```grace
-pub fn clear_bindings(mut self) -> PgStmt
+pub fn clear_bindings(mut self) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.bind_i64` · [L4499](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4499)
+### `PgStmt.bind_i64` · [L4506](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4506)
 
 ```grace
-pub fn bind_i64(mut self, idx: i64, v: i64) -> PgStmt
+pub fn bind_i64(mut self, idx: i64, v: i64) -> ref mut PgStmt of(self)
 ```
 
 Bind an integer to one-based $idx. Values outside a binary type's
 range go through PostgreSQL's parser so overflow cannot silently wrap.
 
-### `PgStmt.bind_datetime` · [L4524](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4524)
+### `PgStmt.bind_datetime` · [L4531](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4531)
 
 ```grace
-pub fn bind_datetime(mut self, idx: i64, dt: DateTime) -> PgStmt
+pub fn bind_datetime(mut self, idx: i64, dt: DateTime) -> ref mut PgStmt of(self)
 ```
 
 Bind DATE and TIMESTAMP in local calendar time, TIMESTAMPTZ as a UTC
 instant. Sub-microsecond precision is truncated on the wire.
 
-### `PgStmt.arg_datetime` · [L4552](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4552)
+### `PgStmt.arg_datetime` · [L4559](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4559)
 
 ```grace
-pub fn arg_datetime(mut self, dt: DateTime) -> PgStmt
+pub fn arg_datetime(mut self, dt: DateTime) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.bind_f64` · [L4561](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4561)
+### `PgStmt.bind_f64` · [L4568](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4568)
 
 ```grace
-pub fn bind_f64(mut self, idx: i64, v: f64) -> PgStmt
+pub fn bind_f64(mut self, idx: i64, v: f64) -> ref mut PgStmt of(self)
 ```
 
 Bind a floating-point number in the server's declared precision.
 
-### `PgStmt.bind_bool` · [L4579](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4579)
+### `PgStmt.bind_bool` · [L4586](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4586)
 
 ```grace
-pub fn bind_bool(mut self, idx: i64, v: bool) -> PgStmt
+pub fn bind_bool(mut self, idx: i64, v: bool) -> ref mut PgStmt of(self)
 ```
 
 Bind a boolean to one-based $idx.
 
-### `PgStmt.bind_str` · [L4592](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4592)
+### `PgStmt.bind_str` · [L4599](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4599)
 
 ```grace
-pub fn bind_str(mut self, idx: i64, s: str) -> PgStmt
+pub fn bind_str(mut self, idx: i64, s: str) -> ref mut PgStmt of(self)
 ```
 
 Copy a UTF-8 string into the statement at one-based $idx, using binary wire encoding
 automatically for TEXT, VARCHAR, BPCHAR, NAME, JSON, JSONB, XML and UUID parameters.
 
-### `PgStmt.bind_uuid` · [L4627](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4627)
+### `PgStmt.bind_uuid` · [L4634](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4634)
 
 ```grace
-pub fn bind_uuid(mut self, idx: i64, s: str) -> PgStmt
+pub fn bind_uuid(mut self, idx: i64, s: str) -> ref mut PgStmt of(self)
 ```
 
 Bind a UUID string in binary 16-byte wire format.
 
-### `PgStmt.arg_uuid` · [L4645](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4645)
+### `PgStmt.arg_uuid` · [L4652](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4652)
 
 ```grace
-pub fn arg_uuid(mut self, s: str) -> PgStmt
+pub fn arg_uuid(mut self, s: str) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.bind_jsonb` · [L4651](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4651)
+### `PgStmt.bind_jsonb` · [L4658](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4658)
 
 ```grace
-pub fn bind_jsonb(mut self, idx: i64, s: str) -> PgStmt
+pub fn bind_jsonb(mut self, idx: i64, s: str) -> ref mut PgStmt of(self)
 ```
 
 Bind a JSON/JSONB UTF-8 document in binary wire format (`0x01` + UTF-8 for JSONB).
 
-### `PgStmt.arg_jsonb` · [L4673](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4673)
+### `PgStmt.arg_jsonb` · [L4680](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4680)
 
 ```grace
-pub fn arg_jsonb(mut self, s: str) -> PgStmt
+pub fn arg_jsonb(mut self, s: str) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.bind_numeric` · [L4679](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4679)
+### `PgStmt.bind_numeric` · [L4686](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4686)
 
 ```grace
-pub fn bind_numeric(mut self, idx: i64, s: str) -> PgStmt
+pub fn bind_numeric(mut self, idx: i64, s: str) -> ref mut PgStmt of(self)
 ```
 
 Bind an exact decimal string (`"123.4500"`, `"NaN"`, `"Infinity"`, `"-Infinity"`) in PostgreSQL binary NUMERIC format.
 
-### `PgStmt.arg_numeric` · [L4697](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4697)
+### `PgStmt.arg_numeric` · [L4704](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4704)
 
 ```grace
-pub fn arg_numeric(mut self, s: str) -> PgStmt
+pub fn arg_numeric(mut self, s: str) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.bind_bytes` · [L4704](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4704)
+### `PgStmt.bind_bytes` · [L4711](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4711)
 
 ```grace
-pub fn bind_bytes(mut self, idx: i64, b: Bytes) -> PgStmt
+pub fn bind_bytes(mut self, idx: i64, b: Bytes) -> ref mut PgStmt of(self)
 ```
 
 Copy raw binary data (e.g. BYTEA) into the statement at one-based $idx.
 
-### `PgStmt.bind_i64_array` · [L4759](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4759)
+### `PgStmt.bind_i64_array` · [L4766](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4766)
 
 ```grace
-pub fn bind_i64_array(mut self, idx: i64, values: Vec[i64]) -> PgStmt
+pub fn bind_i64_array(mut self, idx: i64, values: Vec[i64]) -> ref mut PgStmt of(self)
 ```
 
 Bind an owned snapshot of a smallint[], integer[], bigint[] or oid[].
 Reject elements outside the declared PostgreSQL type's range.
 
-### `PgStmt.bind_f64_array` · [L4805](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4805)
+### `PgStmt.bind_f64_array` · [L4812](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4812)
 
 ```grace
-pub fn bind_f64_array(mut self, idx: i64, values: Vec[f64]) -> PgStmt
+pub fn bind_f64_array(mut self, idx: i64, values: Vec[f64]) -> ref mut PgStmt of(self)
 ```
 
 Bind real[] or double precision[]. Reject finite values that would
 overflow real or round a nonzero value to zero.
 
-### `PgStmt.bind_bool_array` · [L4840](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4840)
+### `PgStmt.bind_bool_array` · [L4847](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4847)
 
 ```grace
-pub fn bind_bool_array(mut self, idx: i64, values: Vec[bool]) -> PgStmt
+pub fn bind_bool_array(mut self, idx: i64, values: Vec[bool]) -> ref mut PgStmt of(self)
 ```
 
 Bind boolean[] in binary wire format (pass `Bytes` with 0/1 flags or `Vec[i64]` via `bind_bool_array`).
 
-### `PgStmt.bind_bytes_array` · [L4859](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4859)
+### `PgStmt.bind_bytes_array` · [L4866](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4866)
 
 ```grace
-pub fn bind_bytes_array(mut self, idx: i64, values: Vec[Bytes]) -> PgStmt
+pub fn bind_bytes_array(mut self, idx: i64, values: Vec[Bytes]) -> ref mut PgStmt of(self)
 ```
 
 Bind bytea[] in binary wire format.
 
-### `PgStmt.bind_uuid_array` · [L4883](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4883)
+### `PgStmt.bind_uuid_array` · [L4890](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4890)
 
 ```grace
-pub fn bind_uuid_array(mut self, idx: i64, values: StrVec) -> PgStmt
+pub fn bind_uuid_array(mut self, idx: i64, values: StrVec) -> ref mut PgStmt of(self)
 ```
 
 Bind uuid[] in binary 16-byte-per-element wire format.
 
-### `PgStmt.bind_str_array` · [L4906](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4906)
+### `PgStmt.bind_str_array` · [L4913](https://github.com/egoist/grace/blob/master/std/postgres.grace#L4913)
 
 ```grace
-pub fn bind_str_array(mut self, idx: i64, values: StrVec) -> PgStmt
+pub fn bind_str_array(mut self, idx: i64, values: StrVec) -> ref mut PgStmt of(self)
 ```
 
 Bind UTF-8 text[], varchar[] or character[] without SQL or array-literal escaping.
 
-### `PgStmt.bind_array` · [L5002](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5002)
+### `PgStmt.bind_array` · [L5009](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5009)
 
 ```grace
-pub fn bind_array(mut self, idx: i64, a: PgArray) -> PgStmt
+pub fn bind_array(mut self, idx: i64, a: PgArray) -> ref mut PgStmt of(self)
 ```
 
 Bind a rectangular PostgreSQL array, preserving NULLs and lower bounds.
 
-### `PgStmt.arg_array` · [L5041](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5041)
+### `PgStmt.arg_array` · [L5048](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5048)
 
 ```grace
-pub fn arg_array(mut self, values: PgArray) -> PgStmt
+pub fn arg_array(mut self, values: PgArray) -> ref mut PgStmt of(self)
 ```
 
 Bind the next parameter from an owned array.
 
-### `PgStmt.arg_i64_array` · [L5049](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5049)
+### `PgStmt.arg_i64_array` · [L5056](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5056)
 
 ```grace
-pub fn arg_i64_array(mut self, values: Vec[i64]) -> PgStmt
+pub fn arg_i64_array(mut self, values: Vec[i64]) -> ref mut PgStmt of(self)
 ```
 
 Bind the next parameter as a PostgreSQL integer array.
 
-### `PgStmt.arg_f64_array` · [L5057](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5057)
+### `PgStmt.arg_f64_array` · [L5064](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5064)
 
 ```grace
-pub fn arg_f64_array(mut self, values: Vec[f64]) -> PgStmt
+pub fn arg_f64_array(mut self, values: Vec[f64]) -> ref mut PgStmt of(self)
 ```
 
 Bind the next parameter as a PostgreSQL floating-point array.
 
-### `PgStmt.arg_bool_array` · [L5065](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5065)
+### `PgStmt.arg_bool_array` · [L5072](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5072)
 
 ```grace
-pub fn arg_bool_array(mut self, values: Vec[bool]) -> PgStmt
+pub fn arg_bool_array(mut self, values: Vec[bool]) -> ref mut PgStmt of(self)
 ```
 
 Bind the next parameter as a PostgreSQL boolean array.
 
-### `PgStmt.arg_bytes_array` · [L5073](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5073)
+### `PgStmt.arg_bytes_array` · [L5080](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5080)
 
 ```grace
-pub fn arg_bytes_array(mut self, values: Vec[Bytes]) -> PgStmt
+pub fn arg_bytes_array(mut self, values: Vec[Bytes]) -> ref mut PgStmt of(self)
 ```
 
 Bind the next parameter as a PostgreSQL bytea array.
 
-### `PgStmt.arg_uuid_array` · [L5081](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5081)
+### `PgStmt.arg_uuid_array` · [L5088](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5088)
 
 ```grace
-pub fn arg_uuid_array(mut self, values: StrVec) -> PgStmt
+pub fn arg_uuid_array(mut self, values: StrVec) -> ref mut PgStmt of(self)
 ```
 
 Bind the next parameter as a PostgreSQL uuid array.
 
-### `PgStmt.arg_str_array` · [L5089](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5089)
+### `PgStmt.arg_str_array` · [L5096](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5096)
 
 ```grace
-pub fn arg_str_array(mut self, values: StrVec) -> PgStmt
+pub fn arg_str_array(mut self, values: StrVec) -> ref mut PgStmt of(self)
 ```
 
 Bind the next parameter as a PostgreSQL string array.
 
-### `PgStmt.bind_null` · [L5097](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5097)
+### `PgStmt.bind_null` · [L5104](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5104)
 
 ```grace
-pub fn bind_null(mut self, idx: i64) -> PgStmt
+pub fn bind_null(mut self, idx: i64) -> ref mut PgStmt of(self)
 ```
 
 Bind NULL to one-based $idx.
 
-### `PgStmt.arg_i64` · [L5107](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5107)
+### `PgStmt.arg_i64` · [L5114](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5114)
 
 ```grace
-pub fn arg_i64(mut self, v: i64) -> PgStmt
+pub fn arg_i64(mut self, v: i64) -> ref mut PgStmt of(self)
 ```
 
 Auto-positional fluent binding (`$1`, `$2`, ...): `stmt.reset().arg_i64(1).arg_str("alice")`.
 
-### `PgStmt.arg_f64` · [L5114](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5114)
+### `PgStmt.arg_f64` · [L5121](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5121)
 
 ```grace
-pub fn arg_f64(mut self, v: f64) -> PgStmt
+pub fn arg_f64(mut self, v: f64) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.arg_bool` · [L5121](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5121)
+### `PgStmt.arg_bool` · [L5128](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5128)
 
 ```grace
-pub fn arg_bool(mut self, v: bool) -> PgStmt
+pub fn arg_bool(mut self, v: bool) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.arg_str` · [L5128](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5128)
+### `PgStmt.arg_str` · [L5135](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5135)
 
 ```grace
-pub fn arg_str(mut self, s: str) -> PgStmt
+pub fn arg_str(mut self, s: str) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.arg_bytes` · [L5134](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5134)
+### `PgStmt.arg_bytes` · [L5141](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5141)
 
 ```grace
-pub fn arg_bytes(mut self, b: Bytes) -> PgStmt
+pub fn arg_bytes(mut self, b: Bytes) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.arg_null` · [L5140](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5140)
+### `PgStmt.arg_null` · [L5147](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5147)
 
 ```grace
-pub fn arg_null(mut self) -> PgStmt
+pub fn arg_null(mut self) -> ref mut PgStmt of(self)
 ```
 
-### `PgStmt.exec` · [L5153](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5153)
+### `PgStmt.exec` · [L5160](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5160)
 
 ```grace
 pub fn exec(mut self) -> i64
@@ -1944,7 +1944,7 @@ pub fn exec(mut self) -> i64
 Executes the prepared statement (`Bind + Execute + Sync` in 1 zero-copy syscall!) and returns
 affected rows (or `-1` on error) with ZERO `PgRows` heap allocation.
 
-### `PgStmt.run` · [L5184](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5184)
+### `PgStmt.run` · [L5191](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5191)
 
 ```grace
 pub fn run(mut self) -> bool
@@ -1952,7 +1952,7 @@ pub fn run(mut self) -> bool
 
 Executes the prepared statement and returns `true` iff it succeeded.
 
-### `PgStmt.query` · [L5189](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5189)
+### `PgStmt.query` · [L5196](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5196)
 
 ```grace
 pub fn query(mut self) -> PgRows
@@ -1961,7 +1961,7 @@ pub fn query(mut self) -> PgRows
 Executes the prepared statement (`Bind + Execute + Sync` in 1 zero-copy syscall!) and decodes
 all binary/text wire rows directly into a flat-arena `PgRows`.
 
-### `PgStmt.query_into` · [L5226](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5226)
+### `PgStmt.query_into` · [L5233](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5233)
 
 ```grace
 pub fn query_into(mut self, mut rows: PgRows) -> bool
@@ -1970,7 +1970,7 @@ pub fn query_into(mut self, mut rows: PgRows) -> bool
 Zero-allocation repeated query path: clears and reuses the caller's `PgRows` buffers!
 Returns `true` on success.
 
-### `PgStmt.all` · [L5265](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5265)
+### `PgStmt.all` · [L5272](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5272)
 
 ```grace
 pub fn all(mut self) -> PgRows
@@ -1978,7 +1978,7 @@ pub fn all(mut self) -> PgRows
 
 Alias for `stmt.query()`.
 
-### `PgStmt.query_i64` · [L5269](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5269)
+### `PgStmt.query_i64` · [L5276](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5276)
 
 ```grace
 pub fn query_i64(mut self) -> i64
@@ -1986,7 +1986,7 @@ pub fn query_i64(mut self) -> i64
 
 Zero-allocation scalar fast path: decodes first row's first column as `i64` directly out of `rx_buf`!
 
-### `PgStmt.query_f64` · [L5304](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5304)
+### `PgStmt.query_f64` · [L5311](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5311)
 
 ```grace
 pub fn query_f64(mut self) -> f64
@@ -1994,7 +1994,7 @@ pub fn query_f64(mut self) -> f64
 
 Zero-`PgRows`-allocation scalar fast path: decodes first cell as `f64` straight from `rx_buf`.
 
-### `PgStmt.query_str` · [L5354](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5354)
+### `PgStmt.query_str` · [L5361](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5361)
 
 ```grace
 pub fn query_str(mut self) -> str
@@ -2002,7 +2002,7 @@ pub fn query_str(mut self) -> str
 
 Zero-`PgRows`-allocation scalar fast path: decodes first cell as `str` straight from `rx_buf`.
 
-### `PgStmt.query_bool` · [L5402](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5402)
+### `PgStmt.query_bool` · [L5409](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5409)
 
 ```grace
 pub fn query_bool(mut self) -> bool
@@ -2010,7 +2010,7 @@ pub fn query_bool(mut self) -> bool
 
 Zero-`PgRows`-allocation scalar fast path: decodes first cell as `bool` straight from `rx_buf`.
 
-### `PgStmt.to_json` · [L5449](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5449)
+### `PgStmt.to_json` · [L5456](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5456)
 
 ```grace
 pub fn to_json(mut self) -> str
@@ -2019,16 +2019,16 @@ pub fn to_json(mut self) -> str
 Executes the prepared statement and streams binary/text wire frames STRAIGHT to compact RFC 8259 JSON
 with ZERO intermediate `PgRows` allocation!
 
-### `PgStmt.open_cursor` · [L5596](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5596)
+### `PgStmt.open_cursor` · [L5603](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5603)
 
 ```grace
-pub fn open_cursor(mut self) -> PgCursor
+pub fn open_cursor(mut self) -> PgCursor of(self)
 ```
 
 Opens a streaming PostgreSQL Extended Query portal cursor for bounded-memory batch fetching
 (`while cursor.fetch(1000) { let batch = cursor.rows(); ... }`).
 
-### `PgStmt.close` · [L5638](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5638)
+### `PgStmt.close` · [L5645](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5645)
 
 ```grace
 pub fn close(mut self)
@@ -2036,7 +2036,7 @@ pub fn close(mut self)
 
 Close the cached server statement and invalidate its other handles.
 
-### `PgCursor.is_valid` · [L5723](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5723)
+### `PgCursor.is_valid` · [L5730](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5730)
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -2044,7 +2044,7 @@ pub fn is_valid(self) -> bool
 
 Returns `true` if the portal cursor was opened cleanly.
 
-### `PgCursor.fetch` · [L5730](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5730)
+### `PgCursor.fetch` · [L5737](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5737)
 
 ```grace
 pub fn fetch(mut self, batch_size: i64) -> bool
@@ -2053,15 +2053,15 @@ pub fn fetch(mut self, batch_size: i64) -> bool
 Fetches up to `batch_size` rows from the open portal (`Execute(portal, batch_size) + Flush`).
 Returns `true` if one or more rows were fetched into `cursor.rows()`.
 
-### `PgCursor.rows` · [L5783](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5783)
+### `PgCursor.rows` · [L5790](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5790)
 
 ```grace
-pub fn rows(self) -> PgRows
+pub fn rows(self) -> ref PgRows of(self)
 ```
 
 Returns the batch fetched by the last `fetch()` call.
 
-### `PgCursor.close` · [L5786](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5786)
+### `PgCursor.close` · [L5793](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5793)
 
 ```grace
 pub fn close(mut self)
@@ -2069,15 +2069,15 @@ pub fn close(mut self)
 
 Closes the portal and sends `Sync` to restore connection ReadyForQuery state.
 
-### `PgPipeline.push_stmt` · [L5836](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5836)
+### `PgPipeline.push_stmt` · [L5843](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5843)
 
 ```grace
-pub fn push_stmt(mut self, stmt: PgStmt) -> PgPipeline
+pub fn push_stmt(mut self, stmt: PgStmt) -> ref mut PgPipeline of(self)
 ```
 
 Queue a snapshot of the bound statement. Invalid input cancels the batch.
 
-### `PgPipeline.len` · [L5866](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5866)
+### `PgPipeline.len` · [L5873](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5873)
 
 ```grace
 pub fn len(self) -> i64
@@ -2085,7 +2085,7 @@ pub fn len(self) -> i64
 
 Returns the number of statements queued in this pipeline.
 
-### `PgPipeline.sync` · [L5869](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5869)
+### `PgPipeline.sync` · [L5876](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5876)
 
 ```grace
 pub fn sync(mut self) -> bool
@@ -2093,7 +2093,7 @@ pub fn sync(mut self) -> bool
 
 Flush the entire batch with a single trailing Sync.
 
-### `PgPipeline.exec_all` · [L5943](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5943)
+### `PgPipeline.exec_all` · [L5950](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5950)
 
 ```grace
 pub fn exec_all(mut self) -> i64
@@ -2101,7 +2101,7 @@ pub fn exec_all(mut self) -> i64
 
 Drain remaining commands and return their combined affected rows, or -1 on error.
 
-### `PgPipeline.query_all_i64` · [L5954](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5954)
+### `PgPipeline.query_all_i64` · [L5961](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5961)
 
 ```grace
 pub fn query_all_i64(mut self) -> Vec[i64]
@@ -2110,7 +2110,7 @@ pub fn query_all_i64(mut self) -> Vec[i64]
 Return the first column of each remaining completed command, or zero for an empty result.
 On error, check the connection diagnostics before using any preceding results.
 
-### `PgPipeline.next` · [L5993](https://github.com/egoist/grace/blob/master/std/postgres.grace#L5993)
+### `PgPipeline.next` · [L6000](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6000)
 
 ```grace
 pub fn next(mut self) -> bool
@@ -2118,7 +2118,7 @@ pub fn next(mut self) -> bool
 
 Advance to the next result, consuming ReadyForQuery after the last command or error.
 
-### `PgPipeline.reset` · [L6034](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6034)
+### `PgPipeline.reset` · [L6041](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6041)
 
 ```grace
 pub fn reset(mut self) -> bool
@@ -2127,15 +2127,15 @@ pub fn reset(mut self) -> bool
 Reuses this pipeline's buffers for a fresh batch once the previous batch has been drained.
 Returns `false` if the pipeline still has unread results on the wire.
 
-### `PgPipeline.rows` · [L6049](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6049)
+### `PgPipeline.rows` · [L6056](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6056)
 
 ```grace
-pub fn rows(self) -> PgRows
+pub fn rows(self) -> ref PgRows of(self)
 ```
 
 Returns the `PgRows` from the most recent `pipe.next()` result.
 
-### `PgPipeline.affected` · [L6053](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6053)
+### `PgPipeline.affected` · [L6060](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6060)
 
 ```grace
 pub fn affected(self) -> i64
@@ -2143,7 +2143,7 @@ pub fn affected(self) -> i64
 
 Returns affected row count from the most recent `pipe.next()` result.
 
-### `PgBinaryReader.is_valid` · [L6185](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6185)
+### `PgBinaryReader.is_valid` · [L6192](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6192)
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -2151,13 +2151,13 @@ pub fn is_valid(self) -> bool
 
 True while this reader owns the active COPY stream.
 
-### `PgBinaryReader.col_count` · [L6189](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6189)
+### `PgBinaryReader.col_count` · [L6196](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6196)
 
 ```grace
 pub fn col_count(self) -> i64
 ```
 
-### `PgBinaryReader.next` · [L6289](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6289)
+### `PgBinaryReader.next` · [L6296](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6296)
 
 ```grace
 pub fn next(mut self) -> bool
@@ -2165,7 +2165,7 @@ pub fn next(mut self) -> bool
 
 Read one complete record. Check finish() for the final server status.
 
-### `PgBinaryReader.finish` · [L6346](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6346)
+### `PgBinaryReader.finish` · [L6353](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6353)
 
 ```grace
 pub fn finish(mut self) -> i64
@@ -2173,13 +2173,13 @@ pub fn finish(mut self) -> i64
 
 Return the server row count, discarding unread rows, or -1 on failure.
 
-### `PgBinaryReader.is_null` · [L6363](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6363)
+### `PgBinaryReader.is_null` · [L6370](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6370)
 
 ```grace
 pub fn is_null(self, col: i64) -> bool
 ```
 
-### `PgBinaryReader.size` · [L6367](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6367)
+### `PgBinaryReader.size` · [L6374](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6374)
 
 ```grace
 pub fn size(self, col: i64) -> i64
@@ -2187,7 +2187,7 @@ pub fn size(self, col: i64) -> i64
 
 Raw byte length, or -1 for a NULL or absent field.
 
-### `PgBinaryReader.i64` · [L6376](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6376)
+### `PgBinaryReader.i64` · [L6383](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6383)
 
 ```grace
 pub fn i64(self, col: i64) -> i64
@@ -2195,7 +2195,7 @@ pub fn i64(self, col: i64) -> i64
 
 Signed int2, int4 and int8 values. Other widths return zero.
 
-### `PgBinaryReader.u32` · [L6392](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6392)
+### `PgBinaryReader.u32` · [L6399](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6399)
 
 ```grace
 pub fn u32(self, col: i64) -> i64
@@ -2203,25 +2203,25 @@ pub fn u32(self, col: i64) -> i64
 
 Unsigned 32-bit value (e.g. OID).
 
-### `PgBinaryReader.f64` · [L6399](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6399)
+### `PgBinaryReader.f64` · [L6406](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6406)
 
 ```grace
 pub fn f64(self, col: i64) -> f64
 ```
 
-### `PgBinaryReader.bool` · [L6411](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6411)
+### `PgBinaryReader.bool` · [L6418](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6418)
 
 ```grace
 pub fn bool(self, col: i64) -> bool
 ```
 
-### `PgBinaryReader.str` · [L6416](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6416)
+### `PgBinaryReader.str` · [L6423](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6423)
 
 ```grace
 pub fn str(self, col: i64) -> str
 ```
 
-### `PgBinaryReader.date` · [L6423](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6423)
+### `PgBinaryReader.date` · [L6430](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6430)
 
 ```grace
 pub fn date(self, col: i64) -> DateTime
@@ -2229,7 +2229,7 @@ pub fn date(self, col: i64) -> DateTime
 
 Decode a 4-byte binary DATE column into a `DateTime` (midnight UTC).
 
-### `PgBinaryReader.timestamp` · [L6432](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6432)
+### `PgBinaryReader.timestamp` · [L6439](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6439)
 
 ```grace
 pub fn timestamp(self, col: i64) -> DateTime
@@ -2237,7 +2237,7 @@ pub fn timestamp(self, col: i64) -> DateTime
 
 Decode an 8-byte binary TIMESTAMP or TIMESTAMPTZ column into a `DateTime`.
 
-### `PgBinaryReader.timestamptz` · [L6446](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6446)
+### `PgBinaryReader.timestamptz` · [L6453](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6453)
 
 ```grace
 pub fn timestamptz(self, col: i64) -> DateTime
@@ -2245,7 +2245,7 @@ pub fn timestamptz(self, col: i64) -> DateTime
 
 Alias for `timestamp(col)` returning a UTC instant for TIMESTAMPTZ columns.
 
-### `PgBinaryReader.uuid` · [L6449](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6449)
+### `PgBinaryReader.uuid` · [L6456](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6456)
 
 ```grace
 pub fn uuid(self, col: i64) -> str
@@ -2253,7 +2253,7 @@ pub fn uuid(self, col: i64) -> str
 
 Decode a 16-byte binary UUID column into its canonical hyphenated string.
 
-### `PgBinaryReader.jsonb` · [L6458](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6458)
+### `PgBinaryReader.jsonb` · [L6465](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6465)
 
 ```grace
 pub fn jsonb(self, col: i64) -> str
@@ -2261,7 +2261,7 @@ pub fn jsonb(self, col: i64) -> str
 
 Decode a binary JSONB column (stripping the leading 1-byte version prefix).
 
-### `PgBinaryReader.numeric` · [L6467](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6467)
+### `PgBinaryReader.numeric` · [L6474](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6474)
 
 ```grace
 pub fn numeric(self, col: i64) -> str
@@ -2269,7 +2269,7 @@ pub fn numeric(self, col: i64) -> str
 
 Decode a binary NUMERIC column into its exact decimal string.
 
-### `PgBinaryReader.array` · [L6476](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6476)
+### `PgBinaryReader.array` · [L6483](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6483)
 
 ```grace
 pub fn array(self, col: i64) -> PgArray
@@ -2277,7 +2277,7 @@ pub fn array(self, col: i64) -> PgArray
 
 Decode a binary PostgreSQL array column into a `PgArray`.
 
-### `PgBinaryReader.bytes` · [L6483](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6483)
+### `PgBinaryReader.bytes` · [L6490](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6490)
 
 ```grace
 pub fn bytes(self, col: i64) -> Bytes
@@ -2285,13 +2285,13 @@ pub fn bytes(self, col: i64) -> Bytes
 
 Copy a field into owned storage that survives the next row.
 
-### `PgBinaryCopy.is_valid` · [L6505](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6505)
+### `PgBinaryCopy.is_valid` · [L6512](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6512)
 
 ```grace
 pub fn is_valid(self) -> bool
 ```
 
-### `PgBinaryCopy.abort` · [L6535](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6535)
+### `PgBinaryCopy.abort` · [L6542](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6542)
 
 ```grace
 pub fn abort(mut self)
@@ -2299,143 +2299,143 @@ pub fn abort(mut self)
 
 Cancel the entire stream, including rows already sent to the server.
 
-### `PgBinaryCopy.row` · [L6558](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6558)
+### `PgBinaryCopy.row` · [L6565](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6565)
 
 ```grace
-pub fn row(mut self) -> PgBinaryCopy
+pub fn row(mut self) -> ref mut PgBinaryCopy of(self)
 ```
 
 Start a row. A short previous row aborts the stream.
 
-### `PgBinaryCopy.null` · [L6590](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6590)
+### `PgBinaryCopy.null` · [L6597](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6597)
 
 ```grace
-pub fn null(mut self) -> PgBinaryCopy
+pub fn null(mut self) -> ref mut PgBinaryCopy of(self)
 ```
 
-### `PgBinaryCopy.i16` · [L6596](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6596)
+### `PgBinaryCopy.i16` · [L6603](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6603)
 
 ```grace
-pub fn i16(mut self, v: i64) -> PgBinaryCopy
+pub fn i16(mut self, v: i64) -> ref mut PgBinaryCopy of(self)
 ```
 
-### `PgBinaryCopy.i32` · [L6604](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6604)
+### `PgBinaryCopy.i32` · [L6611](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6611)
 
 ```grace
-pub fn i32(mut self, v: i64) -> PgBinaryCopy
+pub fn i32(mut self, v: i64) -> ref mut PgBinaryCopy of(self)
 ```
 
-### `PgBinaryCopy.i64` · [L6612](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6612)
+### `PgBinaryCopy.i64` · [L6619](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6619)
 
 ```grace
-pub fn i64(mut self, v: i64) -> PgBinaryCopy
+pub fn i64(mut self, v: i64) -> ref mut PgBinaryCopy of(self)
 ```
 
-### `PgBinaryCopy.f32` · [L6618](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6618)
+### `PgBinaryCopy.f32` · [L6625](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6625)
 
 ```grace
-pub fn f32(mut self, v: f64) -> PgBinaryCopy
+pub fn f32(mut self, v: f64) -> ref mut PgBinaryCopy of(self)
 ```
 
-### `PgBinaryCopy.f64` · [L6625](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6625)
+### `PgBinaryCopy.f64` · [L6632](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6632)
 
 ```grace
-pub fn f64(mut self, v: f64) -> PgBinaryCopy
+pub fn f64(mut self, v: f64) -> ref mut PgBinaryCopy of(self)
 ```
 
-### `PgBinaryCopy.bool` · [L6632](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6632)
+### `PgBinaryCopy.bool` · [L6639](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6639)
 
 ```grace
-pub fn bool(mut self, v: bool) -> PgBinaryCopy
+pub fn bool(mut self, v: bool) -> ref mut PgBinaryCopy of(self)
 ```
 
-### `PgBinaryCopy.str` · [L6639](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6639)
+### `PgBinaryCopy.str` · [L6646](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6646)
 
 ```grace
-pub fn str(mut self, v: str) -> PgBinaryCopy
+pub fn str(mut self, v: str) -> ref mut PgBinaryCopy of(self)
 ```
 
-### `PgBinaryCopy.date` · [L6646](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6646)
+### `PgBinaryCopy.date` · [L6653](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6653)
 
 ```grace
-pub fn date(mut self, dt: DateTime) -> PgBinaryCopy
+pub fn date(mut self, dt: DateTime) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a DATE column in 4-byte binary format.
 
-### `PgBinaryCopy.timestamp` · [L6655](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6655)
+### `PgBinaryCopy.timestamp` · [L6662](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6662)
 
 ```grace
-pub fn timestamp(mut self, dt: DateTime) -> PgBinaryCopy
+pub fn timestamp(mut self, dt: DateTime) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a TIMESTAMP column (wall calendar time) in 8-byte binary format.
 
-### `PgBinaryCopy.timestamptz` · [L6662](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6662)
+### `PgBinaryCopy.timestamptz` · [L6669](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6669)
 
 ```grace
-pub fn timestamptz(mut self, dt: DateTime) -> PgBinaryCopy
+pub fn timestamptz(mut self, dt: DateTime) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a TIMESTAMPTZ column (UTC instant) in 8-byte binary format.
 
-### `PgBinaryCopy.uuid` · [L6669](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6669)
+### `PgBinaryCopy.uuid` · [L6676](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6676)
 
 ```grace
-pub fn uuid(mut self, s: str) -> PgBinaryCopy
+pub fn uuid(mut self, s: str) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a UUID column in 16-byte binary format.
 
-### `PgBinaryCopy.jsonb` · [L6677](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6677)
+### `PgBinaryCopy.jsonb` · [L6684](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6684)
 
 ```grace
-pub fn jsonb(mut self, s: str) -> PgBinaryCopy
+pub fn jsonb(mut self, s: str) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a JSONB column in binary format (`0x01` + UTF-8 JSON).
 
-### `PgBinaryCopy.numeric` · [L6689](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6689)
+### `PgBinaryCopy.numeric` · [L6696](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6696)
 
 ```grace
-pub fn numeric(mut self, s: str) -> PgBinaryCopy
+pub fn numeric(mut self, s: str) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a NUMERIC column in PostgreSQL binary numeric format.
 
-### `PgBinaryCopy.i64_array` · [L6697](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6697)
+### `PgBinaryCopy.i64_array` · [L6704](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6704)
 
 ```grace
-pub fn i64_array(mut self, elem_oid: i64, values: Vec[i64]) -> PgBinaryCopy
+pub fn i64_array(mut self, elem_oid: i64, values: Vec[i64]) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a 1-D integer/oid array column (`elem_oid`: `OID_INT2`, `OID_INT4`, `OID_INT8`, or `OID_OID`).
 
-### `PgBinaryCopy.f64_array` · [L6724](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6724)
+### `PgBinaryCopy.f64_array` · [L6731](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6731)
 
 ```grace
-pub fn f64_array(mut self, elem_oid: i64, values: Vec[f64]) -> PgBinaryCopy
+pub fn f64_array(mut self, elem_oid: i64, values: Vec[f64]) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a 1-D floating-point array column (`elem_oid`: `OID_FLOAT4` or `OID_FLOAT8`).
 
-### `PgBinaryCopy.str_array` · [L6749](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6749)
+### `PgBinaryCopy.str_array` · [L6756](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6756)
 
 ```grace
-pub fn str_array(mut self, elem_oid: i64, values: StrVec) -> PgBinaryCopy
+pub fn str_array(mut self, elem_oid: i64, values: StrVec) -> ref mut PgBinaryCopy of(self)
 ```
 
 Write a 1-D UTF-8 text/varchar array column (`elem_oid`: `OID_TEXT`, `OID_VARCHAR`, etc.).
 
-### `PgBinaryCopy.bytes` · [L6773](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6773)
+### `PgBinaryCopy.bytes` · [L6780](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6780)
 
 ```grace
-pub fn bytes(mut self, v: Bytes) -> PgBinaryCopy
+pub fn bytes(mut self, v: Bytes) -> ref mut PgBinaryCopy of(self)
 ```
 
 Raw bytea data or a custom type's binary wire representation.
 
-### `PgBinaryCopy.finish` · [L6780](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6780)
+### `PgBinaryCopy.finish` · [L6787](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6787)
 
 ```grace
 pub fn finish(mut self) -> i64
@@ -2443,7 +2443,7 @@ pub fn finish(mut self) -> i64
 
 Returns the server's COPY row count, or -1 on failure.
 
-### `PgConn.connect` · [L6796](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6796)
+### `PgConn.connect` · [L6803](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6803)
 
 ```grace
 pub fn connect(conn_str: str) -> PgConn
@@ -2451,7 +2451,7 @@ pub fn connect(conn_str: str) -> PgConn
 
 Connects to PostgreSQL using a `postgres://...` URI, libpq conninfo string, or `PG*` env vars.
 
-### `PgConn.connect_timeout` · [L6801](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6801)
+### `PgConn.connect_timeout` · [L6808](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6808)
 
 ```grace
 pub fn connect_timeout(conn_str: str, timeout_ms: i64) -> PgConn
@@ -2459,7 +2459,7 @@ pub fn connect_timeout(conn_str: str, timeout_ms: i64) -> PgConn
 
 Connects with an explicit timeout in milliseconds.
 
-### `PgConn.connect_tls` · [L6808](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6808)
+### `PgConn.connect_tls` · [L6815](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6815)
 
 ```grace
 pub fn connect_tls(conn_str: str, tls_cfg: TlsConfig) -> PgConn
@@ -2467,7 +2467,7 @@ pub fn connect_tls(conn_str: str, tls_cfg: TlsConfig) -> PgConn
 
 Connects with a custom `TlsConfig` (e.g. custom CA PEM for `verify-ca`/`verify-full`).
 
-### `PgConn.connect_config` · [L6815](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6815)
+### `PgConn.connect_config` · [L6822](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6822)
 
 ```grace
 pub fn connect_config(cfg: PgConfig) -> PgConn
@@ -2475,7 +2475,7 @@ pub fn connect_config(cfg: PgConfig) -> PgConn
 
 Connects using a fully configured `PgConfig`.
 
-### `PgConn.is_valid` · [L6858](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6858)
+### `PgConn.is_valid` · [L6865](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6865)
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -2483,7 +2483,7 @@ pub fn is_valid(self) -> bool
 
 Returns `true` if connected and healthy.
 
-### `PgConn.is_tls` · [L6862](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6862)
+### `PgConn.is_tls` · [L6869](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6869)
 
 ```grace
 pub fn is_tls(self) -> bool
@@ -2491,7 +2491,7 @@ pub fn is_tls(self) -> bool
 
 Returns `true` if the connection is using TLS 1.3 encryption.
 
-### `PgConn.is_channel_bound` · [L6866](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6866)
+### `PgConn.is_channel_bound` · [L6873](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6873)
 
 ```grace
 pub fn is_channel_bound(self) -> bool
@@ -2499,7 +2499,7 @@ pub fn is_channel_bound(self) -> bool
 
 True only on a live connection authenticated with SCRAM-SHA-256-PLUS.
 
-### `PgConn.ok` · [L6870](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6870)
+### `PgConn.ok` · [L6877](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6877)
 
 ```grace
 pub fn ok(self) -> bool
@@ -2507,63 +2507,63 @@ pub fn ok(self) -> bool
 
 Returns `true` if the most recent query/command succeeded.
 
-### `PgConn.last_error` · [L6873](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6873)
+### `PgConn.last_error` · [L6880](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6880)
 
 ```grace
-pub fn last_error(self) -> str
+pub fn last_error(self) -> ref str of(self)
 ```
 
 Returns the last PostgreSQL error message (or `""`).
 
-### `PgConn.sqlstate` · [L6876](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6876)
+### `PgConn.sqlstate` · [L6883](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6883)
 
 ```grace
-pub fn sqlstate(self) -> str
+pub fn sqlstate(self) -> ref str of(self)
 ```
 
 Returns the 5-character PostgreSQL SQLSTATE error code (e.g. `"23505"` unique violation).
 
-### `PgConn.error_detail` · [L6879](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6879)
+### `PgConn.error_detail` · [L6886](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6886)
 
 ```grace
-pub fn error_detail(self) -> str
+pub fn error_detail(self) -> ref str of(self)
 ```
 
 Returns the PostgreSQL `DETAIL` error field (or `""`).
 
-### `PgConn.error_hint` · [L6882](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6882)
+### `PgConn.error_hint` · [L6889](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6889)
 
 ```grace
-pub fn error_hint(self) -> str
+pub fn error_hint(self) -> ref str of(self)
 ```
 
 Returns the PostgreSQL `HINT` error field (or `""`).
 
-### `PgConn.error_constraint` · [L6885](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6885)
+### `PgConn.error_constraint` · [L6892](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6892)
 
 ```grace
-pub fn error_constraint(self) -> str
+pub fn error_constraint(self) -> ref str of(self)
 ```
 
 Returns the violated PostgreSQL constraint name (or `""`).
 
-### `PgConn.error_severity` · [L6888](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6888)
+### `PgConn.error_severity` · [L6895](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6895)
 
 ```grace
-pub fn error_severity(self) -> str
+pub fn error_severity(self) -> ref str of(self)
 ```
 
 Returns the non-localized error severity (`"ERROR"`, `"FATAL"`, etc.) or `""`.
 
-### `PgConn.error_where` · [L6891](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6891)
+### `PgConn.error_where` · [L6898](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6898)
 
 ```grace
-pub fn error_where(self) -> str
+pub fn error_where(self) -> ref str of(self)
 ```
 
 Returns the PostgreSQL `WHERE` context of the last error (or `""`).
 
-### `PgConn.error_position` · [L6894](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6894)
+### `PgConn.error_position` · [L6901](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6901)
 
 ```grace
 pub fn error_position(self) -> i64
@@ -2571,31 +2571,31 @@ pub fn error_position(self) -> i64
 
 Returns the 1-based SQL character position of the last error (or `0`).
 
-### `PgConn.error_schema` · [L6897](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6897)
+### `PgConn.error_schema` · [L6904](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6904)
 
 ```grace
-pub fn error_schema(self) -> str
+pub fn error_schema(self) -> ref str of(self)
 ```
 
 Returns the PostgreSQL schema name associated with the last error (or `""`).
 
-### `PgConn.error_table` · [L6900](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6900)
+### `PgConn.error_table` · [L6907](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6907)
 
 ```grace
-pub fn error_table(self) -> str
+pub fn error_table(self) -> ref str of(self)
 ```
 
 Returns the PostgreSQL table name associated with the last error (or `""`).
 
-### `PgConn.error_column` · [L6903](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6903)
+### `PgConn.error_column` · [L6910](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6910)
 
 ```grace
-pub fn error_column(self) -> str
+pub fn error_column(self) -> ref str of(self)
 ```
 
 Returns the PostgreSQL column name associated with the last error (or `""`).
 
-### `PgConn.has_pending_notice` · [L6906](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6906)
+### `PgConn.has_pending_notice` · [L6913](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6913)
 
 ```grace
 pub fn has_pending_notice(self) -> bool
@@ -2603,7 +2603,7 @@ pub fn has_pending_notice(self) -> bool
 
 Returns `true` if any server `NoticeResponse` messages (`RAISE NOTICE`, etc.) are queued.
 
-### `PgConn.pop_notice` · [L6911](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6911)
+### `PgConn.pop_notice` · [L6918](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6918)
 
 ```grace
 pub fn pop_notice(mut self) -> PgNotice
@@ -2611,7 +2611,7 @@ pub fn pop_notice(mut self) -> PgNotice
 
 Pops the next queued server `PgNotice` (or an invalid `PgNotice` if none pending).
 
-### `PgConn.clear_notices` · [L6928](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6928)
+### `PgConn.clear_notices` · [L6935](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6935)
 
 ```grace
 pub fn clear_notices(mut self)
@@ -2619,7 +2619,7 @@ pub fn clear_notices(mut self)
 
 Discards all queued server notices.
 
-### `PgConn.rows_affected` · [L6939](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6939)
+### `PgConn.rows_affected` · [L6946](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6946)
 
 ```grace
 pub fn rows_affected(self) -> i64
@@ -2627,7 +2627,7 @@ pub fn rows_affected(self) -> i64
 
 Returns affected row count of the most recent command.
 
-### `PgConn.tx_status` · [L6943](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6943)
+### `PgConn.tx_status` · [L6950](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6950)
 
 ```grace
 pub fn tx_status(self) -> i64
@@ -2635,7 +2635,7 @@ pub fn tx_status(self) -> i64
 
 Returns current transaction status byte: `'I'` (73, idle), `'T'` (84, in tx), `'E'` (69, failed tx).
 
-### `PgConn.in_transaction` · [L6947](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6947)
+### `PgConn.in_transaction` · [L6954](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6954)
 
 ```grace
 pub fn in_transaction(self) -> bool
@@ -2643,7 +2643,7 @@ pub fn in_transaction(self) -> bool
 
 Returns `true` if currently inside a transaction block.
 
-### `PgConn.backend_pid` · [L6951](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6951)
+### `PgConn.backend_pid` · [L6958](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6958)
 
 ```grace
 pub fn backend_pid(self) -> i64
@@ -2651,7 +2651,7 @@ pub fn backend_pid(self) -> i64
 
 Returns the server backend process ID.
 
-### `PgConn.server_param` · [L6954](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6954)
+### `PgConn.server_param` · [L6961](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6961)
 
 ```grace
 pub fn server_param(self, key: str) -> str
@@ -2659,7 +2659,7 @@ pub fn server_param(self, key: str) -> str
 
 Returns a server startup parameter (e.g. `"server_version"`, `"TimeZone"`, `"server_encoding"`).
 
-### `PgConn.server_version` · [L6960](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6960)
+### `PgConn.server_version` · [L6967](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6967)
 
 ```grace
 pub fn server_version(self) -> str
@@ -2667,7 +2667,7 @@ pub fn server_version(self) -> str
 
 Returns the PostgreSQL server version string (e.g. `"17.12"`).
 
-### `PgConn.server_version_num` · [L6963](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6963)
+### `PgConn.server_version_num` · [L6970](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6970)
 
 ```grace
 pub fn server_version_num(self) -> i64
@@ -2675,7 +2675,7 @@ pub fn server_version_num(self) -> i64
 
 Returns the numeric PostgreSQL server version (e.g. `170012` for `"17.12"`, `90624` for `"9.6.24"`, `180000` for `"18beta1"`).
 
-### `PgConn.ping` · [L6998](https://github.com/egoist/grace/blob/master/std/postgres.grace#L6998)
+### `PgConn.ping` · [L7005](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7005)
 
 ```grace
 pub fn ping(mut self) -> bool
@@ -2683,7 +2683,7 @@ pub fn ping(mut self) -> bool
 
 Verifies connection liveness with a minimal round-trip.
 
-### `PgConn.cancel` · [L7003](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7003)
+### `PgConn.cancel` · [L7010](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7010)
 
 ```grace
 pub fn cancel(self) -> bool
@@ -2691,7 +2691,7 @@ pub fn cancel(self) -> bool
 
 Sends an out-of-band PostgreSQL `CancelRequest` (`80877102`) to abort a running query on this backend.
 
-### `PgConn.deallocate_all` · [L7018](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7018)
+### `PgConn.deallocate_all` · [L7025](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7025)
 
 ```grace
 pub fn deallocate_all(mut self) -> bool
@@ -2699,7 +2699,7 @@ pub fn deallocate_all(mut self) -> bool
 
 Deallocates all server-side cached prepared statements and clears the local statement cache.
 
-### `PgConn.cached_statements` · [L7051](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7051)
+### `PgConn.cached_statements` · [L7058](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7058)
 
 ```grace
 pub fn cached_statements(self) -> i64
@@ -2707,7 +2707,7 @@ pub fn cached_statements(self) -> i64
 
 Number of live prepared statements owned by this connection.
 
-### `PgConn.clear_statement_cache` · [L7055](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7055)
+### `PgConn.clear_statement_cache` · [L7062](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7062)
 
 ```grace
 pub fn clear_statement_cache(mut self) -> bool
@@ -2716,23 +2716,23 @@ pub fn clear_statement_cache(mut self) -> bool
 Close all driver-owned statements in one round trip. SQL PREPARE
 statements created by the caller are left alone.
 
-### `PgConn.prepare` · [L7069](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7069)
+### `PgConn.prepare` · [L7076](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7076)
 
 ```grace
-pub fn prepare(mut self, sql: str) -> PgStmt
+pub fn prepare(mut self, sql: str) -> PgStmt of(self)
 ```
 
 Prepares (or returns cached!) server-side prepared statement with binary codecs.
 
-### `PgConn.pipeline` · [L7083](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7083)
+### `PgConn.pipeline` · [L7090](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7090)
 
 ```grace
-pub fn pipeline(self) -> PgPipeline
+pub fn pipeline(self) -> PgPipeline of(self)
 ```
 
 Starts a true wire-level pipeline batch (`PgPipeline`) over this connection!
 
-### `PgConn.exec` · [L7099](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7099)
+### `PgConn.exec` · [L7106](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7106)
 
 ```grace
 pub fn exec(mut self, sql: str) -> bool
@@ -2740,7 +2740,7 @@ pub fn exec(mut self, sql: str) -> bool
 
 Executes one or more SQL statements via Simple Query protocol (`'Q'`). Returns `true` iff ok.
 
-### `PgConn.query` · [L7132](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7132)
+### `PgConn.query` · [L7139](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7139)
 
 ```grace
 pub fn query(mut self, sql: str) -> PgRows
@@ -2749,7 +2749,7 @@ pub fn query(mut self, sql: str) -> PgRows
 Executes `sql` (parameterless) using the cached binary Extended Query protocol when possible,
 returning all rows in a flat-arena `PgRows`.
 
-### `PgConn.query_simple` · [L7144](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7144)
+### `PgConn.query_simple` · [L7151](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7151)
 
 ```grace
 pub fn query_simple(mut self, sql: str) -> PgRows
@@ -2757,7 +2757,7 @@ pub fn query_simple(mut self, sql: str) -> PgRows
 
 Sends a Simple Query without preparing it. Returns the last row set in text format.
 
-### `PgConn.query_all` · [L7205](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7205)
+### `PgConn.query_all` · [L7212](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7212)
 
 ```grace
 pub fn query_all(mut self, sql: str) -> PgRows
@@ -2765,7 +2765,7 @@ pub fn query_all(mut self, sql: str) -> PgRows
 
 Alias for `pg.query(sql)`.
 
-### `PgConn.query_i64` · [L7208](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7208)
+### `PgConn.query_i64` · [L7215](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7215)
 
 ```grace
 pub fn query_i64(mut self, sql: str) -> i64
@@ -2773,7 +2773,7 @@ pub fn query_i64(mut self, sql: str) -> i64
 
 One-liner scalar `i64` query (zero `PgRows` allocation via cached binary statement!).
 
-### `PgConn.query_f64` · [L7215](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7215)
+### `PgConn.query_f64` · [L7222](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7222)
 
 ```grace
 pub fn query_f64(mut self, sql: str) -> f64
@@ -2781,7 +2781,7 @@ pub fn query_f64(mut self, sql: str) -> f64
 
 One-liner scalar `f64` query (zero `PgRows` allocation via cached binary statement!).
 
-### `PgConn.query_str` · [L7222](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7222)
+### `PgConn.query_str` · [L7229](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7229)
 
 ```grace
 pub fn query_str(mut self, sql: str) -> str
@@ -2789,7 +2789,7 @@ pub fn query_str(mut self, sql: str) -> str
 
 One-liner scalar `str` query (zero `PgRows` allocation via cached binary statement!).
 
-### `PgConn.query_bool` · [L7229](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7229)
+### `PgConn.query_bool` · [L7236](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7236)
 
 ```grace
 pub fn query_bool(mut self, sql: str) -> bool
@@ -2797,7 +2797,7 @@ pub fn query_bool(mut self, sql: str) -> bool
 
 One-liner scalar `bool` query (zero `PgRows` allocation via cached binary statement!).
 
-### `PgConn.query_json` · [L7236](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7236)
+### `PgConn.query_json` · [L7243](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7243)
 
 ```grace
 pub fn query_json(mut self, sql: str) -> str
@@ -2805,49 +2805,49 @@ pub fn query_json(mut self, sql: str) -> str
 
 One-liner JSON export directly from binary/text wire rows (`[{...},...]`).
 
-### `PgConn.begin` · [L7242](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7242)
+### `PgConn.begin` · [L7249](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7249)
 
 ```grace
 pub fn begin(mut self) -> bool
 ```
 
-### `PgConn.begin_isolation` · [L7244](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7244)
+### `PgConn.begin_isolation` · [L7251](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7251)
 
 ```grace
 pub fn begin_isolation(mut self, level: str) -> bool
 ```
 
-### `PgConn.commit` · [L7254](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7254)
+### `PgConn.commit` · [L7261](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7261)
 
 ```grace
 pub fn commit(mut self) -> bool
 ```
 
-### `PgConn.rollback` · [L7256](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7256)
+### `PgConn.rollback` · [L7263](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7263)
 
 ```grace
 pub fn rollback(mut self) -> bool
 ```
 
-### `PgConn.savepoint` · [L7258](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7258)
+### `PgConn.savepoint` · [L7265](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7265)
 
 ```grace
 pub fn savepoint(mut self, name: str) -> bool
 ```
 
-### `PgConn.release` · [L7266](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7266)
+### `PgConn.release` · [L7273](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7273)
 
 ```grace
 pub fn release(mut self, name: str) -> bool
 ```
 
-### `PgConn.rollback_to` · [L7274](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7274)
+### `PgConn.rollback_to` · [L7281](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7281)
 
 ```grace
 pub fn rollback_to(mut self, name: str) -> bool
 ```
 
-### `PgConn.transaction` · [L7284](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7284)
+### `PgConn.transaction` · [L7291](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7291)
 
 ```grace
 pub fn transaction(mut self, body: fn() -> bool) -> bool
@@ -2856,23 +2856,23 @@ pub fn transaction(mut self, body: fn() -> bool) -> bool
 Runs `body` inside an automatic ACID transaction: commits if `body()` returns `true`
 and the connection is healthy, otherwise rolls back automatically.
 
-### `PgConn.copy_binary_out` · [L7419](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7419)
+### `PgConn.copy_binary_out` · [L7426](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7426)
 
 ```grace
-pub fn copy_binary_out(mut self, sql: str) -> PgBinaryReader
+pub fn copy_binary_out(mut self, sql: str) -> PgBinaryReader of(self)
 ```
 
 Open COPY ... TO STDOUT (FORMAT binary) and consume its file header.
 
-### `PgConn.copy_binary` · [L7437](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7437)
+### `PgConn.copy_binary` · [L7445](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7445)
 
 ```grace
-pub fn copy_binary(mut self, sql: str) -> PgBinaryCopy
+pub fn copy_binary(mut self, sql: str) -> PgBinaryCopy of(self)
 ```
 
 Start a typed writer with COPY ... FROM STDIN (FORMAT binary).
 
-### `PgConn.copy_begin` · [L7463](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7463)
+### `PgConn.copy_begin` · [L7471](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7471)
 
 ```grace
 pub fn copy_begin(mut self, copy_sql: str) -> bool
@@ -2880,7 +2880,7 @@ pub fn copy_begin(mut self, copy_sql: str) -> bool
 
 Starts COPY FROM STDIN. Send text or binary chunks, then call copy_end or copy_abort.
 
-### `PgConn.copy_out_begin` · [L7468](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7468)
+### `PgConn.copy_out_begin` · [L7476](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7476)
 
 ```grace
 pub fn copy_out_begin(mut self, copy_sql: str) -> bool
@@ -2888,7 +2888,7 @@ pub fn copy_out_begin(mut self, copy_sql: str) -> bool
 
 Starts COPY TO STDOUT. The SQL selects text, CSV, or binary format.
 
-### `PgConn.copy_read_into` · [L7493](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7493)
+### `PgConn.copy_read_into` · [L7501](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7501)
 
 ```grace
 pub fn copy_read_into(mut self, mut chunk: Bytes) -> i64
@@ -2897,7 +2897,7 @@ pub fn copy_read_into(mut self, mut chunk: Bytes) -> i64
 Replace chunk with one CopyData payload. Returns its size, 0 at EOF
 (last_affected holds the row count), or -1 on error. Reuses capacity.
 
-### `PgConn.copy_read_bytes` · [L7501](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7501)
+### `PgConn.copy_read_bytes` · [L7509](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7509)
 
 ```grace
 pub fn copy_read_bytes(mut self) -> Bytes
@@ -2905,7 +2905,7 @@ pub fn copy_read_bytes(mut self) -> Bytes
 
 Returns an owned payload, empty at EOF or error. Check last_ok.
 
-### `PgConn.copy_read_str` · [L7508](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7508)
+### `PgConn.copy_read_str` · [L7516](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7516)
 
 ```grace
 pub fn copy_read_str(mut self) -> str
@@ -2913,7 +2913,7 @@ pub fn copy_read_str(mut self) -> str
 
 Reads a text or CSV payload, empty at EOF or error. Check last_ok.
 
-### `PgConn.copy_out_end` · [L7515](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7515)
+### `PgConn.copy_out_end` · [L7523](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7523)
 
 ```grace
 pub fn copy_out_end(mut self) -> i64
@@ -2921,7 +2921,7 @@ pub fn copy_out_end(mut self) -> i64
 
 Discard unread output and return total rows, or -1 on error.
 
-### `PgConn.copy_write_bytes` · [L7525](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7525)
+### `PgConn.copy_write_bytes` · [L7533](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7533)
 
 ```grace
 pub fn copy_write_bytes(mut self, data: Bytes) -> bool
@@ -2929,7 +2929,7 @@ pub fn copy_write_bytes(mut self, data: Bytes) -> bool
 
 Streams a raw byte chunk (`CopyData` `'d'`) during an active `COPY FROM STDIN`.
 
-### `PgConn.copy_write_str` · [L7536](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7536)
+### `PgConn.copy_write_str` · [L7544](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7544)
 
 ```grace
 pub fn copy_write_str(mut self, chunk: str) -> bool
@@ -2937,7 +2937,7 @@ pub fn copy_write_str(mut self, chunk: str) -> bool
 
 Streams a UTF-8 CSV/TSV text chunk during an active `COPY FROM STDIN`.
 
-### `PgConn.copy_end` · [L7548](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7548)
+### `PgConn.copy_end` · [L7556](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7556)
 
 ```grace
 pub fn copy_end(mut self) -> i64
@@ -2945,7 +2945,7 @@ pub fn copy_end(mut self) -> i64
 
 Finishes COPY FROM STDIN and returns total copied rows or -1 on error.
 
-### `PgConn.copy_abort` · [L7561](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7561)
+### `PgConn.copy_abort` · [L7569](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7569)
 
 ```grace
 pub fn copy_abort(mut self, reason: str)
@@ -2953,7 +2953,7 @@ pub fn copy_abort(mut self, reason: str)
 
 Abort COPY FROM STDIN and retain the server's diagnostics.
 
-### `PgConn.listen` · [L7572](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7572)
+### `PgConn.listen` · [L7580](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7580)
 
 ```grace
 pub fn listen(mut self, channel: str) -> bool
@@ -2961,7 +2961,7 @@ pub fn listen(mut self, channel: str) -> bool
 
 Subscribes to PostgreSQL notification channel `channel`.
 
-### `PgConn.unlisten` · [L7581](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7581)
+### `PgConn.unlisten` · [L7589](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7589)
 
 ```grace
 pub fn unlisten(mut self, channel: str) -> bool
@@ -2969,7 +2969,7 @@ pub fn unlisten(mut self, channel: str) -> bool
 
 Unsubscribes from PostgreSQL notification channel `channel` (or `"*"` for all channels).
 
-### `PgConn.notify` · [L7593](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7593)
+### `PgConn.notify` · [L7601](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7601)
 
 ```grace
 pub fn notify(mut self, channel: str, payload: str) -> bool
@@ -2977,7 +2977,7 @@ pub fn notify(mut self, channel: str, payload: str) -> bool
 
 Sends a PostgreSQL `NOTIFY` message on `channel` with `payload` (parameterized via `pg_notify`).
 
-### `PgConn.has_pending_notify` · [L7600](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7600)
+### `PgConn.has_pending_notify` · [L7608](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7608)
 
 ```grace
 pub fn has_pending_notify(self) -> bool
@@ -2985,7 +2985,7 @@ pub fn has_pending_notify(self) -> bool
 
 Returns `true` if any asynchronous `NOTIFY` messages are already queued.
 
-### `PgConn.pop_notify` · [L7605](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7605)
+### `PgConn.pop_notify` · [L7613](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7613)
 
 ```grace
 pub fn pop_notify(mut self) -> PgNotify
@@ -2993,7 +2993,7 @@ pub fn pop_notify(mut self) -> PgNotify
 
 Pops the next queued asynchronous `PgNotify` (or invalid `PgNotify` if queue is empty).
 
-### `PgConn.poll_notify` · [L7626](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7626)
+### `PgConn.poll_notify` · [L7634](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7634)
 
 ```grace
 pub fn poll_notify(mut self, timeout_ms: i64) -> PgNotify
@@ -3002,7 +3002,7 @@ pub fn poll_notify(mut self, timeout_ms: i64) -> PgNotify
 Waits up to `timeout_ms` ms using OS `poll()` / `WSAPoll()` for an incoming `NOTIFY` message
 (draining queued ones first, without mutating socket timeouts!).
 
-### `PgConn.close` · [L7655](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7655)
+### `PgConn.close` · [L7663](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7663)
 
 ```grace
 pub fn close(mut self)
@@ -3010,7 +3010,7 @@ pub fn close(mut self)
 
 Gracefully sends `Terminate` (`'X'`) and closes the TCP / TLS socket.
 
-### `PgPool.connect` · [L7839](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7839)
+### `PgPool.connect` · [L7857](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7857)
 
 ```grace
 pub fn connect(conn_str: str, max_conns: i64) -> PgPool
@@ -3018,7 +3018,7 @@ pub fn connect(conn_str: str, max_conns: i64) -> PgPool
 
 Creates a thread-safe connection pool for `conn_str` holding up to `max_conns` warm connections.
 
-### `PgPool.connect_config` · [L7844](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7844)
+### `PgPool.connect_config` · [L7862](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7862)
 
 ```grace
 pub fn connect_config(cfg: PgConfig, max_conns: i64) -> PgPool
@@ -3026,32 +3026,32 @@ pub fn connect_config(cfg: PgConfig, max_conns: i64) -> PgPool
 
 Creates a thread-safe connection pool from a `PgConfig` (preserving TLS & client cert settings).
 
-### `PgPool.with_max_idle_ms` · [L7862](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7862)
+### `PgPool.with_max_idle_ms` · [L7880](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7880)
 
 ```grace
-pub fn with_max_idle_ms(mut self, ms: i64) -> PgPool
+pub fn with_max_idle_ms(take self, ms: i64) -> PgPool
 ```
 
 Evicts idle connections that have been unused for longer than `ms` milliseconds (`0` = disabled).
 
-### `PgPool.with_max_lifetime_ms` · [L7868](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7868)
+### `PgPool.with_max_lifetime_ms` · [L7886](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7886)
 
 ```grace
-pub fn with_max_lifetime_ms(mut self, ms: i64) -> PgPool
+pub fn with_max_lifetime_ms(take self, ms: i64) -> PgPool
 ```
 
 Evicts connections older than `ms` milliseconds since initial connect (`0` = disabled).
 
-### `PgPool.with_reset_on_release` · [L7875](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7875)
+### `PgPool.with_reset_on_release` · [L7893](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7893)
 
 ```grace
-pub fn with_reset_on_release(mut self, enable: bool) -> PgPool
+pub fn with_reset_on_release(take self, enable: bool) -> PgPool
 ```
 
 When enabled, runs `DISCARD ALL` and clears pending notifications on every `release()`
 to ensure full session isolation between tenants.
 
-### `PgPool.acquire` · [L7881](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7881)
+### `PgPool.acquire` · [L7899](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7899)
 
 ```grace
 pub fn acquire(mut self) -> PgConn
@@ -3059,7 +3059,7 @@ pub fn acquire(mut self) -> PgConn
 
 Acquires a warm idle connection from the pool (or dials a fresh one up to `max_conns`).
 
-### `PgPool.try_acquire` · [L7887](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7887)
+### `PgPool.try_acquire` · [L7905](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7905)
 
 ```grace
 pub fn try_acquire(mut self) -> PgConn
@@ -3067,7 +3067,7 @@ pub fn try_acquire(mut self) -> PgConn
 
 Opens or borrows a connection without waiting for a busy pool.
 
-### `PgPool.acquire_timeout` · [L7890](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7890)
+### `PgPool.acquire_timeout` · [L7908](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7908)
 
 ```grace
 pub fn acquire_timeout(mut self, max_wait: i64) -> PgConn
@@ -3075,7 +3075,7 @@ pub fn acquire_timeout(mut self, max_wait: i64) -> PgConn
 
 Bounds time waiting for a free slot. Dialing uses the connection timeout.
 
-### `PgPool.release` · [L7955](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7955)
+### `PgPool.release` · [L7973](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7973)
 
 ```grace
 pub fn release(mut self, mut conn: PgConn)
@@ -3084,7 +3084,7 @@ pub fn release(mut self, mut conn: PgConn)
 Return a session to the pool, invalidating the handle and its aliases.
 Roll back an unfinished transaction and discard sessions with unread results.
 
-### `PgPool.idle_count` · [L7994](https://github.com/egoist/grace/blob/master/std/postgres.grace#L7994)
+### `PgPool.idle_count` · [L8019](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8019)
 
 ```grace
 pub fn idle_count(self) -> i64
@@ -3092,7 +3092,7 @@ pub fn idle_count(self) -> i64
 
 Returns the number of currently idle warm connections in the pool.
 
-### `PgPool.active_count` · [L8002](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8002)
+### `PgPool.active_count` · [L8027](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8027)
 
 ```grace
 pub fn active_count(self) -> i64
@@ -3100,7 +3100,7 @@ pub fn active_count(self) -> i64
 
 Returns the number of currently checked-out active connections.
 
-### `PgPool.is_valid` · [L8011](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8011)
+### `PgPool.is_valid` · [L8036](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8036)
 
 ```grace
 pub fn is_valid(self) -> bool
@@ -3108,7 +3108,7 @@ pub fn is_valid(self) -> bool
 
 Returns `true` if the pool is initialized and not closed.
 
-### `PgPool.close_all` · [L8014](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8014)
+### `PgPool.close_all` · [L8039](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8039)
 
 ```grace
 pub fn close_all(mut self)
@@ -3116,7 +3116,7 @@ pub fn close_all(mut self)
 
 Gracefully closes all idle connections held by the pool and marks it closed.
 
-### `PgPool.close` · [L8027](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8027)
+### `PgPool.close` · [L8052](https://github.com/egoist/grace/blob/master/std/postgres.grace#L8052)
 
 ```grace
 pub fn close(mut self)

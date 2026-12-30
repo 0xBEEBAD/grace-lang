@@ -152,7 +152,7 @@ pub fn wait(self)
 
 Waits until no queued or running jobs remain. Workers stay available.
 
-### `ThreadPool.shutdown` · [L196](https://github.com/egoist/grace/blob/master/std/thread.grace#L196)
+### `ThreadPool.shutdown` · [L203](https://github.com/egoist/grace/blob/master/std/thread.grace#L203)
 
 ```grace
 pub fn shutdown(mut self)

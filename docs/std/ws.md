@@ -152,7 +152,7 @@ Completes a server-side RFC 6455 WebSocket upgrade on a plaintext `TcpStream`.
 ### `accept_tls` · [L690](https://github.com/egoist/grace/blob/master/std/ws.grace#L690)
 
 ```grace
-pub fn accept_tls(mut stream: TlsStream, sec_ws_key: str, initial_rx: Bytes) -> WsConn
+pub fn accept_tls(take stream: TlsStream, sec_ws_key: str, initial_rx: Bytes) -> WsConn
 ```
 
 Completes a server-side RFC 6455 WebSocket upgrade on a `TlsStream` (`wss://`).
@@ -206,7 +206,7 @@ Wraps an already-upgraded plaintext TCP fd as a `WsConn`.
 ### `WsConn.from_tls` · [L358](https://github.com/egoist/grace/blob/master/std/ws.grace#L358)
 
 ```grace
-pub fn from_tls(stream: TlsStream, is_client: bool, initial_rx: Bytes) -> WsConn
+pub fn from_tls(take stream: TlsStream, is_client: bool, initial_rx: Bytes) -> WsConn
 ```
 
 Wraps an already-upgraded `TlsStream` as a `WsConn`.

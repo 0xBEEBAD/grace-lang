@@ -15,7 +15,7 @@ Automatically available in every Grace module without an explicit `use`:
 
 ## Traits
 
-### `Eq` · [L198](https://github.com/egoist/grace/blob/master/std/prelude.grace#L198)
+### `Eq` · [L200](https://github.com/egoist/grace/blob/master/std/prelude.grace#L200)
 
 ```grace
 pub trait Eq {
@@ -25,7 +25,7 @@ pub trait Eq {
 
 Structural value equality (`==` and `!=`).
 
-### `Ord` · [L203](https://github.com/egoist/grace/blob/master/std/prelude.grace#L203)
+### `Ord` · [L205](https://github.com/egoist/grace/blob/master/std/prelude.grace#L205)
 
 ```grace
 pub trait Ord: Eq {
@@ -35,7 +35,7 @@ pub trait Ord: Eq {
 
 Total ordering comparison (`<`, `<=`, `>`, `>=`).
 
-### `Hash` · [L208](https://github.com/egoist/grace/blob/master/std/prelude.grace#L208)
+### `Hash` · [L210](https://github.com/egoist/grace/blob/master/std/prelude.grace#L210)
 
 ```grace
 pub trait Hash {
@@ -45,7 +45,7 @@ pub trait Hash {
 
 Deterministic 64-bit hashing for use as `HashMap` / `HashSet` keys.
 
-### `Display` · [L213](https://github.com/egoist/grace/blob/master/std/prelude.grace#L213)
+### `Display` · [L215](https://github.com/egoist/grace/blob/master/std/prelude.grace#L215)
 
 ```grace
 pub trait Display {
@@ -55,7 +55,7 @@ pub trait Display {
 
 User-facing string formatting for interpolation and printing.
 
-### `Clone` · [L218](https://github.com/egoist/grace/blob/master/std/prelude.grace#L218)
+### `Clone` · [L220](https://github.com/egoist/grace/blob/master/std/prelude.grace#L220)
 
 ```grace
 pub trait Clone {
@@ -65,7 +65,7 @@ pub trait Clone {
 
 Explicit value duplication (Grace never inserts hidden clones).
 
-### `Default` · [L223](https://github.com/egoist/grace/blob/master/std/prelude.grace#L223)
+### `Default` · [L225](https://github.com/egoist/grace/blob/master/std/prelude.grace#L225)
 
 ```grace
 pub trait Default {
@@ -75,7 +75,7 @@ pub trait Default {
 
 Default zero/empty value constructor for a type.
 
-### `Close` · [L228](https://github.com/egoist/grace/blob/master/std/prelude.grace#L228)
+### `Close` · [L230](https://github.com/egoist/grace/blob/master/std/prelude.grace#L230)
 
 ```grace
 pub trait Close {
@@ -120,7 +120,7 @@ pub struct StringBuilder
 
 Zero-churn mutable UTF-8 string builder (RAII-freed at scope exit).
 
-### `Arena` · [L169](https://github.com/egoist/grace/blob/master/std/prelude.grace#L169)
+### `Arena` · [L171](https://github.com/egoist/grace/blob/master/std/prelude.grace#L171)
 
 ```grace
 pub struct Arena
@@ -130,7 +130,7 @@ Scoped bump-pointer memory arena (`with Arena.new() { ... }`), reclaimed in O(1)
 
 ## Enums
 
-### `Option` · [L179](https://github.com/egoist/grace/blob/master/std/prelude.grace#L179)
+### `Option` · [L181](https://github.com/egoist/grace/blob/master/std/prelude.grace#L181)
 
 ```grace
 pub enum Option[T] {
@@ -141,7 +141,7 @@ pub enum Option[T] {
 
 Represents an optional value: either `Some(T)` or `None` (niche-optimized to a single pointer word).
 
-### `Result` · [L185](https://github.com/egoist/grace/blob/master/std/prelude.grace#L185)
+### `Result` · [L187](https://github.com/egoist/grace/blob/master/std/prelude.grace#L187)
 
 ```grace
 pub enum Result[T, E] {
@@ -152,7 +152,7 @@ pub enum Result[T, E] {
 
 Represents either success (`Ok(T)`) or failure (`Err(E)`).
 
-### `Ordering` · [L191](https://github.com/egoist/grace/blob/master/std/prelude.grace#L191)
+### `Ordering` · [L193](https://github.com/egoist/grace/blob/master/std/prelude.grace#L193)
 
 ```grace
 pub copy enum Ordering {
@@ -166,7 +166,7 @@ Result of a total ordering comparison between two values.
 
 ## Functions
 
-### `identity_i64` · [L234](https://github.com/egoist/grace/blob/master/std/prelude.grace#L234)
+### `identity_i64` · [L236](https://github.com/egoist/grace/blob/master/std/prelude.grace#L236)
 
 ```grace
 pub fn identity_i64(x: i64) -> i64
@@ -688,7 +688,15 @@ pub fn push_i64(mut self, v: i64)
 
 Appends decimal representation of `v`.
 
-### `StringBuilder.push_f64` · [L159](https://github.com/egoist/grace/blob/master/std/prelude.grace#L159)
+### `StringBuilder.push_u64` · [L159](https://github.com/egoist/grace/blob/master/std/prelude.grace#L159)
+
+```grace
+pub fn push_u64(mut self, v: u64)
+```
+
+Appends unsigned 64-bit decimal representation of `v`.
+
+### `StringBuilder.push_f64` · [L161](https://github.com/egoist/grace/blob/master/std/prelude.grace#L161)
 
 ```grace
 pub fn push_f64(mut self, v: f64)
@@ -696,7 +704,7 @@ pub fn push_f64(mut self, v: f64)
 
 Appends formatted `f64` representation of `v`.
 
-### `StringBuilder.len` · [L161](https://github.com/egoist/grace/blob/master/std/prelude.grace#L161)
+### `StringBuilder.len` · [L163](https://github.com/egoist/grace/blob/master/std/prelude.grace#L163)
 
 ```grace
 pub fn len(self) -> i64
@@ -704,7 +712,7 @@ pub fn len(self) -> i64
 
 Returns current byte length.
 
-### `StringBuilder.clear` · [L163](https://github.com/egoist/grace/blob/master/std/prelude.grace#L163)
+### `StringBuilder.clear` · [L165](https://github.com/egoist/grace/blob/master/std/prelude.grace#L165)
 
 ```grace
 pub fn clear(mut self)
@@ -712,7 +720,7 @@ pub fn clear(mut self)
 
 Resets builder length to 0 while retaining allocated buffer.
 
-### `StringBuilder.finish` · [L165](https://github.com/egoist/grace/blob/master/std/prelude.grace#L165)
+### `StringBuilder.finish` · [L167](https://github.com/egoist/grace/blob/master/std/prelude.grace#L167)
 
 ```grace
 pub fn finish(self) -> str
@@ -720,7 +728,7 @@ pub fn finish(self) -> str
 
 Returns the built string as an owned `str`.
 
-### `Arena.new` · [L173](https://github.com/egoist/grace/blob/master/std/prelude.grace#L173)
+### `Arena.new` · [L175](https://github.com/egoist/grace/blob/master/std/prelude.grace#L175)
 
 ```grace
 pub fn new() -> Arena
@@ -728,7 +736,7 @@ pub fn new() -> Arena
 
 Creates a new slab-backed bump arena.
 
-### `Arena.with_capacity` · [L175](https://github.com/egoist/grace/blob/master/std/prelude.grace#L175)
+### `Arena.with_capacity` · [L177](https://github.com/egoist/grace/blob/master/std/prelude.grace#L177)
 
 ```grace
 pub fn with_capacity(cap: i64) -> Arena
