@@ -293,7 +293,10 @@ fn parse_base_type() -> i64 {
         g_p_pos += 1
         let bsym = p_ident_sym()
         p_expect(TK_COLON, "`:`")
+        let saved_np = g_p_no_pipe_type
+        g_p_no_pipe_type = 1
         let bty = parse_type()
+        g_p_no_pipe_type = saved_np
         var pred: i64 = -1
         if p_eat(TK_PIPE) {
             pred = parse_expr()
@@ -2337,7 +2340,7 @@ fn parse_fn_item(flags_in: i64, owner_sym: i64) -> i64 {
             g_p_pos += 1
             let saved = g_p_no_struct
             g_p_no_struct = 1
-            let re = parse_expr()
+            let re = parse_coalesce()
             g_p_no_struct = saved
             flags = flags | FN_HAS_REQ
             g_kid_stk.push(ast_new_sym(NK_CLAUSE_REQ, rst, p_prev_end(), re, 0, 0, 0, 0, 0))
@@ -2346,8 +2349,9 @@ fn parse_fn_item(flags_in: i64, owner_sym: i64) -> i64 {
             g_p_pos += 1
             let saved = g_p_no_struct
             g_p_no_struct = 1
-            let ee = parse_expr()
+            let ee = parse_coalesce()
             g_p_no_struct = saved
+            flags = flags | FN_HAS_ENS
             g_kid_stk.push(ast_new_sym(NK_CLAUSE_ENS, est, p_prev_end(), ee, 0, 0, 0, 0, 0))
         } else {
             break
