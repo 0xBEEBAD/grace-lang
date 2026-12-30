@@ -1,6 +1,6 @@
 Package {
     name: "grace"
-    version: "0.3.5"
+    version: "0.3.6"
     entry: "compiler/main.grace"
     caps: [.Stdio, .FsRead, .FsWrite]
     test_caps: [.FsRead, .FsWrite, .Clock, .Async, .Db]
