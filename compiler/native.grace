@@ -13,6 +13,7 @@ use compiler.checker.*
 use compiler.mono.*
 use compiler.parser.*
 use compiler.derive.{expand_derives_and_comptime}
+use compiler.effects_lower.*
 use compiler.mir.*
 use compiler.mir_lower.*
 use compiler.mir_opt.*
@@ -99,11 +100,13 @@ pub fn native_compile(
     }
     expand_derives_and_comptime(root)
     let mono_errs = mono_module(root)
+    effects_lower_module(root)
     let errs = if mono_errs > 0 { diag_error_count() } else { check_module(root) }
     let rendered = diag_render_all(src, path)
     if str.len(rendered) > 0 { io.eprint(rendered) }
     if errs > 0 { return false }
     diag_clear()
+    effects_finalize_for_codegen()
     var m = mir_lower_module(root, checked, tests)
     if diag_error_count() > 0 {
         io.eprint(diag_render_all(src, path))

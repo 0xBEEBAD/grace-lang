@@ -8,6 +8,7 @@ use std.json
 use std.json.{JsonDoc}
 use compiler.ast.*
 use compiler.parser.*
+use compiler.effects_lower.*
 use compiler.checker.*
 use compiler.build_pipe.*
 use compiler.native.*
@@ -86,6 +87,7 @@ pub fn cmd_lint(path: str) -> i64 with fs.Read {
     }
     let src = fs.read_text(path)
     let mod_node = parse_program(path, src)
+    effects_lower_module(mod_node)
     let errs = check_module(mod_node)
 
     var warns: i64 = 0
@@ -265,6 +267,7 @@ fn lsp_json_escape(s: str) -> str {
 
 fn lsp_publish_diags(uri: str, src: str) with fs.Read {
     let m = parse_program(uri, src)
+    effects_lower_module(m)
     let _ = check_module(m)
     var sb = StringBuilder.with_capacity(256)
     sb.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"")

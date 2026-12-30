@@ -50,6 +50,7 @@ pub const FN_HOT: i64        = 512
 pub const FN_SERVER: i64     = 1024
 pub const FN_HAS_REQ: i64    = 2048
 pub const FN_HAS_ENS: i64    = 4096
+pub const FN_ABORT: i64      = 8192
 
 // Struct flags (bitmask in NK_STRUCT.i0; bit 0 remains is_pub)
 pub const STRUCT_PUB: i64    = 1
@@ -469,6 +470,12 @@ pub static mut SYM_HAS_KEY: i64 = 0
 pub static mut SYM_HAS: i64 = 0
 pub static mut SYM_GET_BOOL: i64 = 0
 pub static mut SYM_DETERMINISTIC: i64 = 0
+pub static mut SYM_ABORT: i64 = 0
+pub static mut SYM_SYNC: i64 = 0
+pub static mut SYM_CTL: i64 = 0
+pub static mut SYM_MEMFS: i64 = 0
+pub static mut SYM_MEMORY: i64 = 0
+pub static mut SYM_NEVER_UPPER: i64 = 0
 
 // Real Namespaced Module Registry & Per-Module Symbol Tables (shared by parser, checker, codegen, gmeta)
 pub static mut g_mod_count: i64           = 0
@@ -960,6 +967,12 @@ pub fn sym_init() {
     SYM_HAS = sym_intern_str("has")
     SYM_GET_BOOL = sym_intern_str("get_bool")
     SYM_DETERMINISTIC = sym_intern_str("deterministic")
+    SYM_ABORT = sym_intern_str("abort")
+    SYM_SYNC = sym_intern_str("sync")
+    SYM_CTL = sym_intern_str("ctl")
+    SYM_MEMFS = sym_intern_str("MemFs")
+    SYM_MEMORY = sym_intern_str("memory")
+    SYM_NEVER_UPPER = sym_intern_str("Never")
 
     // Primitive types
     let _ = sym_add_flag("i64", SYMF_PRIM_INT | SYMF_TYPE_TOK)
@@ -1664,7 +1677,7 @@ pub fn mod_item_is_pub(id: i64) -> i64 {
         if (g_n_i0[id] & FN_PUB) != 0 { return 1 }
         return 0
     }
-    if k == NK_STRUCT || k == NK_ENUM || k == NK_EFFECT || k == NK_TRAIT {
+    if k == NK_STRUCT || k == NK_ENUM || k == NK_EFFECT || k == NK_TRAIT || k == NK_HANDLER {
         if (g_n_i0[id] & 1) != 0 { return 1 }
         return 0
     }

@@ -19,6 +19,7 @@ use compiler.ast.*
 use compiler.parser.*
 use compiler.derive.{expand_derives_and_comptime}
 use compiler.mono.*
+use compiler.effects_lower.*
 use compiler.checker.*
 use compiler.wasm_codegen.*
 use compiler.native.*
@@ -110,6 +111,7 @@ fn cmd_check(path: str, target: i64) -> i64 with fs.Read + fs.Write {
         } else {
             expand_derives_and_comptime(mod_node)
             let mono_errs = mono_module(mod_node)
+            effects_lower_module(mod_node)
             let errs = if mono_errs > 0 { diag_error_count() } else { check_module(mod_node) }
             let rendered = diag_render_all(src, path)
             if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -663,10 +665,12 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         let mod_node = parse_program(path, src)
         expand_derives_and_comptime(mod_node)
         let mono_errs = mono_module(mod_node)
+        effects_lower_module(mod_node)
         let errs = if mono_errs > 0 { diag_error_count() } else { check_module(mod_node) }
         let rendered = diag_render_all(src, path)
         if str.len(rendered) > 0 { io.eprint(rendered) }
         if errs > 0 { return 1 }
+        effects_finalize_for_codegen()
         let wasm = wasm_emit_module(mod_node)
         let werr = wasm_last_error()
         if str.len(werr) > 0 {
@@ -883,11 +887,13 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
                 let imod = parse_program(ipath, isrc)
                 expand_derives_and_comptime(imod)
                 let imono_errs = mono_module(imod)
+                effects_lower_module(imod)
                 let ierrs = if imono_errs > 0 { diag_error_count() } else { check_module(imod) }
                 if ierrs > 0 {
                     io.eprint(diag_render_all(isrc, ipath))
                     return 1
                 }
+                effects_finalize_for_codegen()
                 let wbytes = wasm_emit_module(imod)
                 let werr = wasm_last_error()
                 if str.len(werr) > 0 {
