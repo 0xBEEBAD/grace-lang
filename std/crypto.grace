@@ -16,6 +16,7 @@
 
 use std.bits
 use std.str
+use std.enc
 
 // ===========================================================================
 // 1. OS CSPRNG, Hashing, HMAC, Constant-Time Comparison, AES-GCM & ChaCha20
@@ -1627,4 +1628,129 @@ pub fn rsa_verify_pss(n_be_raw: Bytes, e_be: Bytes, hash_len: i64, digest: Bytes
     m_prime.push_bytes_slice(db, salt_off, salt_len)
     let h_prime = rsa_hash_by_len(hash_len, m_prime)
     ct_eq_bytes(h, h_prime)
+}
+
+// ===========================================================================
+// 9. Pure-Grace RFC 1321 MD5 & RFC 2898 / RFC 8018 PBKDF2-HMAC-SHA256
+// ===========================================================================
+
+/// Computes the 16-byte raw RFC 1321 MD5 digest of `msg` (for legacy protocol interop such as PostgreSQL MD5 auth).
+pub fn md5_raw(msg: Bytes) -> Bytes {
+    let mlen = msg.len()
+    let bit_len = mlen * 8
+    var pad_len = mlen + 1
+    while (pad_len % 64) != 56 { pad_len += 1 }
+    var buf = Bytes.zeroed(pad_len + 8)
+    var i: i64 = 0
+    while i < mlen { buf[i] = msg[i]; i += 1 }
+    buf[mlen] = 0x80
+    buf.write_u64_le(pad_len, bit_len)
+
+    var s = Vec.with_capacity(64)
+    s.push(7); s.push(12); s.push(17); s.push(22); s.push(7); s.push(12); s.push(17); s.push(22)
+    s.push(7); s.push(12); s.push(17); s.push(22); s.push(7); s.push(12); s.push(17); s.push(22)
+    s.push(5); s.push(9);  s.push(14); s.push(20); s.push(5); s.push(9);  s.push(14); s.push(20)
+    s.push(5); s.push(9);  s.push(14); s.push(20); s.push(5); s.push(9);  s.push(14); s.push(20)
+    s.push(4); s.push(11); s.push(16); s.push(23); s.push(4); s.push(11); s.push(16); s.push(23)
+    s.push(4); s.push(11); s.push(16); s.push(23); s.push(4); s.push(11); s.push(16); s.push(23)
+    s.push(6); s.push(10); s.push(15); s.push(21); s.push(6); s.push(10); s.push(15); s.push(21)
+    s.push(6); s.push(10); s.push(15); s.push(21); s.push(6); s.push(10); s.push(15); s.push(21)
+
+    var k = Vec.with_capacity(64)
+    k.push(0xd76aa478); k.push(0xe8c7b756); k.push(0x242070db); k.push(0xc1bdceee)
+    k.push(0xf57c0faf); k.push(0x4787c62a); k.push(0xa8304613); k.push(0xfd469501)
+    k.push(0x698098d8); k.push(0x8b44f7af); k.push(0xffff5bb1); k.push(0x895cd7be)
+    k.push(0x6b901122); k.push(0xfd987193); k.push(0xa679438e); k.push(0x49b40821)
+    k.push(0xf61e2562); k.push(0xc040b340); k.push(0x265e5a51); k.push(0xe9b6c7aa)
+    k.push(0xd62f105d); k.push(0x02441453); k.push(0xd8a1e681); k.push(0xe7d3fbc8)
+    k.push(0x21e1cde6); k.push(0xc33707d6); k.push(0xf4d50d87); k.push(0x455a14ed)
+    k.push(0xa9e3e905); k.push(0xfcefa3f8); k.push(0x676f02d9); k.push(0x8d2a4c8a)
+    k.push(0xfffa3942); k.push(0x8771f681); k.push(0x6d9d6122); k.push(0xfde5380c)
+    k.push(0xa4beea44); k.push(0x4bdecfa9); k.push(0xf6bb4b60); k.push(0xbebfbc70)
+    k.push(0x289b7ec6); k.push(0xeaa127fa); k.push(0xd4ef3085); k.push(0x04881d05)
+    k.push(0xd9d4d039); k.push(0xe6db99e5); k.push(0x1fa27cf8); k.push(0xc4ac5665)
+    k.push(0xf4292244); k.push(0x432aff97); k.push(0xab9423a7); k.push(0xfc93a039)
+    k.push(0x655b59c3); k.push(0x8f0ccc92); k.push(0xffeff47d); k.push(0x85845dd1)
+    k.push(0x6fa87e4f); k.push(0xfe2ce6e0); k.push(0xa3014314); k.push(0x4e0811a1)
+    k.push(0xf7537e82); k.push(0xbd3af235); k.push(0x2ad7d2bb); k.push(0xeb86d391)
+
+    var a0: i64 = 0x67452301
+    var b0: i64 = 0xefcdab89
+    var c0: i64 = 0x98badcfe
+    var d0: i64 = 0x10325476
+    var m = Vec.zeroed(16)
+
+    var off: i64 = 0
+    while off < buf.len() {
+        var j: i64 = 0
+        while j < 16 { m[j] = buf.read_u32_le(off + j * 4); j += 1 }
+        var a = a0; var b = b0; var c = c0; var d = d0
+        j = 0
+        while j < 64 {
+            var f: i64 = 0
+            var g: i64 = 0
+            if j < 16 {
+                f = (b & c) | ((~b & 0xFFFFFFFF) & d)
+                g = j
+            } else if j < 32 {
+                f = (d & b) | ((~d & 0xFFFFFFFF) & c)
+                g = (5 * j + 1) & 15
+            } else if j < 48 {
+                f = b ^ c ^ d
+                g = (3 * j + 5) & 15
+            } else {
+                f = c ^ (b | (~d & 0xFFFFFFFF))
+                g = (7 * j) & 15
+            }
+            let tmp = (a + f + k[j] + m[g]) & 0xFFFFFFFF
+            a = d; d = c; c = b
+            b = (b + bits.rotl32(tmp, s[j])) & 0xFFFFFFFF
+            j += 1
+        }
+        a0 = (a0 + a) & 0xFFFFFFFF
+        b0 = (b0 + b) & 0xFFFFFFFF
+        c0 = (c0 + c) & 0xFFFFFFFF
+        d0 = (d0 + d) & 0xFFFFFFFF
+        off += 64
+    }
+    var out = Bytes.with_capacity(16)
+    out.push_u32_le(a0); out.push_u32_le(b0); out.push_u32_le(c0); out.push_u32_le(d0)
+    out
+}
+
+/// Computes the 32-character lowercase hex RFC 1321 MD5 digest of `b`.
+pub fn md5_bytes(b: Bytes) -> str {
+    enc.hex_encode_bytes(md5_raw(b))
+}
+
+/// Computes the 32-character lowercase hex RFC 1321 MD5 digest of `s`.
+pub fn md5_str(s: str) -> str {
+    md5_bytes(Bytes.from_str(s))
+}
+
+/// Derives `dk_len` bytes using RFC 8018 PBKDF2-HMAC-SHA256 (hardware SHA-NI accelerated).
+pub fn pbkdf2_hmac_sha256(password: Bytes, salt: Bytes, iterations: i64, dk_len: i64) -> Bytes {
+    var out = Bytes.with_capacity(if dk_len > 0 { dk_len } else { 0 })
+    if iterations <= 0 || dk_len <= 0 { return out }
+    var blk_idx: i64 = 1
+    var sb = Bytes.with_capacity(salt.len() + 4)
+    while out.len() < dk_len {
+        sb.clear()
+        sb.push_bytes(salt)
+        sb.push_u32_be(blk_idx)
+        var u = hmac_sha256_raw(password, sb)
+        var t = u.slice_copy(0, 32)
+        var it: i64 = 1
+        while it < iterations {
+            u = hmac_sha256_raw(password, u)
+            var j: i64 = 0
+            while j < 32 { t[j] = t[j] ^ u[j]; j += 1 }
+            it += 1
+        }
+        let need = dk_len - out.len()
+        let take_n = if need < 32 { need } else { 32 }
+        out.push_bytes_slice(t, 0, take_n)
+        blk_idx += 1
+    }
+    out
 }

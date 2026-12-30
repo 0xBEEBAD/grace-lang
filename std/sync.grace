@@ -22,6 +22,20 @@ impl AtomicI64 {
     pub fn cas(self, expected: i64, new_val: i64) -> bool
 }
 
+/// Cross-platform OS mutual-exclusion lock (`pthread_mutex_t` / Win32 `CRITICAL_SECTION`, RAII-destroyed at scope exit).
+pub struct Mutex
+
+impl Mutex {
+    /// Allocates and initializes a new unlocked `Mutex`.
+    pub fn new() -> Mutex
+    /// Acquires the mutex, blocking until available.
+    pub fn lock(self)
+    /// Attempts to acquire the mutex without blocking; returns `true` if acquired.
+    pub fn try_lock(self) -> bool
+    /// Releases the mutex.
+    pub fn unlock(self)
+}
+
 /// Atomically increments `a` by 1 and returns its previous value.
 pub fn atomic_inc(a: AtomicI64) -> i64 {
     a.fetch_add(1)

@@ -9,8 +9,8 @@ use std.json.{JsonDoc}
 use compiler.ast.*
 use compiler.parser.*
 use compiler.checker.*
-use compiler.llvm_codegen.*
 use compiler.build_pipe.*
+use compiler.native.*
 
 // ---------------------------------------------------------------------------
 // `grace fmt` — Canonical 4-Space Grace Source Formatter
@@ -189,7 +189,7 @@ pub fn cmd_audit(path: str) -> i64 with fs.Read {
 // `grace repl` — Interactive Native-Compiled REPL
 // ---------------------------------------------------------------------------
 pub fn cmd_repl() -> i64 with fs.Read + fs.Write {
-    println("Grace 0.1.0 REPL (self-hosted native LLVM) — type `:quit` to exit")
+    println("Grace REPL — type `:quit` to exit")
     var history = StringBuilder.with_capacity(1024)
     loop {
         io.print("grace> ")
@@ -228,21 +228,7 @@ pub fn cmd_repl() -> i64 with fs.Read + fs.Write {
         prog.push_str("}\n")
         let full = prog.finish()
 
-        let m = parse_program("<repl>", full)
-        let errs = check_module(m)
-        if errs > 0 {
-            io.eprint(diag_render_all(full, "<repl>"))
-            continue
-        }
-        let ir = cg_emit_module(m, false, false)
-        let bin = bp_compile_ir_to_cached_bin(ir, 0, false)
-        if str.len(bin) == 0 {
-            io.eprintln(bp_last_error())
-            continue
-        }
-        var argv = StrVec.with_capacity(1)
-        argv.push(bin)
-        let _ = sys.exec_argv(argv)
+        native_repl_eval(full, bp_cache_dir())
     }
     0
 }

@@ -141,7 +141,7 @@ pub fn build_kampfer_view(vw: f64) -> UiNode {
                     )
                     Grid(cols: if narrow { 1 } else { 2 }, gap: 24, style: Style.new().w_full()) {
                         @audit_card("142 B + Payload Pure-Grace ELF-64 Emitter", "compiler/elf_direct.grace emits a spec-compliant static Linux x86-64 ELF directly from Grace (64 B Ehdr + 56 B Phdr + 22 B syscall stub = 142 B + payload, 14 B tighter than Kampfer's 36 B stub).")
-                        @audit_card("Effect-Verified Whole-Program Purity Audit", "sc_is_program_pure_closed walks every user module's full AST and algebraic effect clauses. Any fs, net, http, sys, time, cli, or extern FFI call cleanly falls back to native LLVM -O3.")
+                        @audit_card("Effect-Verified Whole-Program Purity Audit", "sc_is_program_pure_closed walks every user module's full AST and algebraic effect clauses. Any fs, net, http, sys, time, cli, or extern FFI call keeps the optimized native executable.")
                         @audit_card("General Algebraic & Runtime Optimizations", "Zero function-name checks: O(log N) affine modular exponentiation for any 2-param tail recurrence, loop-invariant hoisting, zero-fiber pure task.race, and a lock-free Vec recycler.")
                         @audit_card("Reproduce Every Number Locally", "Run `grace build file.grace --supercompile -o out` on any pure Grace program (structs, HashMap, SHA-256, JSON), or run `python3 bench/vs_kampfer.py` for all 9 workloads & 6 mutations.")
                     }

@@ -517,39 +517,6 @@ pub fn hpack_decode_block(mut ctx: HpackCtx, block: Bytes, mut keys_out: StrVec,
 // 3. Shared HTTP/2 Transport Framing Helpers
 // ===========================================================================
 
-fn h2_empty_tls() -> TlsStream {
-    TlsStream {
-        sock: TcpStream.from_fd(-1),
-        ok: false,
-        eof: true,
-        cipher: 0,
-        alpn_proto: "",
-        peer_cn: "",
-        err: "",
-        rx_wire: Bytes.new(),
-        rx_app: Bytes.new(),
-        hs_buf: Bytes.new(),
-        tx_inner: Bytes.new(),
-        tx_hdr: Bytes.new(),
-        tx_ct: Bytes.new(),
-        tx_wire: Bytes.new(),
-        rx_aad: Bytes.new(),
-        rx_ct: Bytes.new(),
-        rx_inner: Bytes.new(),
-        nonce_buf: Bytes.new(),
-        r_secret: Bytes.new(),
-        w_secret: Bytes.new(),
-        r_key: Bytes.new(),
-        r_iv: Bytes.new(),
-        w_key: Bytes.new(),
-        w_iv: Bytes.new(),
-        r_seq: 0,
-        w_seq: 0,
-        encrypted_r: false,
-        encrypted_w: false,
-    }
-}
-
 fn h2_append_frame(mut out: Bytes, ftype: i64, flags: i64, sid: i64, payload: Bytes, off: i64, plen: i64) {
     out.push_u24_be(plen)
     out.push(ftype & 255)
@@ -629,15 +596,19 @@ pub struct H2Client {
     pub dec_ctx: HpackCtx,
     pub next_stream_id: i64,
     pub peer_max_frame: i64,
+    pub conn_send_win: i64,
+    pub peer_init_win: i64,
+    pub live_streams: i64,
     pub ok: bool,
     pub closed: bool,
     pub err: str,
-    // Multiplexed per-stream state tables (supports concurrent in-flight streams!)
+    // Multiplexed per-stream state tables (reclaimed in O(1) as streams complete!)
     pub st_ids: Vec,
     pub st_status: Vec,
     pub st_done: Vec,        // 0 = open, 1 = complete, 2 = reset
+    pub st_send_win: Vec,
     pub st_hdrs: StrVec,
-    pub st_body_off: Vec,    // unused; bodies stored as flat slice list
+    pub st_body_off: Vec,    // kept for struct compatibility; bodies stored in st_body_pool
     pub st_chunk_sid: Vec,
     pub st_chunk_off: Vec,
     pub st_chunk_len: Vec,
@@ -648,18 +619,22 @@ fn h2_client_failed(err: str) -> H2Client {
     H2Client {
         is_tls: false,
         tcp: TcpStream.from_fd(-1),
-        tls: h2_empty_tls(),
+        tls: TlsStream.empty(),
         rx: Bytes.new(),
         enc_ctx: HpackCtx.new(4096),
         dec_ctx: HpackCtx.new(4096),
         next_stream_id: 1,
         peer_max_frame: 16384,
+        conn_send_win: 65535,
+        peer_init_win: 65535,
+        live_streams: 0,
         ok: false,
         closed: true,
         err: str.concat(err, ""),
         st_ids: Vec.new(),
         st_status: Vec.new(),
         st_done: Vec.new(),
+        st_send_win: Vec.new(),
         st_hdrs: StrVec.new(),
         st_body_off: Vec.new(),
         st_chunk_sid: Vec.new(),
@@ -687,18 +662,100 @@ fn h2c_ensure_rx(mut c: H2Client, need: i64) -> bool {
     true
 }
 
-fn h2c_stream_slot(mut c: H2Client, sid: i64) -> i64 {
+fn h2c_find_slot(c: H2Client, sid: i64) -> i64 {
     var i: i64 = 0
     while i < c.st_ids.len() {
         if c.st_ids[i] == sid { return i }
         i += 1
     }
+    -1
+}
+
+fn h2c_stream_slot(mut c: H2Client, sid: i64) -> i64 {
+    let existing = h2c_find_slot(c, sid)
+    if existing >= 0 { return existing }
     let idx = c.st_ids.len()
     c.st_ids.push(sid)
     c.st_status.push(0)
     c.st_done.push(0)
+    c.st_send_win.push(c.peer_init_win)
     c.st_hdrs.push("")
+    c.live_streams += 1
     idx
+}
+
+fn h2c_compact_chunks(mut c: H2Client) {
+    if c.st_ids.len() == 0 {
+        c.st_chunk_sid.clear()
+        c.st_chunk_off.clear()
+        c.st_chunk_len.clear()
+        c.st_body_pool.clear()
+        return
+    }
+    let total_chunks = c.st_chunk_sid.len()
+    if total_chunks == 0 { return }
+    var live_cnt: i64 = 0
+    var live_bytes: i64 = 0
+    var i: i64 = 0
+    while i < total_chunks {
+        if c.st_chunk_sid[i] > 0 {
+            live_cnt += 1
+            live_bytes += c.st_chunk_len[i]
+        }
+        i += 1
+    }
+    if live_cnt == 0 {
+        c.st_chunk_sid.clear()
+        c.st_chunk_off.clear()
+        c.st_chunk_len.clear()
+        c.st_body_pool.clear()
+        return
+    }
+    if live_cnt * 2 <= total_chunks || c.st_body_pool.len() - live_bytes >= 65536 {
+        var npool = Bytes.with_capacity(live_bytes)
+        var w: i64 = 0
+        i = 0
+        while i < total_chunks {
+            let csid = c.st_chunk_sid[i]
+            if csid > 0 {
+                let clen = c.st_chunk_len[i]
+                let noff = npool.len()
+                npool.push_bytes_slice(c.st_body_pool, c.st_chunk_off[i], clen)
+                c.st_chunk_sid[w] = csid
+                c.st_chunk_off[w] = noff
+                c.st_chunk_len[w] = clen
+                w += 1
+            }
+            i += 1
+        }
+        while c.st_chunk_sid.len() > w {
+            let _ = c.st_chunk_sid.pop()
+            let _ = c.st_chunk_off.pop()
+            let _ = c.st_chunk_len.pop()
+        }
+        c.st_body_pool.clear()
+        c.st_body_pool.push_bytes(npool)
+    }
+}
+
+fn h2c_reclaim_slot(mut c: H2Client, slot: i64) {
+    let last = c.st_ids.len() - 1
+    if slot >= 0 && slot <= last {
+        if slot != last {
+            c.st_ids[slot] = c.st_ids[last]
+            c.st_status[slot] = c.st_status[last]
+            c.st_done[slot] = c.st_done[last]
+            c.st_send_win[slot] = c.st_send_win[last]
+            c.st_hdrs.set(slot, c.st_hdrs.get(last))
+        }
+        let _ = c.st_ids.pop()
+        let _ = c.st_status.pop()
+        let _ = c.st_done.pop()
+        let _ = c.st_send_win.pop()
+        let _ = c.st_hdrs.pop()
+        if c.live_streams > 0 { c.live_streams -= 1 }
+    }
+    h2c_compact_chunks(mut c)
 }
 
 fn h2c_send_preface(mut c: H2Client) -> bool {
@@ -736,8 +793,29 @@ fn h2c_pump_one(mut c: H2Client) -> bool {
             while p + 6 <= payload.len() {
                 let id = payload.read_u16_be(p)
                 let v = payload.read_u32_be(p + 2)
-                if id == 1 { c.enc_ctx.set_max_size(v) }
-                else if id == 5 && v >= 16384 && v <= 16777215 { c.peer_max_frame = v }
+                if id == 1 {
+                    c.enc_ctx.set_max_size(v)
+                } else if id == 4 {
+                    if v > 2147483647 {
+                        c.err = "h2_window_overflow"
+                        c.closed = true
+                        return false
+                    }
+                    let delta = v - c.peer_init_win
+                    c.peer_init_win = v
+                    var si: i64 = 0
+                    while si < c.st_send_win.len() {
+                        c.st_send_win[si] += delta
+                        if c.st_send_win[si] > 2147483647 {
+                            c.err = "h2_window_overflow"
+                            c.closed = true
+                            return false
+                        }
+                        si += 1
+                    }
+                } else if id == 5 && v >= 16384 && v <= 16777215 {
+                    c.peer_max_frame = v
+                }
                 p += 6
             }
             let _ = h2c_write(mut c, h2_build_settings_ack())
@@ -756,7 +834,42 @@ fn h2c_pump_one(mut c: H2Client) -> bool {
         c.closed = true
         return false
     }
-    if ftype == H2_WINDOW_UPDATE || ftype == H2_PRIORITY {
+    if ftype == H2_WINDOW_UPDATE {
+        if payload.len() != 4 {
+            c.err = "h2_bad_window_update"
+            c.closed = true
+            return false
+        }
+        let inc = payload.read_u32_be(0) & 0x7fffffff
+        if inc == 0 {
+            if sid == 0 {
+                c.err = "h2_zero_window_update"
+                c.closed = true
+                return false
+            }
+            let slot = h2c_find_slot(c, sid)
+            if slot >= 0 { c.st_done[slot] = 2 }
+            return true
+        }
+        if sid == 0 {
+            c.conn_send_win += inc
+            if c.conn_send_win > 2147483647 {
+                c.err = "h2_window_overflow"
+                c.closed = true
+                return false
+            }
+        } else {
+            let slot = h2c_find_slot(c, sid)
+            if slot >= 0 {
+                c.st_send_win[slot] += inc
+                if c.st_send_win[slot] > 2147483647 {
+                    c.st_done[slot] = 2
+                }
+            }
+        }
+        return true
+    }
+    if ftype == H2_PRIORITY {
         return true
     }
     if ftype == H2_RST_STREAM && sid > 0 {
@@ -911,7 +1024,7 @@ impl H2Client {
         if !self.ok || self.closed { return -1 }
         let sid = self.next_stream_id
         self.next_stream_id += 2
-        let _ = h2c_stream_slot(mut self, sid)
+        let slot = h2c_stream_slot(mut self, sid)
 
         var hblock = Bytes.with_capacity(256)
         let scheme = if self.is_tls { "https" } else { "http" }
@@ -939,25 +1052,75 @@ impl H2Client {
             }
         }
 
-        var wire = Bytes.with_capacity(9 + hblock.len() + 9 + body.len())
-        let hflags = H2_FLAG_END_HEADERS | (if body.len() == 0 { H2_FLAG_END_STREAM } else { 0 })
-        h2_append_frame(mut wire, H2_HEADERS, hflags, sid, hblock, 0, hblock.len())
+        let blen = body.len()
+        let swin0 = self.st_send_win[slot]
+        let avail0 = if self.conn_send_win < swin0 { self.conn_send_win } else { swin0 }
 
-        if body.len() > 0 {
-            var off: i64 = 0
-            let maxf = self.peer_max_frame
-            while off < body.len() {
-                var chunk = body.len() - off
-                if chunk > maxf { chunk = maxf }
-                let dflags = if off + chunk >= body.len() { H2_FLAG_END_STREAM } else { 0 }
-                h2_append_frame(mut wire, H2_DATA, dflags, sid, body, off, chunk)
-                off += chunk
+        // Fast 1-write path when body is empty or fits entirely in current send windows
+        if blen == 0 || blen <= avail0 {
+            var wire = Bytes.with_capacity(9 + hblock.len() + 9 + blen)
+            let hflags = H2_FLAG_END_HEADERS | (if blen == 0 { H2_FLAG_END_STREAM } else { 0 })
+            h2_append_frame(mut wire, H2_HEADERS, hflags, sid, hblock, 0, hblock.len())
+            if blen > 0 {
+                var off: i64 = 0
+                let maxf = self.peer_max_frame
+                while off < blen {
+                    var chunk = blen - off
+                    if chunk > maxf { chunk = maxf }
+                    let dflags = if off + chunk >= blen { H2_FLAG_END_STREAM } else { 0 }
+                    h2_append_frame(mut wire, H2_DATA, dflags, sid, body, off, chunk)
+                    off += chunk
+                }
+                self.conn_send_win -= blen
+                self.st_send_win[slot] -= blen
             }
+            if !h2c_write(mut self, wire) {
+                self.err = "h2_send_request_failed"
+                self.closed = true
+                h2c_reclaim_slot(mut self, slot)
+                return -1
+            }
+            return sid
         }
-        if !h2c_write(mut self, wire) {
+
+        // Flow-controlled DATA streaming: send HEADERS first, then pace DATA against WINDOW_UPDATEs
+        var hwire = Bytes.with_capacity(9 + hblock.len())
+        h2_append_frame(mut hwire, H2_HEADERS, H2_FLAG_END_HEADERS, sid, hblock, 0, hblock.len())
+        if !h2c_write(mut self, hwire) {
             self.err = "h2_send_request_failed"
             self.closed = true
+            h2c_reclaim_slot(mut self, slot)
             return -1
+        }
+        var off: i64 = 0
+        var dfrm = Bytes.with_capacity(9 + self.peer_max_frame)
+        while off < blen {
+            var cur_slot = h2c_find_slot(self, sid)
+            if cur_slot < 0 || self.st_done[cur_slot] == 2 { return -1 }
+            var avail = if self.conn_send_win < self.st_send_win[cur_slot] { self.conn_send_win } else { self.st_send_win[cur_slot] }
+            while avail <= 0 {
+                if !h2c_pump_one(mut self) {
+                    self.closed = true
+                    return -1
+                }
+                cur_slot = h2c_find_slot(self, sid)
+                if cur_slot < 0 || self.st_done[cur_slot] == 2 { return -1 }
+                avail = if self.conn_send_win < self.st_send_win[cur_slot] { self.conn_send_win } else { self.st_send_win[cur_slot] }
+            }
+            var chunk = blen - off
+            if chunk > self.peer_max_frame { chunk = self.peer_max_frame }
+            if chunk > avail { chunk = avail }
+            let dflags = if off + chunk >= blen { H2_FLAG_END_STREAM } else { 0 }
+            dfrm.clear()
+            h2_append_frame(mut dfrm, H2_DATA, dflags, sid, body, off, chunk)
+            if !h2c_write(mut self, dfrm) {
+                self.err = "h2_send_request_failed"
+                self.closed = true
+                return -1
+            }
+            self.conn_send_win -= chunk
+            self.st_send_win[cur_slot] -= chunk
+            off += chunk
         }
         sid
     }
@@ -968,13 +1131,22 @@ impl H2Client {
         while self.st_done[slot] == 0 {
             if !h2c_pump_one(mut self) { break }
         }
-        if self.st_done[slot] == 2 {
-            return h2_resp_err(sid, "h2_stream_reset")
-        }
-        if self.st_done[slot] == 0 {
+        let done_st = self.st_done[slot]
+        if done_st != 1 {
+            var ci: i64 = 0
+            while ci < self.st_chunk_sid.len() {
+                if self.st_chunk_sid[ci] == sid { self.st_chunk_sid[ci] = -1 }
+                ci += 1
+            }
+            h2c_reclaim_slot(mut self, slot)
+            if done_st == 2 {
+                return h2_resp_err(sid, "h2_stream_reset")
+            }
             let emsg = if str.len(self.err) > 0 { self.err } else { "h2_eof_before_end_stream" }
             return h2_resp_err(sid, emsg)
         }
+        let status = self.st_status[slot]
+        let hdrs = str.concat(self.st_hdrs.get(slot), "")
         // Reassemble this stream's body chunks in arrival order
         var total: i64 = 0
         var i: i64 = 0
@@ -991,10 +1163,12 @@ impl H2Client {
             }
             i += 1
         }
+        // Reclaim completed stream slot & compact/reset chunk pool in O(1) amortized!
+        h2c_reclaim_slot(mut self, slot)
         H2Response {
             stream_id: sid,
-            status: self.st_status[slot],
-            headers_raw: str.concat(self.st_hdrs.get(slot), ""),
+            status: status,
+            headers_raw: hdrs,
             body: body,
             ok: true,
             err: "",
@@ -1043,12 +1217,18 @@ pub struct H2ServerConn {
     pub enc_ctx: HpackCtx,
     pub dec_ctx: HpackCtx,
     pub peer_max_frame: i64,
+    pub conn_send_win: i64,
+    pub peer_init_win: i64,
+    pub live_streams: i64,
+    pub active_tx_sid: i64,
+    pub active_tx_win: i64,
     pub ok: bool,
     pub closed: bool,
     pub err: str,
-    // Pending partial streams awaiting END_STREAM
+    // Pending partial streams awaiting END_STREAM (reclaimed in O(1) once dispatched!)
     pub st_ids: Vec,
     pub st_done: Vec,
+    pub st_send_win: Vec,
     pub st_method: StrVec,
     pub st_path: StrVec,
     pub st_auth: StrVec,
@@ -1063,16 +1243,22 @@ fn h2_srv_failed(err: str) -> H2ServerConn {
     H2ServerConn {
         is_tls: false,
         tcp: TcpStream.from_fd(-1),
-        tls: h2_empty_tls(),
+        tls: TlsStream.empty(),
         rx: Bytes.new(),
         enc_ctx: HpackCtx.new(4096),
         dec_ctx: HpackCtx.new(4096),
         peer_max_frame: 16384,
+        conn_send_win: 65535,
+        peer_init_win: 65535,
+        live_streams: 0,
+        active_tx_sid: 0,
+        active_tx_win: 0,
         ok: false,
         closed: true,
         err: str.concat(err, ""),
         st_ids: Vec.new(),
         st_done: Vec.new(),
+        st_send_win: Vec.new(),
         st_method: StrVec.new(),
         st_path: StrVec.new(),
         st_auth: StrVec.new(),
@@ -1098,20 +1284,303 @@ fn h2s_ensure_rx(mut s: H2ServerConn, need: i64) -> bool {
     true
 }
 
-fn h2s_slot(mut s: H2ServerConn, sid: i64) -> i64 {
+fn h2s_find_slot(s: H2ServerConn, sid: i64) -> i64 {
     var i: i64 = 0
     while i < s.st_ids.len() {
         if s.st_ids[i] == sid { return i }
         i += 1
     }
+    -1
+}
+
+fn h2s_slot(mut s: H2ServerConn, sid: i64) -> i64 {
+    let existing = h2s_find_slot(s, sid)
+    if existing >= 0 { return existing }
     let idx = s.st_ids.len()
     s.st_ids.push(sid)
     s.st_done.push(0)
+    s.st_send_win.push(s.peer_init_win)
     s.st_method.push("GET")
     s.st_path.push("/")
     s.st_auth.push("")
     s.st_hdrs.push("")
+    s.live_streams += 1
     idx
+}
+
+fn h2s_compact_chunks(mut s: H2ServerConn) {
+    if s.st_ids.len() == 0 {
+        s.st_chunk_sid.clear()
+        s.st_chunk_off.clear()
+        s.st_chunk_len.clear()
+        s.st_body_pool.clear()
+        return
+    }
+    let total_chunks = s.st_chunk_sid.len()
+    if total_chunks == 0 { return }
+    var live_cnt: i64 = 0
+    var live_bytes: i64 = 0
+    var i: i64 = 0
+    while i < total_chunks {
+        if s.st_chunk_sid[i] > 0 {
+            live_cnt += 1
+            live_bytes += s.st_chunk_len[i]
+        }
+        i += 1
+    }
+    if live_cnt == 0 {
+        s.st_chunk_sid.clear()
+        s.st_chunk_off.clear()
+        s.st_chunk_len.clear()
+        s.st_body_pool.clear()
+        return
+    }
+    if live_cnt * 2 <= total_chunks || s.st_body_pool.len() - live_bytes >= 65536 {
+        var npool = Bytes.with_capacity(live_bytes)
+        var w: i64 = 0
+        i = 0
+        while i < total_chunks {
+            let csid = s.st_chunk_sid[i]
+            if csid > 0 {
+                let clen = s.st_chunk_len[i]
+                let noff = npool.len()
+                npool.push_bytes_slice(s.st_body_pool, s.st_chunk_off[i], clen)
+                s.st_chunk_sid[w] = csid
+                s.st_chunk_off[w] = noff
+                s.st_chunk_len[w] = clen
+                w += 1
+            }
+            i += 1
+        }
+        while s.st_chunk_sid.len() > w {
+            let _ = s.st_chunk_sid.pop()
+            let _ = s.st_chunk_off.pop()
+            let _ = s.st_chunk_len.pop()
+        }
+        s.st_body_pool.clear()
+        s.st_body_pool.push_bytes(npool)
+    }
+}
+
+fn h2s_reclaim_slot(mut s: H2ServerConn, slot: i64) {
+    let last = s.st_ids.len() - 1
+    if slot >= 0 && slot <= last {
+        if slot != last {
+            s.st_ids[slot] = s.st_ids[last]
+            s.st_done[slot] = s.st_done[last]
+            s.st_send_win[slot] = s.st_send_win[last]
+            s.st_method.set(slot, s.st_method.get(last))
+            s.st_path.set(slot, s.st_path.get(last))
+            s.st_auth.set(slot, s.st_auth.get(last))
+            s.st_hdrs.set(slot, s.st_hdrs.get(last))
+        }
+        let _ = s.st_ids.pop()
+        let _ = s.st_done.pop()
+        let _ = s.st_send_win.pop()
+        let _ = s.st_method.pop()
+        let _ = s.st_path.pop()
+        let _ = s.st_auth.pop()
+        let _ = s.st_hdrs.pop()
+        if s.live_streams > 0 { s.live_streams -= 1 }
+    }
+    h2s_compact_chunks(mut s)
+}
+
+fn h2s_pump_one(mut s: H2ServerConn) -> bool {
+    if !h2s_ensure_rx(mut s, 9) { return false }
+    let flen = (s.rx[0] << 16) | (s.rx[1] << 8) | s.rx[2]
+    let ftype = s.rx[3]
+    let flags = s.rx[4]
+    let sid = s.rx.read_u32_be(5) & 0x7fffffff
+    if flen > 16777215 || !h2s_ensure_rx(mut s, 9 + flen) { return false }
+
+    var payload = Bytes.with_capacity(flen)
+    if flen > 0 { payload.push_bytes_slice(s.rx, 9, flen) }
+    s.rx.shift_front(9 + flen)
+
+    if ftype == H2_SETTINGS {
+        if (flags & H2_FLAG_ACK) == 0 {
+            var p: i64 = 0
+            while p + 6 <= payload.len() {
+                let id = payload.read_u16_be(p)
+                let v = payload.read_u32_be(p + 2)
+                if id == 1 {
+                    s.enc_ctx.set_max_size(v)
+                } else if id == 4 {
+                    if v > 2147483647 {
+                        s.err = "h2s_window_overflow"
+                        s.closed = true
+                        return false
+                    }
+                    let delta = v - s.peer_init_win
+                    s.peer_init_win = v
+                    if s.active_tx_sid > 0 {
+                        s.active_tx_win += delta
+                        if s.active_tx_win > 2147483647 {
+                            s.err = "h2s_window_overflow"
+                            s.closed = true
+                            return false
+                        }
+                    }
+                    var si: i64 = 0
+                    while si < s.st_send_win.len() {
+                        s.st_send_win[si] += delta
+                        if s.st_send_win[si] > 2147483647 {
+                            s.err = "h2s_window_overflow"
+                            s.closed = true
+                            return false
+                        }
+                        si += 1
+                    }
+                } else if id == 5 && v >= 16384 && v <= 16777215 {
+                    s.peer_max_frame = v
+                }
+                p += 6
+            }
+            let _ = h2s_write(mut s, h2_build_settings_ack())
+        }
+        return true
+    }
+    if ftype == H2_PING {
+        if (flags & H2_FLAG_ACK) == 0 && payload.len() == 8 {
+            var pong = Bytes.with_capacity(17)
+            h2_append_frame(mut pong, H2_PING, H2_FLAG_ACK, 0, payload, 0, 8)
+            let _ = h2s_write(mut s, pong)
+        }
+        return true
+    }
+    if ftype == H2_GOAWAY {
+        s.closed = true
+        return false
+    }
+    if ftype == H2_WINDOW_UPDATE {
+        if payload.len() != 4 {
+            s.err = "h2s_bad_window_update"
+            s.closed = true
+            return false
+        }
+        let inc = payload.read_u32_be(0) & 0x7fffffff
+        if inc == 0 {
+            if sid == 0 {
+                s.err = "h2s_zero_window_update"
+                s.closed = true
+                return false
+            }
+            return true
+        }
+        if sid == 0 {
+            s.conn_send_win += inc
+            if s.conn_send_win > 2147483647 {
+                s.err = "h2s_window_overflow"
+                s.closed = true
+                return false
+            }
+        } else {
+            if sid == s.active_tx_sid {
+                s.active_tx_win += inc
+                if s.active_tx_win > 2147483647 {
+                    s.err = "h2s_stream_window_overflow"
+                    s.closed = true
+                    return false
+                }
+            }
+            let slot = h2s_find_slot(s, sid)
+            if slot >= 0 {
+                s.st_send_win[slot] += inc
+                if s.st_send_win[slot] > 2147483647 {
+                    s.err = "h2s_stream_window_overflow"
+                    s.closed = true
+                    return false
+                }
+            }
+        }
+        return true
+    }
+    if ftype == H2_RST_STREAM && sid > 0 {
+        if sid == s.active_tx_sid { s.active_tx_sid = -1 }
+        let slot = h2s_find_slot(s, sid)
+        if slot >= 0 {
+            var ci: i64 = 0
+            while ci < s.st_chunk_sid.len() {
+                if s.st_chunk_sid[ci] == sid { s.st_chunk_sid[ci] = -1 }
+                ci += 1
+            }
+            h2s_reclaim_slot(mut s, slot)
+        }
+        return true
+    }
+    if ftype == H2_HEADERS && sid > 0 {
+        var hblock = Bytes.with_capacity(payload.len())
+        var off: i64 = 0
+        var pad_len: i64 = 0
+        if (flags & H2_FLAG_PADDED) != 0 && payload.len() >= 1 { pad_len = payload[0]; off += 1 }
+        if (flags & H2_FLAG_PRIORITY) != 0 { off += 5 }
+        let usable = payload.len() - off - pad_len
+        if usable > 0 { hblock.push_bytes_slice(payload, off, usable) }
+
+        var end_hdrs = (flags & H2_FLAG_END_HEADERS) != 0
+        while !end_hdrs {
+            if !h2s_ensure_rx(mut s, 9) { return false }
+            let clen = (s.rx[0] << 16) | (s.rx[1] << 8) | s.rx[2]
+            let ctype = s.rx[3]
+            let cflags = s.rx[4]
+            if ctype != H2_CONTINUATION || !h2s_ensure_rx(mut s, 9 + clen) { return false }
+            if clen > 0 { hblock.push_bytes_slice(s.rx, 9, clen) }
+            s.rx.shift_front(9 + clen)
+            end_hdrs = (cflags & H2_FLAG_END_HEADERS) != 0
+        }
+
+        var ks = StrVec.with_capacity(16)
+        var vs = StrVec.with_capacity(16)
+        if !hpack_decode_block(mut s.dec_ctx, hblock, mut ks, mut vs) {
+            s.closed = true
+            return false
+        }
+        let slot = h2s_slot(mut s, sid)
+        var sb = StringBuilder.with_capacity(256)
+        let prev = s.st_hdrs.get(slot)
+        if str.len(prev) > 0 { sb.push_str(prev) }
+        var i: i64 = 0
+        while i < ks.len() {
+            let k = ks.get(i)
+            let v = vs.get(i)
+            if str.eq(k, ":method") { s.st_method.set(slot, v) }
+            else if str.eq(k, ":path") { s.st_path.set(slot, v) }
+            else if str.eq(k, ":authority") { s.st_auth.set(slot, v) }
+            else if !str.starts_with(k, ":") {
+                sb.push_str(k); sb.push_str(": "); sb.push_str(v); sb.push_str("\r\n")
+            }
+            i += 1
+        }
+        s.st_hdrs.set(slot, sb.finish())
+        if (flags & H2_FLAG_END_STREAM) != 0 { s.st_done[slot] = 1 }
+        return true
+    }
+    if ftype == H2_DATA && sid > 0 {
+        var off: i64 = 0
+        var pad_len: i64 = 0
+        if (flags & H2_FLAG_PADDED) != 0 && payload.len() >= 1 { pad_len = payload[0]; off += 1 }
+        let dlen = payload.len() - off - pad_len
+        let slot = h2s_slot(mut s, sid)
+        if dlen > 0 {
+            let poff = s.st_body_pool.len()
+            s.st_body_pool.push_bytes_slice(payload, off, dlen)
+            s.st_chunk_sid.push(sid)
+            s.st_chunk_off.push(poff)
+            s.st_chunk_len.push(dlen)
+        }
+        if flen > 0 {
+            var wu = Bytes.with_capacity(26)
+            wu.push_bytes(h2_build_window_update(0, flen))
+            if (flags & H2_FLAG_END_STREAM) == 0 {
+                wu.push_bytes(h2_build_window_update(sid, flen))
+            }
+            let _ = h2s_write(mut s, wu)
+        }
+        if (flags & H2_FLAG_END_STREAM) != 0 { s.st_done[slot] = 1 }
+        return true
+    }
+    true
 }
 
 fn h2s_handshake(mut s: H2ServerConn) -> bool {
@@ -1177,8 +1646,11 @@ impl H2ServerConn {
             var si: i64 = 0
             while si < self.st_ids.len() {
                 if self.st_done[si] == 1 {
-                    self.st_done[si] = 2
                     let sid = self.st_ids[si]
+                    let req_method = str.concat(self.st_method.get(si), "")
+                    let req_path = str.concat(self.st_path.get(si), "")
+                    let req_auth = str.concat(self.st_auth.get(si), "")
+                    let req_hdrs = str.concat(self.st_hdrs.get(si), "")
                     var total: i64 = 0
                     var ci: i64 = 0
                     while ci < self.st_chunk_sid.len() {
@@ -1194,12 +1666,14 @@ impl H2ServerConn {
                         }
                         ci += 1
                     }
+                    // Reclaim completed stream slot & compact/reset chunk pool in O(1) amortized!
+                    h2s_reclaim_slot(mut self, si)
                     return H2ServerReq {
                         stream_id: sid,
-                        method: str.concat(self.st_method.get(si), ""),
-                        path: str.concat(self.st_path.get(si), ""),
-                        authority: str.concat(self.st_auth.get(si), ""),
-                        headers_raw: str.concat(self.st_hdrs.get(si), ""),
+                        method: req_method,
+                        path: req_path,
+                        authority: req_auth,
+                        headers_raw: req_hdrs,
                         body: body,
                         ok: true,
                     }
@@ -1207,110 +1681,13 @@ impl H2ServerConn {
                 si += 1
             }
 
-            // 2. Read next frame
-            if !h2s_ensure_rx(mut self, 9) { return h2_srv_req_eof() }
-            let flen = (self.rx[0] << 16) | (self.rx[1] << 8) | self.rx[2]
-            let ftype = self.rx[3]
-            let flags = self.rx[4]
-            let sid = self.rx.read_u32_be(5) & 0x7fffffff
-            if flen > 16777215 || !h2s_ensure_rx(mut self, 9 + flen) { return h2_srv_req_eof() }
-
-            var payload = Bytes.with_capacity(flen)
-            if flen > 0 { payload.push_bytes_slice(self.rx, 9, flen) }
-            self.rx.shift_front(9 + flen)
-
-            if ftype == H2_SETTINGS {
-                if (flags & H2_FLAG_ACK) == 0 {
-                    var p: i64 = 0
-                    while p + 6 <= payload.len() {
-                        let id = payload.read_u16_be(p)
-                        let v = payload.read_u32_be(p + 2)
-                        if id == 1 { self.enc_ctx.set_max_size(v) }
-                        else if id == 5 && v >= 16384 && v <= 16777215 { self.peer_max_frame = v }
-                        p += 6
-                    }
-                    let _ = h2s_write(mut self, h2_build_settings_ack())
-                }
-            } else if ftype == H2_PING {
-                if (flags & H2_FLAG_ACK) == 0 && payload.len() == 8 {
-                    var pong = Bytes.with_capacity(17)
-                    h2_append_frame(mut pong, H2_PING, H2_FLAG_ACK, 0, payload, 0, 8)
-                    let _ = h2s_write(mut self, pong)
-                }
-            } else if ftype == H2_GOAWAY {
-                self.closed = true
-                return h2_srv_req_eof()
-            } else if ftype == H2_HEADERS && sid > 0 {
-                var hblock = Bytes.with_capacity(payload.len())
-                var off: i64 = 0
-                var pad_len: i64 = 0
-                if (flags & H2_FLAG_PADDED) != 0 && payload.len() >= 1 { pad_len = payload[0]; off += 1 }
-                if (flags & H2_FLAG_PRIORITY) != 0 { off += 5 }
-                let usable = payload.len() - off - pad_len
-                if usable > 0 { hblock.push_bytes_slice(payload, off, usable) }
-
-                var end_hdrs = (flags & H2_FLAG_END_HEADERS) != 0
-                while !end_hdrs {
-                    if !h2s_ensure_rx(mut self, 9) { return h2_srv_req_eof() }
-                    let clen = (self.rx[0] << 16) | (self.rx[1] << 8) | self.rx[2]
-                    let ctype = self.rx[3]
-                    let cflags = self.rx[4]
-                    if ctype != H2_CONTINUATION || !h2s_ensure_rx(mut self, 9 + clen) { return h2_srv_req_eof() }
-                    if clen > 0 { hblock.push_bytes_slice(self.rx, 9, clen) }
-                    self.rx.shift_front(9 + clen)
-                    end_hdrs = (cflags & H2_FLAG_END_HEADERS) != 0
-                }
-
-                var ks = StrVec.with_capacity(16)
-                var vs = StrVec.with_capacity(16)
-                if !hpack_decode_block(mut self.dec_ctx, hblock, mut ks, mut vs) {
-                    self.closed = true
-                    return h2_srv_req_eof()
-                }
-                let slot = h2s_slot(mut self, sid)
-                var sb = StringBuilder.with_capacity(256)
-                var i: i64 = 0
-                while i < ks.len() {
-                    let k = ks.get(i)
-                    let v = vs.get(i)
-                    if str.eq(k, ":method") { self.st_method.set(slot, v) }
-                    else if str.eq(k, ":path") { self.st_path.set(slot, v) }
-                    else if str.eq(k, ":authority") { self.st_auth.set(slot, v) }
-                    else if !str.starts_with(k, ":") {
-                        sb.push_str(k); sb.push_str(": "); sb.push_str(v); sb.push_str("\r\n")
-                    }
-                    i += 1
-                }
-                self.st_hdrs.set(slot, sb.finish())
-                if (flags & H2_FLAG_END_STREAM) != 0 { self.st_done[slot] = 1 }
-            } else if ftype == H2_DATA && sid > 0 {
-                var off: i64 = 0
-                var pad_len: i64 = 0
-                if (flags & H2_FLAG_PADDED) != 0 && payload.len() >= 1 { pad_len = payload[0]; off += 1 }
-                let dlen = payload.len() - off - pad_len
-                let slot = h2s_slot(mut self, sid)
-                if dlen > 0 {
-                    let poff = self.st_body_pool.len()
-                    self.st_body_pool.push_bytes_slice(payload, off, dlen)
-                    self.st_chunk_sid.push(sid)
-                    self.st_chunk_off.push(poff)
-                    self.st_chunk_len.push(dlen)
-                }
-                if flen > 0 {
-                    var wu = Bytes.with_capacity(26)
-                    wu.push_bytes(h2_build_window_update(0, flen))
-                    if (flags & H2_FLAG_END_STREAM) == 0 {
-                        wu.push_bytes(h2_build_window_update(sid, flen))
-                    }
-                    let _ = h2s_write(mut self, wu)
-                }
-                if (flags & H2_FLAG_END_STREAM) != 0 { self.st_done[slot] = 1 }
-            }
+            // 2. Pump next incoming HTTP/2 frame
+            if !h2s_pump_one(mut self) { return h2_srv_req_eof() }
         }
         h2_srv_req_eof()
     }
 
-    /// Sends an HTTP/2 response (HPACK `HEADERS` + chunked `DATA` frames) on `stream_id`.
+    /// Sends an HTTP/2 response (HPACK `HEADERS` + flow-controlled chunked `DATA` frames) on `stream_id`.
     pub fn send_response(mut self, stream_id: i64, status: i64, content_type: str, extra_headers: str, body: Bytes) -> bool {
         if !self.ok || self.closed || stream_id <= 0 { return false }
         var hblock = Bytes.with_capacity(256)
@@ -1338,22 +1715,68 @@ impl H2ServerConn {
             }
         }
 
-        var wire = Bytes.with_capacity(9 + hblock.len() + 9 + body.len())
-        let hflags = H2_FLAG_END_HEADERS | (if body.len() == 0 { H2_FLAG_END_STREAM } else { 0 })
-        h2_append_frame(mut wire, H2_HEADERS, hflags, stream_id, hblock, 0, hblock.len())
+        let blen = body.len()
+        let swin0 = self.peer_init_win
+        let avail0 = if self.conn_send_win < swin0 { self.conn_send_win } else { swin0 }
 
-        if body.len() > 0 {
-            var off: i64 = 0
-            let maxf = self.peer_max_frame
-            while off < body.len() {
-                var chunk = body.len() - off
-                if chunk > maxf { chunk = maxf }
-                let dflags = if off + chunk >= body.len() { H2_FLAG_END_STREAM } else { 0 }
-                h2_append_frame(mut wire, H2_DATA, dflags, stream_id, body, off, chunk)
-                off += chunk
+        // Fast 1-write path when body is empty or fits inside current send windows
+        if blen == 0 || blen <= avail0 {
+            var wire = Bytes.with_capacity(9 + hblock.len() + 9 + blen)
+            let hflags = H2_FLAG_END_HEADERS | (if blen == 0 { H2_FLAG_END_STREAM } else { 0 })
+            h2_append_frame(mut wire, H2_HEADERS, hflags, stream_id, hblock, 0, hblock.len())
+            if blen > 0 {
+                var off: i64 = 0
+                let maxf = self.peer_max_frame
+                while off < blen {
+                    var chunk = blen - off
+                    if chunk > maxf { chunk = maxf }
+                    let dflags = if off + chunk >= blen { H2_FLAG_END_STREAM } else { 0 }
+                    h2_append_frame(mut wire, H2_DATA, dflags, stream_id, body, off, chunk)
+                    off += chunk
+                }
+                self.conn_send_win -= blen
             }
+            return h2s_write(mut self, wire)
         }
-        h2s_write(mut self, wire)
+
+        // Flow-controlled DATA streaming respecting connection & stream WINDOW_UPDATEs
+        var hwire = Bytes.with_capacity(9 + hblock.len())
+        h2_append_frame(mut hwire, H2_HEADERS, H2_FLAG_END_HEADERS, stream_id, hblock, 0, hblock.len())
+        if !h2s_write(mut self, hwire) { return false }
+
+        self.active_tx_sid = stream_id
+        self.active_tx_win = swin0
+        var off: i64 = 0
+        var dfrm = Bytes.with_capacity(9 + self.peer_max_frame)
+        while off < blen {
+            var avail = if self.conn_send_win < self.active_tx_win { self.conn_send_win } else { self.active_tx_win }
+            while avail <= 0 {
+                if !h2s_pump_one(mut self) {
+                    self.active_tx_sid = 0
+                    return false
+                }
+                if self.active_tx_sid != stream_id {
+                    self.active_tx_sid = 0
+                    return false
+                }
+                avail = if self.conn_send_win < self.active_tx_win { self.conn_send_win } else { self.active_tx_win }
+            }
+            var chunk = blen - off
+            if chunk > self.peer_max_frame { chunk = self.peer_max_frame }
+            if chunk > avail { chunk = avail }
+            let dflags = if off + chunk >= blen { H2_FLAG_END_STREAM } else { 0 }
+            dfrm.clear()
+            h2_append_frame(mut dfrm, H2_DATA, dflags, stream_id, body, off, chunk)
+            if !h2s_write(mut self, dfrm) {
+                self.active_tx_sid = 0
+                return false
+            }
+            self.conn_send_win -= chunk
+            self.active_tx_win -= chunk
+            off += chunk
+        }
+        self.active_tx_sid = 0
+        true
     }
 
     pub fn send_goaway(mut self, err_code: i64) {

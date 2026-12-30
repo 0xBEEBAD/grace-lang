@@ -1,0 +1,122 @@
+// Run against a disposable server with GRACE_DB_TEST_URL set.
+use std.postgres.{PgConn}
+use std.sys
+use std.str
+
+test "postgres pipeline preserves binds, row ownership and mixed drain order" {
+    let uri = sys.env("GRACE_DB_TEST_URL")
+    if str.len(uri) == 0 { return }
+    var pg = PgConn.connect(uri)
+    assert(pg.is_valid(), pg.last_error())
+    var q = pg.prepare(sql"SELECT $1::bigint AS id, repeat('a', 70000) AS payload")
+    var pipe = pg.pipeline()
+    let _ = pipe.push_stmt(q.reset().arg_i64(11))
+    // Preparing on the same connection uses its scratch transmit buffer.
+    var many = pg.prepare(sql"SELECT i::smallint FROM generate_series(-2, 5) i")
+    var empty = pg.prepare(sql"SELECT 13 WHERE false")
+    var tail = pg.prepare(sql"SELECT -70000::integer")
+    let _ = pipe.push_stmt(q.reset().arg_i64(22))
+    let _ = pipe.push_stmt(many)
+    let _ = pipe.push_stmt(empty)
+    let _ = pipe.push_stmt(tail)
+    assert(pipe.sync() && pipe.sync(), pg.last_error())
+    assert(pipe.next() && pipe.affected() == 1, "first response")
+    let first = pipe.rows()
+    assert(pipe.next() && pipe.rows().i64(0, 0) == 22, "second response")
+    let rest = pipe.query_all_i64()
+    assert(rest.len() == 3 && rest[0] == -2 && rest[1] == 0 && rest[2] == -70000, "remaining scalars")
+    assert(first.get_i64(0, "ID") == 11 && str.len(first.get_str(0, "payload")) == 70000, "retained rows")
+    assert(!pipe.next() && pipe.exec_all() == 0 && pipe.query_all_i64().len() == 0, "already drained")
+    assert(pg.ping(), "connection reusable")
+    pg.close()
+}
+
+test "postgres pipeline errors skip later commands and drain through implicit commit" {
+    let uri = sys.env("GRACE_DB_TEST_URL")
+    if str.len(uri) == 0 { return }
+    var pg = PgConn.connect(uri)
+    assert(pg.exec(sql"CREATE TEMP TABLE pipe_test (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)"), pg.last_error())
+    var insert = pg.prepare(sql"INSERT INTO pg_temp.pipe_test VALUES ($1)")
+    var divide = pg.prepare(sql"SELECT 8 / $1::int")
+    var deferred = pg.pipeline()
+    let _ = deferred.push_stmt(insert.reset().arg_i64(1))
+    let _ = deferred.push_stmt(insert.reset().arg_i64(1))
+    assert(deferred.next() && deferred.affected() == 1, "first insert complete")
+    assert(!deferred.next() && pg.sqlstate() == "23505", "commit failed after CommandComplete")
+    assert(!deferred.next() && pg.query_i64(sql"SELECT count(*) FROM pg_temp.pipe_test") == 0, "rolled back")
+    var scalars = pg.pipeline()
+    let _ = scalars.push_stmt(divide.reset().arg_i64(2))
+    let _ = scalars.push_stmt(divide.reset().arg_i64(0))
+    let _ = scalars.push_stmt(divide.reset().arg_i64(1))
+    let vals = scalars.query_all_i64()
+    assert(vals.len() == 1 && vals[0] == 4 && pg.sqlstate() == "22012", "only completed results")
+    assert(pg.ping(), "drained scalar error")
+    var rows = pg.pipeline()
+    let _ = rows.push_stmt(divide.reset().arg_i64(0))
+    let _ = rows.push_stmt(insert.reset().arg_i64(3))
+    assert(!rows.next() && !rows.next() && pg.sqlstate() == "22012", "server skipped remaining commands")
+    assert(pg.ping(), "drained row error")
+    var commands = pg.pipeline()
+    let _ = commands.push_stmt(insert.reset().arg_i64(4))
+    let _ = commands.push_stmt(divide.reset().arg_i64(0))
+    assert(commands.exec_all() == -1 && pg.sqlstate() == "22012", "failed command batch")
+    assert(pg.query_i64(sql"SELECT count(*) FROM pg_temp.pipe_test") == 0, "failed batch rolled back")
+    var good = pg.pipeline()
+    let _ = good.push_stmt(insert.reset().arg_i64(5))
+    let _ = good.push_stmt(insert.reset().arg_i64(6))
+    assert(good.exec_all() == 2 && good.exec_all() == 0, "affected count and idempotent drain")
+    pg.close()
+}
+
+test "postgres pipeline rejects foreign handles without sending earlier binds" {
+    let uri = sys.env("GRACE_DB_TEST_URL")
+    if str.len(uri) == 0 { return }
+    var pg = PgConn.connect(uri)
+    var other = PgConn.connect(uri)
+    assert(pg.exec(sql"CREATE TEMP TABLE pipe_abort (id int)"), pg.last_error())
+    var insert = pg.prepare(sql"INSERT INTO pg_temp.pipe_abort VALUES (1)")
+    var foreign = other.prepare(sql"SELECT 2")
+    assert(insert.is_valid() && foreign.is_valid(), "two prepared handles")
+    var pipe = pg.pipeline()
+    let _ = pipe.push_stmt(insert)
+    let _ = pipe.push_stmt(foreign)
+    assert(!pipe.sync() && pipe.exec_all() == -1 && !pg.ok(), "reject cross-connection handle")
+    assert(pg.query_i64(sql"SELECT count(*) FROM pg_temp.pipe_abort") == 0 && pg.ok(), "nothing sent")
+    var bad = pg.pipeline()
+    let _ = bad.push_stmt(insert)
+    let _ = bad.push_stmt(insert.reset().arg_i64(1))
+    assert(!bad.sync() && !pg.ok() && bad.query_all_i64().len() == 0, "bad bind aborts the batch")
+    assert(pg.query_i64(sql"SELECT count(*) FROM pg_temp.pipe_abort") == 0 && pg.ok(), "no partial execution")
+    var stale = pg.pipeline()
+    let _ = stale.push_stmt(insert.reset())
+    assert(pg.deallocate_all(), "clear server statements")
+    assert(!stale.sync() && !stale.next() && !pg.ok(), "queued statement invalidated before sync")
+    assert(pg.ping(), "reusable after rejected pipeline")
+    other.close()
+    pg.close()
+}
+
+test "postgres prepared multi-row results cross receive buffers and preserve late errors" {
+    let uri = sys.env("GRACE_DB_TEST_URL")
+    if str.len(uri) == 0 { return }
+    var pg = PgConn.connect(uri)
+    assert(pg.is_valid(), pg.last_error())
+    var series = pg.prepare(sql"SELECT i, i::bigint * $1::bigint AS product FROM generate_series(1, 6000) i")
+    let direct = series.reset().arg_i64(7).query()
+    assert(direct.len() == 6000 && direct.i64(5999, 1) == 42000, "multi-buffer prepared query")
+    var pipe = pg.pipeline()
+    let _ = pipe.push_stmt(series.reset().arg_i64(-3))
+    let _ = pipe.push_stmt(series.reset().arg_i64(11))
+    assert(pipe.next() && pipe.affected() == 6000, "first rowset complete")
+    let first = pipe.rows()
+    assert(pipe.next() && pipe.rows().len() == 6000 && !pipe.next(), "second rowset complete")
+    let second = pipe.rows()
+    for i in 0..6000 {
+        assert(first.i64(i, 1) == -3 * (i + 1) && second.i64(i, 1) == 11 * (i + 1), "row order across refills")
+    }
+    var late = pg.prepare(sql"SELECT 12 / i FROM generate_series(1, 0, -1) i")
+    assert(late.query_i64() == 0 && pg.sqlstate() == "22012", "error after first scalar")
+    assert(series.reset().arg_i64(1).query_i64() == 1 && pg.ok(), "remaining rows drained")
+    assert(pg.ping(), "ready after scalar result")
+    pg.close()
+}

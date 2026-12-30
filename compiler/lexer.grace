@@ -27,9 +27,9 @@ fn hex_val(c: i64) -> i64 {
     -1
 }
 
-fn lex_peek(src: str, len: i64, pos: i64) -> i64 {
+fn lex_peek(src: Bytes, len: i64, pos: i64) -> i64 {
     if pos >= len { return -1 }
-    str.byte_at(src, pos)
+    src[pos]
 }
 
 // Decodes a Grace escape sequence starting right AFTER `\`.
@@ -37,7 +37,7 @@ fn lex_peek(src: str, len: i64, pos: i64) -> i64 {
 static mut g_lex_pos: i64 = 0
 static mut g_lex_has_interp: i64 = 0
 
-fn lex_unescape_into(src: str, len: i64, start_pos: i64, mut sb: StringBuilder) {
+fn lex_unescape_into(src: Bytes, len: i64, start_pos: i64, mut sb: StringBuilder) {
     var p = start_pos
     let c = lex_peek(src, len, p)
     if c < 0 {
@@ -93,14 +93,14 @@ fn lex_unescape_into(src: str, len: i64, start_pos: i64, mut sb: StringBuilder) 
 // Scans a regular `"..."` string starting right AFTER opening `"`.
 // If `$ident` or `${...}` appears, sets `g_lex_has_interp = 1` and preserves raw
 // body (with `$$` kept for interp parsing); otherwise produces unescaped string.
-fn lex_string(src: str, len: i64, start_pos: i64, allow_interp: bool) -> str {
+fn lex_string(src: Bytes, len: i64, start_pos: i64, allow_interp: bool) -> str {
     var p = start_pos
     var has_interp: i64 = 0
     // Fast scan to check if interpolation is present
     if allow_interp {
         var q = start_pos
         while q < len {
-            let ch = str.byte_at(src, q)
+            let ch = src[q]
             if ch == 34 { break } // "
             if ch == 92 { q += 2; continue } // \
             if ch == 36 { // $
@@ -121,7 +121,7 @@ fn lex_string(src: str, len: i64, start_pos: i64, allow_interp: bool) -> str {
         var sb = StringBuilder.with_capacity(64)
         var brace_depth: i64 = 0
         while p < len {
-            let ch = str.byte_at(src, p)
+            let ch = src[p]
             if brace_depth == 0 && ch == 34 {
                 p += 1
                 break
@@ -129,7 +129,7 @@ fn lex_string(src: str, len: i64, start_pos: i64, allow_interp: bool) -> str {
             if ch == 92 && brace_depth == 0 {
                 sb.push_byte(92)
                 if p + 1 < len {
-                    sb.push_byte(str.byte_at(src, p + 1))
+                    sb.push_byte(src[p + 1])
                     p += 2
                 } else {
                     p += 1
@@ -156,7 +156,7 @@ fn lex_string(src: str, len: i64, start_pos: i64, allow_interp: bool) -> str {
 
     var sb = StringBuilder.with_capacity(64)
     while p < len {
-        let ch = str.byte_at(src, p)
+        let ch = src[p]
         if ch == 34 { // "
             p += 1
             break
@@ -179,18 +179,18 @@ fn lex_string(src: str, len: i64, start_pos: i64, allow_interp: bool) -> str {
 }
 
 // Scans raw string `r#"..."#` starting at `r`, returning decoded string.
-fn lex_raw_string(src: str, len: i64, start_pos: i64) -> str {
+fn lex_raw_string(src: Bytes, len: i64, start_pos: i64) -> str {
     var p = start_pos + 1 // skip 'r'
     var hashes: i64 = 0
-    while p < len && str.byte_at(src, p) == 35 {
+    while p < len && src[p] == 35 {
         hashes += 1
         p += 1
     }
-    if p < len && str.byte_at(src, p) == 34 { p += 1 }
+    if p < len && src[p] == 34 { p += 1 }
     let body_start = p
     var body_end = len
     while p < len {
-        if str.byte_at(src, p) == 34 {
+        if src[p] == 34 {
             var matched = true
             var h: i64 = 0
             while h < hashes {
@@ -209,18 +209,18 @@ fn lex_raw_string(src: str, len: i64, start_pos: i64) -> str {
         p += 1
     }
     g_lex_pos = p
-    str.slice(src, body_start, body_end)
+    src.slice_str(body_start, body_end - body_start)
 }
 
 // Scans triple-quoted block string `"""..."""` starting right AFTER opening `"""`.
-fn lex_block_string(src: str, len: i64, start_pos: i64) -> str {
+fn lex_block_string(src: Bytes, len: i64, start_pos: i64) -> str {
     var p = start_pos
     if lex_peek(src, len, p) == 13 { p += 1 }
     if lex_peek(src, len, p) == 10 { p += 1 }
     let body_start = p
     var body_end = len
     while p + 2 < len {
-        if str.byte_at(src, p) == 34 && str.byte_at(src, p + 1) == 34 && str.byte_at(src, p + 2) == 34 {
+        if src[p] == 34 && src[p + 1] == 34 && src[p + 2] == 34 {
             body_end = p
             p += 3
             break
@@ -228,17 +228,20 @@ fn lex_block_string(src: str, len: i64, start_pos: i64) -> str {
         p += 1
     }
     g_lex_pos = p
-    str.slice(src, body_start, body_end)
+    src.slice_str(body_start, body_end - body_start)
 }
 
-pub fn lex_source(src: str) {
+pub fn lex_source(source: str) {
     tok_init()
-    let len = str.len(src)
+    // Keep length alongside the data. Indexing and slicing an immutable string
+    // would otherwise rescan the whole file for its terminating NUL per token.
+    let src = Bytes.from_str(source)
+    let len = src.len()
     var pos: i64 = 0
     var nl: i64 = 0
 
     while pos < len {
-        let c = str.byte_at(src, pos)
+        let c = src[pos]
 
         // Whitespace
         if c == 32 || c == 9 || c == 13 {
@@ -254,7 +257,7 @@ pub fn lex_source(src: str) {
         // Line comment `// ...`
         if c == 47 && lex_peek(src, len, pos + 1) == 47 {
             pos += 2
-            while pos < len && str.byte_at(src, pos) != 10 { pos += 1 }
+            while pos < len && src[pos] != 10 { pos += 1 }
             continue
         }
 
@@ -263,7 +266,7 @@ pub fn lex_source(src: str) {
             pos += 2
             var depth: i64 = 1
             while pos < len && depth > 0 {
-                let cc = str.byte_at(src, pos)
+                let cc = src[pos]
                 if cc == 10 { nl = 1 }
                 if cc == 47 && lex_peek(src, len, pos + 1) == 42 {
                     depth += 1
@@ -306,17 +309,17 @@ pub fn lex_source(src: str) {
         if c == 39 {
             pos += 1
             var cv: i64 = 0
-            if pos < len && str.byte_at(src, pos) == 92 {
+            if pos < len && src[pos] == 92 {
                 var sb = StringBuilder.with_capacity(8)
                 lex_unescape_into(src, len, pos + 1, sb)
                 pos = g_lex_pos
                 let dec = sb.finish()
                 if str.len(dec) > 0 { cv = str.byte_at(dec, 0) }
             } else if pos < len {
-                cv = str.byte_at(src, pos)
+                cv = src[pos]
                 pos += 1
             }
-            if pos < len && str.byte_at(src, pos) == 39 { pos += 1 }
+            if pos < len && src[pos] == 39 { pos += 1 }
             tok_push(TK_CHAR, start, pos, cur_nl, cv, "", "")
             continue
         }
@@ -328,7 +331,7 @@ pub fn lex_source(src: str) {
             if c == 48 && (lex_peek(src, len, pos + 1) == 120 || lex_peek(src, len, pos + 1) == 88) {
                 pos += 2
                 while pos < len {
-                    let ch = str.byte_at(src, pos)
+                    let ch = src[pos]
                     if ch == 95 { pos += 1; continue }
                     let hv = hex_val(ch)
                     if hv < 0 { break }
@@ -338,7 +341,7 @@ pub fn lex_source(src: str) {
             } else if c == 48 && (lex_peek(src, len, pos + 1) == 98 || lex_peek(src, len, pos + 1) == 66) {
                 pos += 2
                 while pos < len {
-                    let ch = str.byte_at(src, pos)
+                    let ch = src[pos]
                     if ch == 95 { pos += 1; continue }
                     if ch != 48 && ch != 49 { break }
                     val = (val << 1) | (ch - 48)
@@ -347,7 +350,7 @@ pub fn lex_source(src: str) {
             } else if c == 48 && (lex_peek(src, len, pos + 1) == 111 || lex_peek(src, len, pos + 1) == 79) {
                 pos += 2
                 while pos < len {
-                    let ch = str.byte_at(src, pos)
+                    let ch = src[pos]
                     if ch == 95 { pos += 1; continue }
                     if ch < 48 || ch > 55 { break }
                     val = (val << 3) | (ch - 48)
@@ -355,7 +358,7 @@ pub fn lex_source(src: str) {
                 }
             } else {
                 while pos < len {
-                    let ch = str.byte_at(src, pos)
+                    let ch = src[pos]
                     if ch == 95 { pos += 1; continue }
                     if !is_digit(ch) { break }
                     val = val * 10 + (ch - 48)
@@ -364,7 +367,7 @@ pub fn lex_source(src: str) {
                 if lex_peek(src, len, pos) == 46 && is_digit(lex_peek(src, len, pos + 1)) {
                     is_float = true
                     pos += 1
-                    while pos < len && (is_digit(str.byte_at(src, pos)) || str.byte_at(src, pos) == 95) {
+                    while pos < len && (is_digit(src[pos]) || src[pos] == 95) {
                         pos += 1
                     }
                 }
@@ -374,19 +377,19 @@ pub fn lex_source(src: str) {
                         is_float = true
                         pos += 1
                         if nxt == 43 || nxt == 45 { pos += 1 }
-                        while pos < len && is_digit(str.byte_at(src, pos)) { pos += 1 }
+                        while pos < len && is_digit(src[pos]) { pos += 1 }
                     }
                 }
             }
             let num_end = pos
             // Optional numeric suffix (`i64`, `u64`, `f64`, `u32`, `u8`, `usize`, etc.)
             var suffix: str = ""
-            if pos < len && is_ident_start(str.byte_at(src, pos)) {
+            if pos < len && is_ident_start(src[pos]) {
                 let sf_st = pos
-                while pos < len && is_ident_cont(str.byte_at(src, pos)) { pos += 1 }
-                suffix = str.slice(src, sf_st, pos)
+                while pos < len && is_ident_cont(src[pos]) { pos += 1 }
+                suffix = src.slice_str(sf_st, pos - sf_st)
             }
-            let raw = str.slice(src, start, num_end)
+            let raw = src.slice_str(start, num_end - start)
             if is_float || str.eq(suffix, "f32") || str.eq(suffix, "f64") {
                 tok_push(TK_FLOAT, start, pos, cur_nl, str.parse_f64_bits(raw), raw, suffix)
             } else {
@@ -400,7 +403,7 @@ pub fn lex_source(src: str) {
             let n1 = lex_peek(src, len, pos + 1)
             if n1 == 34 || n1 == 35 {
                 var check_p = pos + 1
-                while check_p < len && str.byte_at(src, check_p) == 35 { check_p += 1 }
+                while check_p < len && src[check_p] == 35 { check_p += 1 }
                 if lex_peek(src, len, check_p) == 34 {
                     let s = lex_raw_string(src, len, pos)
                     pos = g_lex_pos
@@ -422,17 +425,17 @@ pub fn lex_source(src: str) {
             if n1 == 39 {
                 pos += 2
                 var bv: i64 = 0
-                if pos < len && str.byte_at(src, pos) == 92 {
+                if pos < len && src[pos] == 92 {
                     var sb = StringBuilder.with_capacity(8)
                     lex_unescape_into(src, len, pos + 1, sb)
                     pos = g_lex_pos
                     let dec = sb.finish()
                     if str.len(dec) > 0 { bv = str.byte_at(dec, 0) }
                 } else if pos < len {
-                    bv = str.byte_at(src, pos)
+                    bv = src[pos]
                     pos += 1
                 }
-                if pos < len && str.byte_at(src, pos) == 39 { pos += 1 }
+                if pos < len && src[pos] == 39 { pos += 1 }
                 tok_push(TK_BYTE, start, pos, cur_nl, bv, "", "")
                 continue
             }
@@ -449,8 +452,8 @@ pub fn lex_source(src: str) {
         // Identifiers, keywords, and tagged strings (`re"..."`, `sql"..."`)
         if is_ident_start(c) {
             pos += 1
-            while pos < len && is_ident_cont(str.byte_at(src, pos)) { pos += 1 }
-            let word = str.slice(src, start, pos)
+            while pos < len && is_ident_cont(src[pos]) { pos += 1 }
+            let word = src.slice_str(start, pos - start)
             // Tagged string literal e.g. `re"..."` or `sql"..."`
             if lex_peek(src, len, pos) == 34 && (str.eq(word, "re") || str.eq(word, "sql")) {
                 let s = lex_string(src, len, pos + 1, true)

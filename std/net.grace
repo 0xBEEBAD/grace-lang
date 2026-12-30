@@ -6,6 +6,12 @@
 //!   `TCP_NODELAY`, `SO_REUSEPORT`, and zero-copy `Bytes` I/O
 //! - `system_ca_pem()`: Cross-platform OS Root CA bundle loader
 
+use std.rt_net_http.{
+    net_fd_local_addr, net_fd_peer_addr, net_is_ipv6_literal, net_parse_ipv4,
+    net_dns_lookup_all, net_dns_lookup_type, DNS_QTYPE_AAAA,
+    grace_net_fd_set_keepalive, grace_net_fd_peek_status,
+}
+
 pub const NET_READABLE: i64 = 1
 pub const NET_WRITABLE: i64 = 2
 pub const NET_HUP: i64      = 4
@@ -13,6 +19,19 @@ pub const NET_ERROR: i64    = 8
 
 /// Return code from non-blocking I/O indicating `EAGAIN` / `EWOULDBLOCK`.
 pub const NET_WOULD_BLOCK: i64 = -2
+
+/// Returns true for a dotted-quad IPv4 literal without resolving a hostname.
+pub fn is_ipv4_literal(host: str) -> bool { net_parse_ipv4(host) >= 0 }
+
+/// Validate a bare or bracketed IPv6 literal, optionally with a scope.
+/// Interface names are resolved when binding or connecting.
+pub fn is_ipv6_literal(host: str) -> bool { net_is_ipv6_literal(host) }
+
+/// Resolves `host` to all IPv4 and IPv6 addresses (hosts file + DNS A/AAAA).
+pub fn dns_lookup(host: str) -> StrVec { net_dns_lookup_all(host) }
+
+/// Resolves `host` to IPv6 addresses (hosts file + DNS AAAA).
+pub fn dns_lookup_v6(host: str) -> StrVec { net_dns_lookup_type(host, DNS_QTYPE_AAAA) }
 
 /// OS-native async I/O event reactor (`io_uring` / `epoll` / `kqueue` / `WSAPoll`),
 /// automatically closed and reclaimed at scope exit.
@@ -44,7 +63,7 @@ pub struct TcpStream {
 }
 
 impl TcpStream {
-    /// Connects to `host:port` with a 10-second default timeout and `TCP_NODELAY`.
+    /// Connects to a hostname, IPv4 or IPv6 literal with a 10-second timeout.
     pub fn connect(host: str, port: i64) -> TcpStream {
         TcpStream { fd: __rt.net_tcp_connect(host, port, 10000) }
     }
@@ -52,6 +71,22 @@ impl TcpStream {
     /// Connects to `host:port` with an explicit `timeout_ms` millisecond timeout.
     pub fn connect_timeout(host: str, port: i64, timeout_ms: i64) -> TcpStream {
         TcpStream { fd: __rt.net_tcp_connect(host, port, timeout_ms) }
+    }
+
+    /// The local endpoint as IPv4:port or [IPv6]:port, empty on error.
+    pub fn local_addr(self) -> str { net_fd_local_addr(self.fd) }
+
+    /// The peer endpoint as IPv4:port or [IPv6]:port, empty on error.
+    pub fn peer_addr(self) -> str { net_fd_peer_addr(self.fd) }
+
+    /// Connects to a local POSIX Unix domain stream socket at `path` (e.g. `"/var/run/postgresql/.s.PGSQL.5432"`).
+    pub fn connect_unix(path: str, timeout_ms: i64) -> TcpStream {
+        TcpStream { fd: __rt.net_unix_connect(path, timeout_ms) }
+    }
+
+    /// Polls the socket for readability up to `timeout_ms` ms (`0` = non-blocking check, `< 0` = wait indefinitely).
+    pub fn poll_readable(self, timeout_ms: i64) -> bool {
+        __rt.net_fd_poll_readable(self.fd, timeout_ms)
     }
 
     /// Wraps an existing OS socket descriptor.
@@ -81,6 +116,16 @@ impl TcpStream {
     /// Sets blocking read/write timeout in milliseconds.
     pub fn set_timeout_ms(self, ms: i64) {
         __rt.net_fd_set_timeout_ms(self.fd, ms)
+    }
+
+    /// Configures TCP keepalive options on the socket.
+    pub fn set_keepalive(self, on: bool, idle_sec: i64, interval_sec: i64, count: i64) {
+        grace_net_fd_set_keepalive(self.fd, if on { 1 } else { 0 }, idle_sec, interval_sec, count)
+    }
+
+    /// Non-blocking liveness check: returns `true` if the peer has closed or errored.
+    pub fn is_peer_closed(self) -> bool {
+        grace_net_fd_peek_status(self.fd) == 1
     }
 
     /// Zero-copy reads up to `max_bytes` directly onto the end of `buf`.
@@ -123,7 +168,8 @@ pub struct TcpListener {
 }
 
 impl TcpListener {
-    /// Binds and listens on `host:port` (pass `port = 0` for an ephemeral OS port).
+    /// Listen on IPv4 or IPv6. Port 0 selects an ephemeral OS port.
+    /// IPv6 listeners accept only IPv6 so wildcard binds have consistent scope.
     pub fn bind(host: str, port: i64) -> TcpListener {
         let fd = __rt.net_tcp_listen(host, port, 0)
         var bp: i64 = 0
@@ -143,6 +189,9 @@ impl TcpListener {
     pub fn is_valid(self) -> bool {
         self.fd >= 0
     }
+
+    /// The bound endpoint as IPv4:port or [IPv6]:port, empty on error.
+    pub fn local_addr(self) -> str { net_fd_local_addr(self.fd) }
 
     /// Toggles non-blocking mode on the listening socket.
     pub fn set_nonblocking(self, nb: bool) -> bool {
@@ -191,4 +240,19 @@ pub fn fd_write_all(fd: i64, buf: Bytes, off: i64, len: i64) -> i64 {
 
 pub fn fd_close(fd: i64) {
     __rt.net_fd_close(fd)
+}
+
+/// Connects to a POSIX Unix domain socket at `path` and returns the raw socket fd (or `-1`).
+pub fn unix_connect(path: str, timeout_ms: i64) -> i64 {
+    __rt.net_unix_connect(path, timeout_ms)
+}
+
+/// Polls raw socket `fd` for readability up to `timeout_ms` ms.
+pub fn fd_poll_readable(fd: i64, timeout_ms: i64) -> bool {
+    __rt.net_fd_poll_readable(fd, timeout_ms)
+}
+
+/// Non-blocking liveness probe on raw socket `fd`: 0 = alive/idle, 1 = closed/error, 2 = unread data.
+pub fn fd_peek_status(fd: i64) -> i64 {
+    grace_net_fd_peek_status(fd)
 }

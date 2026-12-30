@@ -1,27 +1,29 @@
 # Static Verification, DBM Prover & Contracts
 
-Grace embeds a fast, deterministic **Octagon / Difference-Bound Matrix (DBM) relational static verifier** directly inside the compiler — with **zero external SMT solver** and sub-millisecond verification times.
+Grace’s compiler uses an Octagon / Difference-Bound Matrix (DBM) verifier to track relationships between values. It runs as part of semantic checking and needs no external solver.
 
-When the verifier proves an array index is in bounds or a divisor is non-zero, **LLVM elides the runtime check completely**, emitting raw unchecked `getelementptr inbounds` and integer division instructions.
+The verifier records where it has proved an index is in bounds or a divisor is nonzero. When the compiler lowers those expressions to Grace’s intermediate representation (MIR), it can omit the corresponding runtime branches and traps. Other checks remain in place.
 
 ## 1. What the DBM Verifier Proves Automatically
 
-1. **Slice & `Vec` bounds (`0 <= i < v.len()`):** Proves loop indices, `if`/`while` guards, `check` guards, and `requires` preconditions so `v[i]` executes with zero bounds checks.
-2. **Non-zero divisors (`d != 0`, `d > 0`):** Proves `a / d` and `a % d` cannot trap on division by zero.
-3. **Function preconditions (`requires`) & postconditions (`ensures`):** Checks and propagates relational invariants across function boundaries (used throughout `std.math` and `std.mem`).
-4. **Refined predicates & `check` / `assert` fact injection:** Every `check cond else ...` or `assert cond` statement injects `cond` as a proven relational fact for the rest of the block.
+1. **Index bounds** can follow from loop ranges, branch conditions and preconditions. For `v[i]`, the verifier looks for `0 <= i < v.len()`.
+2. **Nonzero divisors** can follow from comparisons such as `d != 0` or `d > 0`. These facts apply to `a / d` and `a % d`.
+3. **Function contracts** express preconditions with `requires` and postconditions with `ensures`. See `std.math` and `std.mem` for examples.
+4. **Guard facts** come from supported comparisons in `check cond else ...` or `assert cond`. They apply on paths where the condition holds. Later mutations can invalidate them.
 
 ## 2. Inspecting Proofs Live (`grace check` & `grace build`)
 
-Every run of `grace check` and `grace build` reports the exact number of checks statically proved and elided:
+Save the next example as `app.grace`. Use `grace check` for proof counts and `--emit-mir` to inspect the generated code.
 
 ```bash
-$ grace check app.grace
-ok: app.grace checked in 0.3ms (25 checked | DBM proved: 2 bounds, 3 div0, 3 preconditions, 0 refinements)
-
-$ grace build app.grace --release -o app
-built app (-O3) in 28.4ms (elided 2 bounds, 3 div0)
+grace check app.grace
+grace build app.grace --emit-mir -o app.mir
+grace build app.grace --release -o app
 ```
+
+The check summary reports checked functions, bounds, nonzero divisors (`div0`), preconditions and refinements. These counts include checked dependencies. In `app.mir`, look for `@safe_get` and `@checked_div` to see how the compiler uses the preconditions below. A regular build reports the target, optimization level and elapsed time.
+
+After parsing, `grace check` can reuse statistics from a previous diagnostic-free check of the same inputs. Set `GRACE_NO_CACHE=1` to rerun the verifier. Native builds always perform semantic checks before looking up the executable.
 
 ## 3. Preconditions (`requires`), Postconditions (`ensures`) & `check`
 
@@ -106,7 +108,7 @@ fn main() -> i64 {
 
 ## 4. Sound Flow-Sensitive Proof Invalidation
 
-A static verifier is only useful if it is **100% sound** — it must never elide a runtime check after a mutation invalidates a prior fact. Grace's DBM domain performs sound dataflow invalidation across:
+A proof depends on the values and collection lengths used to establish it. The verifier invalidates affected facts when control flow or mutations can change them.
 
 1. **Length-shrinking mutations:** Calling `v.clear()`, `v.pop()`, or a `mut self` method immediately invalidates any prior `i < v.len()` fact.
 2. **Variable & compound mutations:** Writing `d = 0` or `d -= 5` inside `if d != 0 { ... }` immediately invalidates `d != 0`.
@@ -114,11 +116,11 @@ A static verifier is only useful if it is **100% sound** — it must never elide
 4. **Branch joins (`if` / `else`):** Facts after an `if` are the **intersection** of both branches — a fact invalidated inside an `if` is never resurrected after the join.
 5. **Loop back-edges (`for` / `while` / `loop`):** Before checking a loop body, Grace pre-scans mutations inside the body so `v.clear()` after `v[i]` in a loop never produces a stale bounds proof on the next iteration.
 
-When a proof is invalidated, Grace keeps the runtime safety trap (`index_oob` or `div_by_zero`) in the generated binary — never allowing undefined memory access.
+If the verifier cannot reestablish the condition, Grace retains the runtime trap (`index_oob` or `div_by_zero`).
 
 ## 5. Checked Integer Arithmetic (`--checked-arith`)
 
-By default, release builds optimize integer arithmetic for maximum throughput while keeping bounds and division-by-zero checks (unless proved safe by DBM). When you want runtime traps on signed integer overflow as well, pass `--checked-arith`:
+Release builds keep bounds and division-by-zero checks unless the verifier proves them redundant. Pass `--checked-arith` to enable additional signed overflow traps.
 
 ```bash
 grace build app.grace --release --checked-arith -o app
@@ -135,8 +137,8 @@ pub type NonEmpty[T] = Vec[T] where self.len() > 0
 pub type Percent = u8 where self <= 100
 ```
 
-Constructing a refined type requires a static DBM proof at the call site (compile error otherwise), while untrusted runtime values convert explicitly via fallible constructors (`Percent.try_new(n)`).
+The specification describes a static proof at construction time and fallible constructors such as `Percent.try_new(n)` for runtime values. The examples above use the implemented `requires` and `check` forms for these constraints.
 
-> Try the live interactive Wasm32 DBM verifier right on the [Grace homepage](../index.html#proved) to see how `0 <= i < n` and `d != 0` toggle LLVM check elision in real time.
+> Try the live interactive Wasm32 DBM verifier right on the [Grace homepage](../index.html#proved) to see how `0 <= i < n` and `d != 0` affect check elimination.
 
 Next: explore explicit capabilities, custom effects, and deterministic concurrency in [Algebraic Effects, Errors & Deterministic Concurrency](./effects.html).

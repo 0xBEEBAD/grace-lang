@@ -1,5 +1,7 @@
 # The Grace Programming Language — Design & Grammar Specification (v0.1)
 
+> This design document includes proposed features. The [build guide](docs/guide-build.md) describes the compiler, targets and cache behavior available today.
+
 > *Effortless speed. Modular safety. Unified effects.*
 
 **Grace** is a statically typed, compiled, general-purpose systems programming language targeting native machine code (`x86_64`, `aarch64`) and WebAssembly (`wasm32`, Component Model). It takes the core breakthroughs of [Blood](https://github.com/anomalyco/blood) (zero-GC value semantics, definition-level incremental verification, capability-tracked packages, deterministic simulation, SMT-free IR proof checking) and resolves Blood's structural limitations—interprocedural borrow leakage, second-class closures, fragmented effects, VM-vs-native concurrency divergence, silent clones, linear API duplication, and ambient native FFI—through a small set of orthogonal, modular primitives.
@@ -886,7 +888,7 @@ Grace avoids untyped token-stream proc-macros (slow, opaque, cache-hostile) whil
    - Checked `+`, `-`, `*`, `/`, `%`, unary `-`, and shifts by default; verifier elides provably safe checks. Explicit `.wrapping_*`, `.saturating_*`, `.checked_*`, and scoped `@overflow(wrap)` blocks.
    - Honest conversions: lossless `u64.from(x)`, fallible `u8.try_from(x)`, explicit lossy `x.truncate[u8]()`, `x.saturate[i32]()`, `x.bitcast[u32]()`.
    - Full `std.ops` operator traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Bit*`, `Index`, `Eq`, `Ord`, `Hash`).
-4. **Guaranteed Tail Calls (`become`):** Mandatory constant-stack tail call lowering (`musttail` on LLVM, `return_call` on Wasm) for interpreters, state machines, and recursive pipelines.
+4. **Guaranteed Tail Calls (`become`):** Explicit tail calls in MIR for interpreters, state machines, and recursive pipelines.
 5. **Built-in Testing & Verification:** Inline `test "..."` blocks, property tests with shrinking and `gt1_...` replay tokens, and finite-state model checking (`std.verify`) running at full native speed.
 
 ---
@@ -911,7 +913,7 @@ Lex & Parse ──▶ Name & Module Resolve ──▶ Type, Provenance & Effect 
   │                                     Relational Static Verifier (Octagon/DBM + Ownership)
   │                                     ──▶ Verified GIR
   │                                       ├── Dev Backend (direct x86_64/arm64, <50ms rebuild)
-  │                                       ├── Release Backend (LLVM O3 + ThinLTO + PGO)
+  │                                       ├── Release Backend (optimized MIR, native x86-64 and ARM64 code generation)
   │                                       └── Wasm Backend (Wasm32 + SIMD128 + return_call)
 ```
 

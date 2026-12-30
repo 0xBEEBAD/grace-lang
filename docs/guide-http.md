@@ -1,10 +1,10 @@
 # Guide: Async HTTP/1.1, HTTPS (TLS 1.3), HTTP/2, WebSockets & SSE
 
-Grace ships a **zero-dependency** async networking and web stack across [std.http](../std/http.html), [std.tls](../std/tls.html), [std.h2](../std/h2.html), [std.ws](../std/ws.html), [std.sse](../std/sse.html), and [std.net](../std/net.html):
+Grace implements HTTP and TLS in the standard library. The native backend compiles these modules alongside your program and uses the target operating system’s networking facilities.
 
-- **Pure-Grace TLS 1.3 + X.509 (`std.tls`)**: X25519 + NIST P-256 (`HelloRetryRequest`), AES-128/256-GCM (runtime-dispatched AVX-512 `VAES+VPCLMULQDQ` / AES-NI+PCLMULQDQ) & ChaCha20-Poly1305 (`AVX-512`/`AVX2` + `IFMA`), Ed25519 / ECDSA P-256 & P-384 / RSA-2048/4096 verification, zero-alloc recycled record framing (`1.44M req/s` HTTPS keep-alive, `12.8k hs/s` full Ed25519 handshakes), and OS Root CA bundles — **zero OpenSSL, zero libcurl** (statically linked `musl` and all 8 cross-compiled targets work out of the box).
-- **Multi-Worker Async `io_uring` / `epoll` / `kqueue` / `WSAPoll` `HttpServer`**: Compact 56 B slab-allocated connection slots with zero heap buffers held while idle (`220 B/conn` / `6.96 MiB` VmRSS across 20,000 live keep-alive sockets, `2.19M req/s` static & `1.95M req/s` dynamic on 4 `io_uring` workers, zero GC pauses).
-- **Native HTTP/2 (ALPN `h2` & `h2c`)**, **SIMD-masked WebSockets (`ws://` & `wss://`)**, and **Streaming SSE** (LLM token streaming).
+- [std.http](../std/http.html) provides HTTP clients, route handlers and a multi-worker server. [std.net](../std/net.html) uses `io_uring` with an `epoll` fallback on Linux, `kqueue` on macOS and `WSAPoll` on Windows.
+- [std.tls](../std/tls.html) implements TLS 1.3 and X.509 certificate handling in Grace. [std.h2](../std/h2.html) supports HTTP/2 over TLS with ALPN and cleartext HTTP/2 with prior knowledge.
+- [std.ws](../std/ws.html) handles WebSocket framing and masking for `ws://` and `wss://`. [std.sse](../std/sse.html) provides streaming server-sent events.
 
 ## Building a REST JSON + SSR Server
 
@@ -130,13 +130,13 @@ See the full production-style examples in [examples/web_api_server.grace](https:
 
 ## Calling Real `https://` APIs (TLS 1.3 + HTTP/2)
 
-`http.get`, `http.post`, `http.post_json`, and `http.request` transparently support both `http://` and `https://` with automatic OS Root CA verification and HTTP/2 ALPN (`h2,http/1.1`):
+`http.get`, `http.post`, `http.post_json` and `http.request` support both `http://` and `https://`. HTTPS requests offer `h2` and `http/1.1` through ALPN. For certificate verification, Grace looks for a PEM bundle in `GRACE_CA_FILE`, then `SSL_CERT_FILE`, then the platform’s trust store.
 
 ```grace
 use std.http
 use std.http.{HttpClient}
 
-// One-line HTTPS + HTTP/2 request (zero OpenSSL / libcurl!)
+// HTTPS request with HTTP/2 negotiation
 let zen = http.get("https://api.github.com/zen")
 if zen.ok() { println(zen.body()) }
 
@@ -150,10 +150,10 @@ let resp = api.post_json("https://api.openai.com/v1/chat/completions", payload)
 
 ## Streaming Server-Sent Events (LLM Tokens & Live Feeds)
 
-Stream tokens incrementally as each TCP/TLS packet arrives using `HttpClient.post_sse` / `http.get_sse` / `std.sse`, and serve SSE endpoints with `app.sse`:
+Read complete events incrementally with `HttpClient.post_sse`, `http.get_sse` or `std.sse`. Register a server endpoint with `app.sse`.
 
 ```grace
-// Server: zero-buffering SSE emitter
+// Server sends each event as it becomes available.
 app.sse("/v1/chat/completions", |req, sse| {
     let _ = sse.send_event("token", "{\"delta\":\"Hello \"}")
     let _ = sse.send_event("token", "{\"delta\":\"Grace!\"}")
@@ -192,11 +192,15 @@ let reply = sock.recv()
 
 ## Pure-Grace TLS 1.3 + HTTP/2 HTTPS Server & Multi-Worker Tuning
 
-Enable pure-Grace TLS 1.3 + automatic ALPN HTTP/2 (`h2`) & HTTP/1.1 (`http/1.1`) on any `HttpServer` with one call — all `.get`/`.post`/`.ws`/`.sse` routes automatically serve over HTTPS, HTTP/2, `wss://`, and encrypted SSE:
+Configure workers and TLS before binding the listener. `app.tls` reads PEM files and returns a boolean. Check it before serving. `app.tls_pem` accepts the same inputs as strings. The server supports Ed25519 and ECDSA P-256 private keys.
+
+Ordinary HTTP routes can use either negotiated protocol. WebSocket upgrades and streaming SSE handlers use the HTTP/1.1 connection path.
 
 ```grace
 var app = HttpServer.new()
-app.workers(4)                        // 4 SO_REUSEPORT io_uring / epoll / kqueue workers
-app.tls("cert.pem", "key.pem")        // Ed25519 or ECDSA P-256 PEM cert + private key
+app.workers(4)
+assert app.tls("cert.pem", "key.pem")
 let _ = app.listen_host("0.0.0.0", 8443)
 ```
+
+By default, a foreground server uses up to four workers based on the CPU count. `app.start_bg(...)` defaults to one. `app.workers(n)` clamps the requested count to 1–64. Workers use separate listeners where port sharing is available and otherwise share a nonblocking listener. Measure throughput and latency with your own routes and client concurrency before changing the worker count.

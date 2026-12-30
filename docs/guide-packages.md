@@ -1,6 +1,6 @@
 # Guide: Packages & Third-Party Dependencies
 
-Grace packages are described by a declarative `package.grace` manifest at the project root, locked reproducibly in `grace.lock`, and resolved automatically by the compiler alongside the `.gmeta` + `.o` cache.
+Declare packages in `package.grace` at the project root. Grace resolves imports using this manifest and records pinned Git revisions in `grace.lock`.
 
 ## Creating an App or Library Package
 
@@ -55,7 +55,7 @@ grace add ../mathkit
 grace add ../mathkit --as mk
 ```
 
-Grace records `"mathkit": Dep { path: "../mathkit" }` in `package.grace`, verifies the directory exists, and updates `grace.lock`. Changes you make inside `../mathkit` take effect immediately on the next `grace run` / `grace build` (with `.gmeta` early-cutoff caching!).
+Grace records `"mathkit": Dep { path: "../mathkit" }` in `package.grace`, verifies the directory exists, and updates `grace.lock`. Edits to imported source files in `../mathkit` take effect on the next `grace run` or `grace build`.
 
 ## Adding Third-Party Git & GitHub Packages
 
@@ -96,11 +96,18 @@ use mathkit.{Vec2}
 
 Given `use foo` or `use foo.bar` inside a file:
 
-1. **`std.*`** — resolved from the compiler's embedded 26-module standard library.
+1. **`std.*`** — resolved from the compiler's embedded standard library.
 2. **Declared `package.grace` dependencies** — if `foo` matches a key in the nearest `package.grace`'s `deps`, resolves inside that dependency's directory (`entry` / `src/lib.grace` / `lib.grace` for root; `src/bar.grace` / `src/bar/mod.grace` / `bar.grace` for submodules). Dependencies can have their own `package.grace` for transitive imports!
 3. **Project modules** — `<pkg_root>/src/foo/bar.grace` or `<pkg_root>/foo/bar.grace`, then paths relative to the current file.
 
-All third-party package modules are compiled separately with canonical mangled symbols and cached in `.gmeta` + `.o` — so editing your app's `src/main.grace` never recompiles unchanged dependencies.
+### How dependencies affect the build cache
+
+Grace parses the reachable module graph, including imported package sources. A change to a dependency’s implementation or an embedded file changes the whole-program cache key, even when its public signatures stay the same.
+
+- `grace check` looks up a successful, diagnostic-free check after parsing. A hit restores the function and proof counts.
+- Native builds perform semantic checks before looking up the complete executable. A hit skips MIR lowering, optimization and linking. Changing only `-o` can reuse the executable.
+
+Set `GRACE_CACHE_TRACE=1` to see hits on standard error. See [Builds and caching](./guide-build.html) for cache locations and options.
 
 ## Managing Dependencies CLI Reference
 
@@ -114,7 +121,7 @@ All third-party package modules are compiled separately with canonical mangled s
 
 ## Publishing Your Own Grace Package
 
-Publishing a package takes 30 seconds:
+To publish a tagged release, follow these steps.
 
 1. Run `grace new --lib my_pkg` and export your public API from `src/lib.grace` (and optional submodules under `src/*.grace`) using `pub` + `//!` / `///` doc comments.
 2. Verify with `grace test src/lib.grace` and preview docs with `grace doc src --serve`.

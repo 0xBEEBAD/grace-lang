@@ -22,9 +22,17 @@ pub struct AtomicI64
 
 Heap-allocated sequentially consistent 64-bit atomic integer (RAII-freed at scope exit).
 
+### `Mutex` · [L26](https://github.com/egoist/grace/blob/master/std/sync.grace#L26)
+
+```grace
+pub struct Mutex
+```
+
+Cross-platform OS mutual-exclusion lock (`pthread_mutex_t` / Win32 `CRITICAL_SECTION`, RAII-destroyed at scope exit).
+
 ## Functions
 
-### `atomic_inc` · [L26](https://github.com/egoist/grace/blob/master/std/sync.grace#L26)
+### `atomic_inc` · [L40](https://github.com/egoist/grace/blob/master/std/sync.grace#L40)
 
 ```grace
 pub fn atomic_inc(a: AtomicI64) -> i64
@@ -32,7 +40,7 @@ pub fn atomic_inc(a: AtomicI64) -> i64
 
 Atomically increments `a` by 1 and returns its previous value.
 
-### `atomic_dec` · [L31](https://github.com/egoist/grace/blob/master/std/sync.grace#L31)
+### `atomic_dec` · [L45](https://github.com/egoist/grace/blob/master/std/sync.grace#L45)
 
 ```grace
 pub fn atomic_dec(a: AtomicI64) -> i64
@@ -89,4 +97,36 @@ pub fn cas(self, expected: i64, new_val: i64) -> bool
 ```
 
 Atomically compares current value against `expected` and swaps in `new_val`; returns `true` on success.
+
+### `Mutex.new` · [L30](https://github.com/egoist/grace/blob/master/std/sync.grace#L30)
+
+```grace
+pub fn new() -> Mutex
+```
+
+Allocates and initializes a new unlocked `Mutex`.
+
+### `Mutex.lock` · [L32](https://github.com/egoist/grace/blob/master/std/sync.grace#L32)
+
+```grace
+pub fn lock(self)
+```
+
+Acquires the mutex, blocking until available.
+
+### `Mutex.try_lock` · [L34](https://github.com/egoist/grace/blob/master/std/sync.grace#L34)
+
+```grace
+pub fn try_lock(self) -> bool
+```
+
+Attempts to acquire the mutex without blocking; returns `true` if acquired.
+
+### `Mutex.unlock` · [L36](https://github.com/egoist/grace/blob/master/std/sync.grace#L36)
+
+```grace
+pub fn unlock(self)
+```
+
+Releases the mutex.
 

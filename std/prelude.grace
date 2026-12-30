@@ -141,6 +141,12 @@ impl StringBuilder {
     pub fn new() -> StringBuilder
     /// Creates a `StringBuilder` pre-allocated with `cap` bytes.
     pub fn with_capacity(cap: i64) -> StringBuilder
+    /// Returns the current allocation in bytes, excluding the terminator.
+    pub fn capacity(self) -> i64
+    /// Ensures room for `additional` more bytes without changing the string.
+    pub fn reserve(mut self, additional: i64)
+    /// Appends a UTF-8 byte range directly, clamped to the available input.
+    pub fn push_bytes_slice(mut self, src: Bytes, off: i64, len: i64)
     /// Appends string `s`.
     pub fn push_str(mut self, s: str)
     /// Appends byte slice `s[start..end]`.

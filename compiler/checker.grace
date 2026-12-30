@@ -4,6 +4,7 @@
 use std.str
 use std.collections.{StrMap}
 use compiler.ast.*
+use compiler.value_kinds.{str_owned_method}
 use compiler.view_dsl.*
 
 // ---------------------------------------------------------------------------
@@ -274,7 +275,7 @@ fn chk_is_module_owned_rt_type(name: str) -> bool {
         str.eq(name, "HttpServer") || str.eq(name, "Request") ||
         str.eq(name, "Response") || str.eq(name, "HttpResp") || str.eq(name, "JsonDoc") ||
         str.eq(name, "JsonBuilder") || str.eq(name, "Regex") || str.eq(name, "Cli") ||
-        str.eq(name, "Rng") || str.eq(name, "AtomicI64") || str.eq(name, "EventLoop") || chk_is_simd_type_name(name)
+        str.eq(name, "Rng") || str.eq(name, "AtomicI64") || str.eq(name, "Mutex") || str.eq(name, "EventLoop") || chk_is_simd_type_name(name)
 }
 
 fn chk_is_builtin_ns(name: str) -> bool {
@@ -383,6 +384,15 @@ fn chk_find_struct_field(snode: i64, fname: str) -> i64 {
     -1
 }
 
+// Look up methods in the module that declares the receiver. In particular,
+// read-only user methods can share a name with a mutating collection method.
+fn chk_impl_method(tname: str, method: str) -> i64 {
+    let owner = chk_resolve_struct_node(tname)
+    if owner < 0 { return -1 }
+    let key = str.concat(g_n_s0.get(owner), str.concat(".", method))
+    g_impl_fn.get_or(mod_key_of(g_n_mod[owner], key), -1)
+}
+
 fn chk_infer_expr_tname(e: i64) -> str {
     if e < 0 { return "" }
     let k: i64 = g_n_kind[e]
@@ -432,6 +442,19 @@ fn chk_infer_expr_tname(e: i64) -> str {
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[e]
         let mth = g_n_s0.get(e)
+        // In ui.Signal.new(...) the constructor receiver is a module
+        // member, not a local type name. Resolve its declared return type.
+        if r >= 0 && g_n_kind[r] == NK_FIELD_ACCESS {
+            let base = g_n_i0[r]
+            if base >= 0 && g_n_kind[base] == NK_PATH && loc_find(g_n_s0.get(base)) < 0 {
+                let mid = mod_resolve_alias(g_cur_mod, g_n_s0.get(base))
+                if mid >= 0 && str.eq(g_mod_key.get(mid), "std.ui") {
+                    let key = str.concat(g_n_s0.get(r), str.concat(".", mth))
+                    let method = g_impl_fn.get_or(mod_key_of(mid, key), -1)
+                    if method >= 0 { return chk_tname_from_type_node(g_n_i1[method]) }
+                }
+            }
+        }
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let rn = g_n_s0.get(r)
             if chk_is_simd_type_name(rn) { return rn }
@@ -448,6 +471,9 @@ fn chk_infer_expr_tname(e: i64) -> str {
                     if sym >= 0 && g_n_kind[sym] == NK_FN {
                         return chk_tname_from_type_node(g_n_i1[sym])
                     }
+                } else {
+                    let method = chk_impl_method(rn, mth)
+                    if method >= 0 { return chk_tname_from_type_node(g_n_i1[method]) }
                 }
             }
         }
@@ -597,6 +623,7 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
             { return TY_STR }
         }
         let rt = chk_infer_expr_ty(r)
+        if rt == TY_STR && str_owned_method(mth) != "" { return TY_STR }
         if rt == TY_SIMD {
             if str.eq(mth, "any") || str.eq(mth, "all") || str.eq(mth, "none") { return TY_BOOL }
             if str.eq(mth, "bitmask") || str.eq(mth, "movemask") || str.eq(mth, "count_ones") || str.eq(mth, "first_set") || str.eq(mth, "dot_i8") || str.eq(mth, "dot_u8_i8") || str.eq(mth, "sum_i8") { return TY_INT }
@@ -604,7 +631,7 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
             if str.eq(mth, "store") || str.eq(mth, "store_vec") { return TY_ANY }
             return TY_SIMD
         }
-        if str.eq(mth, "len") || str.eq(mth, "find") || str.eq(mth, "rfind") ||
+        if str.eq(mth, "len") || (str.eq(mth, "find") && (rt == TY_STR || (r >= 0 && g_n_kind[r] == NK_PATH && str.eq(g_n_s0.get(r), "str")))) || str.eq(mth, "rfind") ||
             str.eq(mth, "byte_at") || str.eq(mth, "parse_i64") || str.eq(mth, "parse_i64_or") ||
             str.eq(mth, "get_i64") || str.eq(mth, "get_path_i64") || str.eq(mth, "status") ||
             str.eq(mth, "pos_count") || str.eq(mth, "child_count") || str.eq(mth, "diff_count") ||
@@ -628,8 +655,8 @@ fn chk_infer_expr_ty(e: i64) -> i64 {
             str.eq(mth, "strip_suffix") || str.eq(mth, "repeat") || str.eq(mth, "finish") ||
             str.eq(mth, "join") || str.eq(mth, "get_str") || str.eq(mth, "get_path") ||
             str.eq(mth, "to_str") || str.eq(mth, "body") || str.eq(mth, "param") ||
-            str.eq(mth, "query") || str.eq(mth, "query_or") || str.eq(mth, "help_text") ||
-            str.eq(mth, "get_ssr_data")
+            ((str.eq(mth, "query") || str.eq(mth, "query_or")) && (str.eq(rtn, "Request") || str.eq(rtn, "Router"))) ||
+            str.eq(mth, "help_text") || str.eq(mth, "get_ssr_data")
         {
             return TY_STR
         }
@@ -1368,6 +1395,13 @@ fn expr_len_of_vec(e: i64) -> str {
         let r: i64 = g_n_i0[e]
         if r >= 0 && g_n_kind[r] == NK_PATH { return g_n_s0.get(r) }
     }
+    if k == NK_METHOD_CALL && str.eq(g_n_s0.get(e), "len") && ast_clen(e) == 1 {
+        let r = g_n_i0[e]
+        let base = g_n_i0[ast_child(e, 0)]
+        if r >= 0 && g_n_kind[r] == NK_PATH && loc_find(g_n_s0.get(r)) < 0 &&
+            mod_resolve_alias(g_cur_mod, g_n_s0.get(r)) == g_mod_by_key.get_or("std.str", -2) &&
+            base >= 0 && g_n_kind[base] == NK_PATH { return g_n_s0.get(base) }
+    }
     if k == NK_PATH {
         let idx = loc_find(g_n_s0.get(e))
         if idx >= 0 { return g_loc_len_of.get(idx) }
@@ -1604,6 +1638,7 @@ fn try_prove_span(id: i64, base: i64, index: i64, width: i64) {
         let il: i64 = g_n_i1[index]
         let ir: i64 = g_n_i2[index]
         if il >= 0 && ir >= 0 && g_n_kind[il] == NK_PATH && g_n_kind[ir] == NK_LIT_INT && g_n_i0[ir] >= 0 {
+            if g_n_i0[ir] > 0x7FFFFFFFFFFFFFFF - width { return }
             let need: i64 = g_n_i0[ir] + width
             let idx = loc_find(g_n_s0.get(il))
             if idx >= 0 {
@@ -1870,7 +1905,12 @@ fn check_expr(e: i64, discarded: bool) {
         if mod_resolve_local(g_cur_mod, name) >= 0 { return }
         if mod_resolve_alias(g_cur_mod, name) >= 0 { return }
         if mod_resolve_variant_in_mod(g_cur_mod, name) >= 0 { return }
-        if str.eq(name, "__rt") && chk_is_std_mod(g_cur_mod) { return }
+        if (str.eq(name, "__rt") || str.eq(name, "__sys") || str.eq(name, "__mem") ||
+            str.eq(name, "__atomic") || str.eq(name, "__cpu")) &&
+            chk_is_std_mod(g_cur_mod)
+        {
+            return
+        }
         if chk_is_builtin_ns(name) { return }
         var hint: str = "declare it locally or import it with `use`"
         if chk_is_module_owned_rt_type(name) {
@@ -1921,7 +1961,9 @@ fn check_expr(e: i64, discarded: bool) {
                 si += 1
             }
             apply_dbm_guard(lhs)
+            bind_condition_locals(lhs)
             check_expr(rhs, false)
+            loc_truncate(nloc)
             si = 0
             while si < nloc {
                 g_loc_flags[si] = sv_fl[si]
@@ -1963,6 +2005,12 @@ fn check_expr(e: i64, discarded: bool) {
         check_place_mutable(target, g_n_start[target], g_n_end[target])
         check_active_borrows(target, false, g_n_start[target], g_n_end[target])
         let vt = chk_infer_expr_ty(val)
+        if g_n_i0[e] == AOP_ADD && vt != TY_ANY {
+            let tt = chk_infer_expr_ty(target)
+            if tt != TY_ANY && (tt == TY_STR) != (vt == TY_STR) {
+                diag_error("type_mismatch", "string addition requires two string operands", st, en, "")
+            }
+        }
         // Update DBM facts and check type on re-assignment to local variable
         if target >= 0 && g_n_kind[target] == NK_PATH {
             let vname = g_n_s0.get(target)
@@ -2367,6 +2415,13 @@ fn check_expr(e: i64, discarded: bool) {
                 }
             }
         }
+        if str.eq(mname, "byte_at") {
+            if is_mod_call && nargs == 2 && mod_fn_node >= 0 && str.eq(g_mod_key.get(g_n_mod[mod_fn_node]), "std.str") {
+                try_prove_index(e, g_n_i0[ast_child(e, 0)], g_n_i0[ast_child(e, 1)])
+            } else if !is_mod_call && nargs == 1 && chk_infer_expr_ty(recv) == TY_STR {
+                try_prove_index(e, recv, g_n_i0[ast_child(e, 0)])
+            }
+        }
         // DBM span proofs for SIMD load/store & wide Bytes read/write!
         if recv >= 0 && g_n_kind[recv] == NK_PATH && nargs >= 2 {
             let rn = g_n_s0.get(recv)
@@ -2404,7 +2459,9 @@ fn check_expr(e: i64, discarded: bool) {
             }
         }
         var is_user_mut_self = false
+        var declared_read = false
         var is_ui_handle = false
+        var ui_method = -1
         if !is_mod_call {
             let r_tn = chk_infer_expr_tname(recv)
             if str.eq(r_tn, "Signal") || str.eq(r_tn, "StrSignal") || str.eq(r_tn, "Router") ||
@@ -2415,16 +2472,27 @@ fn check_expr(e: i64, discarded: bool) {
                 is_ui_handle = true
             }
             if str.len(r_tn) > 0 {
-                let imk = mod_key_of(g_cur_mod, str.concat(r_tn, str.concat(".", mname)))
-                let imf = g_impl_fn.get_or(imk, -1)
+                let imf = chk_impl_method(r_tn, mname)
+                if is_ui_handle {
+                    ui_method = imf
+                    if ui_method < 0 {
+                        let ui = g_mod_by_key.get_or("std.ui", -1)
+                        if ui >= 0 {
+                            ui_method = g_impl_fn.get_or(mod_key_of(ui, str.concat(r_tn, str.concat(".", mname))), -1)
+                        }
+                    }
+                }
                 if imf >= 0 && ast_clen(imf) > 0 {
                     let p0 = ast_child(imf, 0)
-                    if g_n_kind[p0] == NK_PARAM && g_n_i0[p0] == PM_MUT { is_user_mut_self = true }
+                    if g_n_kind[p0] == NK_PARAM && g_n_i2[p0] != 0 {
+                        is_user_mut_self = g_n_i0[p0] == PM_MUT
+                        declared_read = g_n_i0[p0] == PM_READ
+                    }
                 }
             }
         }
         let recv_ty = chk_infer_expr_ty(recv)
-        let is_readonly_overload = (str.eq(mname, "key") && nargs == 0) ||
+        let is_readonly_overload = declared_read || (str.eq(mname, "key") && nargs == 0) ||
             (str.eq(mname, "text") && nargs == 0) ||
             (str.eq(mname, "clear") && nargs == 1)
         if !is_mod_call && !is_ui_handle && !is_readonly_overload && recv_ty != TY_SIMD && (is_mutating_method(mname) || is_user_mut_self) {
@@ -2479,22 +2547,16 @@ fn check_expr(e: i64, discarded: bool) {
             let sh0 = g_chk_cl_hint_p0
             let sh1 = g_chk_cl_hint_p1
             let stn0 = g_chk_cl_hint_tn0
-            if is_ui_handle && i == nargs - 1 {
-                if str.eq(mname, "fetch") || str.eq(mname, "fetch_get") || str.eq(mname, "fetch_post") {
-                    g_chk_cl_hint_p0 = TY_INT
-                    g_chk_cl_hint_p1 = TY_STR
-                    g_chk_cl_hint_tn0 = ""
-                } else if str.eq(mname, "on_ssr") || str.eq(mname, "on_change") {
-                    g_chk_cl_hint_p0 = TY_STR
-                    g_chk_cl_hint_p1 = TY_ANY
-                    g_chk_cl_hint_tn0 = ""
-                } else if str.eq(mname, "view") || str.eq(mname, "pending") || str.eq(mname, "error_view") ||
-                    str.eq(mname, "not_found") || str.eq(mname, "loader") || str.eq(mname, "before_load") ||
-                    str.eq(mname, "title_fn") || str.eq(mname, "description_fn")
-                {
-                    g_chk_cl_hint_p0 = TY_NAMED
-                    g_chk_cl_hint_p1 = TY_ANY
-                    g_chk_cl_hint_tn0 = "RouteCtx"
+            // The first declared parameter is self. Methods sharing a name
+            // can have different callback signatures on different handles.
+            if ui_method >= 0 && i + 1 < ast_clen(ui_method) && g_n_kind[aval] == NK_CLOSURE {
+                let callback = g_n_i1[ast_child(ui_method, i + 1)]
+                if callback >= 0 && g_n_kind[callback] == NK_TY_FN {
+                    let p0 = if ast_clen(callback) > 0 { ast_child(callback, 0) } else { -1 }
+                    let p1 = if ast_clen(callback) > 1 { ast_child(callback, 1) } else { -1 }
+                    g_chk_cl_hint_p0 = chk_ty_from_type_node(p0)
+                    g_chk_cl_hint_p1 = chk_ty_from_type_node(p1)
+                    g_chk_cl_hint_tn0 = if g_chk_cl_hint_p0 == TY_NAMED { chk_tname_from_type_node(p0) } else { "" }
                 }
             }
             check_expr(aval, false)
@@ -2568,7 +2630,9 @@ fn check_expr(e: i64, discarded: bool) {
             i += 1
         }
         apply_dbm_guard(cond)
+        bind_condition_locals(cond)
         check_block(then_b)
+        loc_truncate(nloc)
         var then_fl = Vec.with_capacity(nloc)
         var then_lt = StrVec.with_capacity(nloc)
         var then_hr = Vec.with_capacity(nloc)
@@ -2640,7 +2704,9 @@ fn check_expr(e: i64, discarded: bool) {
         }
         g_loop_starts.push(g_n_start[e])
         apply_dbm_guard(cond)
+        bind_condition_locals(cond)
         check_block(body)
+        loc_truncate(nloc)
         let _ = g_loop_starts.pop()
         // Join pre-loop (post-prescan) with post-body so guard facts don't leak and body invalidations stick
         i = 0
@@ -2931,6 +2997,17 @@ fn check_expr(e: i64, discarded: bool) {
         g_cur_fn_ret_ty = saved_ret_ty
         loc_truncate(mark)
         return
+    }
+}
+
+// A successful conjunction establishes both patterns. An OR or negation
+// cannot guarantee that any particular capture has been initialized.
+fn bind_condition_locals(cond: i64) {
+    if cond < 0 { return }
+    if g_n_kind[cond] == NK_IS { bind_pattern_locals(g_n_i1[cond]) }
+    if g_n_kind[cond] == NK_BINARY && g_n_i0[cond] == BOP_AND {
+        bind_condition_locals(g_n_i1[cond])
+        bind_condition_locals(g_n_i2[cond])
     }
 }
 

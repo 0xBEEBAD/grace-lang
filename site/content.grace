@@ -3,7 +3,7 @@
 use std.str
 use std.web
 
-pub const DOC_COUNT: i64 = 15
+pub const DOC_COUNT: i64 = 16
 
 pub fn doc_slug(idx: i64) -> str {
     if idx == 0  { return "index" }
@@ -20,7 +20,8 @@ pub fn doc_slug(idx: i64) -> str {
     if idx == 11 { return "guide-http" }
     if idx == 12 { return "guide-web-ui" }
     if idx == 13 { return "guide-testing" }
-    "guide-build"
+    if idx == 14 { return "guide-build" }
+    "guide-databases"
 }
 
 pub fn doc_label(idx: i64) -> str {
@@ -38,7 +39,8 @@ pub fn doc_label(idx: i64) -> str {
     if idx == 11 { return "HTTP/1.1, JSON & Clients" }
     if idx == 12 { return "HTML / UI DSL & Islands" }
     if idx == 13 { return "Testing, Tooling & Docs" }
-    "Builds, Cache & Cross-Compile"
+    if idx == 14 { return "Builds, Cache & Cross-Compile" }
+    "SQLite & PostgreSQL"
 }
 
 pub fn doc_kicker(idx: i64) -> str {
@@ -56,7 +58,8 @@ pub fn doc_kicker(idx: i64) -> str {
     if idx == 11 { return "GUIDE · HTTP & JSON" }
     if idx == 12 { return "GUIDE · WEB & UI DSL" }
     if idx == 13 { return "GUIDE · TOOLING & DOCS" }
-    "GUIDE · BUILD & CROSS"
+    if idx == 14 { return "GUIDE · BUILD & CROSS" }
+    "GUIDE · DATABASES"
 }
 
 pub fn doc_md(idx: i64) -> str {
@@ -74,7 +77,8 @@ pub fn doc_md(idx: i64) -> str {
     if idx == 11 { return include_str("docs/guide-http.md") }
     if idx == 12 { return include_str("docs/guide-web-ui.md") }
     if idx == 13 { return include_str("docs/guide-testing.md") }
-    include_str("docs/guide-build.md")
+    if idx == 14 { return include_str("docs/guide-build.md") }
+    include_str("docs/guide-databases.md")
 }
 
 pub fn doc_path(idx: i64) -> str {
@@ -91,6 +95,61 @@ pub fn find_doc_index(slug: str) -> i64 {
     -1
 }
 
+// Public module routes are shared by the API sidebar, prerenderer and sitemap.
+pub const STD_COUNT: i64 = 48
+
+pub fn std_slug(idx: i64) -> str {
+    if idx == 0  { return "ann" }
+    if idx == 1  { return "bigint" }
+    if idx == 2  { return "bits" }
+    if idx == 3  { return "bytes" }
+    if idx == 4  { return "cli" }
+    if idx == 5  { return "collections" }
+    if idx == 6  { return "collections_ext" }
+    if idx == 7  { return "compress" }
+    if idx == 8  { return "crypto" }
+    if idx == 9  { return "csv" }
+    if idx == 10 { return "datetime" }
+    if idx == 11 { return "effects" }
+    if idx == 12 { return "enc" }
+    if idx == 13 { return "fs" }
+    if idx == 14 { return "gguf" }
+    if idx == 15 { return "h2" }
+    if idx == 16 { return "hash" }
+    if idx == 17 { return "hint" }
+    if idx == 18 { return "http" }
+    if idx == 19 { return "io" }
+    if idx == 20 { return "json" }
+    if idx == 21 { return "log" }
+    if idx == 22 { return "math" }
+    if idx == 23 { return "mem" }
+    if idx == 24 { return "net" }
+    if idx == 25 { return "postgres" }
+    if idx == 26 { return "prelude" }
+    if idx == 27 { return "rand" }
+    if idx == 28 { return "regex" }
+    if idx == 29 { return "simd" }
+    if idx == 30 { return "sort" }
+    if idx == 31 { return "sqlite" }
+    if idx == 32 { return "sse" }
+    if idx == 33 { return "str" }
+    if idx == 34 { return "sync" }
+    if idx == 35 { return "sync_ext" }
+    if idx == 36 { return "sys" }
+    if idx == 37 { return "test" }
+    if idx == 38 { return "thread" }
+    if idx == 39 { return "time" }
+    if idx == 40 { return "tls" }
+    if idx == 41 { return "toml" }
+    if idx == 42 { return "ui" }
+    if idx == 43 { return "url" }
+    if idx == 44 { return "uuid" }
+    if idx == 45 { return "web" }
+    if idx == 46 { return "ws" }
+    if idx == 47 { return "yaml" }
+    ""
+}
+
 pub fn spec_md(tab: i64) -> str {
     if tab == 0 { return include_str("DESIGN.md") }
     if tab == 1 { return include_str("GRACE.md") }
@@ -99,14 +158,22 @@ pub fn spec_md(tab: i64) -> str {
 
 fn rewrite_editorial_links(html: str) -> str {
     var out = html
+    out = str.replace_all(out, "href=\"./std/INDEX.md", "href=\"/std")
+    out = str.replace_all(out, "href=\"../STDLIB.md", "href=\"/spec/stdlib")
+    out = str.replace_all(out, "href=\"../GRACE.md", "href=\"/spec/grammar")
+    out = str.replace_all(out, "href=\"../bench/", "href=\"https://github.com/egoist/grace/blob/master/bench/")
+    out = str.replace_all(out, "href=\"bench/", "href=\"https://github.com/egoist/grace/blob/master/bench/")
+    out = str.replace_all(out, "href=\"compiler/", "href=\"https://github.com/egoist/grace/blob/master/compiler/")
+    out = str.replace_all(out, "href=\"std/sqlite.grace", "href=\"/std/sqlite")
+    out = str.replace_all(out, "href=\"std/postgres.grace", "href=\"/std/postgres")
     out = str.replace_all(out, "href=\"../std/index.html\"", "href=\"/std\"")
     out = str.replace_all(out, "href=\"../std/\"", "href=\"/std\"")
     out = str.replace_all(out, "href=\"../std/", "href=\"/std/")
     out = str.replace_all(out, "href=\"std/\"", "href=\"/std\"")
     out = str.replace_all(out, "href=\"std/", "href=\"/std/")
-    out = str.replace_all(out, "href=\"../tests/", "href=\"https://github.com/egoist/grace/blob/main/tests/")
-    out = str.replace_all(out, "href=\"../examples/", "href=\"https://github.com/egoist/grace/tree/main/examples/")
-    out = str.replace_all(out, "href=\"examples/", "href=\"https://github.com/egoist/grace/tree/main/examples/")
+    out = str.replace_all(out, "href=\"../tests/", "href=\"https://github.com/egoist/grace/blob/master/tests/")
+    out = str.replace_all(out, "href=\"../examples/", "href=\"https://github.com/egoist/grace/blob/master/examples/")
+    out = str.replace_all(out, "href=\"examples/", "href=\"https://github.com/egoist/grace/blob/master/examples/")
     out = str.replace_all(out, "href=\"../kampfer.html", "href=\"/vs-kampfer")
     out = str.replace_all(out, "href=\"../ichor.html", "href=\"/vs-ichor")
     out = str.replace_all(out, "href=\"../stdlib.html", "href=\"/std")
@@ -114,10 +181,13 @@ fn rewrite_editorial_links(html: str) -> str {
     out = str.replace_all(out, "href=\"../grammar.html", "href=\"/spec/grammar")
     out = str.replace_all(out, "href=\"../index.html", "href=\"/")
     out = str.replace_all(out, "href=\"./index.html", "href=\"/docs")
-    var i: i64 = 1
+    var i = 0
     while i < DOC_COUNT {
         let sl = doc_slug(i)
-        out = str.replace_all(out, str.concat("href=\"./", str.concat(sl, ".html")), str.concat("href=\"/docs/", sl))
+        let href = "href=\"" + doc_path(i)
+        out = str.replace_all(out, "href=\"./" + sl + ".html", href)
+        out = str.replace_all(out, "href=\"./" + sl + ".md", href)
+        out = str.replace_all(out, "href=\"docs/" + sl + ".md", href)
         i += 1
     }
     out

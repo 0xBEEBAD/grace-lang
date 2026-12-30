@@ -1,0 +1,210 @@
+//! Native threads and a bounded worker pool.
+//!
+//!     use std.thread
+//!     var worker = thread.spawn(|| { 6 * 7 })
+//!     assert worker.is_valid()
+//!     assert worker.join() == 42
+//!
+//! Each asynchronous submission takes a snapshot of the callback's captured
+//! values. Handles and other references still point to shared data. Keep that
+//! data alive until `join()` or `wait()` returns and synchronize mutable access
+//! using locks, atomics or channels.
+
+use std.rt_alloc
+use std.rt_core
+use std.rt_os
+use std.sys
+
+/// Returns the calling thread's OS identifier.
+pub fn current_id() -> i64 {
+    rt_os.os_thread_id()
+}
+
+/// Yields the calling thread's time slice to the OS scheduler.
+pub fn yield_now() {
+    rt_os.os_yield()
+}
+
+/// Sleeps for at least `ns` nanoseconds, retrying interruptions.
+/// Nonpositive durations return immediately.
+pub fn sleep_ns(ns: i64) {
+    let _ = rt_os.os_sleep_ns(ns)
+}
+
+// The compiler emits {entry, env} for static functions and a payload size
+// followed by captured data for closures. Copy only managed callbacks, never
+// the hand-built worker entry record in ThreadPool. The first two words of
+// each copy are the standard call ABI. Its payload is owned by the job.
+fn snapshot_callback(ptr: i64) -> i64 {
+    if ptr == 0 || __mem.load_i64(ptr, 8) == 0 { return ptr }
+    let n = __mem.closure_size(ptr)
+    let dst = rt_alloc.grace_alloc(rt_alloc.rt_size_add(n, 24))
+    __mem.store_i64(dst, 0, __mem.load_i64(ptr, 0))
+    __mem.store_i64(dst, 8, dst + 24)
+    __mem.store_i64(dst, 16, n)
+    __mem.memcpy(dst + 24, __mem.load_i64(ptr, 8), n)
+    dst
+}
+
+fn release_callback(ptr: i64) {
+    if ptr != 0 && __mem.load_i64(ptr, 8) != 0 { rt_alloc.grace_free(ptr) }
+}
+
+/// A single-owner join handle. Dropping the handle joins a live child.
+pub struct Thread {
+    raw: i64,
+    result: i64,
+    callback: i64,
+}
+
+/// Starts `body` on a new OS thread. Check `is_valid()` for creation failure.
+pub fn spawn(body: fn() -> i64) -> Thread {
+    let callback = snapshot_callback(__mem.ptr_of(body))
+    let raw = rt_core.grace_thread_spawn(callback)
+    if raw == 0 { release_callback(callback) }
+    Thread { raw: raw, result: 0, callback: if raw == 0 { 0 } else { callback } }
+}
+
+impl Thread {
+    /// True if creation succeeded and the thread has yet to be joined.
+    pub fn is_valid(self) -> bool {
+        self.raw != 0
+    }
+
+    /// Waits for completion and releases the stack. Repeated calls return the
+    /// cached result. An unsuccessful spawn returns zero.
+    pub fn join(mut self) -> i64 {
+        if self.raw != 0 {
+            self.result = rt_core.grace_thread_join(self.raw)
+            release_callback(self.callback)
+            self.callback = 0
+            self.raw = 0
+        }
+        self.result
+    }
+
+    fn __drop(mut self) {
+        let _ = self.join()
+    }
+}
+
+// Count queued and running jobs together. Publish each increment before
+// enqueueing so even a job that completes inside send() is accounted for.
+fn job_finished(pending: i64) {
+    if rt_core.grace_atomic_fetch_sub(pending, 1) == 1 {
+        let _ = rt_os.os_futex_wake(pending, 0x7FFFFFFF)
+    }
+}
+
+fn worker_loop(pool: ThreadPool) -> i64 {
+    let queue = pool.queue
+    let pending = pool.pending
+    while true {
+        // Only non-null closure pointers are queued. Zero means closed and drained.
+        let job = rt_core.grace_channel_recv(queue)
+        if job == 0 { break }
+        let _ = __mem.call_closure0(job)
+        release_callback(job)
+        job_finished(pending)
+    }
+    0
+}
+
+/// Fixed workers with a bounded queue. Scope exit drains all accepted jobs
+/// and joins the workers. Call `wait` and `shutdown` from outside the pool.
+pub struct ThreadPool {
+    // Inline GraceClosure { fn, env } shared by the workers. Its lifetime
+    // ends with the pool, after __drop has joined every thread.
+    entry: i64,
+    env: i64,
+    queue: i64,
+    pending: i64,
+    workers: Vec[i64],
+}
+
+impl ThreadPool {
+    /// Starts a pool with room for 64 queued jobs. Nonpositive `workers`
+    /// selects the available CPU count.
+    pub fn new(workers: i64) -> ThreadPool {
+        ThreadPool.with_capacity(workers, 64)
+    }
+
+    /// Starts up to `workers` threads. If none can start, submissions fail
+    /// immediately. Use `size()` to check the actual number started.
+    pub fn with_capacity(workers: i64, capacity: i64) -> ThreadPool {
+        let n = if workers > 0 { workers } else { sys.cpu_count() }
+        var pool = ThreadPool {
+            entry: __mem.addr_of(worker_loop),
+            env: 0,
+            queue: rt_core.grace_channel_new(capacity),
+            pending: rt_core.grace_atomic_new(0),
+            workers: Vec[i64].new(),
+        }
+        pool.env = __mem.ptr_of(pool)
+        let run = __mem.addr_of(pool.entry)
+        while pool.workers.len() < n {
+            let child = rt_core.grace_thread_spawn(run)
+            if child == 0 { break }
+            pool.workers.push(child)
+        }
+        if pool.workers.len() == 0 { rt_core.grace_channel_close(pool.queue) }
+        pool
+    }
+
+    pub fn size(self) -> i64 {
+        self.workers.len()
+    }
+
+    fn enqueue(self, job: fn(), block: bool) -> bool {
+        let ptr = snapshot_callback(__mem.ptr_of(job))
+        if ptr == 0 { return false }
+        let _ = rt_core.grace_atomic_fetch_add(self.pending, 1)
+        let sent = if block {
+            rt_core.grace_channel_send(self.queue, ptr)
+        } else {
+            rt_core.grace_channel_try_send(self.queue, ptr)
+        }
+        if sent == 0 {
+            release_callback(ptr)
+            job_finished(self.pending)
+        }
+        sent != 0
+    }
+
+    /// Waits for queue space. Returns false after shutdown.
+    pub fn submit(self, job: fn()) -> bool {
+        self.enqueue(job, true)
+    }
+
+    /// Returns false if full or closed. Use this for nested submissions so
+    /// workers never all block on a full queue.
+    pub fn try_submit(self, job: fn()) -> bool {
+        self.enqueue(job, false)
+    }
+
+    /// Waits until no queued or running jobs remain. Workers stay available.
+    pub fn wait(self) {
+        while true {
+            let remaining = rt_core.grace_atomic_load(self.pending)
+            if remaining == 0 { return }
+            let _ = rt_os.os_futex_wait(self.pending, remaining)
+        }
+    }
+
+    /// Stops accepting jobs, drains the queue and joins every worker.
+    /// Calling shutdown again is harmless.
+    pub fn shutdown(mut self) {
+        if self.workers.len() == 0 { return }
+        rt_core.grace_channel_close(self.queue)
+        while self.workers.len() > 0 {
+            let _ = rt_core.grace_thread_join(self.workers.pop())
+        }
+    }
+
+    fn __drop(mut self) {
+        self.shutdown()
+        rt_core.grace_channel_free(self.queue)
+        rt_core.grace_atomic_free(self.pending)
+        __rt.vec_free(self.workers)
+    }
+}

@@ -2153,9 +2153,12 @@ impl IvfPqIndex {
         ((self.dim * 4) as f64) / (self.pq_m as f64)
     }
 
-    /// Approximate resident memory bytes of compressed codes + codebooks.
+    /// Approximate resident memory bytes of compressed codes, codebooks, CSR & staging buffers.
     pub fn memory_bytes(self) -> i64 {
-        self.coarse.len() * 4 + self.codebooks.len() * 4 + self.count * (self.pq_m + 4)
+        let cb_bytes = self.coarse.len() * 4 + self.codebooks.len() * 4 + self.list_offsets.len() * 4
+        let csr_bytes = self.csr_codes.len() + self.csr_ids.len() * 4
+        let raw_bytes = self.raw_codes.len() + self.raw_ids.len() * 4 + self.raw_list.len() * 4
+        cb_bytes + csr_bytes + raw_bytes
     }
 
     /// Trains coarse Voronoi centroids and residual PQ subspace codebooks on `n_train` vectors.
@@ -2299,37 +2302,76 @@ impl IvfPqIndex {
         }
     }
 
-    /// Packs inverted lists into contiguous CSR memory layout for sequential L1-hot ADC scanning.
+    /// Packs inverted lists into contiguous CSR memory layout for sequential L1-hot ADC scanning,
+    /// preserving any previously compacted or deserialized CSR entries and releasing staging RAM.
     pub fn compact(mut self) {
         if self.dirty == 0 { return }
-        let n = self.count
+        let n_raw = self.raw_ids.len()
+        if n_raw == 0 {
+            self.dirty = 0
+            return
+        }
+        let n_old = self.csr_ids.len()
+        let n = n_old + n_raw
         let n_lists = self.n_lists
         let pq_m = self.pq_m
-        var offs = self.list_offsets
+
+        let old_offs = self.list_offsets
+        var new_offs = Vec[u32].zeroed(n_lists + 1)
+        var l: i64 = 0
+        if n_old > 0 {
+            while l < n_lists {
+                new_offs[l + 1] = old_offs[l + 1] - old_offs[l]
+                l += 1
+            }
+        }
+        let rlist = self.raw_list
         var i: i64 = 0
-        while i <= n_lists { offs[i] = 0; i += 1 }
-        i = 0
-        while i < n {
-            offs[self.raw_list[i] + 1] += 1
+        while i < n_raw {
+            new_offs[rlist[i] + 1] += 1
             i += 1
         }
-        var l: i64 = 0
+        l = 0
         while l < n_lists {
-            offs[l + 1] += offs[l]
+            new_offs[l + 1] += new_offs[l]
             l += 1
         }
 
         var cursor = Vec[u32].zeroed(n_lists)
         l = 0
-        while l < n_lists { cursor[l] = offs[l]; l += 1 }
+        while l < n_lists { cursor[l] = new_offs[l]; l += 1 }
 
         var c_codes = Bytes.zeroed(n * pq_m)
         var c_ids = Vec[u32].zeroed(n)
+
+        // 1. Preserve existing CSR entries (e.g. from prior compact() or from_bytes())
+        let old_codes = self.csr_codes
+        let old_ids = self.csr_ids
+        if n_old > 0 {
+            l = 0
+            while l < n_lists {
+                let s = old_offs[l]
+                let e = old_offs[l + 1]
+                let cnt_l = e - s
+                if cnt_l > 0 {
+                    let dst = cursor[l]
+                    var k: i64 = 0
+                    while k < cnt_l {
+                        c_ids[dst + k] = old_ids[s + k]
+                        k += 1
+                    }
+                    c_codes.copy_from(dst * pq_m, old_codes, s * pq_m, cnt_l * pq_m)
+                    cursor[l] = dst + cnt_l
+                }
+                l += 1
+            }
+        }
+
+        // 2. Merge newly staged raw_* vectors into their Voronoi lists
         let rcodes = self.raw_codes
         let rids = self.raw_ids
-        let rlist = self.raw_list
         i = 0
-        while i < n {
+        while i < n_raw {
             let lid = rlist[i]
             let dst = cursor[lid]
             cursor[lid] = dst + 1
@@ -2343,8 +2385,21 @@ impl IvfPqIndex {
             }
             i += 1
         }
+
+        // 3. Install merged CSR arrays and free old CSR + staging buffers (~50% RAM savings!)
+        l = 0
+        while l <= n_lists {
+            self.list_offsets[l] = new_offs[l]
+            l += 1
+        }
         self.csr_codes = c_codes
         self.csr_ids = c_ids
+        __rt.bytes_free(old_codes)
+        __rt.bytes_free(old_ids)
+        __rt.bytes_drop_buf(self.raw_codes)
+        __rt.bytes_drop_buf(self.raw_ids)
+        __rt.bytes_drop_buf(self.raw_list)
+        self.count = n
         self.dirty = 0
     }
 
@@ -2584,12 +2639,22 @@ impl IvfPqIndex {
         let ksub = buf.read_u32_le(20)
         let count = buf.read_u32_le(24)
         let trained = buf.read_u32_le(28)
+        let dsub = if pq_m > 0 && dim > 0 && dim % pq_m == 0 { dim / pq_m } else { 0 }
+        let need_bytes = 40 + (n_lists * dim + pq_m * ksub * dsub + (n_lists + 1) + count) * 4 + count * pq_m
+        if dim <= 0 || n_lists <= 0 || pq_m <= 0 || dsub <= 0 || ksub < 2 || ksub > 256 || count < 0 || buf.len() < need_bytes {
+            return IvfPqIndex.new(8, 1, 1, 4)
+        }
         var idx = IvfPqIndex.new(dim, n_lists, pq_m, ksub)
+        __rt.bytes_drop_buf(idx.raw_codes)
+        __rt.bytes_drop_buf(idx.raw_ids)
+        __rt.bytes_drop_buf(idx.raw_list)
+        let old_csr = idx.csr_codes
         idx.count = count
         idx.trained = trained
         idx.dirty = 0
         idx.csr_ids.resize_zeroed(count)
         idx.csr_codes = Bytes.zeroed(count * pq_m)
+        __rt.bytes_free(old_csr)
         var p: i64 = 40
         var i: i64 = 0
         while i < idx.coarse.len() { idx.coarse[i] = buf.read_f32_le(p); p += 4; i += 1 }

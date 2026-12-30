@@ -1,107 +1,121 @@
-# Guide: Builds, Caching & Cross-Compilation
+# Builds, caching and cross-compilation
 
-Grace compiles multi-module projects in milliseconds using Go/Odin-style separate compilation, per-module `.gmeta` + `.o` caching with early-cutoff ABI hashing, parallel object emission, and built-in cross-compilation for Linux, macOS, Windows, and Wasm32.
+Use `grace check` to get diagnostics, `grace run` to compile and launch a program on this machine, and `grace build` to keep the output. The compiler, runtime and native code generators are written in Grace. The native toolchain selects instructions, allocates registers and writes the executable directly.
 
-## Dev vs Release Builds
+## Bootstrap from a checkout
 
-```bash
-# Fast dev build (~15 ms): llc -O0 + cached shared runtime object
-grace build app.grace --dev -o app
+Run the script from the repository root in a POSIX shell with gzip and standard shell utilities. Windows users can use Git Bash.
 
-# Standalone optimized release binary (~30 ms): LLVM -O3 + algebraic passes
-grace build app.grace --release -o app
-
-# Tune host -O3 codegen for your local CPU microarchitecture (`-march=native` on x86_64, `-mcpu=native` on ARM64)
-grace build app.grace --release --cpu=native -o app
-
-# Effect-verified pure-program supercompiler (142 B + payload zero-libc x86-64 ELF)
-grace build app.grace --supercompile -o app
-
-# Enable runtime signed integer overflow traps (see Static Verification & DBM)
-grace build app.grace --release --checked-arith -o app
+```sh
+sh bootstrap/build.sh
+export PATH="$PWD/build:$PATH"
+grace --version
+grace --help
 ```
 
-## Effect-Verified Supercompiler (`--supercompile`)
+The script unpacks a native seed from `bootstrap/grace_stage0.<host>.gz`, such as `bootstrap/grace_stage0.linux-x64.gz`. There are six host combinations, covering Linux, macOS and Windows on x86-64 and ARM64. This seed compiles `compiler/main.grace` into `build/grace` or `build/grace.exe`. The resulting compiler embeds standard library sources and the browser host. Rebuild it after changing these files.
 
-When you pass `--supercompile` on Linux x86-64, Grace runs a **sound whole-program effect and AST purity audit** across every user module (never relying on cached `.gmeta` stubs):
-
-- **Provably pure closed programs** (zero `fs`, `net`, `http`, `sys`, `time`, `cli`, `stdin`, `stderr`, OS entropy, or `extern` FFI) are compiled with full native `-O3`, evaluated once to capture their exact stdout and exit status, and emitted directly by Grace's pure-Grace x86-64 ELF-64 backend (`compiler/elf_direct.grace`) as a spec-compliant static zero-libc executable (`64 B Elf64_Ehdr + 56 B Elf64_Phdr + 22 B syscall machine code + payload` = **142 B + payload**, or **127 B** for exit-only).
-- **Impure or trapping programs** (reading `sys.arg`, `fs.*`, `time.*`, `http.*`, writing to `stderr`, or failing an `assert`) are **provably rejected** by the effect checker and compiled cleanly to a normal native LLVM `-O3` binary — never miscompiled.
-- Works identically on any pure Grace program: structs, enums, `HashMap`, SHA-256, JSON, regex, and deterministic `with task.deterministic(...)` simulations — with zero hardcoded function names or benchmark shortcuts.
-
-## Per-Module `.gmeta` + `.o` Early-Cutoff Cache
-
-When compiling any multi-file project, Grace splits compilation per module and caches two artifacts under `$GRACE_CACHE_DIR` (defaults to `$XDG_CACHE_HOME/grace` or `~/.cache/grace`):
-
-1. **`meta/<mod>_<src_hash>.gmeta`** — target-independent exported interface (public structs, enums, signatures, `const` values, `include_str` hashes, and a transitive `ABI` SHA-256 hash). Unchanged modules hydrate directly into stub AST nodes in ~0.05 ms without re-lexing or re-parsing.
-2. **`obj/<mod>_<target>_<opt>_<abi_hash>.o`** — target-isolated native object file compiled in parallel across CPU cores.
-
-### Early-Cutoff Recompilation
-
-If you edit the **body** of a function in `leaf.grace` without changing its public signature, `leaf.grace`'s `ABI` hash stays identical:
-
-- Only `leaf.o` recompiles.
-- Downstream modules (`mid.grace`, `main.grace`, and all `std.*` modules) achieve a **100% cache hit** and skip both codegen and `llc`.
-- Changing a `pub const`, `pub struct` field layout, `pub fn` signature, or any file embedded via `include_str(...)` updates the ABI hash and automatically recompiles only affected downstream modules.
-
-### Cache Environment Variables
-
-| Variable | Effect |
-|---|---|
-| `GRACE_CACHE_DIR=/path` | Override cache directory (great for CI artifacts or isolated builds) |
-| `GRACE_NO_CACHE=1` | Bypass `.gmeta` and `.o` caches for a clean rebuild from scratch |
-
-## First-Class Cross-Compilation (`--target`)
-
-Cross-compile any Grace program (including the self-hosted `grace` compiler itself!) from a single machine using `--target`:
-
-```bash
-# Static Linux binaries (musl)
-grace build main.grace --release --target linux-x64-musl -o app-linux-x64
-grace build main.grace --release --target linux-arm64-musl -o app-linux-arm64
-
-# glibc Linux ARM64
-grace build main.grace --release --target linux-arm64 -o app-linux-arm64-gnu
-
-# macOS (Apple Silicon & Intel)
-grace build main.grace --release --target macos-arm64 -o app-macos-arm64
-grace build main.grace --release --target macos-x64 -o app-macos-x64
-
-# Windows (x86_64 & ARM64 PE32+ executables with full Winsock2/Win32 runtime)
-grace build main.grace --release --target windows-x64 -o app-win64.exe
-grace build main.grace --release --target windows-arm64 -o app-winarm64.exe
-
-# Standalone WebAssembly 1.0 binary (zero clang/wasm-ld required)
-grace build math.grace --target wasm32 -o math.wasm
+```sh
+sh bootstrap/build.sh --verify
 ```
 
-### Supported Target Shorthands
+Verification disables the executable cache, rebuilds the compiler with itself and compares the two native binaries byte for byte with `cmp`. It then runs host-specific tests and checks examples and library modules. A matching pair checks that self-compilation has reached a fixed point on that host. A successful cross-build by itself does not establish that the output runs on another system. Some integration tests use Git, loopback sockets or platform-specific facilities. Check the test output for skipped cases.
 
-| Shorthand | LLVM Target Triple |
-|---|---|
-| `linux-x64` | `x86_64-unknown-linux-gnu` |
-| `linux-x64-musl` | `x86_64-unknown-linux-musl` |
-| `linux-arm64` | `aarch64-unknown-linux-gnu` |
-| `linux-arm64-musl` | `aarch64-unknown-linux-musl` |
-| `macos-arm64` | `aarch64-apple-darwin` |
-| `macos-x64` | `x86_64-apple-darwin` |
-| `windows-x64` | `x86_64-pc-windows-gnu` |
-| `windows-arm64` | `aarch64-pc-windows-gnu` |
-| `wasm32` | `wasm32-unknown-unknown` |
+## Compile a program
 
-Any full LLVM target triple is also accepted directly.
+The commands below use `main.grace` from the [first program](./index.md). In a package you can omit the file when `package.grace` or `src/main.grace` supplies the default entry.
 
-### Cross-Linker Auto-Detection (`zig cc` / `--cc` / `--sysroot`)
-
-- When cross-compiling to another OS or architecture, Grace automatically detects `zig cc` in `PATH` if available — giving you **zero-setup cross-compilation** for Linux glibc/musl, macOS, and Windows from one host (`mise x zig@0.14.1 -- grace build ... --target windows-x64`).
-- You can also override the cross compiler/linker explicitly with `--cc "x86_64-w64-mingw32-gcc"` or supply a custom `--sysroot /path/to/sysroot`.
-- Object caches and C runtime objects are cleanly **isolated by target triple**, while `.gmeta` export interfaces are **shared across all targets** — so cross-compiling to 8 platforms never invalidates your host cache.
-
-## Emitting Portable LLVM IR
-
-Inspect generated LLVM IR or produce host-independent bootstrap IR with `--emit-ir` and `--portable-ir`:
-
-```bash
-grace build main.grace --emit-ir -o main.ll
-grace build main.grace --emit-ir --portable-ir -o portable.ll
+```sh
+grace check main.grace
+grace run main.grace -- first second
+grace build main.grace --dev -o app
+grace build main.grace --release --checked-arith -o app-checked
+grace build main.grace --release --emit-mir -o app.mir
 ```
+
+| Option | Effect |
+| --- | --- |
+| `--dev` or `-O0` | Default development build |
+| `-O1`, `-O2` | Intermediate optimization levels |
+| `--release` or `-O3` | Highest standard optimization level |
+| `--checked-arith` | Enable signed integer overflow traps |
+| `--emit-mir` or `--emit-ir` | Write the compiler's verified intermediate representation as text and stop before linking |
+| `--test-runner` | Build an executable for the source file's test blocks |
+| `--backend native` | Select the built-in backend explicitly. This is already the default. |
+
+The compiler selects the instruction set for the target architecture. `--cpu=native` prints a note and does not select a separate host-tuned mode. Code that uses CPU-specific instructions, including some SIMD operations, needs a compatible processor.
+
+## Check results and native executables
+
+`grace check` parses the entire program before looking up a previous successful check in `check/<key>.gcheck`. The key covers the compiler image, target, entry path, resolved modules, dependencies and included file contents. A hit reuses the checked-function and proof counts. Checks with warnings or errors do not populate this cache.
+
+Every native build parses the reachable sources and runs semantic checks. The compiler then looks for a complete executable at `native/<key>.gexe` under the cache root. A hit skips lowering, optimization and linking. Grace verifies the cached checksum and publishes an independent executable at the requested path.
+
+The executable key also includes the target triple, optimization level, checked arithmetic and test mode. Editing a private function body or replacing an `include_str` file with different text of the same length invalidates both kinds of entry. Changing only `-o` allows executable reuse.
+
+| Variable | Use |
+| --- | --- |
+| `GRACE_CACHE_DIR` | Choose a private cache directory. Common defaults are `$XDG_CACHE_HOME/grace` and `$HOME/.cache/grace`. |
+| `GRACE_CACHE_TRACE=1` | Print `check cache hit` or `native cache hit` and the entry path to standard error on successful reuse. |
+| `GRACE_NO_CACHE=1` | Bypass the check and executable caches. Unset the variable to restore caching. |
+
+```sh
+GRACE_CACHE_DIR="$PWD/build/cache" grace build main.grace -o build/app
+GRACE_CACHE_DIR="$PWD/build/cache" GRACE_CACHE_TRACE=1 grace build main.grace -o build/copy
+GRACE_NO_CACHE=1 grace build main.grace -o build/fresh
+```
+
+An unreadable or damaged entry causes Grace to repeat the check or build. Keep the directory writable only by trusted users because it contains executable code. MIR dumps, supercompilation, REPL evaluations and browser output bypass the executable cache.
+
+## Native targets
+
+The default target is `native`. Use `--target` to select a different architecture, operating system or Linux loader ABI.
+
+| Target names | Output and runtime requirements |
+| --- | --- |
+| `linux-x64`, `linux-arm64` | ELF. Programs with live external calls use the GNU dynamic loader. |
+| `linux-x64-musl`, `linux-arm64-musl` | ELF. Programs with live external calls require the matching musl loader. |
+| `macos-x64`, `macos-arm64` | Mach-O for Intel or Apple Silicon, using macOS system libraries. |
+| `windows-x64`, `windows-arm64` | PE executables. Grace appends `.exe` when needed. Windows desktop UI is deferred. |
+
+```sh
+grace check main.grace --target linux-arm64-musl
+grace build main.grace --release --target linux-arm64-musl -o build/app-linux
+grace build main.grace --release --target macos-arm64 -o build/app-mac
+grace build main.grace --release --target windows-x64 -o build/app.exe
+```
+
+Linux programs without live external calls use a static ELF image and direct system calls. A musl target by itself does not guarantee static linking. Dynamic programs can also require additional system libraries, such as GTK 4 for Linux desktop windows. The compiler accepts matching target triples such as `aarch64-unknown-linux-musl`. Arbitrary triples and arbitrary foreign-library link flags are unsupported.
+
+## Run tests on another architecture
+
+`grace test` builds and executes a host test runner. `grace run` cannot execute a foreign native target. To test another platform, use `build --test-runner` and transfer the resulting executable to that system or run it under an emulator.
+
+```sh
+grace test main.grace --release
+grace build main.grace --test-runner --release --target linux-arm64 -o build/tests-arm64
+qemu-aarch64-static build/tests-arm64
+```
+
+The last command assumes Linux with QEMU user-mode emulation installed. For dynamic programs, supply a matching loader and libraries, for example `qemu-aarch64-static -L /path/to/arm64-sysroot build/tests-arm64`. A cross-built test that launches subprocesses, opens a display or reads repository fixtures still needs those resources on the execution host. The [database tests](./guide-databases.md) explain the optional SQLite CLI and PostgreSQL server checks.
+
+## WebAssembly and browser builds
+
+Run these examples from the repository root.
+
+```sh
+grace build examples/wasm_math.grace --target wasm32 -o build/math.wasm
+grace build examples/fullstack_app.grace --target web --release -o build/web-app
+```
+
+`wasm32` emits a standalone module for supported code such as exported numeric functions. `web` packages a browser application with a JavaScript host and can build a native server for `@server` functions. Use `--no-ssr` to skip prerendering or `--server` to request a server with a directory bundle. Neither target supports `--test-runner` or `--supercompile`.
+
+## Effect-verified supercompiler (`--supercompile`)
+
+This option requires a Linux x86-64 host and target. Use it only for trusted programs because the compiler can **run the program during the build**.
+
+```sh
+grace build main.grace --supercompile -o build/precomputed
+```
+
+When the whole-program analysis accepts a closed program, Grace evaluates it once and can emit a small ELF that writes the captured standard output and returns the captured exit status. Programs that read arguments or depend on external state generally keep the optimized native executable. Grace also keeps that executable if evaluation writes to standard error or returns an unsupported status. You cannot combine this mode with MIR dumps or test runners.

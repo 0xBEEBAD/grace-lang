@@ -1,5 +1,7 @@
 # Grace — Language Design Specification
 
+> This design document includes proposed features. The [build guide](docs/guide-build.md) describes the compiler, targets and cache behavior available today.
+
 > **Tagline:** *Effortless speed. Modular safety. Unified effects.*
 >
 > **Thesis:** [Blood](https://github.com/anomalyco/blood) proved that a general-purpose, zero-GC, incremental, capability-tracked systems language with sub-second edits across millions of lines is achievable. **Grace** takes Blood's strongest breakthroughs and resolves its ten deepest architectural cracks from first principles—producing a language that is simultaneously **simpler**, **sounder**, **more expressive**, **more ergonomic**, and **faster to compile and execute**.
@@ -334,7 +336,7 @@ Every collection operation obeys one predictable matrix—no traps, no ratchet f
       }
   }
   ```
-  `become` is verified to be in tail position (after local `defer`s have no pending obligation, or running them prior to the tail jump) and compiles to mandatory `musttail` on LLVM and `return_call` on Wasm—eliminating stack overflows in interpreters, state machines, and recursive parsers without Blood's clunky `loop (i = 0, acc = 0) { continue(...) }` syntax.
+  Grace lowers `become` to an explicit MIR tail call. See [tail-call support by target](docs/systems.md) for the conditions under which a call can reuse its frame.
 
 ---
 
@@ -458,7 +460,7 @@ Grace keeps Blood's definition-level query engine (`Stage<R>` + cryptographic BL
           └─▶ Algebraic Effect Lowering (abort -> Result ABI, sync -> evidence, ctl -> state machine)
           └─▶ Relational Static Verifier (Octagon/DBM + Ownership Certificate Check -> Verified GIR)
                 ├─▶ Dev Backend (direct x86_64/arm64 native codegen, <50ms incremental edit->run)
-                ├─▶ Release Backend (LLVM O3 + ThinLTO + PGO, zero-overhead)
+                ├─▶ Release Backend (optimized MIR, native x86-64 and ARM64 code generation)
                 └─▶ Wasm Backend (Wasm32 + Component Model + SIMD128 + tail-call)
   ```
 - **Tooling Built In:** `grace check`, `grace test` (incremental reaching tests + native deterministic fuzzing/shrinking + `--replay` + model checking), `grace fmt`, `grace lint`, `grace audit` (capability & FFI trust graph), `grace bench`, `grace profile`, `grace lsp`.
@@ -483,7 +485,7 @@ Grace keeps Blood's definition-level query engine (`Stage<R>` + cryptographic BL
 | Effects & Handlers | `effect Log { sync fn info(msg: str) }`, `with Log.Stdout { ... }` | Unified `abort`, `sync`, `ctl` |
 | Checked resource scope | `use f = File.open(p)?` | LIFO checked close for `must` types |
 | Static contracts | `requires at + 4 <= buf.len()`, `ensures r => r > 0` | Statically proved by DBM verifier |
-| Guaranteed tail call | `become eval_step(mut vm, next_pc)` | Constant-stack guarantee on LLVM & Wasm |
+| Guaranteed tail call | `become eval_step(mut vm, next_pc)` | See [tail-call support by target](docs/systems.md) |
 | Modules & imports | `use std.fs`, `use http.{Client, Request}` | Folder = module, no global squatting |
 | Comptime & tagged strings | `comptime for f in Type.fields(T)`, `sql"..."`, `re"..."` | Pure, cached, hygienic |
 
@@ -519,7 +521,7 @@ Grace keeps Blood's definition-level query engine (`Stage<R>` + cryptographic BL
 
 1. **Stage 0 (Core Frontend & Provenance Checker):** Lexer, parser, folder-module resolver, type + provenance checker (`ref T of(...)`, `mut self.{field}`), and Girard-style `must`/affine obligation checker.
 2. **Stage 1 (Algebraic Effects & Relational Verifier):** Evidence-passing lowering for `abort`/`sync`, stackless state-machine lowering for one-shot `ctl`, and the Octagon/DBM static verifier on GIR.
-3. **Stage 2 (Dual Backends & Query Engine):** Direct dev native backend + LLVM release + Wasm32 backend behind the content-addressed incremental query graph (disk-as-truth cache).
+3. **Stage 2 (Dual Backends & Query Engine):** Native development and release builds plus Wasm32 code generation behind the content-addressed incremental query graph (disk-as-truth cache).
 4. **Stage 3 (Self-Hosting, Sandboxed FFI & Batteries):** Standard library obeying the Zero-Silent-Clone Law, native `SimRuntime` deterministic fuzzer/model-checker, Wasm-sandboxed C FFI, and self-hosted compiler.
 
 See runnable language showcases in [`examples/`](examples/) (`web_api_server.grace`, `cli_grep_tool.grace`, `ui_and_web_dsl.grace`, `deterministic_sim.grace`, `tailcall_vm.grace`, and `wasm_math.grace`).

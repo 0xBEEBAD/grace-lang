@@ -6,7 +6,7 @@
 //      effect clauses to PROVE the program has zero external inputs or side
 //      effects (no fs, net, http, sys, time, cli, stdin, stderr, OS entropy,
 //      or extern FFI). Any impure program is cleanly rejected and built as a
-//      normal native LLVM binary.
+//      normal native binary.
 //   2. `elf_emit_x64_stdout(out_path, stdout_bytes, exit_code)` writes a
 //      minimal, spec-compliant static Linux x86-64 ELF-64 executable directly
 //      from pure Grace (`64 B Elf64_Ehdr + 56 B Elf64_Phdr + 22 B syscall
@@ -38,6 +38,8 @@ fn sc_is_pure_effect_name(eff: str) -> bool {
 }
 
 fn sc_is_pure_std_member(mod_key: str, member: str) -> bool {
+    if str.eq(mod_key, "std.crypto") && (str.eq(member, "random_bytes") ||
+        str.eq(member, "fill_random") || str.eq(member, "p256_ecdsa_sign_der")) { return false }
     if str.eq(mod_key, "std.str") ||
        str.eq(mod_key, "std.math") ||
        str.eq(mod_key, "std.bits") ||
@@ -69,6 +71,7 @@ fn sc_is_pure_std_member(mod_key: str, member: str) -> bool {
 }
 
 fn sc_is_pure_rt_intrinsic(mth: str) -> bool {
+    if str.eq(mth, "crypto_random_bytes") || str.eq(mth, "crypto_fill_random") { return false }
     if str.starts_with(mth, "str_") ||
        str.starts_with(mth, "math_") ||
        str.starts_with(mth, "bits_") ||
@@ -258,7 +261,7 @@ fn sc_walk_node(id: i64, mid: i64) -> bool {
                 return sc_reject(str.concat("uses impure host type `", str.concat(rn, "`")))
             } else if str.eq(mth, "rpc") || str.eq(mth, "rpc_with_status") {
                 return sc_reject(str.concat("calls impure RPC method `.", str.concat(mth, "`")))
-            } else if str.eq(rn, "Rng") && !str.eq(mth, "seeded") {
+            } else if str.eq(mth, "from_entropy") || (str.eq(rn, "Rng") && !str.eq(mth, "seeded")) {
                 return sc_reject(str.concat("uses non-deterministic RNG `Rng.", str.concat(mth, "`")))
             } else {
                 let tmod = mod_resolve_alias(mid, rn)

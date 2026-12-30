@@ -1,8 +1,12 @@
 //! Grace Portable Hardware SIMD Vectors (`std.simd`).
 //!
-//! First-class SSA LLVM vector types lowering directly to native hardware SIMD:
+//! First-class vector types lowered to hardware SIMD.
 //! - **x86-64 (`-march=x86-64-v3`)**: AVX2 256-bit YMM (`vmovdqu`, `vpcmpeqb`, `vpmovmskb`, `tzcnt`)
 //! - **ARM64 / Apple Silicon**: NEON 128-bit Q (`ldp`/`ld1`, `cmeq`, `umaxv`, `rbit`+`clz`)
+//!
+//! Wider operations split over multiple native registers.
+//! A 512-bit value uses two AVX2 vectors or four NEON vectors.
+//! Comparison masks use bit 0 for lane 0. `.first_set()` returns -1 for an empty mask.
 //!
 //! All `.load` and `.store` methods are memory-safe by default and automatically
 //! bounds-check-elided by Grace's DBM verifier inside loops like `while i + 32 <= n`.
@@ -15,7 +19,7 @@ pub struct u8x32
 pub struct i32x4
 /// 8-lane signed 32-bit integer vector (256-bit).
 pub struct i32x8
-/// 16-lane signed 32-bit integer vector (512-bit AVX-512 / 2x AVX2 / 4x NEON).
+/// 16-lane signed 32-bit integer vector (512-bit 2x AVX2 / 4x NEON).
 pub struct i32x16
 /// 2-lane signed 64-bit integer vector (128-bit).
 pub struct i64x2
@@ -25,7 +29,7 @@ pub struct i64x4
 pub struct f32x4
 /// 8-lane 32-bit float vector (256-bit).
 pub struct f32x8
-/// 16-lane 32-bit float vector (512-bit AVX-512 / 2x AVX2 / 4x NEON).
+/// 16-lane 32-bit float vector (512-bit 2x AVX2 / 4x NEON).
 pub struct f32x16
 /// 2-lane 64-bit float vector (128-bit).
 pub struct f64x2
@@ -209,8 +213,11 @@ impl i32x4 {
     /// Converts 4 signed `i32` lanes to `f32x4` (`cvtdq2ps` / `scvtf`).
     pub fn to_f32x4(self) -> f32x4
     pub fn eq(self, other: i32x4) -> m32x4
+    pub fn ne(self, other: i32x4) -> m32x4
     pub fn lt(self, other: i32x4) -> m32x4
+    pub fn le(self, other: i32x4) -> m32x4
     pub fn gt(self, other: i32x4) -> m32x4
+    pub fn ge(self, other: i32x4) -> m32x4
     pub fn min(self, other: i32x4) -> i32x4
     pub fn max(self, other: i32x4) -> i32x4
     pub fn reduce_add(self) -> i64
@@ -238,8 +245,11 @@ impl i32x8 {
     /// Converts 8 signed `i32` lanes to `f32x8` (`vcvtdq2ps` / `scvtf`).
     pub fn to_f32x8(self) -> f32x8
     pub fn eq(self, other: i32x8) -> m32x8
+    pub fn ne(self, other: i32x8) -> m32x8
     pub fn lt(self, other: i32x8) -> m32x8
+    pub fn le(self, other: i32x8) -> m32x8
     pub fn gt(self, other: i32x8) -> m32x8
+    pub fn ge(self, other: i32x8) -> m32x8
     pub fn min(self, other: i32x8) -> i32x8
     pub fn max(self, other: i32x8) -> i32x8
     pub fn reduce_add(self) -> i64
@@ -265,8 +275,11 @@ impl i32x16 {
     /// Reinterprets the raw 32-bit patterns of 16 `i32` lanes as `f32x16` (zero-cost bitcast).
     pub fn as_f32x16(self) -> f32x16
     pub fn eq(self, other: i32x16) -> m32x16
+    pub fn ne(self, other: i32x16) -> m32x16
     pub fn lt(self, other: i32x16) -> m32x16
+    pub fn le(self, other: i32x16) -> m32x16
     pub fn gt(self, other: i32x16) -> m32x16
+    pub fn ge(self, other: i32x16) -> m32x16
     pub fn min(self, other: i32x16) -> i32x16
     pub fn max(self, other: i32x16) -> i32x16
     pub fn reduce_add(self) -> i64
@@ -292,8 +305,11 @@ impl f32x4 {
     /// Truncating conversion from `f32x4` to `i32x4`.
     pub fn to_i32x4(self) -> i32x4
     pub fn eq(self, other: f32x4) -> m32x4
+    pub fn ne(self, other: f32x4) -> m32x4
     pub fn lt(self, other: f32x4) -> m32x4
+    pub fn le(self, other: f32x4) -> m32x4
     pub fn gt(self, other: f32x4) -> m32x4
+    pub fn ge(self, other: f32x4) -> m32x4
     pub fn min(self, other: f32x4) -> f32x4
     pub fn max(self, other: f32x4) -> f32x4
     pub fn reduce_add(self) -> f64
@@ -319,8 +335,11 @@ impl f32x8 {
     /// Truncating conversion from `f32x8` to `i32x8` (`vcvttps2dq` / `fcvtzs`).
     pub fn to_i32x8(self) -> i32x8
     pub fn eq(self, other: f32x8) -> m32x8
+    pub fn ne(self, other: f32x8) -> m32x8
     pub fn lt(self, other: f32x8) -> m32x8
+    pub fn le(self, other: f32x8) -> m32x8
     pub fn gt(self, other: f32x8) -> m32x8
+    pub fn ge(self, other: f32x8) -> m32x8
     pub fn min(self, other: f32x8) -> f32x8
     pub fn max(self, other: f32x8) -> f32x8
     pub fn reduce_add(self) -> f64
@@ -345,8 +364,11 @@ impl f32x16 {
     pub fn abs(self) -> f32x16
     pub fn to_i32x16(self) -> i32x16
     pub fn eq(self, other: f32x16) -> m32x16
+    pub fn ne(self, other: f32x16) -> m32x16
     pub fn lt(self, other: f32x16) -> m32x16
+    pub fn le(self, other: f32x16) -> m32x16
     pub fn gt(self, other: f32x16) -> m32x16
+    pub fn ge(self, other: f32x16) -> m32x16
     pub fn min(self, other: f32x16) -> f32x16
     pub fn max(self, other: f32x16) -> f32x16
     pub fn reduce_add(self) -> f64
@@ -386,6 +408,28 @@ impl m32x16 {
     pub fn select(self, a: f32x16, b: f32x16) -> f32x16
 }
 
+impl i64x2 {
+    pub fn splat(v: i64) -> i64x2
+    pub fn zero() -> i64x2
+    pub fn load(buf: Bytes, off: i64) -> i64x2
+    pub fn load_vec(v: Vec, idx: i64) -> i64x2
+    pub fn store(self, mut buf: Bytes, off: i64)
+    pub fn store_vec(self, mut v: Vec, idx: i64)
+    pub fn eq(self, other: i64x2) -> m64x2
+    pub fn ne(self, other: i64x2) -> m64x2
+    pub fn lt(self, other: i64x2) -> m64x2
+    pub fn le(self, other: i64x2) -> m64x2
+    pub fn gt(self, other: i64x2) -> m64x2
+    pub fn ge(self, other: i64x2) -> m64x2
+    pub fn min(self, other: i64x2) -> i64x2
+    pub fn max(self, other: i64x2) -> i64x2
+    pub fn reduce_add(self) -> i64
+    pub fn reduce_min(self) -> i64
+    pub fn reduce_max(self) -> i64
+    pub fn lane(self, idx: i64) -> i64
+    pub fn with_lane(self, idx: i64, val: i64) -> i64x2
+}
+
 impl i64x4 {
     pub fn splat(v: i64) -> i64x4
     pub fn zero() -> i64x4
@@ -394,8 +438,11 @@ impl i64x4 {
     pub fn store(self, mut buf: Bytes, off: i64)
     pub fn store_vec(self, mut v: Vec, idx: i64)
     pub fn eq(self, other: i64x4) -> m64x4
+    pub fn ne(self, other: i64x4) -> m64x4
     pub fn lt(self, other: i64x4) -> m64x4
+    pub fn le(self, other: i64x4) -> m64x4
     pub fn gt(self, other: i64x4) -> m64x4
+    pub fn ge(self, other: i64x4) -> m64x4
     pub fn min(self, other: i64x4) -> i64x4
     pub fn max(self, other: i64x4) -> i64x4
     pub fn reduce_add(self) -> i64
@@ -403,6 +450,31 @@ impl i64x4 {
     pub fn reduce_max(self) -> i64
     pub fn lane(self, idx: i64) -> i64
     pub fn with_lane(self, idx: i64, val: i64) -> i64x4
+}
+
+impl f64x2 {
+    pub fn splat(v: f64) -> f64x2
+    pub fn zero() -> f64x2
+    pub fn load(buf: Bytes, off: i64) -> f64x2
+    pub fn load_vec(v: Vec[f64], idx: i64) -> f64x2
+    pub fn store(self, mut buf: Bytes, off: i64)
+    pub fn store_vec(self, mut v: Vec[f64], idx: i64)
+    pub fn fma(self, b: f64x2, c: f64x2) -> f64x2
+    pub fn sqrt(self) -> f64x2
+    pub fn abs(self) -> f64x2
+    pub fn eq(self, other: f64x2) -> m64x2
+    pub fn ne(self, other: f64x2) -> m64x2
+    pub fn lt(self, other: f64x2) -> m64x2
+    pub fn le(self, other: f64x2) -> m64x2
+    pub fn gt(self, other: f64x2) -> m64x2
+    pub fn ge(self, other: f64x2) -> m64x2
+    pub fn min(self, other: f64x2) -> f64x2
+    pub fn max(self, other: f64x2) -> f64x2
+    pub fn reduce_add(self) -> f64
+    pub fn reduce_min(self) -> f64
+    pub fn reduce_max(self) -> f64
+    pub fn lane(self, idx: i64) -> f64
+    pub fn with_lane(self, idx: i64, val: f64) -> f64x2
 }
 
 impl f64x4 {
@@ -416,8 +488,11 @@ impl f64x4 {
     pub fn sqrt(self) -> f64x4
     pub fn abs(self) -> f64x4
     pub fn eq(self, other: f64x4) -> m64x4
+    pub fn ne(self, other: f64x4) -> m64x4
     pub fn lt(self, other: f64x4) -> m64x4
+    pub fn le(self, other: f64x4) -> m64x4
     pub fn gt(self, other: f64x4) -> m64x4
+    pub fn ge(self, other: f64x4) -> m64x4
     pub fn min(self, other: f64x4) -> f64x4
     pub fn max(self, other: f64x4) -> f64x4
     pub fn reduce_add(self) -> f64
@@ -425,4 +500,24 @@ impl f64x4 {
     pub fn reduce_max(self) -> f64
     pub fn lane(self, idx: i64) -> f64
     pub fn with_lane(self, idx: i64, val: f64) -> f64x4
+}
+
+impl m64x2 {
+    pub fn bitmask(self) -> i64
+    pub fn any(self) -> bool
+    pub fn all(self) -> bool
+    pub fn none(self) -> bool
+    pub fn count_ones(self) -> i64
+    pub fn first_set(self) -> i64
+    pub fn select(self, a: f64x2, b: f64x2) -> f64x2
+}
+
+impl m64x4 {
+    pub fn bitmask(self) -> i64
+    pub fn any(self) -> bool
+    pub fn all(self) -> bool
+    pub fn none(self) -> bool
+    pub fn count_ones(self) -> i64
+    pub fn first_set(self) -> i64
+    pub fn select(self, a: f64x4, b: f64x4) -> f64x4
 }

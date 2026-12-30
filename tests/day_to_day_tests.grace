@@ -432,9 +432,15 @@ test "Regex, extended std.fs (walk/glob/lines/append), and std.sys" {
 
     let walked = fs.walk_dir(base)
     assert(walked.len() == 2)
-    assert(walked.get(0).ends_with("a.txt"))
-    assert(walked.get(1).ends_with("sub/b.grace"))
-    assert(fs.abs_path(f1).starts_with("/"))
+    assert(walked.get(0) == f1)
+    assert(walked.get(1) == f2)
+    let absolute = fs.abs_path(f1)
+    assert(absolute == fs.path_join(fs.abs_path(base), "a.txt"))
+    if sys.os() == "windows" {
+        assert(absolute.starts_with("\\\\") || (absolute.len() >= 3 && absolute.slice(1, 3) == ":\\"))
+    } else {
+        assert(absolute.starts_with("/"))
+    }
 
     // Env mutation
     assert(sys.set_env("GRACE_TEST_KEY", "ok123"))
@@ -743,272 +749,181 @@ test "real namespaced multi-file module isolation and pub visibility enforcement
     assert(sys.last_stderr().contains("private_item"))
 }
 
-fn count_files_with_prefix(dir: str, pfx: str) -> i64 with fs.Read {
-    if !fs.is_dir(dir) { return 0 }
-    let entries = fs.list_dir(dir)
-    var cnt: i64 = 0
-    var i: i64 = 0
-    while i < entries.len() {
-        if entries.get(i).starts_with(pfx) { cnt += 1 }
-        i += 1
+// Isolate the compiler and all its child processes from the user's cache.
+// Only fixed CLI flags are split. Source and output paths remain single args.
+fn run_with_cache(cache: str, compiler: str, cmd: str, file: str, out: str) -> i64 {
+    let had_cache = sys.has_env("GRACE_CACHE_DIR")
+    let old_cache = sys.env("GRACE_CACHE_DIR")
+    let had_trace = sys.has_env("GRACE_CACHE_TRACE")
+    let old_trace = sys.env("GRACE_CACHE_TRACE")
+    let disabled = sys.has_env("GRACE_NO_CACHE")
+    let old_disabled = sys.env("GRACE_NO_CACHE")
+    defer {
+        if had_cache { let _ = sys.set_env("GRACE_CACHE_DIR", old_cache) }
+        else { let _ = sys.unset_env("GRACE_CACHE_DIR") }
+        if had_trace { let _ = sys.set_env("GRACE_CACHE_TRACE", old_trace) }
+        else { let _ = sys.unset_env("GRACE_CACHE_TRACE") }
+        if disabled { let _ = sys.set_env("GRACE_NO_CACHE", old_disabled) }
     }
-    cnt
+    assert sys.set_env("GRACE_CACHE_DIR", cache)
+    assert sys.set_env("GRACE_CACHE_TRACE", "1")
+    let _ = sys.unset_env("GRACE_NO_CACHE")
+    var argv = StrVec.new()
+    argv.push(compiler)
+    for arg in cmd.split(" ") { argv.push(arg) }
+    argv.push(file)
+    if out.len() > 0 {
+        argv.push("-o")
+        argv.push(out)
+    }
+    sys.exec_capture(argv)
 }
 
-fn latest_gmeta_abi(meta_dir: str, pfx: str) -> str with fs.Read {
-    let entries = fs.list_dir(meta_dir)
-    var best: str = ""
-    var best_mt: i64 = -1
-    var i: i64 = 0
-    while i < entries.len() {
-        let nm = entries.get(i)
-        if nm.starts_with(pfx) && nm.ends_with(".gmeta") {
-            let p = fs.path_join(meta_dir, nm)
-            let mt = fs.mtime_sec(p)
-            if mt >= best_mt {
-                best_mt = mt
-                let txt = fs.read_text(p)
-                let lines = txt.lines()
-                var li: i64 = 0
-                while li < lines.len() {
-                    let ln = lines.get(li)
-                    if ln.starts_with("ABI\t") {
-                        best = ln.slice(4, ln.len())
-                        break
-                    }
-                    li += 1
-                }
-            }
+fn cache_hit() -> bool {
+    sys.last_stderr().contains("native cache hit ")
+}
+
+test "native builds reuse exact inputs and invalidate transitive dependencies and include_str" {
+    let base = fs.path_join(sys.temp_dir(), "grace native cache " + str.from_i64(time.now_ns()))
+    defer { let _ = fs.remove_all(base) }
+    let cache = fs.path_join(base, "cache")
+    let entries = fs.path_join(cache, "native")
+    assert fs.mkdir_all(base)
+    let compiler = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+    let data = fs.path_join(base, "message.txt")
+    let leaf = fs.path_join(base, "leaf.grace")
+    let mid = fs.path_join(base, "mid.grace")
+    let main = fs.path_join(base, "main.grace")
+    let out = fs.path_join(base, "app.exe")
+    let other = fs.path_join(fs.path_join(base, "other"), "app.exe")
+    let source = "fn hidden() -> str { \"a\" }\npub fn msg() -> str { hidden() + include_str(\"message.txt\") }\n"
+    let entry = "use mid\nfn main() { println(mid.summary()) }\n"
+    assert fs.write_text(data, "hello")
+    assert fs.write_text(leaf, source)
+    assert fs.write_text(mid, "use leaf\npub fn summary() -> str { leaf.msg() }\n")
+    assert fs.write_text(main, entry)
+    var run = StrVec.new()
+    run.push(out)
+
+    assert run_with_cache(cache, compiler, "build", main, out) == 0
+    assert !cache_hit()
+    assert fs.list_dir(entries).len() == 1
+    assert sys.exec_capture(run) == 0 && sys.last_stdout().trim() == "ahello"
+    let binary = fs.read_bytes(out)
+    assert run_with_cache(cache, compiler, "build", main, other) == 0
+    assert cache_hit() && fs.read_bytes(other).eq(binary)
+    // Modifying a restored executable must leave the cache intact.
+    assert fs.write_text(other, "modified")
+    assert fs.remove(out)
+    assert run_with_cache(cache, compiler, "build", main, out) == 0
+    assert cache_hit() && fs.read_bytes(out).eq(binary)
+    assert sys.exec_capture(run) == 0 && sys.last_stdout().trim() == "ahello"
+
+    // Same byte counts, with no timestamp delay between edits.
+    assert fs.write_text(leaf, source.replace_all("\"a\"", "\"b\""))
+    assert run_with_cache(cache, compiler, "build", main, out) == 0
+    assert !cache_hit()
+    assert sys.exec_capture(run) == 0 && sys.last_stdout().trim() == "bhello"
+    assert fs.write_text(data, "world")
+    assert run_with_cache(cache, compiler, "build", main, out) == 0
+    assert !cache_hit()
+    assert sys.exec_capture(run) == 0 && sys.last_stdout().trim() == "bworld"
+    assert fs.write_text(main, entry.replace_all("println", "print"))
+    assert run_with_cache(cache, compiler, "build", main, out) == 0
+    assert !cache_hit()
+    assert sys.exec_capture(run) == 0 && sys.last_stdout() == "bworld"
+    assert fs.list_dir(entries).len() == 4
+
+    assert fs.remove(data)
+    assert run_with_cache(cache, compiler, "build", main, out) != 0
+    assert sys.last_stderr().contains("include_str_missing")
+    assert fs.write_text(data, "hello")
+    assert fs.write_text(leaf, source)
+    assert fs.write_text(main, "use leaf\nfn main() { println(leaf.hidden()) }\n")
+    assert run_with_cache(cache, compiler, "build", main, out) != 0
+    assert sys.last_stderr().contains("private_item")
+    assert run_with_cache(cache, compiler, "check", main, "") != 0
+    assert sys.last_stderr().contains("private_item")
+    assert fs.list_dir(entries).len() == 4
+    assert fs.write_text(main, entry)
+    assert run_with_cache(cache, compiler, "build", main, out) == 0
+    assert cache_hit() && fs.read_bytes(out).eq(binary)
+}
+
+test "native cache separates compiler images, targets, test runners and codegen options" {
+    let base = fs.path_join(sys.temp_dir(), "grace_cross_cache_" + str.from_i64(time.now_ns()))
+    defer { let _ = fs.remove_all(base) }
+    assert fs.mkdir_all(base)
+    let compiler = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
+    let main = fs.path_join(base, "main.grace")
+    let out = fs.path_join(base, "app.exe")
+    let cache = fs.path_join(base, "cache")
+    let entries = fs.path_join(cache, "native")
+    assert fs.write_text(main, "fn main() { println(42) }\ntest \"cached test\" { assert 6 * 7 == 42 }\n")
+
+    assert run_with_cache(cache, compiler, "build --dev", main, out) == 0
+    assert !cache_hit()
+    assert run_with_cache(cache, compiler, "build --release", main, out) == 0
+    assert !cache_hit()
+    assert run_with_cache(cache, compiler, "build -O3", main, out) == 0
+    assert cache_hit()
+    assert run_with_cache(cache, compiler, "build --checked-arith", main, out) == 0
+    assert !cache_hit()
+    assert run_with_cache(cache, compiler, "test", main, "") == 0
+    assert !cache_hit() && sys.last_stdout().contains("cached test")
+    assert run_with_cache(cache, compiler, "test", main, "") == 0
+    assert cache_hit() && sys.last_stdout().contains("cached test")
+    assert run_with_cache(cache, compiler, "build --test-runner", main, out) == 0
+    assert cache_hit()
+    assert fs.list_dir(entries).len() == 4
+    assert run_with_cache(cache, compiler, "build --emit-mir", main, out) == 0
+    assert !cache_hit() && fs.read_text(out).contains("main")
+    if sys.os() == "linux" && sys.arch() == "x86_64" {
+        assert run_with_cache(cache, compiler, "build --supercompile", main, out) == 0
+        assert !cache_hit()
+    }
+    assert fs.list_dir(entries).len() == 4
+    assert run_with_cache(cache, compiler, "build --target windows-x64", main, out) == 0
+    let win = fs.read_bytes(out)
+    assert win.len() > 4096 && win[0] == 77 && win[1] == 90
+    assert win.read_u16_le(win.read_u32_le(60) + 4) == 0x8664
+    assert run_with_cache(cache, compiler, "build --target windows-arm64", main, out) == 0
+    let win_arm = fs.read_bytes(out)
+    assert win_arm.read_u16_le(win_arm.read_u32_le(60) + 4) == 0xaa64
+    assert run_with_cache(cache, compiler, "build --target linux-arm64", main, out) == 0
+    let arm = fs.read_bytes(out)
+    assert arm.len() > 4096 && arm[0] == 127 && arm[1] == 69 && arm[18] == 183
+    assert run_with_cache(cache, compiler, "build --target linux-arm64-musl", main, out) == 0
+    assert !cache_hit()
+    assert run_with_cache(cache, compiler, "build --target macos-arm64", main, out) == 0
+    let mac = fs.read_bytes(out)
+    assert mac.len() > 4096 && mac[0] == 207 && mac[1] == 250
+    assert mac.read_u32_le(4) == 0x0100000c
+    assert run_with_cache(cache, compiler, "build --target macos-x64", main, out) == 0
+    assert fs.read_bytes(out).read_u32_le(4) == 0x01000007
+    assert run_with_cache(cache, compiler, "build --target windows-x64", main, out) == 0
+    assert cache_hit() && fs.read_bytes(out).eq(win)
+    assert run_with_cache(cache, compiler, "build --target bogustarget", main, out) != 0
+    assert sys.last_stderr().contains("unknown target")
+    assert run_with_cache(fs.path_join(base, "isolated"), compiler, "build", main, out) == 0
+    assert !cache_hit()
+
+    // Linux accepts trailing bytes on ELF files. Give two compiler images
+    // the same path, version and length but different content.
+    if sys.os() == "linux" {
+        let clone = fs.path_join(base, "grace")
+        let update = fs.path_join(base, "grace.update")
+        assert fs.copy_file(compiler, clone) && fs.chmod_exec(clone)
+        assert run_with_cache(cache, clone, "build --dev", main, out) == 0
+        assert cache_hit()
+        for marker in "1,2".split(",") {
+            assert fs.copy_file(compiler, update) && fs.append_text(update, marker)
+            assert fs.chmod_exec(update) && fs.rename(update, clone)
+            assert run_with_cache(cache, clone, "build --dev", main, out) == 0
+            assert !cache_hit()
         }
-        i += 1
-    }
-    best
-}
-
-fn run_with_cache(cache_dir: str, grace_bin: str, cmd: str, file: str, out_bin: str) -> i64 {
-    let had_old = sys.has_env("GRACE_CACHE_DIR")
-    let old_val = sys.env("GRACE_CACHE_DIR")
-    let _ = sys.set_env("GRACE_CACHE_DIR", cache_dir)
-    var argv = StrVec.new()
-    argv.push(grace_bin)
-    argv.push(cmd)
-    argv.push(file)
-    if out_bin.len() > 0 {
-        argv.push("-o")
-        argv.push(out_bin)
-    }
-    let rc = sys.exec_capture(argv)
-    if had_old { let _ = sys.set_env("GRACE_CACHE_DIR", old_val) }
-    else { let _ = sys.unset_env("GRACE_CACHE_DIR") }
-    rc
-}
-
-fn run_build_target_with_cache(cache_dir: str, grace_bin: str, file: str, target: str, out_path: str, emit_ir: bool) -> i64 {
-    let had_old = sys.has_env("GRACE_CACHE_DIR")
-    let old_val = sys.env("GRACE_CACHE_DIR")
-    let _ = sys.set_env("GRACE_CACHE_DIR", cache_dir)
-    var argv = StrVec.new()
-    argv.push(grace_bin)
-    argv.push("build")
-    argv.push(file)
-    argv.push("--target")
-    argv.push(target)
-    if emit_ir { argv.push("--emit-ir") }
-    else { argv.push("--release") }
-    if out_path.len() > 0 {
-        argv.push("-o")
-        argv.push(out_path)
-    }
-    let rc = sys.exec_capture(argv)
-    if had_old { let _ = sys.set_env("GRACE_CACHE_DIR", old_val) }
-    else { let _ = sys.unset_env("GRACE_CACHE_DIR") }
-    rc
-}
-
-test "per-module .gmeta + .o caching, early cutoff, ABI invalidation, and include_str invalidation" {
-    let base = fs.path_join(sys.temp_dir(), "grace_gmeta_test_" + str.from_i64(sys.pid()))
-    defer { let _ = fs.remove_all(base) }
-    let cdir = fs.path_join(base, "cache")
-    let mdir = fs.path_join(cdir, "meta")
-    let odir = fs.path_join(cdir, "obj")
-    assert(fs.mkdir_all(cdir))
-
-    let data_f = fs.path_join(base, "data.txt")
-    let leaf_f = fs.path_join(base, "leaf.grace")
-    let mid_f  = fs.path_join(base, "mid.grace")
-    let main_f = fs.path_join(base, "main.grace")
-    let priv_f = fs.path_join(base, "priv_chk.grace")
-    let out_b  = fs.path_join(base, "app_bin")
-
-    assert(fs.write_text(data_f, "hello"))
-    assert(fs.write_text(leaf_f,
-        "pub const BASE: i64 = 100\n" +
-        "pub struct Pair { pub a: i64, pub b: i64 }\n" +
-        "fn hidden() -> i64 { 10 }\n" +
-        "pub fn msg() -> str { include_str(\"data.txt\") }\n" +
-        "pub fn make_pair(x: i64) -> Pair { Pair { a: x + hidden(), b: BASE } }\n"
-    ))
-    assert(fs.write_text(mid_f,
-        "use std.str\n" +
-        "use leaf\n" +
-        "pub fn summary(x: i64) -> str {\n" +
-        "    let p = leaf.make_pair(x)\n" +
-        "    leaf.msg() + \"|\" + str.from_i64(p.a) + \"|\" + str.from_i64(p.b) + \"|\" + str.from_i64(leaf.BASE)\n" +
-        "}\n"
-    ))
-    assert(fs.write_text(main_f,
-        "use std.io\n" +
-        "use mid\n" +
-        "fn main() {\n" +
-        "    println(mid.summary(20))\n" +
-        "}\n"
-    ))
-
-    let grace_bin = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
-
-    // 1. Cold build populates .gmeta and .o caches for leaf, mid, main, std.*
-    assert(run_with_cache(cdir, grace_bin, "build", main_f, out_b) == 0)
-    var run_b = StrVec.new()
-    run_b.push(out_b)
-    assert(sys.exec_capture(run_b) == 0)
-    assert(sys.last_stdout().trim() == "hello|30|100|100")
-
-    assert(count_files_with_prefix(mdir, "gm_leaf_") == 1)
-    assert(count_files_with_prefix(mdir, "gm_mid_") == 1)
-    assert(count_files_with_prefix(odir, "gm_leaf_") == 1)
-    assert(count_files_with_prefix(odir, "gm_mid_") == 1)
-    assert(count_files_with_prefix(odir, "gm_main_") == 1)
-    let abi_v1 = latest_gmeta_abi(mdir, "gm_leaf_")
-    assert(abi_v1.len() == 64)
-
-    // 2. Private body edit in leaf.grace -> EARLY CUTOFF: ABI unchanged, mid.o & main.o NOT recompiled!
-    assert(fs.write_text(leaf_f,
-        "pub const BASE: i64 = 100\n" +
-        "pub struct Pair { pub a: i64, pub b: i64 }\n" +
-        "fn hidden() -> i64 { 25 }\n" +
-        "pub fn msg() -> str { include_str(\"data.txt\") }\n" +
-        "pub fn make_pair(x: i64) -> Pair { Pair { a: x + hidden(), b: BASE } }\n"
-    ))
-    assert(run_with_cache(cdir, grace_bin, "build", main_f, out_b) == 0)
-    assert(sys.exec_capture(run_b) == 0)
-    assert(sys.last_stdout().trim() == "hello|45|100|100")
-
-    // Only leaf produced a new .o; mid.o and main.o stayed at count 1 (100% cache hit via early cutoff!)
-    assert(count_files_with_prefix(odir, "gm_leaf_") == 2)
-    assert(count_files_with_prefix(odir, "gm_mid_") == 1)
-    assert(count_files_with_prefix(odir, "gm_main_") == 1)
-
-    // 3. Public ABI change (pub const + pub struct field swap) -> ABI changes, mid.o recompiles cleanly!
-    assert(fs.write_text(leaf_f,
-        "pub const BASE: i64 = 200\n" +
-        "pub struct Pair { pub b: i64, pub a: i64 }\n" +
-        "fn hidden() -> i64 { 25 }\n" +
-        "pub fn msg() -> str { include_str(\"data.txt\") }\n" +
-        "pub fn make_pair(x: i64) -> Pair { Pair { b: BASE, a: x + hidden() } }\n"
-    ))
-    assert(run_with_cache(cdir, grace_bin, "build", main_f, out_b) == 0)
-    assert(sys.exec_capture(run_b) == 0)
-    assert(sys.last_stdout().trim() == "hello|45|200|200")
-
-    assert(count_files_with_prefix(odir, "gm_leaf_") == 3)
-    assert(count_files_with_prefix(odir, "gm_mid_") == 2)
-
-    // 4. Editing include_str target (`data.txt`) without touching .grace invalidates leaf automatically!
-    assert(fs.write_text(data_f, "grace-cached"))
-    assert(run_with_cache(cdir, grace_bin, "build", main_f, out_b) == 0)
-    assert(sys.exec_capture(run_b) == 0)
-    assert(sys.last_stdout().trim() == "grace-cached|45|200|200")
-    assert(count_files_with_prefix(odir, "gm_leaf_") == 4)
-
-    // 5. `grace check` hydrating cached leaf.gmeta STILL rejects accessing private `leaf.hidden()`!
-    assert(fs.write_text(priv_f, "use leaf\nfn main() -> i64 { leaf.hidden() }\n"))
-    assert(run_with_cache(cdir, grace_bin, "check", priv_f, "") != 0)
-    assert(sys.last_stderr().contains("private_item"))
-}
-
-test "cross-target IR triples, Windows support, and target-isolated compile cache" {
-    let base = fs.path_join(sys.temp_dir(), "grace_cross_test_" + str.from_i64(sys.pid()))
-    defer { let _ = fs.remove_all(base) }
-    let cdir = fs.path_join(base, "cache")
-    let mdir = fs.path_join(cdir, "meta")
-    let odir = fs.path_join(cdir, "obj")
-    assert(fs.mkdir_all(cdir))
-
-    let lib_f = fs.path_join(base, "mathx.grace")
-    let main_f = fs.path_join(base, "main.grace")
-    assert(fs.write_text(lib_f, "pub fn answer() -> i64 { 42 }\n"))
-    assert(fs.write_text(main_f, "use std.io\nuse mathx\nfn main() { println(mathx.answer()) }\n"))
-
-    let grace_bin = sys.env("GRACE_TEST_BIN") ?? "./build/grace"
-
-    // 1. Target-specific LLVM IR emission for Windows, Linux ARM64 musl, macOS ARM64
-    let win64_ll = fs.path_join(base, "win64.ll")
-    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "windows-x64", win64_ll, true) == 0)
-    assert(fs.read_text(win64_ll).contains("target triple = \"x86_64-pc-windows-gnu\""))
-
-    let winarm_ll = fs.path_join(base, "winarm.ll")
-    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "windows-arm64", winarm_ll, true) == 0)
-    assert(fs.read_text(winarm_ll).contains("target triple = \"aarch64-pc-windows-gnu\""))
-
-    let musl_ll = fs.path_join(base, "musl.ll")
-    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "linux-arm64-musl", musl_ll, true) == 0)
-    assert(fs.read_text(musl_ll).contains("target triple = \"aarch64-unknown-linux-musl\""))
-
-    let mac_ll = fs.path_join(base, "mac.ll")
-    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "macos-arm64", mac_ll, true) == 0)
-    assert(fs.read_text(mac_ll).contains("target triple = \"aarch64-apple-darwin\""))
-
-    // 2. Invalid target produces clean error
-    assert(run_build_target_with_cache(cdir, grace_bin, main_f, "bogustarget", "", true) != 0)
-    assert(sys.last_stderr().contains("unknown target"))
-
-    // 3. Host build populates .gmeta + host .o cache
-    let host_bin = fs.path_join(base, "app_host")
-    assert(run_with_cache(cdir, grace_bin, "build", main_f, host_bin) == 0)
-    var rb = StrVec.new()
-    rb.push(host_bin)
-    assert(sys.exec_capture(rb) == 0)
-    assert(sys.last_stdout().trim() == "42")
-    assert(count_files_with_prefix(mdir, "gm_mathx_") == 1)
-    assert(count_files_with_prefix(odir, "gm_mathx_") == 1)
-
-    // 4. Full binary cross-compilation + cache isolation when working `zig` is available
-    var zig_ok = false
-    if sys.find_in_path("zig").len() > 0 {
-        var zv = StrVec.new()
-        zv.push("zig")
-        zv.push("version")
-        if sys.exec_capture(zv) == 0 { zig_ok = true }
-    }
-    if zig_ok {
-        let win_exe = fs.path_join(base, "app_win64.exe")
-        assert(run_build_target_with_cache(cdir, grace_bin, main_f, "windows-x64", win_exe, false) == 0)
-        let wbytes = fs.read_bytes(win_exe)
-        assert(wbytes.len() > 4096)
-        // PE32+ DOS header magic: "MZ" (0x4D, 0x5A)
-        assert(wbytes[0] == 77 && wbytes[1] == 90)
-
-        let arm_bin = fs.path_join(base, "app_arm64")
-        assert(run_build_target_with_cache(cdir, grace_bin, main_f, "linux-arm64-musl", arm_bin, false) == 0)
-        let abytes = fs.read_bytes(arm_bin)
-        assert(abytes.len() > 4096)
-        // ELF magic: 0x7F 'E' 'L' 'F'
-        assert(abytes[0] == 127 && abytes[1] == 69 && abytes[2] == 76 && abytes[3] == 70)
-
-        // `.gmeta` shared across all 3 targets (still 1!), `.o` cleanly isolated per target (3!)
-        assert(count_files_with_prefix(mdir, "gm_mathx_") == 1)
-        assert(count_files_with_prefix(odir, "gm_mathx_") == 3)
-
-        // Private body edit -> early cutoff keeps main.o untouched for BOTH host & Windows!
-        assert(fs.write_text(lib_f, "pub fn answer() -> i64 { 99 }\n"))
-        assert(run_build_target_with_cache(cdir, grace_bin, main_f, "windows-x64", win_exe, false) == 0)
-        assert(count_files_with_prefix(odir, "gm_mathx_") == 4)
-        assert(count_files_with_prefix(odir, "gm_main_") == 3)
-
-        // Host build still works cleanly in the exact same cache dir with updated body!
-        assert(run_with_cache(cdir, grace_bin, "build", main_f, host_bin) == 0)
-        assert(sys.exec_capture(rb) == 0)
-        assert(sys.last_stdout().trim() == "99")
+        assert run_with_cache(cache, clone, "build --dev", main, out) == 0
+        assert cache_hit()
     }
 }
 
@@ -1253,8 +1168,13 @@ test "package.grace manifest, local path deps, git third-party deps, and grace.l
     v_add1.push(grace_bin); v_add1.push("add"); v_add1.push("../mathkit")
     assert(sys.exec_capture(v_add1) == 0)
 
+    // Git file URLs use forward slashes, including /C:/ on Windows.
+    let repo_path = if sys.os() == "windows" { g_dir.replace_all("\\", "/") } else { g_dir }
+    let repo_url = if repo_path.starts_with("//") { "file:" + repo_path }
+        else if repo_path.starts_with("/") { "file://" + repo_path }
+        else { "file:///" + repo_path }
     var v_add2 = StrVec.new()
-    v_add2.push(grace_bin); v_add2.push("add"); v_add2.push("file://" + g_dir); v_add2.push("--as"); v_add2.push("greeter"); v_add2.push("--tag"); v_add2.push("v1.0.0")
+    v_add2.push(grace_bin); v_add2.push("add"); v_add2.push(repo_url); v_add2.push("--as"); v_add2.push("greeter"); v_add2.push("--tag"); v_add2.push("v1.0.0")
     assert(sys.exec_capture(v_add2) == 0)
 
     assert(fs.is_file(fs.path_join(app_dir, "grace.lock")))
@@ -1407,7 +1327,7 @@ test "effect-verified --supercompile emits tiny zero-libc ELF for pure structs/S
 
 fn assert_traps_with(grace_bin: str, dir: str, tag: str, src: str, expected_trap: str) with fs.Read + fs.Write {
     let sp = fs.path_join(dir, tag + ".grace")
-    let bp = fs.path_join(dir, tag + ".bin")
+    let bp = fs.path_join(dir, tag + ".exe")
     assert(fs.write_text(sp, src))
     var b = StrVec.new()
     b.push(grace_bin); b.push("build"); b.push(sp); b.push("--release"); b.push("-o"); b.push(bp)
@@ -1484,7 +1404,5 @@ test "soundness: DBM bounds and div0 proofs are invalidated on mutation, branche
         "div_by_zero"
     )
 }
-
-
 
 

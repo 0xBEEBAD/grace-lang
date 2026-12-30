@@ -15,7 +15,9 @@ use std.str
 use std.bits
 use std.enc
 use std.fs
+use std.rt_fs_sys_time.{fs_read_regular_text}
 use std.time
+use std.sync.{AtomicI64}
 use std.crypto
 use std.net
 use std.net.{TcpStream}
@@ -52,6 +54,7 @@ const HS_SERVER_HELLO: i64         = 2
 const HS_NEW_SESSION_TICKET: i64   = 4
 const HS_ENCRYPTED_EXTENSIONS: i64 = 8
 const HS_CERTIFICATE: i64          = 11
+const HS_CERTIFICATE_REQUEST: i64  = 13
 const HS_CERTIFICATE_VERIFY: i64   = 15
 const HS_FINISHED: i64             = 20
 const HS_KEY_UPDATE: i64           = 24
@@ -82,6 +85,10 @@ const SIGALG_ED25519: i64    = 6
 const SIGALG_PSS_256: i64    = 7
 const SIGALG_PSS_384: i64    = 8
 const SIGALG_PSS_512: i64    = 9
+const SIGALG_ECDSA_512: i64  = 10
+// Recognized for RFC 5929 only. These algorithms are not accepted for
+// certificate-chain signature verification.
+const SIGALG_MD5_OR_SHA1: i64 = 11
 
 // ===========================================================================
 // 1. Pure-Grace ASN.1 DER & PEM Parser
@@ -114,14 +121,72 @@ fn der_read(buf: Bytes, pos: i64, limit: i64, mut out: Vec) -> bool {
     true
 }
 
-fn oid_eq(buf: Bytes, off: i64, len: i64, hex_oid: str) -> bool {
-    let want = enc.hex_decode(hex_oid)
-    if want.len() != len { return false }
-    buf.slice_eq(off, len, want, 0)
+@inline
+fn hex_nibble(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    -1
 }
 
-/// Decodes all PEM blocks matching `label` (e.g. `"CERTIFICATE"`, `"PRIVATE KEY"`, `"EC PRIVATE KEY"`)
-/// into a `Vec`? Returns concatenated length-prefixed DER blobs or count via helper.
+// Zero-allocation comparison of `buf[off..off+len]` against an ASCII hex string.
+fn bytes_eq_hex(buf: Bytes, off: i64, len: i64, hex: str) -> bool {
+    let hlen = str.len(hex)
+    if len < 0 || off < 0 || off + len > buf.len() || hlen != len * 2 { return false }
+    var i: i64 = 0
+    while i < len {
+        let hi = hex_nibble(str.byte_at(hex, i * 2))
+        let lo = hex_nibble(str.byte_at(hex, i * 2 + 1))
+        if hi < 0 || lo < 0 { return false }
+        if buf[off + i] != ((hi << 4) | lo) { return false }
+        i += 1
+    }
+    true
+}
+
+fn oid_eq(buf: Bytes, off: i64, len: i64, hex_oid: str) -> bool {
+    bytes_eq_hex(buf, off, len, hex_oid)
+}
+
+const TLS_CERT_FILE_LIMIT: i64 = 1048576
+const TLS_KEY_FILE_LIMIT: i64  = 65536
+
+/// Decodes all PEM blocks matching `label`, returning `-1` if any matching block is truncated or has invalid base64.
+fn pem_extract_blocks_strict(pem: str, label: str, mut der_out: Bytes, mut offs: Vec, mut lens: Vec) -> i64 {
+    let begin_hdr = str.concat("-----BEGIN ", str.concat(label, "-----"))
+    let end_hdr = str.concat("-----END ", str.concat(label, "-----"))
+    let plen = str.len(pem)
+    var pos: i64 = 0
+    var count: i64 = 0
+    while pos < plen {
+        let bidx = str.find_from(pem, begin_hdr, pos)
+        if bidx < 0 { break }
+        let body_start = bidx + str.len(begin_hdr)
+        let eidx = str.find_from(pem, end_hdr, body_start)
+        if eidx < 0 { return -1 }
+        var b64_sb = StringBuilder.with_capacity(eidx - body_start)
+        var i = body_start
+        while i < eidx {
+            let ch = str.byte_at(pem, i)
+            if ch != 10 && ch != 13 && ch != 32 && ch != 9 {
+                b64_sb.push_byte(ch)
+            }
+            i += 1
+        }
+        let b64 = b64_sb.finish()
+        if str.len(b64) == 0 { return -1 }
+        let dec = enc.base64_decode(b64)
+        if dec.len() == 0 { return -1 }
+        offs.push(der_out.len())
+        lens.push(dec.len())
+        der_out.push_bytes(dec)
+        count += 1
+        pos = eidx + str.len(end_hdr)
+    }
+    count
+}
+
+/// Decodes all PEM blocks matching `label` (e.g. `"CERTIFICATE"`, `"PRIVATE KEY"`, `"EC PRIVATE KEY"`).
 fn pem_extract_blocks(pem: str, label: str, mut der_out: Bytes, mut offs: Vec, mut lens: Vec) -> i64 {
     let begin_hdr = str.concat("-----BEGIN ", str.concat(label, "-----"))
     let end_hdr = str.concat("-----END ", str.concat(label, "-----"))
@@ -265,14 +330,24 @@ fn parse_sig_alg_id(buf: Bytes, off: i64, len: i64) -> i64 {
     if oid_eq(buf, oo, ol, "2a864886f70d01010d") { return SIGALG_RSA_SHA512 }
     if oid_eq(buf, oo, ol, "2a8648ce3d040302")   { return SIGALG_ECDSA_256 }
     if oid_eq(buf, oo, ol, "2a8648ce3d040303")   { return SIGALG_ECDSA_384 }
+    if oid_eq(buf, oo, ol, "2a8648ce3d040304")   { return SIGALG_ECDSA_512 }
     if oid_eq(buf, oo, ol, "2b6570")             { return SIGALG_ED25519 }
+    if oid_eq(buf, oo, ol, "2a864886f70d010104") || oid_eq(buf, oo, ol, "2a864886f70d010105") ||
+       oid_eq(buf, oo, ol, "2a8648ce3d0401") || oid_eq(buf, oo, ol, "2a8648ce380403") {
+        return SIGALG_MD5_OR_SHA1
+    }
     if oid_eq(buf, oo, ol, "2a864886f70d01010a") {
         // rsassaPss: inspect params SEQUENCE for [0] hashAlgorithm OID
         if nxt < end && der_read(buf, nxt, end, mut t) && t[0] == 0x30 {
             let pend = t[1] + t[2]
-            if der_read(buf, t[1], pend, mut t) && t[0] == 0xa0 {
+            // When [0] is omitted the RSASSA-PSS default hash is SHA-1.
+            if t[1] == pend { return SIGALG_MD5_OR_SHA1 }
+            if der_read(buf, t[1], pend, mut t) {
+                if t[0] >= 0xa1 && t[0] <= 0xa3 { return SIGALG_MD5_OR_SHA1 }
+                if t[0] != 0xa0 { return SIGALG_UNKNOWN }
                 if der_read(buf, t[1], t[1] + t[2], mut t) && t[0] == 0x30 {
                     if der_read(buf, t[1], t[1] + t[2], mut t) && t[0] == 0x06 {
+                        if oid_eq(buf, t[1], t[2], "2b0e03021a") { return SIGALG_MD5_OR_SHA1 }
                         if oid_eq(buf, t[1], t[2], "608648016503040201") { return SIGALG_PSS_256 }
                         if oid_eq(buf, t[1], t[2], "608648016503040202") { return SIGALG_PSS_384 }
                         if oid_eq(buf, t[1], t[2], "608648016503040203") { return SIGALG_PSS_512 }
@@ -280,9 +355,24 @@ fn parse_sig_alg_id(buf: Bytes, off: i64, len: i64) -> i64 {
                 }
             }
         }
-        return SIGALG_PSS_256
+        return SIGALG_UNKNOWN
     }
     SIGALG_UNKNOWN
+}
+
+// RFC 5929 §4 hashes the complete leaf DER using its signature digest.
+// The TLS cipher suite and CertificateVerify scheme are independent.
+fn tls_server_end_point(der: Bytes, alg: i64) -> Bytes {
+    if alg == SIGALG_RSA_SHA256 || alg == SIGALG_ECDSA_256 || alg == SIGALG_PSS_256 ||
+       alg == SIGALG_MD5_OR_SHA1 { return crypto.sha256_raw(der) }
+    if alg == SIGALG_RSA_SHA384 || alg == SIGALG_ECDSA_384 || alg == SIGALG_PSS_384 {
+        return crypto.sha384_raw(der)
+    }
+    if alg == SIGALG_RSA_SHA512 || alg == SIGALG_ECDSA_512 || alg == SIGALG_PSS_512 {
+        return crypto.sha512_raw(der)
+    }
+    // Unknown algorithms and signatures without a single defined digest.
+    Bytes.new()
 }
 
 fn parse_cn_from_name(buf: Bytes, off: i64, len: i64) -> str {
@@ -385,7 +475,7 @@ pub fn parse_x509(der: Bytes) -> X509Cert {
     let pk_alg_off = t[1]; let pk_alg_end = t[1] + t[2]; let pk_bs_pos = t[3]
     if !der_read(der, pk_alg_off, pk_alg_end, mut t) || t[0] != 0x06 { return cert }
     let pk_oid_off = t[1]; let pk_oid_len = t[2]; let pk_param_pos = t[3]
-    if !der_read(der, pk_bs_pos, spki_end, mut t) || t[0] != 0x03 || t[2] < 2 { return cert }
+    if !der_read(der, pk_bs_pos, spki_end, mut t) || t[0] != 0x03 || t[2] < 2 || der[t[1]] != 0 { return cert }
     let pk_raw_off = t[1] + 1
     let pk_raw_len = t[2] - 1
 
@@ -586,41 +676,57 @@ fn x509_matches_host(cert: X509Cert, host: str) -> bool {
 }
 
 // Process-wide cached system Root CA pool (zero re-parsing cost after first HTTPS request!)
-static mut g_sys_ca_inited: i64 = 0
+static mut g_sys_ca_inited: i64 = 0 // 0=uninitialized, 1=initializing, 2=ready
 static mut g_sys_ca_der: Bytes = 0
 static mut g_sys_ca_offs: Vec = 0
 static mut g_sys_ca_lens: Vec = 0
 static mut g_sys_ca_head: StrMap = 0 // subject_hash -> first idx in pool
 static mut g_sys_ca_next: Vec = 0    // intrusive next index (-1 = end)
 
-fn ensure_system_ca_loaded() {
-    if g_sys_ca_inited == 1 { return }
-    g_sys_ca_der = Bytes.with_capacity(262144)
-    g_sys_ca_offs = Vec.with_capacity(256)
-    g_sys_ca_lens = Vec.with_capacity(256)
-    g_sys_ca_head = StrMap.with_capacity(256)
-    g_sys_ca_next = Vec.with_capacity(256)
+fn sys_ca_state_ref() -> ref i64 {
+    g_sys_ca_inited
+}
 
-    let pem = net.system_ca_pem()
-    let n = pem_extract_blocks(pem, "CERTIFICATE", mut g_sys_ca_der, mut g_sys_ca_offs, mut g_sys_ca_lens)
-    var i: i64 = 0
-    while i < n {
-        let cder = g_sys_ca_der.slice_copy(g_sys_ca_offs[i], g_sys_ca_lens[i])
-        let cert = parse_x509(cder)
-        if cert.valid && str.len(cert.subject_hash) > 0 {
-            let prev = g_sys_ca_head.get_or(cert.subject_hash, -1)
-            g_sys_ca_next.push(prev)
-            g_sys_ca_head.insert(cert.subject_hash, i)
-        } else {
-            g_sys_ca_next.push(-1)
+fn sys_ca_state_addr() -> i64 {
+    let f: fn() -> i64 = sys_ca_state_ref
+    f()
+}
+
+fn ensure_system_ca_loaded() {
+    var state = sys_ca_state_addr() as AtomicI64
+    if state.load() == 2 { return }
+    if state.cas(0, 1) {
+        g_sys_ca_der = Bytes.with_capacity(262144)
+        g_sys_ca_offs = Vec.with_capacity(256)
+        g_sys_ca_lens = Vec.with_capacity(256)
+        g_sys_ca_head = StrMap.with_capacity(256)
+        g_sys_ca_next = Vec.with_capacity(256)
+
+        let pem = net.system_ca_pem()
+        let n = pem_extract_blocks(pem, "CERTIFICATE", mut g_sys_ca_der, mut g_sys_ca_offs, mut g_sys_ca_lens)
+        var i: i64 = 0
+        while i < n {
+            let cder = g_sys_ca_der.slice_copy(g_sys_ca_offs[i], g_sys_ca_lens[i])
+            let cert = parse_x509(cder)
+            if cert.valid && str.len(cert.subject_hash) > 0 {
+                let prev = g_sys_ca_head.get_or(cert.subject_hash, -1)
+                g_sys_ca_next.push(prev)
+                g_sys_ca_head.insert(cert.subject_hash, i)
+            } else {
+                g_sys_ca_next.push(-1)
+            }
+            i += 1
         }
-        i += 1
+        state.store(2)
+        return
     }
-    g_sys_ca_inited = 1
+    while state.load() != 2 {
+        time.sleep_ms(1)
+    }
 }
 
 fn verify_cert_against_pool(
-    chain_der: Bytes, chain_offs: Vec, chain_lens: Vec, host: str, custom_ca_pem: str
+    chain_der: Bytes, chain_offs: Vec, chain_lens: Vec, host: str, custom_ca_pem: str, check_hostname: bool
 ) -> bool {
     let n = chain_offs.len()
     if n == 0 { return false }
@@ -629,7 +735,7 @@ fn verify_cert_against_pool(
     // Check leaf certificate
     let leaf = parse_x509(chain_der.slice_copy(chain_offs[0], chain_lens[0]))
     if !leaf.valid { return false }
-    if !x509_matches_host(leaf, host) { return false }
+    if check_hostname && !x509_matches_host(leaf, host) { return false }
     if leaf.not_before > 0 && now < leaf.not_before { return false }
     if leaf.not_after > 0 && now > leaf.not_after { return false }
 
@@ -705,6 +811,22 @@ pub fn parse_x509_pem(pem: str) -> X509Cert {
     parse_x509(der.slice_copy(offs[0], lens[0]))
 }
 
+/// Returns `true` iff `pem` contains at least one valid X.509 `CERTIFICATE` block and no malformed blocks.
+pub fn has_valid_pem_cert(pem: str) -> bool {
+    var der = Bytes.new()
+    var offs = Vec.new()
+    var lens = Vec.new()
+    let n = pem_extract_blocks_strict(pem, "CERTIFICATE", mut der, mut offs, mut lens)
+    if n <= 0 { return false }
+    var i: i64 = 0
+    while i < n {
+        let c = parse_x509(der.slice_copy(offs[i], lens[i]))
+        if !c.valid { return false }
+        i += 1
+    }
+    true
+}
+
 /// Verifies a PEM certificate chain against `host` and `ca_pem` (or OS system Root CAs if `ca_pem` is empty).
 pub fn verify_pem_chain(chain_pem: str, host: str, ca_pem: str) -> bool {
     var der = Bytes.new()
@@ -713,7 +835,7 @@ pub fn verify_pem_chain(chain_pem: str, host: str, ca_pem: str) -> bool {
     if pem_extract_blocks(chain_pem, "CERTIFICATE", mut der, mut offs, mut lens) <= 0 {
         return false
     }
-    verify_cert_against_pool(der, offs, lens, host, ca_pem)
+    verify_cert_against_pool(der, offs, lens, host, ca_pem, true)
 }
 
 // ===========================================================================
@@ -808,8 +930,8 @@ fn tls_cert_verify_content(is_server: bool, transcript_hash: Bytes) -> Bytes {
     out
 }
 
-fn tls_verify_cert_verify(leaf: X509Cert, scheme: i64, sig: Bytes, transcript_hash: Bytes) -> bool {
-    let content = tls_cert_verify_content(true, transcript_hash)
+fn tls_verify_cert_verify_role(is_server: bool, leaf: X509Cert, scheme: i64, sig: Bytes, transcript_hash: Bytes) -> bool {
+    let content = tls_cert_verify_content(is_server, transcript_hash)
     if scheme == SIG_ED25519 && leaf.pubkey_kind == PUBKEY_ED25519 {
         return crypto.ed25519_verify(leaf.pubkey_a, content, sig)
     }
@@ -835,16 +957,24 @@ fn tls_verify_cert_verify(leaf: X509Cert, scheme: i64, sig: Bytes, transcript_ha
     false
 }
 
+fn tls_verify_cert_verify(leaf: X509Cert, scheme: i64, sig: Bytes, transcript_hash: Bytes) -> bool {
+    tls_verify_cert_verify_role(true, leaf, scheme, sig, transcript_hash)
+}
+
 // ===========================================================================
 // 4. TLS 1.3 Configurations (`TlsConfig`, `TlsServerConfig`)
 // ===========================================================================
 
-/// Client TLS 1.3 configuration (CA verification, ALPN protocols, timeouts).
+/// Client TLS 1.3 configuration (CA verification, hostname verification, client certificates, ALPN, timeouts).
 pub struct TlsConfig {
     pub verify_peer: bool,
+    pub verify_hostname: bool,
     pub ca_pem: str,
     pub alpn_csv: str,
     pub timeout_ms: i64,
+    pub client_cert_pem: str,
+    pub client_key_pem: str,
+    client_cert_err: str,
 }
 
 impl TlsConfig {
@@ -852,9 +982,13 @@ impl TlsConfig {
     pub fn default() -> TlsConfig {
         TlsConfig {
             verify_peer: true,
+            verify_hostname: true,
             ca_pem: "",
             alpn_csv: "http/1.1",
             timeout_ms: 15000,
+            client_cert_pem: "",
+            client_key_pem: "",
+            client_cert_err: "",
         }
     }
 
@@ -862,9 +996,13 @@ impl TlsConfig {
     pub fn with_alpn(alpn_csv: str) -> TlsConfig {
         TlsConfig {
             verify_peer: true,
+            verify_hostname: true,
             ca_pem: "",
             alpn_csv: str.concat(alpn_csv, ""),
             timeout_ms: 15000,
+            client_cert_pem: "",
+            client_key_pem: "",
+            client_cert_err: "",
         }
     }
 
@@ -872,9 +1010,13 @@ impl TlsConfig {
     pub fn with_ca(ca_pem: str, alpn_csv: str) -> TlsConfig {
         TlsConfig {
             verify_peer: true,
+            verify_hostname: true,
             ca_pem: str.concat(ca_pem, ""),
             alpn_csv: str.concat(alpn_csv, ""),
             timeout_ms: 15000,
+            client_cert_pem: "",
+            client_key_pem: "",
+            client_cert_err: "",
         }
     }
 
@@ -882,11 +1024,61 @@ impl TlsConfig {
     pub fn insecure() -> TlsConfig {
         TlsConfig {
             verify_peer: false,
+            verify_hostname: false,
             ca_pem: "",
             alpn_csv: "http/1.1",
             timeout_ms: 15000,
+            client_cert_pem: "",
+            client_key_pem: "",
+            client_cert_err: "",
         }
     }
+
+    /// Returns a fresh independent copy of this `TlsConfig`.
+    pub fn copy(self) -> TlsConfig {
+        TlsConfig {
+            verify_peer: self.verify_peer,
+            verify_hostname: self.verify_hostname,
+            ca_pem: str.concat(self.ca_pem, ""),
+            alpn_csv: str.concat(self.alpn_csv, ""),
+            timeout_ms: self.timeout_ms,
+            client_cert_pem: str.concat(self.client_cert_pem, ""),
+            client_key_pem: str.concat(self.client_key_pem, ""),
+            client_cert_err: str.concat(self.client_cert_err, ""),
+        }
+    }
+
+    /// Configures a client certificate chain and matching private key in PEM format (Ed25519 or ECDSA P-256).
+    pub fn with_client_cert_pem(mut self, cert_pem: str, key_pem: str) -> TlsConfig {
+        self.client_cert_pem = str.concat(cert_pem, "")
+        self.client_key_pem = str.concat(key_pem, "")
+        self.client_cert_err = ""
+        self
+    }
+
+    /// Loads a client certificate chain and private key from regular PEM files on disk.
+    /// On Unix, the private key must be owned by the current effective UID (or root with at most `0640`) and have no group/world permissions (`0600`).
+    pub fn with_client_cert_files(mut self, cert_path: str, key_path: str) -> TlsConfig with fs.Read {
+        self.client_cert_pem = ""
+        self.client_key_pem = ""
+        self.client_cert_err = ""
+        let cpem = fs_read_regular_text(cert_path, TLS_CERT_FILE_LIMIT, false)
+        if str.len(cpem) == 0 {
+            self.client_cert_err = "tls_client_cert_read_failed"
+            return self
+        }
+        let kpem = fs_read_regular_text(key_path, TLS_KEY_FILE_LIMIT, true)
+        if str.len(kpem) == 0 {
+            self.client_cert_err = "tls_client_key_read_failed"
+            return self
+        }
+        self.client_cert_pem = cpem
+        self.client_key_pem = kpem
+        self
+    }
+
+    /// Returns any file-load error captured by `with_client_cert_files`, or `""`.
+    pub fn client_cert_error(self) -> str { self.client_cert_err }
 }
 
 /// Server TLS 1.3 configuration holding parsed PEM certificate chain and private key (Ed25519 or ECDSA P-256).
@@ -905,69 +1097,281 @@ pub struct TlsServerConfig {
     pub key_kind: i64,    // PUBKEY_ED25519 or PUBKEY_P256
     pub priv_key: Bytes,  // 32-byte Ed25519 seed or 32-byte P-256 scalar
     pub alpn_csv: str,
+    pub client_ca_pem: str,
+    pub request_client_cert: bool,
+    pub require_client_cert: bool,
+    pub client_req_ctx: Bytes,
+    pub client_sig_algs: Vec,
 }
 
-fn parse_server_private_key(key_pem: str, mut priv_out: Bytes) -> i64 {
+fn p256_valid_scalar(d: Bytes) -> bool {
+    if d.len() != 32 { return false }
+    var nonzero = false
+    var i: i64 = 0
+    while i < 32 {
+        if d[i] != 0 { nonzero = true; break }
+        i += 1
+    }
+    if !nonzero { return false }
+    let n_hex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
+    i = 0
+    while i < 32 {
+        let nb = (hex_nibble(str.byte_at(n_hex, i * 2)) << 4) | hex_nibble(str.byte_at(n_hex, i * 2 + 1))
+        if d[i] < nb { return true }
+        if d[i] > nb { return false }
+        i += 1
+    }
+    false
+}
+
+struct ParsedPrivateKey {
+    kind: i64,
+    priv_key: Bytes,
+    err: str,
+}
+
+// Parses SEC1 ECPrivateKey SEQUENCE { version(1), OCTET STRING(32), optional [0] curve OID, optional [1] pubkey }.
+fn parse_sec1_p256_der(der: Bytes, off: i64, end: i64, mut priv_out: Bytes, mut err_out: StrVec) -> bool {
+    var t = Vec.zeroed(4)
+    if !der_read(der, off, end, mut t) || t[0] != 0x30 || t[3] != end {
+        err_out.push("tls_invalid_client_key")
+        return false
+    }
+    let sec_end = t[1] + t[2]
+    if !der_read(der, t[1], sec_end, mut t) || t[0] != 0x02 || t[2] != 1 || der[t[1]] != 1 {
+        err_out.push("tls_invalid_client_key")
+        return false
+    }
+    if !der_read(der, t[3], sec_end, mut t) || t[0] != 0x04 {
+        err_out.push("tls_invalid_client_key")
+        return false
+    }
+    let k_off = t[1]; let k_len = t[2]; var pos = t[3]
+    // Inspect optional [0] curve parameters before accepting the scalar so non-P-256 curves fail cleanly.
+    while pos < sec_end {
+        if !der_read(der, pos, sec_end, mut t) {
+            err_out.push("tls_invalid_client_key")
+            return false
+        }
+        let tag = t[0]; let voff = t[1]; let vend = t[1] + t[2]; pos = t[3]
+        if tag == 0xa0 {
+            if !der_read(der, voff, vend, mut t) || t[0] != 0x06 || t[3] != vend {
+                err_out.push("tls_invalid_client_key")
+                return false
+            }
+            if !oid_eq(der, t[1], t[2], "2a8648ce3d030107") {
+                err_out.push("tls_unsupported_client_key_type")
+                return false
+            }
+        } else if tag != 0xa1 {
+            err_out.push("tls_invalid_client_key")
+            return false
+        }
+    }
+    if k_len != 32 {
+        err_out.push(if k_len == 48 { "tls_unsupported_client_key_type" } else { "tls_invalid_client_key" })
+        return false
+    }
+    priv_out.clear()
+    priv_out.push_bytes_slice(der, k_off, 32)
+    if !p256_valid_scalar(priv_out) {
+        priv_out.clear()
+        err_out.push("tls_invalid_client_key")
+        return false
+    }
+    true
+}
+
+fn parse_private_key_pem(key_pem: str) -> ParsedPrivateKey {
+    var pk = Bytes.with_capacity(32)
+    if str.contains(key_pem, "BEGIN ENCRYPTED PRIVATE KEY") || str.contains(key_pem, "ENCRYPTED") {
+        return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_encrypted_client_key_unsupported" }
+    }
+    if str.contains(key_pem, "BEGIN RSA PRIVATE KEY") {
+        return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_unsupported_client_key_type" }
+    }
+
     var kder = Bytes.new()
     var koffs = Vec.new()
     var klens = Vec.new()
     var t = Vec.zeroed(4)
 
     // 1. PKCS#8 `BEGIN PRIVATE KEY`
-    if pem_extract_blocks(key_pem, "PRIVATE KEY", mut kder, mut koffs, mut klens) > 0 {
+    let npk8 = pem_extract_blocks_strict(key_pem, "PRIVATE KEY", mut kder, mut koffs, mut klens)
+    if npk8 < 0 || npk8 > 1 {
+        return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+    }
+    if npk8 == 1 {
         let der = kder.slice_copy(koffs[0], klens[0])
-        if der_read(der, 0, der.len(), mut t) && t[0] == 0x30 {
-            let end = t[1] + t[2]
-            if der_read(der, t[1], end, mut t) && t[0] == 0x02 { // version
-                if der_read(der, t[3], end, mut t) && t[0] == 0x30 { // algId
-                    let alg_off = t[1]; let alg_end = t[1] + t[2]; let pk_pos = t[3]
-                    if der_read(der, alg_off, alg_end, mut t) && t[0] == 0x06 {
-                        let oid_off = t[1]; let oid_len = t[2]; let param_pos = t[3]
-                        if der_read(der, pk_pos, end, mut t) && t[0] == 0x04 {
-                            let inner_off = t[1]; let inner_end = t[1] + t[2]
-                            if oid_eq(der, oid_off, oid_len, "2b6570") {
-                                // Ed25519: inner OCTET STRING wrapping 32B seed
-                                if der_read(der, inner_off, inner_end, mut t) && t[0] == 0x04 && t[2] == 32 {
-                                    priv_out.clear(); priv_out.push_bytes_slice(der, t[1], 32)
-                                    return PUBKEY_ED25519
-                                }
-                            } else if oid_eq(der, oid_off, oid_len, "2a8648ce3d0201") {
-                                // EC P-256: verify curve param prime256v1
-                                if param_pos < alg_end && der_read(der, param_pos, alg_end, mut t) && t[0] == 0x06 && oid_eq(der, t[1], t[2], "2a8648ce3d030107") {
-                                    // Inner SEC1 ECPrivateKey: SEQUENCE { version(1), OCTET STRING priv(32) }
-                                    if der_read(der, inner_off, inner_end, mut t) && t[0] == 0x30 {
-                                        let sec_end = t[1] + t[2]
-                                        if der_read(der, t[1], sec_end, mut t) && t[0] == 0x02 {
-                                            if der_read(der, t[3], sec_end, mut t) && t[0] == 0x04 && t[2] == 32 {
-                                                priv_out.clear(); priv_out.push_bytes_slice(der, t[1], 32)
-                                                return PUBKEY_P256
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if !der_read(der, 0, der.len(), mut t) || t[0] != 0x30 || t[3] != der.len() {
+            return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
         }
+        let end = t[1] + t[2]
+        if !der_read(der, t[1], end, mut t) || t[0] != 0x02 || t[2] != 1 || (der[t[1]] != 0 && der[t[1]] != 1) {
+            return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+        }
+        if !der_read(der, t[3], end, mut t) || t[0] != 0x30 {
+            return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+        }
+        let alg_off = t[1]; let alg_end = t[1] + t[2]; let pk_pos = t[3]
+        if !der_read(der, alg_off, alg_end, mut t) || t[0] != 0x06 {
+            return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+        }
+        let oid_off = t[1]; let oid_len = t[2]; let param_pos = t[3]
+        if !der_read(der, pk_pos, end, mut t) || t[0] != 0x04 {
+            return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+        }
+        let inner_off = t[1]; let inner_end = t[1] + t[2]
+        if oid_eq(der, oid_off, oid_len, "2b6570") {
+            // Ed25519 (RFC 8410): no algorithm parameters, inner OCTET STRING wrapping 32B seed
+            if param_pos != alg_end {
+                return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+            }
+            if der_read(der, inner_off, inner_end, mut t) && t[0] == 0x04 && t[2] == 32 && t[3] == inner_end {
+                pk.clear(); pk.push_bytes_slice(der, t[1], 32)
+                return ParsedPrivateKey { kind: PUBKEY_ED25519, priv_key: pk, err: "" }
+            }
+            return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+        }
+        if oid_eq(der, oid_off, oid_len, "2a8648ce3d0201") {
+            // EC key: require prime256v1 (secp256r1)
+            if param_pos >= alg_end || !der_read(der, param_pos, alg_end, mut t) || t[0] != 0x06 || t[3] != alg_end {
+                return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+            }
+            if !oid_eq(der, t[1], t[2], "2a8648ce3d030107") {
+                return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_unsupported_client_key_type" }
+            }
+            var errs = StrVec.new()
+            if parse_sec1_p256_der(der, inner_off, inner_end, mut pk, mut errs) {
+                return ParsedPrivateKey { kind: PUBKEY_P256, priv_key: pk, err: "" }
+            }
+            let e = if errs.len() > 0 { errs.get(0) } else { "tls_invalid_client_key" }
+            return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: e }
+        }
+        if oid_eq(der, oid_off, oid_len, "2a864886f70d010101") {
+            return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_unsupported_client_key_type" }
+        }
+        return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_unsupported_client_key_type" }
     }
 
     // 2. SEC1 `BEGIN EC PRIVATE KEY`
     kder.clear(); koffs.clear(); klens.clear()
-    if pem_extract_blocks(key_pem, "EC PRIVATE KEY", mut kder, mut koffs, mut klens) > 0 {
-        let der = kder.slice_copy(koffs[0], klens[0])
-        if der_read(der, 0, der.len(), mut t) && t[0] == 0x30 {
-            let sec_end = t[1] + t[2]
-            if der_read(der, t[1], sec_end, mut t) && t[0] == 0x02 {
-                if der_read(der, t[3], sec_end, mut t) && t[0] == 0x04 && t[2] == 32 {
-                    priv_out.clear(); priv_out.push_bytes_slice(der, t[1], 32)
-                    return PUBKEY_P256
-                }
-            }
-        }
+    let nsec1 = pem_extract_blocks_strict(key_pem, "EC PRIVATE KEY", mut kder, mut koffs, mut klens)
+    if nsec1 < 0 || nsec1 > 1 {
+        return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
     }
-    PUBKEY_UNKNOWN
+    if nsec1 == 1 {
+        let der = kder.slice_copy(koffs[0], klens[0])
+        var errs = StrVec.new()
+        if parse_sec1_p256_der(der, 0, der.len(), mut pk, mut errs) {
+            return ParsedPrivateKey { kind: PUBKEY_P256, priv_key: pk, err: "" }
+        }
+        let e = if errs.len() > 0 { errs.get(0) } else { "tls_invalid_client_key" }
+        return ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: e }
+    }
+    ParsedPrivateKey { kind: PUBKEY_UNKNOWN, priv_key: pk, err: "tls_invalid_client_key" }
+}
+
+fn tls_key_matches_cert(key_kind: i64, priv_key: Bytes, leaf: X509Cert) -> bool {
+    if !leaf.valid || priv_key.len() != 32 { return false }
+    if key_kind == PUBKEY_ED25519 && leaf.pubkey_kind == PUBKEY_ED25519 {
+        if leaf.pubkey_a.len() != 32 { return false }
+        let derived = crypto.ed25519_public_key(priv_key)
+        return derived.len() == 32 && crypto.ct_eq_bytes(derived, leaf.pubkey_a)
+    }
+    if key_kind == PUBKEY_P256 && leaf.pubkey_kind == PUBKEY_P256 {
+        if leaf.pubkey_a.len() != 65 || !p256_valid_scalar(priv_key) { return false }
+        let derived = crypto.p256_public_key(priv_key)
+        return derived.len() == 65 && crypto.ct_eq_bytes(derived, leaf.pubkey_a)
+    }
+    false
+}
+
+struct TlsClientIdentity {
+    configured: bool,
+    valid: bool,
+    err: str,
+    cert_der: Bytes,
+    cert_offs: Vec,
+    cert_lens: Vec,
+    key_kind: i64,
+    priv_key: Bytes,
+}
+
+fn tls_load_client_identity(cfg: TlsConfig) -> TlsClientIdentity {
+    var empty_id = TlsClientIdentity {
+        configured: false,
+        valid: true,
+        err: "",
+        cert_der: Bytes.new(),
+        cert_offs: Vec.new(),
+        cert_lens: Vec.new(),
+        key_kind: PUBKEY_UNKNOWN,
+        priv_key: Bytes.new(),
+    }
+    if str.len(cfg.client_cert_err) > 0 {
+        empty_id.configured = true
+        empty_id.valid = false
+        empty_id.err = cfg.client_cert_err
+        return empty_id
+    }
+    let has_c = str.len(cfg.client_cert_pem) > 0
+    let has_k = str.len(cfg.client_key_pem) > 0
+    if !has_c && !has_k { return empty_id }
+    empty_id.configured = true
+    empty_id.valid = false
+    if !has_c || !has_k {
+        empty_id.err = "tls_incomplete_client_cert"
+        return empty_id
+    }
+    var cder = Bytes.with_capacity(4096)
+    var coffs = Vec.with_capacity(4)
+    var clens = Vec.with_capacity(4)
+    let ncerts = pem_extract_blocks_strict(cfg.client_cert_pem, "CERTIFICATE", mut cder, mut coffs, mut clens)
+    if ncerts <= 0 {
+        empty_id.err = "tls_invalid_client_cert"
+        return empty_id
+    }
+    let leaf = parse_x509(cder.slice_copy(coffs[0], clens[0]))
+    if !leaf.valid {
+        empty_id.err = "tls_invalid_client_cert"
+        return empty_id
+    }
+    var ci: i64 = 1
+    while ci < ncerts {
+        let extra = parse_x509(cder.slice_copy(coffs[ci], clens[ci]))
+        if !extra.valid {
+            empty_id.err = "tls_invalid_client_cert"
+            return empty_id
+        }
+        ci += 1
+    }
+    let parsed_key = parse_private_key_pem(cfg.client_key_pem)
+    if parsed_key.kind == PUBKEY_UNKNOWN {
+        empty_id.err = parsed_key.err
+        return empty_id
+    }
+    if !tls_key_matches_cert(parsed_key.kind, parsed_key.priv_key, leaf) {
+        empty_id.err = "tls_client_key_mismatch"
+        return empty_id
+    }
+    TlsClientIdentity {
+        configured: true,
+        valid: true,
+        err: "",
+        cert_der: cder,
+        cert_offs: coffs,
+        cert_lens: clens,
+        key_kind: parsed_key.kind,
+        priv_key: parsed_key.priv_key,
+    }
+}
+
+/// Validates any client certificate & private key configured on `cfg`.
+/// Returns `""` if no client certificate is configured or if the certificate chain and private key are valid and match.
+pub fn validate_client_cert(cfg: TlsConfig) -> str {
+    let id = tls_load_client_identity(cfg)
+    if id.valid { "" } else { id.err }
 }
 
 impl TlsServerConfig {
@@ -976,9 +1380,15 @@ impl TlsServerConfig {
         var cder = Bytes.with_capacity(4096)
         var coffs = Vec.with_capacity(4)
         var clens = Vec.with_capacity(4)
-        let ncerts = pem_extract_blocks(cert_pem, "CERTIFICATE", mut cder, mut coffs, mut clens)
-        var pk = Bytes.with_capacity(32)
-        let kkind = parse_server_private_key(key_pem, mut pk)
+        let ncerts = pem_extract_blocks_strict(cert_pem, "CERTIFICATE", mut cder, mut coffs, mut clens)
+        let parsed_key = parse_private_key_pem(key_pem)
+        let kkind = parsed_key.kind
+        let pk = parsed_key.priv_key
+        var key_ok = false
+        if ncerts > 0 && kkind != PUBKEY_UNKNOWN && pk.len() == 32 {
+            let leaf = parse_x509(cder.slice_copy(coffs[0], clens[0]))
+            key_ok = tls_key_matches_cert(kkind, pk, leaf)
+        }
 
         // Pre-build TLS 1.3 Certificate handshake message once (reused across all handshakes)
         var cert_list = Bytes.with_capacity(cder.len() + coffs.len() * 5)
@@ -1025,7 +1435,7 @@ impl TlsServerConfig {
         }
 
         TlsServerConfig {
-            valid: ncerts > 0 && kkind != PUBKEY_UNKNOWN && pk.len() == 32,
+            valid: key_ok,
             cert_der: cder,
             cert_offs: coffs,
             cert_lens: clens,
@@ -1039,6 +1449,11 @@ impl TlsServerConfig {
             key_kind: kkind,
             priv_key: pk,
             alpn_csv: str.concat(alpn_csv, ""),
+            client_ca_pem: "",
+            request_client_cert: false,
+            require_client_cert: false,
+            client_req_ctx: Bytes.new(),
+            client_sig_algs: Vec.new(),
         }
     }
 
@@ -1047,6 +1462,14 @@ impl TlsServerConfig {
         let cpem = fs.read_text(cert_path)
         let kpem = fs.read_text(key_path)
         TlsServerConfig.from_pem(cpem, kpem, alpn_csv)
+    }
+
+    /// Requests (and optionally requires) a client certificate verified against `ca_pem`.
+    pub fn with_client_ca(mut self, ca_pem: str, required: bool) -> TlsServerConfig {
+        self.client_ca_pem = str.concat(ca_pem, "")
+        self.request_client_cert = true
+        self.require_client_cert = required
+        self
     }
 
     pub fn is_valid(self) -> bool { self.valid }
@@ -1473,12 +1896,105 @@ fn build_client_hello(
     msg
 }
 
-fn is_hrr_random(msg: Bytes, rand_off: i64) -> bool {
-    let hrr = enc.hex_decode("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
-    msg.slice_eq(rand_off, 32, hrr, 0)
+fn tls_send_fatal_alert(mut st: TlsStream, desc: i64) {
+    var alert = Bytes.with_capacity(2)
+    alert.push(2) // fatal
+    alert.push(desc)
+    let _ = tls_write_record(mut st, CT_ALERT, alert, 0, 2)
 }
 
-fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig) -> bool {
+struct TlsCertRequest {
+    valid: bool,
+    err: str,
+    ctx: Bytes,
+    allows_ed25519: bool,
+    allows_p256: bool,
+}
+
+// Parses TLS 1.3 CertificateRequest (RFC 8446 §4.3.2), including certificate_request_context and signature_algorithms (0x000d).
+fn tls_parse_cert_request(hs: Bytes) -> TlsCertRequest {
+    var out = TlsCertRequest {
+        valid: false,
+        err: "tls_malformed_cert_request",
+        ctx: Bytes.new(),
+        allows_ed25519: false,
+        allows_p256: false,
+    }
+    if hs.len() < 7 { return out }
+    let ctx_len = hs[4]
+    let ext_off = 5 + ctx_len
+    if ext_off + 2 > hs.len() { return out }
+    if ctx_len > 0 { out.ctx.push_bytes_slice(hs, 5, ctx_len) }
+    let ext_total = hs.read_u16_be(ext_off)
+    var ep = ext_off + 2
+    let eend = ep + ext_total
+    if eend != hs.len() { return out }
+
+    var saw_sig_algs = false
+    while ep < eend {
+        if ep + 4 > eend { return out }
+        let et = hs.read_u16_be(ep)
+        let el = hs.read_u16_be(ep + 2)
+        ep += 4
+        if ep + el > eend { return out }
+        if et == EXT_SIGNATURE_ALGS {
+            if saw_sig_algs || el < 4 || (el & 1) != 0 { return out }
+            let slen = hs.read_u16_be(ep)
+            if slen < 2 || (slen & 1) != 0 || 2 + slen != el { return out }
+            saw_sig_algs = true
+            var si: i64 = 0
+            while si + 2 <= slen {
+                let scheme = hs.read_u16_be(ep + 2 + si)
+                if scheme == SIG_ED25519 { out.allows_ed25519 = true }
+                else if scheme == SIG_ECDSA_SECP256R1_SHA256 { out.allows_p256 = true }
+                si += 2
+            }
+        }
+        ep += el
+    }
+    if !saw_sig_algs {
+        out.err = "tls_cert_request_missing_sig_algs"
+        return out
+    }
+    out.valid = true
+    out.err = ""
+    out
+}
+
+fn tls_build_cert_hs_msg(ctx: Bytes, cert_der: Bytes, cert_offs: Vec, cert_lens: Vec) -> Bytes {
+    var cert_list = Bytes.with_capacity(cert_der.len() + cert_offs.len() * 5)
+    var ci: i64 = 0
+    while ci < cert_offs.len() {
+        let cl = cert_lens[ci]
+        cert_list.push_u24_be(cl)
+        cert_list.push_bytes_slice(cert_der, cert_offs[ci], cl)
+        cert_list.push_u16_be(0)
+        ci += 1
+    }
+    let body_len = 1 + ctx.len() + 3 + cert_list.len()
+    var msg = Bytes.with_capacity(4 + body_len)
+    msg.push(HS_CERTIFICATE)
+    msg.push_u24_be(body_len)
+    msg.push(ctx.len())
+    if ctx.len() > 0 { msg.push_bytes(ctx) }
+    msg.push_u24_be(cert_list.len())
+    if cert_list.len() > 0 { msg.push_bytes(cert_list) }
+    msg
+}
+
+fn is_hrr_random(msg: Bytes, rand_off: i64) -> bool {
+    bytes_eq_hex(msg, rand_off, 32, "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+}
+
+fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig, bind: bool, mut endpoint: Bytes) -> bool {
+    // Parse and verify configured client credentials up front so mismatched or malformed
+    // client certificates/keys always fail closed before sending any handshake bytes.
+    let cli_id = tls_load_client_identity(cfg)
+    if !cli_id.valid {
+        st.err = cli_id.err
+        return false
+    }
+
     let client_rand = crypto.random_bytes(32)
     let session_id = crypto.random_bytes(32)
 
@@ -1655,11 +2171,19 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig) -> bool {
     }
     transcript.push_bytes(hs)
 
-    // Read Certificate (skipping optional CertificateRequest if server sends one)
+    // Read Certificate (and optional CertificateRequest immediately preceding it per RFC 8446 §4.3.2)
     var next_t = tls_read_hs_msg(mut st, mut hs)
     var saw_cert_req = false
-    if next_t == 13 { // CertificateRequest
+    var cert_req = TlsCertRequest {
+        valid: false, err: "", ctx: Bytes.new(), allows_ed25519: false, allows_p256: false,
+    }
+    if next_t == HS_CERTIFICATE_REQUEST {
         saw_cert_req = true
+        cert_req = tls_parse_cert_request(hs)
+        if !cert_req.valid {
+            st.err = cert_req.err
+            return false
+        }
         transcript.push_bytes(hs)
         next_t = tls_read_hs_msg(mut st, mut hs)
     }
@@ -1693,12 +2217,13 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig) -> bool {
     }
     if chain_offs.len() == 0 { st.err = "tls_empty_cert_chain"; return false }
 
-    let leaf = parse_x509(chain_der.slice_copy(chain_offs[0], chain_lens[0]))
+    let leaf_der = chain_der.slice_copy(chain_offs[0], chain_lens[0])
+    let leaf = parse_x509(leaf_der)
     if !leaf.valid { st.err = "tls_invalid_leaf_x509"; return false }
     st.peer_cn = leaf.common_name
 
     if cfg.verify_peer {
-        if !verify_cert_against_pool(chain_der, chain_offs, chain_lens, host, cfg.ca_pem) {
+        if !verify_cert_against_pool(chain_der, chain_offs, chain_lens, host, cfg.ca_pem, cfg.verify_hostname) {
             st.err = "tls_certificate_verify_failed"
             return false
         }
@@ -1743,7 +2268,7 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig) -> bool {
     let c_app_sec = crypto.hkdf_expand_label(hlen, master_sec, "c ap traffic", th_ch_sf, hlen)
     let s_app_sec = crypto.hkdf_expand_label(hlen, master_sec, "s ap traffic", th_ch_sf, hlen)
 
-    // Send middlebox ChangeCipherSpec + encrypted client Finished
+    // Send middlebox ChangeCipherSpec + encrypted client auth flight (Certificate*, CertificateVerify*, Finished)
     var ccs = Bytes.with_capacity(1); ccs.push(1)
     let _ = tls_write_record(mut st, CT_CHANGE_CIPHER_SPEC, ccs, 0, 1)
 
@@ -1752,15 +2277,56 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig) -> bool {
     st.w_seq = 0
     st.encrypted_w = true
 
-    // If server requested a client cert, send empty Certificate message per RFC 8446 §4.4.2
+    var cli_flight = Bytes.with_capacity(if saw_cert_req && cli_id.configured { cli_id.cert_der.len() + 256 } else { 64 })
     if saw_cert_req {
-        var empty_cert = Bytes.with_capacity(8)
-        empty_cert.push(HS_CERTIFICATE)
-        empty_cert.push_u24_be(4)
-        empty_cert.push(0)
-        empty_cert.push_u24_be(0)
-        if !tls_write_record(mut st, CT_HANDSHAKE, empty_cert, 0, empty_cert.len()) { return false }
-        transcript.push_bytes(empty_cert)
+        if !cli_id.configured {
+            // RFC 8446 §4.4.2: send empty Certificate echoing certificate_request_context and omit CertificateVerify
+            let empty_cert = tls_build_cert_hs_msg(cert_req.ctx, Bytes.new(), Vec.new(), Vec.new())
+            transcript.push_bytes(empty_cert)
+            cli_flight.push_bytes(empty_cert)
+        } else {
+            var cli_scheme: i64 = 0
+            if cli_id.key_kind == PUBKEY_ED25519 && cert_req.allows_ed25519 {
+                cli_scheme = SIG_ED25519
+            } else if cli_id.key_kind == PUBKEY_P256 && cert_req.allows_p256 {
+                cli_scheme = SIG_ECDSA_SECP256R1_SHA256
+            } else {
+                tls_send_fatal_alert(mut st, 40) // handshake_failure
+                st.err = "tls_client_sig_alg_unsupported"
+                return false
+            }
+
+            let cli_cert = tls_build_cert_hs_msg(cert_req.ctx, cli_id.cert_der, cli_id.cert_offs, cli_id.cert_lens)
+            transcript.push_bytes(cli_cert)
+            cli_flight.push_bytes(cli_cert)
+
+            let th_before_cli_cv = tls_hash(hlen, transcript)
+            let cv_content = tls_cert_verify_content(false, th_before_cli_cv)
+            var cli_cv_sig = Bytes.with_capacity(72)
+            if cli_scheme == SIG_ED25519 {
+                let sig_b = crypto.ed25519_sign(cli_id.priv_key, cv_content)
+                if sig_b.len() != 64 {
+                    st.err = "tls_client_sign_failed"
+                    return false
+                }
+                cli_cv_sig.push_bytes(sig_b)
+            } else {
+                let sig_b = crypto.p256_ecdsa_sign_der(cli_id.priv_key, crypto.sha256_raw(cv_content))
+                if sig_b.len() == 0 {
+                    st.err = "tls_client_sign_failed"
+                    return false
+                }
+                cli_cv_sig.push_bytes(sig_b)
+            }
+            var cli_cv = Bytes.with_capacity(8 + cli_cv_sig.len())
+            cli_cv.push(HS_CERTIFICATE_VERIFY)
+            cli_cv.push_u24_be(4 + cli_cv_sig.len())
+            cli_cv.push_u16_be(cli_scheme)
+            cli_cv.push_u16_be(cli_cv_sig.len())
+            cli_cv.push_bytes(cli_cv_sig)
+            transcript.push_bytes(cli_cv)
+            cli_flight.push_bytes(cli_cv)
+        }
     }
 
     let th_before_cf = tls_hash(hlen, transcript)
@@ -1769,7 +2335,8 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig) -> bool {
     cf.push(HS_FINISHED)
     cf.push_u24_be(hlen)
     cf.push_bytes(cli_vdata)
-    if !tls_write_record(mut st, CT_HANDSHAKE, cf, 0, cf.len()) {
+    cli_flight.push_bytes(cf)
+    if !tls_write_record(mut st, CT_HANDSHAKE, cli_flight, 0, cli_flight.len()) {
         st.err = "tls_send_client_finished_failed"
         return false
     }
@@ -1781,6 +2348,7 @@ fn tls_client_handshake(mut st: TlsStream, host: str, cfg: TlsConfig) -> bool {
     st.w_secret = c_app_sec
     tls_derive_traffic_keys(cipher, c_app_sec, mut st.w_key, mut st.w_iv)
     st.w_seq = 0
+    if bind { endpoint.push_bytes(tls_server_end_point(leaf_der, leaf.sig_alg)) }
     st.ok = true
     true
 }
@@ -1931,6 +2499,12 @@ fn tls_server_handshake(mut st: TlsStream, cfg: TlsServerConfig) -> bool {
         sel_group = GROUP_X25519
         let pub_b = crypto.x25519_public_key(sk)
         let sh_b = crypto.x25519(sk, cli_x25519)
+        if sh_b.len() != 32 { st.err = "tls_key_exchange_failed"; return false }
+        // RFC 7748 §6.1: reject all-zero shared secret (low-order peer point)
+        var all_zero = true
+        var zi: i64 = 0
+        while zi < 32 { if sh_b[zi] != 0 { all_zero = false; break }; zi += 1 }
+        if all_zero { st.err = "tls_zero_x25519_secret"; return false }
         srv_pub.push_bytes(pub_b)
         shared.push_bytes(sh_b)
     } else if cli_p256.len() == 65 {
@@ -2029,6 +2603,38 @@ fn tls_server_handshake(mut st: TlsStream, cfg: TlsServerConfig) -> bool {
     transcript.push_bytes(ee)
     flight.push_bytes(ee)
 
+    // 3a-bis. Optional CertificateRequest for mutual TLS (RFC 8446 §4.3.2)
+    var req_algs = Vec.new()
+    if cfg.request_client_cert {
+        if cfg.client_sig_algs.len() > 0 {
+            var ai: i64 = 0
+            while ai < cfg.client_sig_algs.len() { req_algs.push(cfg.client_sig_algs[ai]); ai += 1 }
+        } else {
+            req_algs.push(SIG_ECDSA_SECP256R1_SHA256)
+            req_algs.push(SIG_ED25519)
+            req_algs.push(SIG_ECDSA_SECP384R1_SHA384)
+            req_algs.push(SIG_RSA_PSS_RSAE_SHA256)
+            req_algs.push(SIG_RSA_PSS_RSAE_SHA384)
+            req_algs.push(SIG_RSA_PSS_RSAE_SHA512)
+        }
+        var cr_exts = Bytes.with_capacity(6 + req_algs.len() * 2)
+        cr_exts.push_u16_be(EXT_SIGNATURE_ALGS)
+        cr_exts.push_u16_be(2 + req_algs.len() * 2)
+        cr_exts.push_u16_be(req_algs.len() * 2)
+        var ai: i64 = 0
+        while ai < req_algs.len() { cr_exts.push_u16_be(req_algs[ai]); ai += 1 }
+        let ctx_len = if cfg.client_req_ctx.len() > 255 { 255 } else { cfg.client_req_ctx.len() }
+        var cr = Bytes.with_capacity(7 + ctx_len + cr_exts.len())
+        cr.push(HS_CERTIFICATE_REQUEST)
+        cr.push_u24_be(1 + ctx_len + 2 + cr_exts.len())
+        cr.push(ctx_len)
+        if ctx_len > 0 { cr.push_bytes_slice(cfg.client_req_ctx, 0, ctx_len) }
+        cr.push_u16_be(cr_exts.len())
+        cr.push_bytes(cr_exts)
+        transcript.push_bytes(cr)
+        flight.push_bytes(cr)
+    }
+
     // 3b. Pre-built Certificate message (zero per-handshake serialization!)
     transcript.push_bytes(cfg.cert_hs_msg)
     flight.push_bytes(cfg.cert_hs_msg)
@@ -2090,14 +2696,137 @@ fn tls_server_handshake(mut st: TlsStream, cfg: TlsServerConfig) -> bool {
     tls_derive_traffic_keys(cipher, s_app_sec, mut st.w_key, mut st.w_iv)
     st.w_seq = 0
 
-    // 4. Read & verify Client Finished
+    // 4. Read & verify optional client Certificate + CertificateVerify + Client Finished
+    var th_before_cf = th_ch_sf
+    if cfg.request_client_cert {
+        st.peer_cn = ""
+        var cli_cert = Bytes.new()
+        if tls_read_hs_msg(mut st, mut cli_cert) != HS_CERTIFICATE {
+            tls_send_fatal_alert(mut st, 10) // unexpected_message
+            if str.len(st.err) == 0 { st.err = "tls_expected_client_certificate" }
+            return false
+        }
+        if cli_cert.len() < 8 {
+            tls_send_fatal_alert(mut st, 50) // decode_error
+            st.err = "tls_malformed_client_cert"
+            return false
+        }
+        let exp_ctx_len = if cfg.client_req_ctx.len() > 255 { 255 } else { cfg.client_req_ctx.len() }
+        let got_ctx_len = cli_cert[4]
+        if got_ctx_len != exp_ctx_len || 5 + got_ctx_len + 3 > cli_cert.len() {
+            tls_send_fatal_alert(mut st, 47) // illegal_parameter
+            st.err = "tls_client_cert_context_mismatch"
+            return false
+        }
+        if exp_ctx_len > 0 && !cli_cert.slice_eq(5, exp_ctx_len, cfg.client_req_ctx, 0) {
+            tls_send_fatal_alert(mut st, 47)
+            st.err = "tls_client_cert_context_mismatch"
+            return false
+        }
+        let list_off = 5 + got_ctx_len
+        let list_len = (cli_cert[list_off] << 16) | (cli_cert[list_off + 1] << 8) | cli_cert[list_off + 2]
+        var cp = list_off + 3
+        let cend = cp + list_len
+        if cend != cli_cert.len() {
+            tls_send_fatal_alert(mut st, 50)
+            st.err = "tls_malformed_client_cert_list"
+            return false
+        }
+        var c_der = Bytes.with_capacity(list_len)
+        var c_offs = Vec.with_capacity(4)
+        var c_lens = Vec.with_capacity(4)
+        while cp < cend {
+            if cp + 3 > cend {
+                tls_send_fatal_alert(mut st, 50)
+                st.err = "tls_malformed_client_cert_entry"
+                return false
+            }
+            let clen = (cli_cert[cp] << 16) | (cli_cert[cp + 1] << 8) | cli_cert[cp + 2]
+            cp += 3
+            if clen == 0 || cp + clen + 2 > cend {
+                tls_send_fatal_alert(mut st, 50)
+                st.err = "tls_malformed_client_cert_entry"
+                return false
+            }
+            c_offs.push(c_der.len())
+            c_lens.push(clen)
+            c_der.push_bytes_slice(cli_cert, cp, clen)
+            cp += clen
+            let cext_len = cli_cert.read_u16_be(cp)
+            cp += 2
+            if cp + cext_len > cend {
+                tls_send_fatal_alert(mut st, 50)
+                st.err = "tls_malformed_client_cert_entry"
+                return false
+            }
+            cp += cext_len
+        }
+        transcript.push_bytes(cli_cert)
+
+        if c_offs.len() == 0 {
+            if cfg.require_client_cert {
+                tls_send_fatal_alert(mut st, 116) // certificate_required
+                st.err = "tls_client_cert_required"
+                return false
+            }
+        } else {
+            let cli_leaf = parse_x509(c_der.slice_copy(c_offs[0], c_lens[0]))
+            if !cli_leaf.valid {
+                tls_send_fatal_alert(mut st, 42) // bad_certificate
+                st.err = "tls_invalid_client_cert"
+                return false
+            }
+            if str.len(cfg.client_ca_pem) > 0 {
+                if !verify_cert_against_pool(c_der, c_offs, c_lens, "", cfg.client_ca_pem, false) {
+                    tls_send_fatal_alert(mut st, 48) // unknown_ca
+                    st.err = "tls_client_cert_verify_failed"
+                    return false
+                }
+            }
+            let th_before_cli_cv = tls_hash(hlen, transcript)
+            var cli_cv = Bytes.new()
+            if tls_read_hs_msg(mut st, mut cli_cv) != HS_CERTIFICATE_VERIFY {
+                tls_send_fatal_alert(mut st, 10)
+                if str.len(st.err) == 0 { st.err = "tls_expected_client_cert_verify" }
+                return false
+            }
+            if cli_cv.len() < 8 {
+                tls_send_fatal_alert(mut st, 50)
+                st.err = "tls_short_client_cert_verify"
+                return false
+            }
+            let cv_scheme = cli_cv.read_u16_be(4)
+            let cv_slen = cli_cv.read_u16_be(6)
+            if 8 + cv_slen != cli_cv.len() {
+                tls_send_fatal_alert(mut st, 50)
+                st.err = "tls_bad_client_cert_verify_len"
+                return false
+            }
+            var scheme_ok = false
+            var ai: i64 = 0
+            while ai < req_algs.len() {
+                if req_algs[ai] == cv_scheme { scheme_ok = true; break }
+                ai += 1
+            }
+            let cv_sig = cli_cv.slice_copy(8, cv_slen)
+            if !scheme_ok || !tls_verify_cert_verify_role(false, cli_leaf, cv_scheme, cv_sig, th_before_cli_cv) {
+                tls_send_fatal_alert(mut st, 51) // decrypt_error
+                st.err = "tls_bad_client_cert_verify"
+                return false
+            }
+            transcript.push_bytes(cli_cv)
+            st.peer_cn = cli_leaf.common_name
+        }
+        th_before_cf = tls_hash(hlen, transcript)
+    }
+
     var cf = Bytes.new()
     if tls_read_hs_msg(mut st, mut cf) != HS_FINISHED {
         if str.len(st.err) == 0 { st.err = "tls_expected_client_finished" }
         return false
     }
     if cf.len() != 4 + hlen { st.err = "tls_bad_client_finished_len"; return false }
-    let exp_cf = tls_finished_verify_data(hlen, c_hs_sec, th_ch_sf)
+    let exp_cf = tls_finished_verify_data(hlen, c_hs_sec, th_before_cf)
     let cf_vdata = cf.slice_copy(4, hlen)
     if !crypto.ct_eq_bytes(cf_vdata, exp_cf) {
         st.err = "tls_client_finished_mismatch"
@@ -2142,6 +2871,40 @@ fn tls_stream_acquire_fd(fd: i64) -> TlsStream {
 }
 
 impl TlsStream {
+    /// Creates an inert, closed `TlsStream` placeholder with zero buffer pre-allocations and no handshake.
+    pub fn empty() -> TlsStream {
+        TlsStream {
+            sock: TcpStream.from_fd(-1),
+            ok: false,
+            err: "",
+            cipher: 0,
+            alpn_proto: "",
+            peer_cn: "",
+            eof: true,
+            r_secret: Bytes.new(),
+            r_key: Bytes.new(),
+            r_iv: Bytes.new(),
+            r_seq: 0,
+            w_secret: Bytes.new(),
+            w_key: Bytes.new(),
+            w_iv: Bytes.new(),
+            w_seq: 0,
+            encrypted_r: false,
+            encrypted_w: false,
+            rx_wire: Bytes.new(),
+            rx_app: Bytes.new(),
+            hs_buf: Bytes.new(),
+            tx_inner: Bytes.new(),
+            tx_hdr: Bytes.new(),
+            tx_ct: Bytes.new(),
+            tx_wire: Bytes.new(),
+            rx_aad: Bytes.new(),
+            rx_ct: Bytes.new(),
+            rx_inner: Bytes.new(),
+            nonce_buf: Bytes.new(),
+        }
+    }
+
     /// Connects to `host:port` using TLS 1.3 with default OS Root CA verification.
     pub fn connect(host: str, port: i64) -> TlsStream {
         TlsStream.connect_config(host, port, TlsConfig.default())
@@ -2159,7 +2922,19 @@ impl TlsStream {
     /// Performs a TLS 1.3 client handshake over an already-connected `TcpStream`.
     pub fn wrap_client(sock: TcpStream, host: str, cfg: TlsConfig) -> TlsStream {
         var st = tls_stream_empty(sock, "")
-        if !tls_client_handshake(mut st, host, cfg) {
+        var unused = Bytes.new()
+        if !tls_client_handshake(mut st, host, cfg, false, mut unused) {
+            st.sock.close()
+        }
+        st
+    }
+
+    /// Like wrap_client, with the raw RFC 5929 tls-server-end-point digest
+    /// in endpoint. The buffer is empty on failure or an unsupported signature.
+    pub fn wrap_client_bound(sock: TcpStream, host: str, cfg: TlsConfig, mut endpoint: Bytes) -> TlsStream {
+        endpoint.clear()
+        var st = tls_stream_empty(sock, "")
+        if !tls_client_handshake(mut st, host, cfg, true, mut endpoint) {
             st.sock.close()
         }
         st

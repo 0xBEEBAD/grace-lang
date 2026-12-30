@@ -8,6 +8,7 @@
 
 use std.str
 use std.fs
+use std.rt_fs_sys_time.{fs_temp_dir_create}
 use std.ui
 use std.ui.{App, Window, Router, Route, RouteCtx, Signal, StrSignal, Color, Style, UiCanvas, UiEvent}
 use std.web.{UiNode}
@@ -584,8 +585,9 @@ test "server-side rendering (render_ssr, render_ssr_document) and static site pr
     assert str.contains(doc_html, "window.__graceBootWeb({wasmUrl:\"/app.wasm\"});")
 
     // 3. Multi-route static site prerendering (`app.prerender`) including Declarative Shadow DOM WebView!
-    let tmp_dir = "/tmp/grace_ssr_test_out"
-    let _ = fs.remove_all(tmp_dir)
+    let tmp_dir = fs_temp_dir_create("grace_ssr_")
+    assert str.len(tmp_dir) > 0
+    defer { assert fs.remove_all(tmp_dir) }
     let n_written = app.prerender(tmp_dir, "/grace_web.js", "/app.wasm")
     assert n_written == 3
 
@@ -606,8 +608,6 @@ test "server-side rendering (render_ssr, render_ssr_document) and static site pr
 
     assert str.contains(about_f, "<title>About · SsrTest</title>")
     assert str.contains(about_f, "Built with Grace SSR.")
-
-    let _ = fs.remove_all(tmp_dir)
 }
 
 static mut g_test_rpc_store: str = "init"
@@ -1221,7 +1221,9 @@ test "native tabs multi-stack, deep-link pop reconstruction, modal/sheet overlay
     assert cold_router.stack_depth() == 1
 
     // 5. Automatic SSG discovery from declarative Route tree (ZERO manual `router.route(...)` calls!)
-    let ssg_dir = "/tmp/grace_decl_ssg_test"
+    let ssg_dir = fs_temp_dir_create("grace_decl_ssg_")
+    assert str.len(ssg_dir) > 0
+    defer { assert fs.remove_all(ssg_dir) }
     let n_written = app.prerender(ssg_dir, "/grace_web.js", "/app.wasm")
     // Expect: /, /app/feed, /app/feed/alpha, /app/feed/beta, /app/search (sheet /compose excluded!)
     assert n_written == 5

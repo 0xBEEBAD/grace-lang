@@ -1,0 +1,301 @@
+//! HTML shared by native prerendering, live HTTP responses and the browser.
+//! std.ui_pure emits standard elements and collects the stylesheet. Native
+//! canvas drawings and embedded WebViews need their own HTML representation.
+
+use std.str
+use std.json.{JsonBuilder}
+use std.json_pure.{PureJsonDoc}
+use std.ui_pure
+use std.web_pure
+use std.web_pure.{PureUiNode}
+use std.rt_ui_core.{NuiApp, NuiWindow, nui_render, nui_canvas_svg, grace_nui_window_is_dark}
+use std.rt_ui_router.{NuiRouter, nui_route_state}
+
+// Escape after JSON serialization, for both object keys and values. An HTML
+// parser recognizes a closing script tag even inside a quoted JSON string.
+fn script_json(s: str) -> str {
+    let escaped = str.replace_all(s, "</", "<\\/")
+    str.replace_all(escaped, "<!--", "\\u003c!--")
+}
+
+fn hydration(mut out: StringBuilder, mut a: NuiApp, r: NuiRouter, js: str, wasm: str) {
+    if __mem.ptr_of(r) != 0 && r.has_root {
+        let route_json = nui_route_state(r)
+        let state = PureJsonDoc.parse(route_json)
+        let fields = state.keys()
+        for i in 0..fields.len() {
+            let key = fields.get(i)
+            if !a.ssr_data.contains(key) { a.ssr_data.set(key, state.get_str(key)) }
+        }
+    }
+    if a.ssr_data.len() > 0 {
+        var json = JsonBuilder.new()
+        json.begin_obj()
+        let keys = a.ssr_data.keys()
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            let value = a.ssr_data.get(key)
+            json.kv_str(key, value)
+        }
+        json.end_obj()
+        out.push_str("<script id=\"__grace-state\" type=\"application/json\">")
+        let serialized = json.finish()
+        out.push_str(script_json(serialized))
+        out.push_str("</script>\n")
+    }
+    if !str.is_empty(js) && !str.is_empty(wasm) {
+        var url = JsonBuilder.new()
+        url.push_str(wasm)
+        out.push_str("<script src=\"")
+        out.push_str(web_pure.escape_attr(js))
+        out.push_str("\"></script>\n<script>window.__graceBootWeb({wasmUrl:")
+        let encoded = url.finish()
+        out.push_str(script_json(encoded))
+        out.push_str("});</script>\n")
+    }
+}
+
+fn widget_attrs(mut attrs: StringBuilder, node: PureUiNode) {
+    if node.has_prop("id") {
+        var id = node.id()
+        attrs.push_str(" id=\"")
+        attrs.push_str(web_pure.escape_attr(id))
+        attrs.push_byte(34)
+        __rt.str_free(id)
+    }
+    attrs.push_str(" class=\"gr-ui")
+    if node.style() > 0 {
+        attrs.push_str(" gr-s")
+        attrs.push_i64(node.style())
+    }
+    if node.has_prop("class") {
+        var cls = node.class()
+        attrs.push_byte(32)
+        attrs.push_str(web_pure.escape_attr(cls))
+        __rt.str_free(cls)
+    }
+    attrs.push_byte(34)
+}
+
+// Scope document selectors to the declarative shadow tree. Match complete
+// identifiers so classes such as .body-copy and variables remain intact.
+fn shadow_css(mut out: StringBuilder, css: str) {
+    let n = str.len(css)
+    var i = 0
+    while i < n {
+        let prev = if i == 0 { 0 } else { css[i - 1] }
+        if i + 4 <= n && (prev <= 32 || prev == 125 || prev == 44 || prev == 123 || prev == 59) {
+            let next = if i + 4 < n { css[i + 4] } else { 0 }
+            if next == 123 || next == 44 || next <= 32 || next == 46 || next == 58 || next == 62 {
+                let word = str.slice(css, i, i + 4)
+                if str.eq(word, "html") || str.eq(word, "body") {
+                    out.push_str(".grace-wv-body")
+                    i += 4
+                    continue
+                }
+            }
+        }
+        if css[i] == 58 && i + 5 <= n && str.eq(str.slice(css, i, i + 5), ":root") {
+            let next = if i + 5 < n { css[i + 5] } else { 0 }
+            if !(next == 45 || next == 95 || (next >= 48 && next <= 57) ||
+                 (next >= 65 && next <= 90) || (next >= 97 && next <= 122)) {
+                out.push_str(":host")
+                i += 5
+                continue
+            }
+        }
+        out.push_byte(css[i])
+        i += 1
+    }
+}
+
+fn find_tag(lower: str, prefix: str, start: i64) -> i64 {
+    var at = str.find_from(lower, prefix, start)
+    while at >= 0 {
+        let next = at + str.len(prefix)
+        if next == str.len(lower) || lower[next] <= 32 || lower[next] == 62 || lower[next] == 47 { return at }
+        at = str.find_from(lower, prefix, next)
+    }
+    -1
+}
+
+// WebView HTML is app-provided markup. Keep its static body and styles,
+// omitting script blocks even for a fragment with no explicit body.
+fn shadow_content(mut out: StringBuilder, html: str) {
+    let lower = str.to_lower(html)
+    var body = StringBuilder.with_capacity(str.len(html))
+    var css = StringBuilder.new()
+    var pos = 0
+    while pos < str.len(html) {
+        let script = find_tag(lower, "<script", pos)
+        let style = find_tag(lower, "<style", pos)
+        let is_style = style >= 0 && (script < 0 || style < script)
+        let tag = if is_style { style } else { script }
+        if tag < 0 {
+            body.push_slice(html, pos, str.len(html))
+            break
+        }
+        body.push_slice(html, pos, tag)
+        let gt = str.find_from(lower, ">", tag)
+        if gt < 0 { break }
+        let end = find_tag(lower, if is_style { "</style" } else { "</script" }, gt + 1)
+        if end < 0 { break }
+        if is_style {
+            let rules = str.slice(html, gt + 1, end)
+            shadow_css(mut css, rules)
+        }
+        let close = str.find_from(lower, ">", end)
+        if close < 0 { break }
+        pos = close + 1
+    }
+    let stripped = body.finish()
+    let tags = str.to_lower(stripped)
+    let open = find_tag(tags, "<body", 0)
+    let start = if open < 0 { 0 } else { str.find_from(tags, ">", open) + 1 }
+    let close = find_tag(tags, "</body", start)
+    out.push_str("<template shadowrootmode=\"open\"><style>:host{display:block;overflow-y:auto;min-height:0;box-sizing:border-box;}")
+    let rules = css.finish()
+    out.push_str(rules)
+    out.push_str("</style><div class=\"grace-wv-body\">")
+    out.push_slice(stripped, start, if close < 0 { str.len(stripped) } else { close })
+    out.push_str("</div></template>")
+}
+
+pub fn ssr_widget(win: NuiWindow, node: PureUiNode) -> str {
+    var out = StringBuilder.with_capacity(256)
+    var tag = node.tag()
+    defer __rt.str_free(tag)
+    if str.eq(tag, "Canvas") {
+        var svg = nui_canvas_svg(win, node)
+        out.push_str("<svg")
+        widget_attrs(mut out, node)
+        if str.starts_with(svg, "<svg") { out.push_slice(svg, 4, str.len(svg)) }
+        else { out.push_str("></svg>") }
+        if !str.is_empty(svg) { __rt.str_free(svg) }
+        return out.finish()
+    }
+    var html = node.prop("html")
+    var url = node.prop("url")
+    defer __rt.str_free(html)
+    defer __rt.str_free(url)
+    if str.is_empty(html) && !str.is_empty(url) {
+        let scheme = str.to_lower(str.trim(url))
+        if str.starts_with(scheme, "https://") || str.starts_with(scheme, "http://") || !str.contains(url, ":") {
+            out.push_str("<iframe")
+            widget_attrs(mut out, node)
+            out.push_str(" src=\"")
+            out.push_str(web_pure.escape_attr(url))
+            out.push_str("\"></iframe>")
+            return out.finish()
+        }
+    }
+    out.push_str("<div")
+    widget_attrs(mut out, node)
+    out.push_byte(62)
+    shadow_content(mut out, html)
+    out.push_str("</div>")
+    out.finish()
+}
+
+fn page_background(mut out: StringBuilder, win: NuiWindow) {
+    if win.layout.node_count() > 0 {
+        let color = win.layout.style_at(0).bg
+        if (color & 255) >= 128 {
+            ui_pure.color_push_css(mut out, color)
+            return
+        }
+    }
+    out.push_str(if grace_nui_window_is_dark(win) { "#050505" } else { "#fafafa" })
+}
+
+fn document_head(mut out: StringBuilder, win: NuiWindow) {
+    let title = if str.is_empty(win.title) { "Grace" } else { win.title }
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n")
+    out.push_str("<meta name=\"theme-color\" content=\"")
+    page_background(mut out, win)
+    out.push_str("\">\n<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">\n<title>")
+    out.push_str(web_pure.escape_html(title))
+    out.push_str("</title>\n")
+    if !str.is_empty(win.description) {
+        out.push_str("<meta name=\"description\" content=\"")
+        out.push_str(web_pure.escape_attr(win.description))
+        out.push_str("\">\n")
+    }
+    out.push_str("<style id=\"grace-ssr-css\">")
+    render_base_css(mut out, win)
+}
+
+/// The browser and server use the same viewport, typography and widget defaults.
+pub fn render_base_css(mut out: StringBuilder, win: NuiWindow) {
+    out.push_str(":root{color-scheme:")
+    out.push_str(if grace_nui_window_is_dark(win) { "dark" } else { "light" })
+    out.push_str(";--g-sans:Inter,system-ui,sans-serif;--g-mono:'JetBrains Mono',ui-monospace,monospace}")
+    out.push_str("*,*::before,*::after{box-sizing:border-box}html,body{margin:0;min-height:100%;width:100%;font-family:var(--g-sans);background:")
+    page_background(mut out, win)
+    out.push_str("}#grace-root{position:relative;width:100%;height:100vh;height:100dvh;display:flex;flex-direction:column}")
+    out.push_str(":where(.gr-col,.gr-scroll)>:where(.gr-ui){flex-shrink:0}")
+    out.push_str(":where(.gr-ui){font:inherit;color:inherit;margin:0;padding:0;border:0;text-decoration:none}")
+    out.push_str(":where(button.gr-ui){background:transparent;cursor:pointer}:where(.gr-ui:disabled){cursor:default}")
+    out.push_str(":where(input.gr-ui,textarea.gr-ui,progress.gr-ui){accent-color:currentColor}")
+}
+
+// During hydration an element may have inline values for the current
+// style. Give each interactive declaration priority over those base values.
+pub fn render_css(mut out: StringBuilder, css: str) {
+    let n = str.len(css)
+    var state = false
+    var start = 0
+    var i = 0
+    while i < n {
+        let c = css[i]
+        if c == 123 && i >= 6 {
+            state = false
+            if css[i - 6] == 58 {
+                let pseudo = str.slice(css, i - 6, i)
+                state = str.eq(pseudo, ":hover") || str.eq(pseudo, ":focus")
+            } else if i >= 7 && css[i - 7] == 58 {
+                state = str.eq(str.slice(css, i - 7, i), ":active")
+            }
+        } else if c == 125 { state = false }
+        else if state && c == 59 {
+            out.push_slice(css, start, i)
+            out.push_str("!important")
+            start = i
+        }
+        i += 1
+    }
+    out.push_slice(css, start, n)
+}
+
+// render_ssr_parts borrows a widget's markup only until it has copied that
+// element into the body. Keep at most one such string alive per render.
+struct WidgetMarkup { value: str }
+
+pub fn render_html(mut win: NuiWindow, document: bool, js: str, wasm: str) -> str {
+    nui_render(mut win)
+    var css = StringBuilder.with_capacity(1024)
+    var body = StringBuilder.with_capacity(4096)
+    var widget = WidgetMarkup { value: "" }
+    ui_pure.render_ssr_parts(win.tree, mut css, mut body, |node: PureUiNode| {
+        if !str.is_empty(widget.value) { __rt.str_free(widget.value) }
+        widget.value = ssr_widget(win, node)
+        widget.value
+    })
+    if !str.is_empty(widget.value) { __rt.str_free(widget.value) }
+    var out = StringBuilder.with_capacity(css.len() + body.len() + 1536)
+    if document { document_head(mut out, win) }
+    else { out.push_str("<style>") }
+    let rules = css.finish()
+    render_css(mut out, rules)
+    out.push_str("</style>")
+    if document { out.push_str("\n</head>\n<body>\n<div id=\"grace-root\" data-grace-ssr=\"1\">") }
+    let markup = body.finish()
+    out.push_str(markup)
+    if document {
+        out.push_str("</div>\n")
+        hydration(mut out, mut win.app, win.router, js, wasm)
+        out.push_str("</body>\n</html>\n")
+    }
+    out.finish()
+}

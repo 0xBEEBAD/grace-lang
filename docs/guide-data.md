@@ -1,12 +1,12 @@
 # Guide: Data Formats (JSON, TOML, YAML) & SIMD Stdlib
 
-Grace ships a **26-module embedded standard library** with zero external dependencies and hardware-accelerated SIMD kernels across **both x86_64 and ARM64** (runtime-dispatched SSE4.2/AVX2/SHA-NI and ARMv8 NEON/CRC/Crypto).
+Grace embeds its JSON, TOML and YAML parsers and builders in the standard library. They share dotted-path queries and typed accessors. Each parser stores nodes in contiguous buffers and uses `u8x32` operations to scan common byte sequences.
 
-All three major structured data formats — **JSON**, **TOML v1.0.0**, and **YAML 1.2** — share one consistent, zero-copy flat-tape API with dotted path queries, streaming builders, and deterministic RAII cleanup.
+TOML and YAML documents refer to the source string for unescaped text. Keep that string alive while querying the document. JSON documents own a copy of the input bytes. All three formats use additional storage when needed for decoded values or indexes.
 
-## 1. TOML v1.0.0 (`std.toml` — 1.55 GB/s Zero-Copy SIMD)
+## 1. TOML v1.0.0 (`std.toml`)
 
-Import `TomlDoc` and `TomlBuilder` from [std.toml](../std/toml.html) to parse configuration files, manifests, and multi-megabyte tables with a compact 16-byte flat-node tape, automatic lazy O(1) hash indexing on large tables, strict RFC/v1.0.0 validation, and zero-copy JSON transcoding:
+Use `TomlDoc` and `TomlBuilder` from [std.toml](../std/toml.html) for configuration files and manifests. The parser uses 16-byte nodes and builds a hash index for larger tables. You can check validity, query nested fields and convert a document to JSON.
 
 ```grace
 use std.toml
@@ -56,9 +56,9 @@ path = "/api"
 }
 ```
 
-## 2. YAML 1.2 (`std.yaml` — 1.21 GB/s Zero-Copy SIMD)
+## 2. YAML 1.2 (`std.yaml`)
 
-Import `YamlDoc` and `YamlBuilder` from [std.yaml](../std/yaml.html) for full YAML 1.2 support — block & flow collections, literal (`|`, `|-`) and folded (`>`, `>-`) block scalars, anchors (`&base`), aliases (`*base`), merge keys (`<<: *base`), and safe auto-quoting output:
+[std.yaml](../std/yaml.html) provides `YamlDoc` and `YamlBuilder`. The parser supports block and flow collections, literal and folded block scalars, anchors (`&base`), aliases (`*base`) and merge keys (`<<: *base`). The builder quotes ambiguous string values.
 
 ```grace
 use std.yaml
@@ -100,9 +100,9 @@ service:
 }
 ```
 
-## 3. RFC 8259 JSON (`std.json` — 8-Byte Flat-Tape SIMD)
+## 3. RFC 8259 JSON (`std.json`)
 
-Import `JsonDoc` and `JsonBuilder` from [std.json](../std/json.html) for iterative SSE2/NEON JSON parsing, dotted path traversal, minification, and escaped JSON generation:
+Use `JsonDoc` and `JsonBuilder` from [std.json](../std/json.html). The parser stores its structural tape in 8-byte entries. The module also supports validation, minification and escaped JSON generation.
 
 ```grace
 use std.json
@@ -113,7 +113,7 @@ fn main() -> i64 {
     var jb = JsonBuilder.new()
     jb.begin_obj()
     jb.kv_str("lang", "Grace")
-    jb.kv_i64("modules", 26)
+    jb.kv_i64("version", 1)
     jb.key("features")
     jb.begin_arr()
     jb.push_str("comptime")
@@ -128,25 +128,25 @@ fn main() -> i64 {
     let doc = JsonDoc.parse(payload)
     assert doc.is_valid()
     assert doc.get_str("lang") == "Grace"
-    assert doc.get_i64("modules") == 26
+    assert doc.get_i64("version") == 1
     assert doc.get_path("features.0") == "comptime"
     0
 }
 ```
 
-## 4. Hardware-Accelerated Systems Stdlib (x86_64 + ARM64)
+## 4. Systems standard library
 
-Every performance-critical kernel in Grace's standard library uses runtime CPU feature detection (`__get_cpuid` / `getauxval` / `sysctlbyname` / `IsProcessorFeaturePresent`), delivering portable release binaries with full hardware acceleration on **both x86_64 and Apple Silicon / ARM64**:
+The standard library combines algorithms written in Grace with compiler intrinsics for operations such as rotations, population counts and atomic updates. The machine instructions depend on the target.
 
-| Module | Key Types & APIs | Hardware Acceleration |
+| Module | Key types and APIs | Implementation |
 |---|---|---|
-| [std.collections](../std/collections.html) | `Vec`, `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict`, `Deque`, `BinaryHeap` | SSE2 / NEON 16-way SwissTable with `fastrange`, 4-ary prefetched Floyd heap |
-| [std.sort](../std/sort.html) | `sort.asc`, `sort.desc`, `sort.nth_element`, `sort.binary_search` | L1-hot 128-way IPS4o + 2-pass LSD radix sort |
-| [std.crypto](../std/crypto.html) | `crypto.sha256_str/bytes`, `crypto.hmac_sha256_str`, `crypto.chacha20_xor`, `crypto.ct_eq_str` | x86_64 SHA-NI + ARMv8 Crypto (`vsha256*`) |
-| [std.hash](../std/hash.html) | `hash.crc32c_bytes/str`, `hash.wyhash_bytes/str`, `hash.siphash13_bytes`, `hash.fnv1a_bytes` | 4-way SSE4.2 `_mm_crc32_u64` + ARMv8 `crc32cx` |
-| [std.enc](../std/enc.html) | `enc.base64_encode/decode`, `enc.base64url_encode`, `enc.hex_encode/decode` | Muła-Lemire AVX2 + ARM64 NEON 48B↔64B codecs |
-| [std.bits](../std/bits.html) & [std.math](../std/math.html) | `BitSet`, `popcnt`, `clz`, `ctz`, `rotl`, `rotr`, `bswap32/64`, `zigzag_encode` | Hardware bit-manipulation intrinsics |
-| [std.sync](../std/sync.html) | `AtomicI64` (`load`, `store`, `fetch_add`, `fetch_sub`, `cas`) | Lock-free sequentially consistent `stdatomic` |
+| [std.collections](../std/collections.html) | `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict`, `Deque`, `BinaryHeap` | SwissTable maps and sets probe groups of 16 control bytes. `Dict` uses open addressing. |
+| [std.sort](../std/sort.html) | `sort.asc`, `sort.desc`, `sort.nth_element`, `sort.binary_search` | Integer sorting combines pattern-defeating quicksort with radix sorting for larger inputs. |
+| [std.crypto](../std/crypto.html) | `crypto.sha256_str`, `crypto.hmac_sha256_str`, `crypto.chacha20_xor`, `crypto.ct_eq_str` | Grace implementations of hashes, authentication and encryption primitives |
+| [std.hash](../std/hash.html) | `hash.crc32c_str`, `hash.wyhash_bytes`, `hash.siphash13_bytes`, `hash.fnv1a_bytes` | CRC-32C intrinsics, WyHash, SipHash-1-3 and FNV-1a |
+| [std.enc](../std/enc.html) | `enc.base64_encode_str`, `enc.base64_decode`, `enc.base64url_encode_bytes`, `enc.hex_decode` | Hexadecimal, Base64, Base64URL and Base32 codecs |
+| [std.bits](../std/bits.html) and [std.math](../std/math.html) | `BitSet`, `popcnt`, `clz`, `ctz`, `rotl`, `rotr` | Bit manipulation and numeric operations |
+| [std.sync](../std/sync.html) | `AtomicI64` with `load`, `store`, `fetch_add`, `fetch_sub` and `cas` | Atomic operations lowered by the native backend |
 
 ```grace
 use std.crypto
@@ -156,7 +156,7 @@ use std.sort
 use std.collections.{HashMap, BinaryHeap}
 
 fn main() -> i64 {
-    // Hardware-accelerated SHA-256, CRC-32C, and Base64
+    // Hashing, checksums and encoding
     let digest = crypto.sha256_str("grace")
     assert digest.len() == 64
     assert hash.crc32c_str("123456789") == 0xE3069283
@@ -164,7 +164,7 @@ fn main() -> i64 {
     let b64 = enc.base64_encode_str("zero-gc")
     assert b64 == "emVyby1nYw=="
 
-    // SIMD SwissTable + Hybrid IPS4o/Radix Sort + 4-ary Floyd BinaryHeap
+    // Map updates, integer sorting and a priority queue
     var m = HashMap.new()
     m[1] = 40
     m[1] += 2
@@ -182,4 +182,4 @@ fn main() -> i64 {
 }
 ```
 
-See verified head-to-head throughput and peak RSS benchmarks in [Standard Library Overview & Benchmarks](../stdlib.html) and [Grace vs Ichor](../ichor.html), or browse every function signature in the [Searchable Stdlib API Reference](../std/index.html).
+Browse the [standard library overview](../stdlib.html) and the [searchable API reference](../std/index.html) for more functions and signatures.

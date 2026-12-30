@@ -1,123 +1,97 @@
 # Grace
 
-**Effortless speed. Modular safety. Unified effects. 100% self-hosted.**
+Grace is a systems and web programming language with ownership, explicit effects and static checks for bounds and arithmetic. The self-hosted compiler, native runtime and standard library are written in Grace. The compiler generates x86-64 and ARM64 machine code and writes ELF, Mach-O and PE executables directly. It also emits WebAssembly.
 
-Grace is a compiled, zero-GC, capability-tracked systems and web programming language with a **100% self-hosted compiler written in pure Grace** (`compiler/*.grace`) plus a lean C/SIMD runtime (`runtime/*.c`) — zero Rust, zero Node, zero `wasm-ld`.
+[Language tour](docs/tour.md) · [Standard library](STDLIB.md) · [SQLite and PostgreSQL](docs/guide-databases.md) · [Build guide](docs/guide-build.md) · [Examples](examples/) · [Website](https://grace.egoist.dev)
 
-- **Live Website:** [grace.egoist.dev](https://grace.egoist.dev)
-- **User Documentation & Language Tour:** [grace.egoist.dev/docs](https://grace.egoist.dev/docs/) ([`docs/`](docs/))
-- **Searchable Stdlib API Reference (36 modules):** [grace.egoist.dev/std](https://grace.egoist.dev/std/)
-- **Specification & Full EBNF Grammar:** [GRACE.md](GRACE.md) ([grace.egoist.dev/grammar.html](https://grace.egoist.dev/grammar.html))
-- **Standard Library Reference & Benchmarks:** [STDLIB.md](STDLIB.md)
-- **Architectural Comparison (Blood vs. Rust vs. Grace):** [DESIGN.md](DESIGN.md)
-- **Runnable Examples:** [`examples/`](examples/) (`https_ai_stream_and_ws.grace`, `local_ai_engine.grace`, `native_ui_studio.grace`, `web_api_server.grace`, `simd_toml_parser.grace`, `cli_grep_tool.grace`, `ui_and_web_dsl.grace`, `deterministic_sim.grace`, `tailcall_vm.grace`, `wasm_math.grace`)
+## Build from source
 
----
-
-## Documentation & Core Features
-
-| Topic | Documentation |
-|---|---|
-| **Overview & Install** | [docs/index.md](docs/index.md) |
-| **Language Tour (Single Page)** | [docs/tour.md](docs/tour.md) |
-| **Comptime, `include_str` & Tagged Literals (`re"..."`, `sql"..."`)** | [docs/comptime.md](docs/comptime.md) |
-| **Ownership, Split Borrows, Provenance, Arenas & `must`** | [docs/ownership.md](docs/ownership.md) |
-| **Static Verification, Octagon/DBM Prover & `requires` Contracts** | [docs/verification.md](docs/verification.md) |
-| **Algebraic Effects (`abort`/`sync`/`ctl`), Errors & Deterministic Concurrency** | [docs/effects.md](docs/effects.md) |
-| **Tail Calls (`become`), Traits, C FFI (`extern`) & Standalone Wasm32** | [docs/systems.md](docs/systems.md) |
-| **Packages & Third-Party Dependencies (`package.grace` + `grace.lock`)** | [docs/guide-packages.md](docs/guide-packages.md) |
-| **Data Formats (`std.json`, `std.toml`, `std.yaml`) & SIMD Stdlib** | [docs/guide-data.md](docs/guide-data.md) |
-| **Native CLI Tools, Async HTTPS/HTTP2/WS/SSE Servers, Desktop/Web UI & Builds** | [guide-cli.md](docs/guide-cli.md) · [guide-http.md](docs/guide-http.md) · [guide-web-ui.md](docs/guide-web-ui.md) · [guide-native-ui.md](docs/guide-native-ui.md) · [guide-testing.md](docs/guide-testing.md) · [guide-build.md](docs/guide-build.md) |
-
----
-
-## Core Innovations
-
-1. **Comptime, `include_str` & Compile-Time Validated Tagged Literals ([docs/comptime.md](docs/comptime.md)):** Pure `comptime fn`/`comptime {}` syntax, compile-time `const` folding, `.rodata` `include_str("...")` embedding with `.gmeta` hash tracking, static regex & SQL injection validation (`re"..."` -> `invalid_regex`, `sql"..."` -> `sql_injection`), and pure-static `html { ... }` folding.
-2. **Lifetime-Free Modular Provenance & Split Borrows ([docs/ownership.md](docs/ownership.md)):** True zero-copy `&r` references (`ref T of(a, b)`), modular split-borrow projections (`self.{mut rx_bytes, mut frames}`), and NLL active-borrow UAF protection — full memory safety without `'a` lifetime syntax or hidden body inference.
-3. **Unified Typed Algebraic Effects & Deterministic Concurrency ([docs/effects.md](docs/effects.md)):** One orthogonal primitive (`abort`, `sync`, `ctl`) for typed errors, explicit capabilities (`with fs.Read + fs.Write`), scoped arenas (`with Arena.new()`), and native virtual-time deterministic concurrency (`with task.deterministic(seed)`).
-4. **Affine RAII + `must` Obligations + Non-Lexical Last-Use Drops ([docs/ownership.md](docs/ownership.md)):** Deterministic drops at last use (zero GC pauses, minimal Peak RSS), stack-unboxed `Vec`/`Bytes`, niche-optimized recursive enums, and statically checked `must` obligations.
-5. **Octagon/DBM Static Relational Verifier ([docs/verification.md](docs/verification.md)):** Statically proves slice/Vec bounds, non-zero divisors, `requires`/`ensures` contracts, and `check` guards in microseconds without an SMT solver — with sound flow-sensitive invalidation and direct LLVM IR check elision.
-6. **Effect-Verified Supercompiler (`--supercompile`, [docs/guide-build.md](docs/guide-build.md)):** When Grace's effect checker proves a program is pure and closed, `compiler/elf_direct.grace` emits a **142 B+ zero-libc static x86-64 ELF** directly from pure Grace (impure programs safely fall back to native LLVM `-O3`).
-7. **Guaranteed Constant-Stack Tail Calls (`become`, [docs/systems.md](docs/systems.md)):** Lowers to `musttail call fastcc` on LLVM for unbounded VMs/state machines in O(1) stack, plus general O(log N) affine recurrence lowering.
-8. **Unified Compile-Time View DSL (`html { ... }` & `ui { ... }`, [docs/guide-web-ui.md](docs/guide-web-ui.md)):** Pure-static `html { ... }` folds to zero-alloc `.rodata`; dynamic HTML auto-XSS escapes and desugars `island` tags into `<grace-island>` Wasm32 hydration mounts; `ui { ... }` builds retained diffable native widget trees.
-9. **36-Module Zero-Dependency SIMD, AI, UI & Networking Standard Library (`x86_64` + `ARM64`, [STDLIB.md](STDLIB.md)):** 100% pure-Grace **TLS 1.3 + X.509** (`std.tls`, zero OpenSSL/libcurl, works in static musl & all 8 cross-targets), multiplexed **HTTP/2 + HPACK/Huffman** (`std.h2`), **SIMD-masked WebSockets** (`std.ws`), streaming **SSE** (`std.sse`), raw-syscall **`io_uring`/`epoll`/`kqueue`/`WSAPoll`** (`std.net`) powering a multi-worker 56 B-slot slab `HttpServer` (**2.19M req/s** static, **1.95M req/s** dynamic, **1.44M req/s** TLS 1.3 HTTPS, **220 B/conn** / **6.96 MiB** across 20k live sockets), hardware AVX-512 `VAES+VPCLMULQDQ` AES-GCM & `AVX-512-IFMA` Poly1305/X25519/Ed25519, pure-Grace vector search (`std.ann`) & Qwen3.5 GGUF AI inference (`std.gguf`), native cross-platform UI (`std.ui`), zero-copy SIMD `std.toml`/`std.yaml`/`std.json`, SwissTable, `Regex`, and `Cli`.
-10. **Parallel `.gmeta` + `.o` Caching, 8-Target Cross-Compilation & Direct Wasm32 ([docs/guide-build.md](docs/guide-build.md)):** Per-module separate compilation with transitive early-cutoff ABI hashing, multi-core parallel builds, first-class cross-compilation (`--target windows-x64|windows-arm64|linux-arm64|linux-x64-musl|linux-arm64-musl|macos-arm64|macos-x64|wasm32|<triple>`), direct zero-clang WebAssembly 1.0 emission (~0.3 ms), and 100% self-hosted zero-Rust Stage-1 == Stage-2 fixed-point bootstrap.
-
----
-
-## Quick Start
-
-### Install via [mise](https://mise.jdx.dev)
+From the repository root, use a POSIX shell, gzip and standard shell utilities. The bootstrap script unpacks a native compiler seed for your host and compiles [the driver](compiler/main.grace). Seeds cover Linux, macOS and Windows on x86-64 and ARM64. On Windows, run the shell commands from a compatible environment such as Git Bash.
 
 ```sh
-mise use -g github:egoist/grace
+sh bootstrap/build.sh
+export PATH="$PWD/build:$PATH"
 grace --version
 ```
 
-### Build from source (requires only `clang` and `gzip` — zero Rust!)
+Run `sh bootstrap/build.sh --verify` to rebuild the compiler, compare successive generations and run the verification suite. See [builds and cross-testing](docs/guide-build.md) for host requirements and target limits. [GitHub Releases](https://github.com/egoist/grace/releases) also hosts packaged versions. Use a source build to try changes from this checkout.
+
+## Start a project
 
 ```sh
-sh bootstrap/build.sh --verify
-export PATH="$PWD/build:$PATH"
-
-# Create and run a new Grace project
-grace new hello && cd hello
+grace new hello
+cd hello
 grace check src/main.grace
-grace run src/main.grace
-grace build src/main.grace --release -o hello
-grace build src/main.grace --supercompile -o hello-tiny
-
-# Run the full Grace-native test suites
-GRACE_TEST_BIN="$PWD/build/grace" grace test tests/compiler_tests.grace
-grace test tests/stdlib_tests.grace
-grace test tests/view_dsl_tests.grace
-grace test tests/toml_yaml_tests.grace
-GRACE_TEST_BIN="$PWD/build/grace" grace test tests/day_to_day_tests.grace
-
-# Generate searchable HTML / Markdown / JSON API docs from `//!` & `///` comments
-grace doc std -o docs --prefix std. --title "Grace Standard Library"
-grace doc src -o docs --serve --port 4000
-
-# Cross-compile natively to Windows, Linux ARM64/musl, or macOS (auto-uses `zig cc`, macOS `clang -arch`, or `--cc`/`--sysroot`)
-grace build src/main.grace --target windows-x64 --release -o hello.exe
-grace build src/main.grace --target linux-arm64-musl --release -o hello-arm64
-grace build src/main.grace --target macos-arm64 --release -o hello-macos
-
-# Run a real REST JSON + SSR web server (or its built-in live TCP self-test)
-grace run examples/web_api_server.grace -- --self-test
-grace run examples/web_api_server.grace -- --port 8080
-
-# Run a native POSIX regex CLI search tool (file walk or piped stdin)
-grace run examples/cli_grep_tool.grace -- -g "*.grace" -n "pub fn" std
-
-# Build the Grace website + 4 Wasm32 browser islands (~4.3 ms warm, zero Node/wasm-ld)
-grace web build site -o site/dist
-
-# Emit standalone WebAssembly directly (0.3 ms, zero wasm-ld)
-grace build examples/wasm_math.grace --target wasm32 -o math.wasm
+grace run
+grace build --release -o hello
 ```
 
----
+The generated [package manifest](docs/guide-packages.md) selects `src/main.grace` as the default entry point. You can also run a single file without a project. Save this program as `query.grace` and run `grace run query.grace`. It prints `42`.
 
-## Self-Hosted Compiler Layout
+```grace
+use std.sqlite.{Sqlite}
 
-| File | Responsibility |
-|---|---|
-| `compiler/tokens.grace`, `compiler/lexer.grace` | UTF-8 lexer, nestable `/* */`, interpolation (`$x`, `${e}`, `$$`), `r#"..."#`, `"""`, `b"..."`, `c"..."`, `re"..."`/`sql"..."` |
-| `compiler/ast.grace` | Data-Oriented SoA flat `Vec`/`StrVec` AST, canonical module symbol mangling, diagnostics, and DBM proof pools |
-| `compiler/gmeta.grace` | Per-module `.gmeta` export interface serializer/hydrator with transitive early-cutoff ABI & `include_str` hashing |
-| `compiler/parser.grace` | Recursive-descent + Pratt parser, unified View DSL parser, cache-aware `.gmeta` module linker, `include_str` tracker |
-| `compiler/view_dsl.grace` | Compile-time HTML static chunk coalescer, XSS escaper, `island` desugarer, void-element validator |
-| `compiler/checker.grace` | Immutability, move/`take`, `must`, provenance escape, split-borrow, NLL UAF, algebraic effects, `re`/`sql`, & Octagon/DBM prover |
-| `compiler/llvm_runtime.grace`, `compiler/llvm_codegen.grace` | Native LLVM IR emitter (entry-block `alloca` hoisting, stack-unboxed `Vec`/`Bytes`, NLL early drops, inline Arena bump, niche enums, `musttail`, DBM elision, `--portable-ir`) |
-| `compiler/elf_direct.grace` | Effect-verified whole-program purity verifier & direct 142 B+ zero-libc Linux x86-64 ELF-64 emitter (`--supercompile`) |
-| `compiler/build_pipe.grace` | Precompiled runtime cache, per-module `.o` cache with parallel `llc`/`clang -c` workers, deterministic linking, binary cache |
-| `compiler/wasm_codegen.grace` | Direct pure-Grace WebAssembly 1.0 binary emitter (`--target wasm32` & browser islands) |
-| `compiler/docgen.grace` | Built-in `grace doc` API documentation generator (`//!` & `///` extractor, HTML/Markdown/JSON renderer, instant search index, effect pills) |
-| `compiler/pkg.grace` | Declarative `package.grace` manifest, `grace.lock` lockfile, local & Git/GitHub dependency manager (`new`, `add`, `install`, `remove`, `pkg`) |
-| `compiler/fmt_lint_lsp.grace`, `compiler/main.grace` | CLI driver (`new`, `add`, `install`, `remove`, `pkg`, `check`, `test`, `run`, `build`, `web`, `doc`, `fmt`, `lint`, `audit`, `repl`, `lsp`) |
-| `compiler/embedded.grace` | Compile-time `include_str` embedding of all 36 `std/*.grace` modules & 12 `runtime/*.c` kernels |
-| `std/*.grace` | 36-module zero-dependency Grace standard library (pure-Grace TLS 1.3/X.509, HTTP/2, WebSockets, SSE, async `io_uring`/`epoll`/`kqueue`, HTTPS/HTTP server & client, HNSW/IVF-PQ vector search, Qwen3.5 GGUF inference, native UI, SIMD crypto/enc/hash/sort, flat-tape JSON/TOML/YAML, Regex, CLI & ANSI, Web) |
-| `runtime/*.c` | SIMD-accelerated C runtime (x86_64 + ARM64 SwissTable, Base64/UTF-8, SHA-256/384/512, AVX-512 `VAES+VPCLMULQDQ` / AES-NI GCM, AVX-512/AVX2 ChaCha20 & `AVX-512-IFMA` Poly1305/X25519/Ed25519, 4-way CRC-32C, Flat-Tape JSON/TOML/YAML, raw-syscall single-batch `io_uring`/`epoll`/`kqueue`/`WSAPoll`, 56 B-slot multi-worker slab HTTP server, native GTK4/AppKit/Web UI, Arena, Fibers, POSIX/Win32 CLI) |
-| `bootstrap/` | Portable `grace_stage0.ll.gz` seed & zero-Rust `build.sh` fixed-point bootstrap script |
+fn main() {
+    var db = Sqlite.open_memory()
+    defer { db.close() }
+    assert(db.is_valid(), db.last_error())
+
+    var query = db.prepare(sql"SELECT ? + ? AS total")
+    assert(query.is_valid(), query.last_error())
+    let _ = query.reset().arg_i64(20).arg_i64(22)
+    assert(query.step(), query.last_error())
+    println(query.col_i64(0))
+}
+```
+
+`std.sqlite` runs a subset of SQLite SQL in memory and supports compatible SQLite 3 files with rollback journals, WAL and serialized writers. `std.postgres` connects to a running PostgreSQL server. The [database guide](docs/guide-databases.md) covers prepared statements, transactions, SQLite file limits, TLS settings, COPY and connection pools.
+
+## Run examples and tests
+
+Run these commands from the repository root after adding `build` to your path.
+
+```sh
+grace run examples/web_api_server.grace -- --self-test
+grace test tests/stdlib_tests.grace
+grace test tests/db_tests.grace
+grace test tests/native_thread_tests.grace --release
+GRACE_TEST_BIN="$PWD/build/grace" grace test tests/day_to_day_tests.grace
+```
+
+The database suite uses loopback sockets. It adds SQLite CLI interoperability checks when `sqlite3` is installed and live PostgreSQL tests when `GRACE_DB_TEST_URL` points to a test database. The day-to-day suite launches the compiler and uses Git for package tests.
+
+## Choose an output
+
+```sh
+grace build examples/deterministic_sim.grace --release -o build/sim
+grace build examples/deterministic_sim.grace --emit-mir -o build/sim.mir
+grace build examples/deterministic_sim.grace --target windows-x64 -o build/sim.exe
+grace build tests/std_collections_ext_tests.grace --test-runner --target linux-arm64 -o build/arm64-tests
+grace build examples/wasm_math.grace --target wasm32 -o build/math.wasm
+```
+
+Use `grace test` on the host. For a cross-build, run the generated test executable on the target or under an appropriate emulator. Native desktop UI uses GTK 4 on Linux and AppKit on macOS. Windows desktop UI is deferred. Browser UI uses `--target web` and a JavaScript host.
+
+## Explore the language
+
+| Topic | Guides |
+| --- | --- |
+| First steps | [Installation](docs/index.md), [language tour](docs/tour.md), [packages](docs/guide-packages.md) |
+| Memory and control flow | [Ownership, borrows and arenas](docs/ownership.md), [effects and errors](docs/effects.md), [tail calls, traits and FFI](docs/systems.md) |
+| Compile-time checks | [Constants and embedded files](docs/comptime.md), [contracts and static verification](docs/verification.md) |
+| Data and tools | [Standard library](STDLIB.md), [data formats](docs/guide-data.md), [databases](docs/guide-databases.md), [CLI tools](docs/guide-cli.md) |
+| Applications | [HTTP](docs/guide-http.md), [HTML and browser UI](docs/guide-web-ui.md), [desktop UI](docs/guide-native-ui.md) |
+| Development | [Testing and API docs](docs/guide-testing.md), [builds, cache and cross-compilation](docs/guide-build.md), [grammar](GRACE.md) |
+
+## Compiler architecture
+
+| Stage | Implementation |
+| --- | --- |
+| Driver and modules | [CLI](compiler/main.grace), [target selection](compiler/native_target.grace), [package resolution](compiler/pkg.grace) and [embedded sources](compiler/embedded.grace) |
+| Front end | [Lexer](compiler/lexer.grace), [parser and module loading](compiler/parser.grace), [AST and source locations](compiler/ast.grace), [type, borrow, effect and bounds checks](compiler/checker.grace) |
+| Native compilation | [Pipeline](compiler/native.grace) and [whole-program cache](compiler/native_cache.grace). Every native build parses and checks the program before consulting the executable cache. |
+| Intermediate representation | [MIR](compiler/mir.grace), [lowering](compiler/mir_lower.grace), [optimization](compiler/mir_opt.grace) and [runtime symbol resolution](compiler/native_std.grace) |
+| Machine code | [x86-64](compiler/x64_isel.grace) and [ARM64](compiler/arm64_isel.grace) instruction selection, register allocation and encoding |
+| Native executable formats | [x86-64 ELF](compiler/elf_linker.grace), [ARM64 ELF](compiler/arm64_elf.grace), [Mach-O](compiler/macho_linker.grace), [x86-64 PE](compiler/pe_linker.grace) and [ARM64 PE](compiler/arm64_pe.grace) |
+| WebAssembly | [Standalone modules](compiler/wasm_codegen.grace), [browser MIR backend](compiler/mir_wasm.grace), [web packaging](compiler/build_pipe.grace) and [browser host](runtime/ui_web_host.js) |
+| Runtime | [Allocation and startup](std/rt_alloc.grace), [containers, synchronization and threads](std/rt_core.grace), and platform modules under [std](std/) |

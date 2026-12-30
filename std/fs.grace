@@ -3,6 +3,13 @@
 //! All host filesystem access is statically capability-gated (`with fs.Read`, `with fs.Write`)
 //! and seamlessly mockable in tests with `with fs.memory(...)`.
 
+/// Atomically creates a private directory under the system temporary directory.
+/// Returns the path, or an empty string if creation fails. The caller owns
+/// the directory and can release it with `remove_all`.
+pub fn make_temp_dir(prefix: str) -> str with fs.Write {
+    __rt.fs_make_temp_dir(prefix)
+}
+
 /// Reads entire UTF-8 file at `path`.
 pub fn read_text(path: str) -> str with fs.Read {
     __rt.fs_read_text(path)

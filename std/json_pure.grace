@@ -1,0 +1,1833 @@
+//! Grace 100% Pure-Grace High-Performance Flat-Tape JSON Parser & Serializer (`std.json_pure`).
+//!
+//! Zero C JSON runtime (`__rt.json_*` / `__rt.jb_*`) — 100% pure Grace:
+//! - Owns its input bytes (`Bytes.from_str(s)`) — eliminates non-owning slice lifetime hazards
+//! - Compact 8-byte flat-tape RFC 8259 parser (`Vec[i64]`, zero per-node `malloc`)
+//! - Portable 256-bit `u8x32` hardware SIMD string scanning (AVX2 / NEON)
+//! - Full RFC 8259 compliance: `\uXXXX` + UTF-16 surrogate pairs (`\uD800..\uDFFF` -> UTF-8),
+//!   full signed 64-bit integers (`INT64_MIN..INT64_MAX`), exact IEEE-754 `f64`, strict
+//!   rejection of trailing commas, leading zeros, unescaped control chars, trailing garbage,
+//!   and max nesting depth (512)
+//! - Lazy open-addressed hash table for large objects (> 16 keys) giving O(1) lookup with
+//!   zero overhead on small objects
+//! - Streaming `PureJsonBuilder` with chunked SIMD escaping and `pretty(indent)` formatting
+//! - `PureJsonDoc` and `PureJsonBuilder` are RAII-freed automatically at scope exit
+//!
+//! NOTE (staging names): `PureJsonDoc` and `PureJsonBuilder` avoid colliding with the active
+//! compiler's legacy `LK_JSON` / `LK_JSON_BUILDER` hooks while staged in `std/json_pure.grace`.
+//! On cutover to `std/json.grace`, rename `PureJsonDoc` -> `JsonDoc` and `PureJsonBuilder` -> `JsonBuilder`.
+
+use std.str
+use std.json
+use std.rt_json_write.{json_push_escaped}
+use std.bits
+use std.math
+use std.hint
+use std.simd.{u8x32}
+
+// ---------------------------------------------------------------------------
+// 8-Byte Flat-Tape Tag & Packing Constants
+// ---------------------------------------------------------------------------
+// Public kind values: 0=null, 1=bool, 2=int, 3=float, 4=str, 5=array, 6=object
+// Internal extended tags: 8=int64 overflow in `nums`, 9=unescaped str in `slab`
+
+const T_NULL: i64     = 0
+const T_BOOL: i64     = 1
+const T_INT: i64      = 2
+const T_FLOAT: i64    = 3
+const T_STR: i64      = 4
+const T_ARRAY: i64    = 5
+const T_OBJECT: i64   = 6
+const T_INT_BIG: i64  = 8
+const T_STR_SLAB: i64 = 9
+
+const MASK28: i64      = 0x0FFFFFFF
+const MASK29: i64      = 0x1FFFFFFF
+const MASK30: i64      = 0x3FFFFFFF
+const MASK32: i64      = 0xFFFFFFFF
+const MASK60: i64      = 0x0FFFFFFFFFFFFFFF
+const INDEXED_BIT: i64 = 0x0800000000000000 // bit 59 on T_OBJECT header
+
+const INLINE_INT_MIN: i64 = -576460752303423488 // -2^59
+const INLINE_INT_MAX: i64 = 576460752303423487  //  2^59 - 1
+const MAX_NESTING_DEPTH: i64 = 512
+const OBJ_INDEX_THRESHOLD: i64 = 16
+
+// Parse error codes (zero heap allocation on error)
+const ERR_OK: i64                = 0
+const ERR_EMPTY: i64             = 1
+const ERR_TRAILING_GARBAGE: i64  = 2
+const ERR_UNEXPECTED_TOKEN: i64  = 3
+const ERR_UNTERMINATED_STR: i64  = 4
+const ERR_UNESCAPED_CTRL: i64    = 5
+const ERR_INVALID_ESCAPE: i64    = 6
+const ERR_INVALID_UNICODE: i64   = 7
+const ERR_INVALID_SURROGATE: i64 = 8
+const ERR_LEADING_ZERO: i64      = 9
+const ERR_INVALID_NUMBER: i64    = 10
+const ERR_EXPECTED_KEY: i64      = 11
+const ERR_EXPECTED_COLON: i64    = 12
+const ERR_TRAILING_COMMA: i64    = 13
+const ERR_EXPECTED_COMMA_OR_END: i64 = 14
+const ERR_MAX_DEPTH: i64         = 15
+const ERR_INVALID_LITERAL: i64   = 16
+const ERR_UNCLOSED_CONTAINER: i64 = 17
+
+// ---------------------------------------------------------------------------
+// Inline Tape Word Bit-Packing Helpers
+// ---------------------------------------------------------------------------
+
+@inline
+fn jt_tag(w: i64) -> i64 {
+    bits.lshr(w, 60)
+}
+
+@inline
+fn jt_pub_kind(tag: i64) -> i64 {
+    if tag == T_INT_BIG { return 2 }
+    if tag == T_STR_SLAB { return 4 }
+    tag
+}
+
+@inline
+fn jt_pack_str(tag: i64, off: i64, slen: i64) -> i64 {
+    (tag << 60) | ((off & MASK32) << 28) | (slen & MASK28)
+}
+
+@inline
+fn jt_str_off(w: i64) -> i64 {
+    bits.lshr(w, 28) & MASK32
+}
+
+@inline
+fn jt_str_len(w: i64) -> i64 {
+    w & MASK28
+}
+
+@inline
+fn jt_pack_cont(tag: i64, cnt: i64, next_idx: i64) -> i64 {
+    (tag << 60) | ((cnt & MASK29) << 30) | (next_idx & MASK30)
+}
+
+@inline
+fn jt_cont_len(w: i64) -> i64 {
+    bits.lshr(w, 30) & MASK29
+}
+
+@inline
+fn jt_cont_next(w: i64) -> i64 {
+    w & MASK30
+}
+
+@inline
+fn jt_pack_int(v: i64) -> i64 {
+    (T_INT << 60) | (v & MASK60)
+}
+
+@inline
+fn jt_int_inline(w: i64) -> i64 {
+    (w << 4) >> 4
+}
+
+@inline
+fn jt_pack_payload(tag: i64, payload: i64) -> i64 {
+    (tag << 60) | (payload & MASK60)
+}
+
+@inline
+fn jt_payload(w: i64) -> i64 {
+    w & MASK60
+}
+
+@inline
+fn jt_next_of(tape: Vec, idx: i64) -> i64 {
+    let w = tape[idx]
+    let tag = jt_tag(w)
+    if tag == T_ARRAY || tag == T_OBJECT {
+        return jt_cont_next(w)
+    }
+    idx + 1
+}
+
+@inline
+fn is_json_ws(b: i64) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+@inline
+fn hex_nibble(b: i64) -> i64 {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 97 && b <= 102 { return b - 87 }
+    if b >= 65 && b <= 70 { return b - 55 }
+    -1
+}
+
+@inline
+fn hex_digit_lower(v: i64) -> i64 {
+    if v < 10 { return 48 + v }
+    87 + v
+}
+
+// ---------------------------------------------------------------------------
+// SIMD Scanners & Fast IEEE-754 Float Parser
+// ---------------------------------------------------------------------------
+
+@hot
+@inline
+fn skip_ws_bytes(buf: Bytes, start: i64, end: i64) -> i64 {
+    hint.assume(start >= 0)
+    var p = start
+    while p < end {
+        let b = buf[p]
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            p += 1
+        } else {
+            break
+        }
+    }
+    p
+}
+
+@hot
+@inline
+fn scan_str_bytes(buf: Bytes, start: i64, end: i64) -> i64 {
+    hint.assume(start >= 0)
+    let v_q = u8x32.splat(34)
+    let v_bs = u8x32.splat(92)
+    let v_c = u8x32.splat(32)
+    var p = start
+    while p + 32 <= end {
+        let ch = u8x32.load(buf, p)
+        let hit = ch.eq(v_q) | ch.eq(v_bs) | ch.lt(v_c)
+        if hit.any() { return p + hit.first_set() }
+        p += 32
+    }
+    while p < end {
+        let b = buf[p]
+        if b == 34 || b == 92 || b < 32 { return p }
+        p += 1
+    }
+    end
+}
+
+@hot
+@inline
+fn scan_str_raw(s: str, start: i64, end: i64) -> i64 {
+    hint.assume(start >= 0)
+    let v_q = u8x32.splat(34)
+    let v_bs = u8x32.splat(92)
+    let v_c = u8x32.splat(32)
+    var p = start
+    while p + 32 <= end {
+        let ch = u8x32.load_str(s, p)
+        let hit = ch.eq(v_q) | ch.eq(v_bs) | ch.lt(v_c)
+        if hit.any() { return p + hit.first_set() }
+        p += 32
+    }
+    while p < end {
+        let b = s[p]
+        if b == 34 || b == 92 || b < 32 { return p }
+        p += 1
+    }
+    end
+}
+
+fn pow10_exact(e: i64) -> f64 {
+    if e == 0 { return 1.0 }
+    if e == 1 { return 10.0 }
+    if e == 2 { return 100.0 }
+    if e == 3 { return 1000.0 }
+    if e == 4 { return 10000.0 }
+    if e == 5 { return 100000.0 }
+    if e == 6 { return 1000000.0 }
+    if e == 7 { return 10000000.0 }
+    if e == 8 { return 100000000.0 }
+    if e == 9 { return 1000000000.0 }
+    if e == 10 { return 10000000000.0 }
+    if e == 11 { return 100000000000.0 }
+    if e == 12 { return 1000000000000.0 }
+    if e == 13 { return 10000000000000.0 }
+    if e == 14 { return 100000000000000.0 }
+    if e == 15 { return 1000000000000000.0 }
+    if e == 16 { return 10000000000000000.0 }
+    if e == 17 { return 100000000000000000.0 }
+    if e == 18 { return 1000000000000000000.0 }
+    if e == 19 { return 10000000000000000000.0 }
+    if e == 20 { return 100000000000000000000.0 }
+    if e == 21 { return 1000000000000000000000.0 }
+    10000000000000000000000.0
+}
+
+fn parse_f64_bytes(buf: Bytes, start: i64, nlen: i64) -> i64 {
+    // Clinger's exact IEEE-754 fast path: mantissa <= 2^53 - 1 and |exp| <= 22
+    var i: i64 = 0
+    var neg = false
+    if buf[start] == 45 { neg = true; i = 1 }
+    var mant: i64 = 0
+    var frac_digits: i64 = 0
+    var exact_ok = true
+    while i < nlen {
+        let c = buf[start + i]
+        if c >= 48 && c <= 57 {
+            let d = c - 48
+            if exact_ok && mant <= 900719925474099 {
+                let nm = mant * 10 + d
+                if nm <= 9007199254740991 { mant = nm } else { exact_ok = false }
+            } else {
+                exact_ok = false
+            }
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i < nlen && buf[start + i] == 46 {
+        i += 1
+        while i < nlen {
+            let c = buf[start + i]
+            if c >= 48 && c <= 57 {
+                let d = c - 48
+                if exact_ok && mant <= 900719925474099 {
+                    let nm = mant * 10 + d
+                    if nm <= 9007199254740991 {
+                        mant = nm
+                        frac_digits += 1
+                    } else {
+                        exact_ok = false
+                    }
+                } else {
+                    exact_ok = false
+                }
+                i += 1
+            } else {
+                break
+            }
+        }
+    }
+    var exp_val: i64 = 0
+    if i < nlen && (buf[start + i] == 101 || buf[start + i] == 69) {
+        i += 1
+        var eneg = false
+        if i < nlen && (buf[start + i] == 45 || buf[start + i] == 43) {
+            eneg = (buf[start + i] == 45)
+            i += 1
+        }
+        while i < nlen {
+            let c = buf[start + i]
+            if c >= 48 && c <= 57 {
+                if exp_val < 10000 { exp_val = exp_val * 10 + (c - 48) }
+                i += 1
+            } else {
+                break
+            }
+        }
+        if eneg { exp_val = 0 - exp_val }
+    }
+    let total_exp = exp_val - frac_digits
+    if hint.likely(exact_ok && total_exp >= -22 && total_exp <= 22) {
+        var d: f64 = mant as f64
+        if total_exp > 0 { d = d * pow10_exact(total_exp) }
+        else if total_exp < 0 { d = d / pow10_exact(0 - total_exp) }
+        if neg { d = 0.0 - d }
+        return math.f64_to_bits(d)
+    }
+    str.parse_f64_bits(buf.slice_str(start, nlen))
+}
+
+// ---------------------------------------------------------------------------
+// UTF-8 Encoding & String Escaping Helpers
+// ---------------------------------------------------------------------------
+
+@inline
+fn push_utf8_cp(mut out: Bytes, cp: i64) {
+    if cp < 0x80 {
+        out.push(cp)
+    } else if cp < 0x800 {
+        out.push(0xC0 | bits.lshr(cp, 6))
+        out.push(0x80 | (cp & 0x3F))
+    } else if cp < 0x10000 {
+        out.push(0xE0 | bits.lshr(cp, 12))
+        out.push(0x80 | (bits.lshr(cp, 6) & 0x3F))
+        out.push(0x80 | (cp & 0x3F))
+    } else {
+        out.push(0xF0 | bits.lshr(cp, 18))
+        out.push(0x80 | (bits.lshr(cp, 12) & 0x3F))
+        out.push(0x80 | (bits.lshr(cp, 6) & 0x3F))
+        out.push(0x80 | (cp & 0x3F))
+    }
+}
+
+fn sb_push_escaped_str(mut sb: StringBuilder, s: str) {
+    sb.push_byte(34)
+    let slen = str.len(s)
+    var pos: i64 = 0
+    while pos < slen {
+        let hit = scan_str_raw(s, pos, slen)
+        if hit > pos {
+            sb.push_slice(s, pos, hit)
+        }
+        if hit >= slen { break }
+        let c = s[hit]
+        if c == 34 { sb.push_str("\\\"") }
+        else if c == 92 { sb.push_str("\\\\") }
+        else if c == 8 { sb.push_str("\\b") }
+        else if c == 12 { sb.push_str("\\f") }
+        else if c == 10 { sb.push_str("\\n") }
+        else if c == 13 { sb.push_str("\\r") }
+        else if c == 9 { sb.push_str("\\t") }
+        else {
+            sb.push_str("\\u00")
+            sb.push_byte(hex_digit_lower(bits.lshr(c, 4) & 15))
+            sb.push_byte(hex_digit_lower(c & 15))
+        }
+        pos = hit + 1
+    }
+    sb.push_byte(34)
+}
+
+fn sb_push_indent(mut sb: StringBuilder, count: i64) {
+    var i: i64 = 0
+    while i + 8 <= count {
+        sb.push_str("        ")
+        i += 8
+    }
+    while i < count {
+        sb.push_byte(32)
+        i += 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Key Hashing & Equality Helpers for Lazy Large-Object Index
+// ---------------------------------------------------------------------------
+
+@inline
+fn hash_bytes_slice(obj_idx: i64, buf: Bytes, off: i64, slen: i64) -> i64 {
+    var h = bits.mul_wrap(obj_idx ^ 0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9) ^ slen
+    var i: i64 = 0
+    while i < slen {
+        h = bits.mul_wrap(h ^ buf[off + i], 0x100000001B3)
+        i += 1
+    }
+    h = h ^ bits.lshr(h, 30)
+    h = bits.mul_wrap(h, 0xBF58476D1CE4E5B9)
+    h ^ bits.lshr(h, 27)
+}
+
+@inline
+fn hash_str_slice(obj_idx: i64, s: str, off: i64, slen: i64) -> i64 {
+    var h = bits.mul_wrap(obj_idx ^ 0x9E3779B97F4A7C15, 0xBF58476D1CE4E5B9) ^ slen
+    var i: i64 = 0
+    while i < slen {
+        h = bits.mul_wrap(h ^ s[off + i], 0x100000001B3)
+        i += 1
+    }
+    h = h ^ bits.lshr(h, 30)
+    h = bits.mul_wrap(h, 0xBF58476D1CE4E5B9)
+    h ^ bits.lshr(h, 27)
+}
+
+@inline
+fn bytes_slice_eq_str_seg(buf: Bytes, off: i64, slen: i64, s: str, soff: i64, qlen: i64) -> bool {
+    if slen != qlen { return false }
+    if soff == 0 && qlen == str.len(s) {
+        return buf.slice_eq_str(off, slen, s)
+    }
+    var i: i64 = 0
+    while i < slen {
+        if buf[off + i] != s[soff + i] { return false }
+        i += 1
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Public `PureJsonDoc` Struct & Implementation
+// ---------------------------------------------------------------------------
+
+/// Parsed 8-byte flat-tape RFC 8259 JSON document (RAII-freed at scope exit).
+pub struct PureJsonDoc {
+    src: Bytes,
+    tape: Vec,
+    slab: Bytes,
+    nums: Vec,
+    ht: Vec,
+    valid: i64,
+    err_code: i64,
+    err_off: i64,
+}
+
+// Internal string parser: `start` points at opening `"`
+// Returns byte position immediately after closing `"`, or `-1` on error (setting doc.err_code / err_off).
+fn parse_string_node(mut doc: PureJsonDoc, start: i64, end: i64) -> i64 {
+    let src = doc.src
+    if start >= end || src[start] != 34 {
+        doc.err_code = ERR_EXPECTED_KEY
+        doc.err_off = start
+        return -1
+    }
+    let content_start = start + 1
+    var p = scan_str_bytes(src, content_start, end)
+    if p >= end {
+        doc.err_code = ERR_UNTERMINATED_STR
+        doc.err_off = start
+        return -1
+    }
+    let c0 = src[p]
+    // Zero-copy fast path: no backslash escapes!
+    if hint.likely(c0 == 34) {
+        let slen = p - content_start
+        var tape = doc.tape
+        tape.push(jt_pack_str(T_STR, content_start, slen))
+        return p + 1
+    }
+    if c0 < 32 {
+        doc.err_code = ERR_UNESCAPED_CTRL
+        doc.err_off = p
+        return -1
+    }
+
+    // Escaped string slow path: decode once into `doc.slab`
+    var slab = doc.slab
+    let slab_start = slab.len()
+    var seg_start = content_start
+    while true {
+        if p >= end {
+            doc.err_code = ERR_UNTERMINATED_STR
+            doc.err_off = start
+            return -1
+        }
+        let c = src[p]
+        if c == 34 {
+            if p > seg_start {
+                slab.push_bytes_slice(src, seg_start, p - seg_start)
+            }
+            let slab_len = slab.len() - slab_start
+            var tape = doc.tape
+            tape.push(jt_pack_str(T_STR_SLAB, slab_start, slab_len))
+            return p + 1
+        }
+        if c < 32 {
+            doc.err_code = ERR_UNESCAPED_CTRL
+            doc.err_off = p
+            return -1
+        }
+        // Must be backslash `\` (92)
+        if p > seg_start {
+            slab.push_bytes_slice(src, seg_start, p - seg_start)
+        }
+        p += 1
+        if p >= end {
+            doc.err_code = ERR_UNTERMINATED_STR
+            doc.err_off = p
+            return -1
+        }
+        let esc = src[p]
+        p += 1
+        if esc == 34 { slab.push(34) }
+        else if esc == 92 { slab.push(92) }
+        else if esc == 47 { slab.push(47) }
+        else if esc == 98 { slab.push(8) }
+        else if esc == 102 { slab.push(12) }
+        else if esc == 110 { slab.push(10) }
+        else if esc == 114 { slab.push(13) }
+        else if esc == 116 { slab.push(9) }
+        else if esc == 117 {
+            if p + 4 > end {
+                doc.err_code = ERR_INVALID_UNICODE
+                doc.err_off = p - 2
+                return -1
+            }
+            let h0 = hex_nibble(src[p])
+            let h1 = hex_nibble(src[p + 1])
+            let h2 = hex_nibble(src[p + 2])
+            let h3 = hex_nibble(src[p + 3])
+            if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+                doc.err_code = ERR_INVALID_UNICODE
+                doc.err_off = p - 2
+                return -1
+            }
+            let cp = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
+            p += 4
+            if cp >= 0xD800 && cp <= 0xDBFF {
+                // High surrogate MUST be followed by \uDC00..\uDFFF
+                if p + 6 > end || src[p] != 92 || src[p + 1] != 117 {
+                    doc.err_code = ERR_INVALID_SURROGATE
+                    doc.err_off = p - 6
+                    return -1
+                }
+                let l0 = hex_nibble(src[p + 2])
+                let l1 = hex_nibble(src[p + 3])
+                let l2 = hex_nibble(src[p + 4])
+                let l3 = hex_nibble(src[p + 5])
+                if l0 < 0 || l1 < 0 || l2 < 0 || l3 < 0 {
+                    doc.err_code = ERR_INVALID_UNICODE
+                    doc.err_off = p
+                    return -1
+                }
+                let lo = (l0 << 12) | (l1 << 8) | (l2 << 4) | l3
+                if lo < 0xDC00 || lo > 0xDFFF {
+                    doc.err_code = ERR_INVALID_SURROGATE
+                    doc.err_off = p
+                    return -1
+                }
+                p += 6
+                let full_cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                push_utf8_cp(mut slab, full_cp)
+            } else if cp >= 0xDC00 && cp <= 0xDFFF {
+                doc.err_code = ERR_INVALID_SURROGATE
+                doc.err_off = p - 6
+                return -1
+            } else {
+                push_utf8_cp(mut slab, cp)
+            }
+        } else {
+            doc.err_code = ERR_INVALID_ESCAPE
+            doc.err_off = p - 2
+            return -1
+        }
+        seg_start = p
+        p = scan_str_bytes(src, p, end)
+    }
+    -1
+}
+
+// Internal number parser: strict RFC 8259 §6
+fn parse_number_node(mut doc: PureJsonDoc, start: i64, end: i64) -> i64 {
+    let src = doc.src
+    var p = start
+    var neg = false
+    if p < end && src[p] == 45 {
+        neg = true
+        p += 1
+    }
+    if p >= end {
+        doc.err_code = ERR_INVALID_NUMBER
+        doc.err_off = start
+        return -1
+    }
+
+    var uv: i64 = 0
+    var overflow = false
+    var is_i64_min = false
+    let c0 = src[p]
+    if c0 == 48 {
+        p += 1
+        if p < end {
+            let nx = src[p]
+            if nx >= 48 && nx <= 57 {
+                doc.err_code = ERR_LEADING_ZERO
+                doc.err_off = start
+                return -1
+            }
+        }
+    } else if c0 >= 49 && c0 <= 57 {
+        uv = c0 - 48
+        p += 1
+        while p < end {
+            let b = src[p]
+            if b < 48 || b > 57 { break }
+            let d = b - 48
+            if !overflow {
+                if is_i64_min {
+                    overflow = true
+                    is_i64_min = false
+                } else if uv < 922337203685477580 {
+                    uv = uv * 10 + d
+                } else if uv == 922337203685477580 {
+                    if d <= 7 {
+                        uv = uv * 10 + d
+                    } else if neg && d == 8 {
+                        is_i64_min = true
+                    } else {
+                        overflow = true
+                    }
+                } else {
+                    overflow = true
+                }
+            }
+            p += 1
+        }
+    } else {
+        doc.err_code = ERR_INVALID_NUMBER
+        doc.err_off = p
+        return -1
+    }
+
+    var is_float = false
+    if p < end && src[p] == 46 {
+        is_float = true
+        p += 1
+        if p >= end || src[p] < 48 || src[p] > 57 {
+            doc.err_code = ERR_INVALID_NUMBER
+            doc.err_off = p
+            return -1
+        }
+        p += 1
+        while p < end && src[p] >= 48 && src[p] <= 57 {
+            p += 1
+        }
+    }
+    if p < end && (src[p] == 101 || src[p] == 69) {
+        is_float = true
+        p += 1
+        if p < end && (src[p] == 43 || src[p] == 45) {
+            p += 1
+        }
+        if p >= end || src[p] < 48 || src[p] > 57 {
+            doc.err_code = ERR_INVALID_NUMBER
+            doc.err_off = p
+            return -1
+        }
+        p += 1
+        while p < end && src[p] >= 48 && src[p] <= 57 {
+            p += 1
+        }
+    }
+
+    var tape = doc.tape
+    if is_float || overflow {
+        let nlen = p - start
+        let fbits = parse_f64_bytes(src, start, nlen)
+        var nums = doc.nums
+        let nidx = nums.len()
+        nums.push(fbits)
+        nums.push(((start & MASK32) << 28) | (nlen & MASK28))
+        tape.push(jt_pack_payload(T_FLOAT, nidx))
+    } else if is_i64_min {
+        var nums = doc.nums
+        let nidx = nums.len()
+        nums.push(-9223372036854775807 - 1)
+        tape.push(jt_pack_payload(T_INT_BIG, nidx))
+    } else {
+        let ival = if neg { 0 - uv } else { uv }
+        if ival >= INLINE_INT_MIN && ival <= INLINE_INT_MAX {
+            tape.push(jt_pack_int(ival))
+        } else {
+            var nums = doc.nums
+            let nidx = nums.len()
+            nums.push(ival)
+            tape.push(jt_pack_payload(T_INT_BIG, nidx))
+        }
+    }
+    p
+}
+
+// ---------------------------------------------------------------------------
+// Lazy Open-Addressed Hash Index for Large Objects (> 16 keys)
+// ---------------------------------------------------------------------------
+
+fn ht_key_hash(doc: PureJsonDoc, obj_idx: i64, key_idx: i64) -> i64 {
+    let kw = doc.tape[key_idx]
+    let tag = jt_tag(kw)
+    let off = jt_str_off(kw)
+    let slen = jt_str_len(kw)
+    if tag == T_STR {
+        return hash_bytes_slice(obj_idx, doc.src, off, slen)
+    }
+    hash_bytes_slice(obj_idx, doc.slab, off, slen)
+}
+
+fn ht_key_eq_key(doc: PureJsonDoc, k1: i64, k2: i64) -> bool {
+    let w1 = doc.tape[k1]
+    let w2 = doc.tape[k2]
+    let l1 = jt_str_len(w1)
+    let l2 = jt_str_len(w2)
+    if l1 != l2 { return false }
+    let b1 = if jt_tag(w1) == T_STR { doc.src } else { doc.slab }
+    let b2 = if jt_tag(w2) == T_STR { doc.src } else { doc.slab }
+    b1.slice_eq(jt_str_off(w1), l1, b2, jt_str_off(w2))
+}
+
+fn ht_key_eq_seg(doc: PureJsonDoc, key_idx: i64, s: str, soff: i64, qlen: i64) -> bool {
+    let kw = doc.tape[key_idx]
+    let slen = jt_str_len(kw)
+    if slen != qlen { return false }
+    let off = jt_str_off(kw)
+    if jt_tag(kw) == T_STR {
+        return bytes_slice_eq_str_seg(doc.src, off, slen, s, soff, qlen)
+    }
+    bytes_slice_eq_str_seg(doc.slab, off, slen, s, soff, qlen)
+}
+
+@cold
+fn ht_grow(doc: PureJsonDoc, min_cap: i64) {
+    var ht = doc.ht
+    let olen = ht.len()
+    var ocap: i64 = 0
+    var used: i64 = 0
+    if olen > 1 {
+        ocap = olen - 1
+        used = ht[ocap]
+    }
+    var ncap: i64 = 64
+    if ocap > 0 { ncap = ocap * 2 }
+    while ncap < min_cap { ncap = ncap * 2 }
+    let nmask = ncap - 1
+
+    if ocap == 0 {
+        var i: i64 = 0
+        while i <= ncap { ht.push(0); i += 1 }
+        return
+    }
+
+    var old_copy = Vec.with_capacity(used)
+    var i: i64 = 0
+    while i < ocap {
+        let ent = ht[i]
+        if ent != 0 { old_copy.push(ent) }
+        i += 1
+    }
+    ht.clear()
+    i = 0
+    while i <= ncap { ht.push(0); i += 1 }
+
+    let nent = old_copy.len()
+    i = 0
+    while i < nent {
+        let ent = old_copy[i]
+        let obj_idx = bits.lshr(ent, 32)
+        let key_idx = ent & MASK32
+        let h = ht_key_hash(doc, obj_idx, key_idx)
+        var pos = h & nmask
+        while ht[pos] != 0 { pos = (pos + 1) & nmask }
+        ht[pos] = ent
+        i += 1
+    }
+    ht[ncap] = used
+}
+
+fn ht_index_object(doc: PureJsonDoc, obj_idx: i64) {
+    var tape = doc.tape
+    let ow = tape[obj_idx]
+    if (ow & INDEXED_BIT) != 0 { return }
+    tape[obj_idx] = ow | INDEXED_BIT
+
+    let cnt = jt_cont_len(ow)
+    var ht = doc.ht
+    var cap: i64 = if ht.len() > 1 { ht.len() - 1 } else { 0 }
+    var used: i64 = if ht.len() > 1 { ht[cap] } else { 0 }
+    if (used + cnt + 1) * 4 >= cap * 3 {
+        ht_grow(doc, (used + cnt) * 2 + 64)
+        cap = ht.len() - 1
+        used = ht[cap]
+    }
+    let mask = cap - 1
+    let end = jt_cont_next(ow)
+    var i = obj_idx + 1
+    while i < end {
+        let key_idx = i
+        let val_idx = i + 1
+        let h = ht_key_hash(doc, obj_idx, key_idx)
+        var pos = h & mask
+        var exists = false
+        while ht[pos] != 0 {
+            let ent = ht[pos]
+            if bits.lshr(ent, 32) == obj_idx && ht_key_eq_key(doc, ent & MASK32, key_idx) {
+                exists = true
+                break
+            }
+            pos = (pos + 1) & mask
+        }
+        if !exists {
+            ht[pos] = (obj_idx << 32) | key_idx
+            used += 1
+        }
+        i = jt_next_of(tape, val_idx)
+    }
+    ht[cap] = used
+}
+
+fn obj_find_val_seg(doc: PureJsonDoc, obj_idx: i64, s: str, soff: i64, qlen: i64) -> i64 {
+    let tape = doc.tape
+    let ow = tape[obj_idx]
+    if jt_tag(ow) != T_OBJECT { return -1 }
+    let cnt = jt_cont_len(ow)
+    if cnt == 0 { return -1 }
+
+    if cnt > OBJ_INDEX_THRESHOLD {
+        if (ow & INDEXED_BIT) == 0 {
+            ht_index_object(doc, obj_idx)
+        }
+        let ht = doc.ht
+        let cap = ht.len() - 1
+        let mask = cap - 1
+        let h = hash_str_slice(obj_idx, s, soff, qlen)
+        var pos = h & mask
+        while ht[pos] != 0 {
+            let ent = ht[pos]
+            if bits.lshr(ent, 32) == obj_idx {
+                let kidx = ent & MASK32
+                if ht_key_eq_seg(doc, kidx, s, soff, qlen) {
+                    return kidx + 1
+                }
+            }
+            pos = (pos + 1) & mask
+        }
+        return -1
+    }
+
+    // Small object fast linear scan (zero hash-table overhead)
+    let end = jt_cont_next(ow)
+    var i = obj_idx + 1
+    while i < end {
+        let val_idx = i + 1
+        if ht_key_eq_seg(doc, i, s, soff, qlen) {
+            return val_idx
+        }
+        i = jt_next_of(tape, val_idx)
+    }
+    -1
+}
+
+fn arr_find_elem(tape: Vec, arr_idx: i64, target: i64) -> i64 {
+    if target < 0 { return -1 }
+    let aw = tape[arr_idx]
+    if jt_tag(aw) != T_ARRAY { return -1 }
+    if target >= jt_cont_len(aw) { return -1 }
+    let end = jt_cont_next(aw)
+    var i = arr_idx + 1
+    var cur: i64 = 0
+    while i < end {
+        if cur == target { return i }
+        i = jt_next_of(tape, i)
+        cur += 1
+    }
+    -1
+}
+
+fn resolve_path_idx(doc: PureJsonDoc, path: str) -> i64 {
+    if doc.valid == 0 || doc.tape.len() == 0 { return -1 }
+    let plen = str.len(path)
+    if plen == 0 { return -1 }
+    var cur: i64 = 0
+    var pos: i64 = 0
+    while pos <= plen {
+        var dot = pos
+        while dot < plen && path[dot] != 46 { dot += 1 }
+        let slen = dot - pos
+        let tag = jt_tag(doc.tape[cur])
+        if tag == T_OBJECT {
+            let nxt = obj_find_val_seg(doc, cur, path, pos, slen)
+            if nxt < 0 { return -1 }
+            cur = nxt
+        } else if tag == T_ARRAY {
+            if slen <= 0 { return -1 }
+            var target: i64 = 0
+            var k: i64 = 0
+            while k < slen {
+                let c = path[pos + k]
+                if c < 48 || c > 57 { return -1 }
+                target = target * 10 + (c - 48)
+                k += 1
+            }
+            let nxt = arr_find_elem(doc.tape, cur, target)
+            if nxt < 0 { return -1 }
+            cur = nxt
+        } else {
+            return -1
+        }
+        if dot >= plen { break }
+        pos = dot + 1
+    }
+    cur
+}
+
+// ---------------------------------------------------------------------------
+// Node Value Extraction & Serialization Helpers
+// ---------------------------------------------------------------------------
+
+fn node_str_val(doc: PureJsonDoc, idx: i64) -> str {
+    let w = doc.tape[idx]
+    let tag = jt_tag(w)
+    if tag == T_STR {
+        return doc.src.slice_str(jt_str_off(w), jt_str_len(w))
+    }
+    if tag == T_STR_SLAB {
+        return doc.slab.slice_str(jt_str_off(w), jt_str_len(w))
+    }
+    ""
+}
+
+fn node_i64_val(doc: PureJsonDoc, idx: i64) -> i64 {
+    if idx < 0 { return 0 }
+    let w = doc.tape[idx]
+    let tag = jt_tag(w)
+    if tag == T_INT { return jt_int_inline(w) }
+    if tag == T_INT_BIG { return doc.nums[jt_payload(w)] }
+    if tag == T_BOOL { return w & 1 }
+    0
+}
+
+fn node_f64_val(doc: PureJsonDoc, idx: i64) -> f64 {
+    if idx < 0 { return 0.0 }
+    let w = doc.tape[idx]
+    let tag = jt_tag(w)
+    if tag == T_FLOAT { return math.f64_from_bits(doc.nums[jt_payload(w)]) }
+    if tag == T_INT { return jt_int_inline(w) as f64 }
+    if tag == T_INT_BIG { return doc.nums[jt_payload(w)] as f64 }
+    0.0
+}
+
+fn node_bool_val(doc: PureJsonDoc, idx: i64) -> bool {
+    if idx < 0 { return false }
+    let w = doc.tape[idx]
+    jt_tag(w) == T_BOOL && (w & 1) != 0
+}
+
+fn node_path_str(doc: PureJsonDoc, idx: i64) -> str {
+    if idx < 0 { return "" }
+    let w = doc.tape[idx]
+    let tag = jt_tag(w)
+    if tag == T_STR { return doc.src.slice_str(jt_str_off(w), jt_str_len(w)) }
+    if tag == T_STR_SLAB { return doc.slab.slice_str(jt_str_off(w), jt_str_len(w)) }
+    if tag == T_INT { return str.from_i64(jt_int_inline(w)) }
+    if tag == T_INT_BIG { return str.from_i64(doc.nums[jt_payload(w)]) }
+    if tag == T_FLOAT {
+        let nidx = jt_payload(w)
+        let meta = doc.nums[nidx + 1]
+        return doc.src.slice_str(bits.lshr(meta, 28) & MASK32, meta & MASK28)
+    }
+    if tag == T_BOOL {
+        if (w & 1) != 0 { return "true" }
+        return "false"
+    }
+    if tag == T_NULL { return "null" }
+    ""
+}
+
+fn collect_obj_keys(doc: PureJsonDoc, obj_idx: i64) -> StrVec {
+    var out = StrVec.new()
+    if obj_idx < 0 || doc.valid == 0 || doc.tape.len() == 0 { return out }
+    let tape = doc.tape
+    let ow = tape[obj_idx]
+    if jt_tag(ow) != T_OBJECT { return out }
+    let end = jt_cont_next(ow)
+    var i = obj_idx + 1
+    while i < end {
+        out.push(node_str_val(doc, i))
+        i = jt_next_of(tape, i + 1)
+    }
+    out
+}
+
+fn serialize_node_scalar(doc: PureJsonDoc, idx: i64, mut sb: StringBuilder) {
+    let w = doc.tape[idx]
+    let tag = jt_tag(w)
+    if tag == T_NULL {
+        sb.push_str("null")
+    } else if tag == T_BOOL {
+        if (w & 1) != 0 { sb.push_str("true") } else { sb.push_str("false") }
+    } else if tag == T_INT {
+        sb.push_i64(jt_int_inline(w))
+    } else if tag == T_INT_BIG {
+        sb.push_i64(doc.nums[jt_payload(w)])
+    } else if tag == T_FLOAT {
+        let nidx = jt_payload(w)
+        let meta = doc.nums[nidx + 1]
+        sb.push_bytes_slice(doc.src, bits.lshr(meta, 28) & MASK32, meta & MASK28)
+    } else if tag == T_STR {
+        // Raw src slice had zero escapes, so wrap in quotes and bulk copy!
+        sb.push_byte(34)
+        sb.push_bytes_slice(doc.src, jt_str_off(w), jt_str_len(w))
+        sb.push_byte(34)
+    } else if tag == T_STR_SLAB {
+        json_push_escaped(mut sb, doc.slab, jt_str_off(w), jt_str_len(w))
+    }
+}
+
+// Iterative tape serializer supporting both compact (indent == 0) and pretty (indent > 0).
+fn serialize_tape(doc: PureJsonDoc, indent: i64) -> str {
+    if doc.valid == 0 || doc.tape.len() == 0 { return "" }
+    let pretty = indent > 0
+    let tape = doc.tape
+    var sb = StringBuilder.with_capacity(doc.src.len() + 32)
+
+    // Stack frame: 3 parallel Vecs (pos, end, kind: 0=arr, 1=obj)
+    var st_pos = Vec.with_capacity(32)
+    var st_end = Vec.with_capacity(32)
+    var st_obj = Vec.with_capacity(32)
+    var st_first = Vec.with_capacity(32)
+
+    // Emit root value or push root container
+    var cur: i64 = 0
+    while true {
+        let w = tape[cur]
+        let tag = jt_tag(w)
+        if tag == T_OBJECT {
+            let cnt = jt_cont_len(w)
+            if cnt == 0 {
+                sb.push_str("{}")
+            } else {
+                sb.push_byte(123)
+                st_pos.push(cur + 1)
+                st_end.push(jt_cont_next(w))
+                st_obj.push(1)
+                st_first.push(1)
+            }
+        } else if tag == T_ARRAY {
+            let cnt = jt_cont_len(w)
+            if cnt == 0 {
+                sb.push_str("[]")
+            } else {
+                sb.push_byte(91)
+                st_pos.push(cur + 1)
+                st_end.push(jt_cont_next(w))
+                st_obj.push(0)
+                st_first.push(1)
+            }
+        } else {
+            serialize_node_scalar(doc, cur, mut sb)
+        }
+
+        // Advance enclosing containers
+        var advanced = false
+        while st_pos.len() > 0 {
+            let top = st_pos.len() - 1
+            let p = st_pos[top]
+            let e = st_end[top]
+            let is_o = st_obj[top]
+            if p >= e {
+                let _ = st_pos.pop()
+                let _ = st_end.pop()
+                let _ = st_obj.pop()
+                let _ = st_first.pop()
+                if pretty {
+                    sb.push_byte(10)
+                    sb_push_indent(mut sb, st_pos.len() * indent)
+                }
+                if is_o != 0 { sb.push_byte(125) } else { sb.push_byte(93) }
+                continue
+            }
+            if st_first[top] == 0 {
+                sb.push_byte(44)
+            } else {
+                st_first[top] = 0
+            }
+            if pretty {
+                sb.push_byte(10)
+                sb_push_indent(mut sb, st_pos.len() * indent)
+            }
+            if is_o != 0 {
+                // Emit key, then colon, then prepare value at p + 1
+                serialize_node_scalar(doc, p, mut sb)
+                if pretty { sb.push_str(": ") } else { sb.push_byte(58) }
+                let val_idx = p + 1
+                st_pos[top] = jt_next_of(tape, val_idx)
+                cur = val_idx
+            } else {
+                st_pos[top] = jt_next_of(tape, p)
+                cur = p
+            }
+            advanced = true
+            break
+        }
+        if !advanced { break }
+    }
+    sb.finish()
+}
+
+impl PureJsonDoc {
+    /// Parses RFC 8259 JSON string `s` into an owning 8-byte flat-tape `PureJsonDoc`.
+    @hot
+    pub fn parse(s: str) -> PureJsonDoc {
+        let slen = str.len(s)
+        let init_cap = (slen / 5) + 32
+        var doc = PureJsonDoc {
+            src: Bytes.from_str(s),
+            tape: Vec.with_capacity(init_cap),
+            slab: Bytes.new(),
+            nums: Vec.new(),
+            ht: Vec.new(),
+            valid: 0,
+            err_code: ERR_OK,
+            err_off: -1,
+        }
+        let src = doc.src
+        let end = src.len()
+        var p = skip_ws_bytes(src, 0, end)
+        if p >= end {
+            doc.err_code = ERR_EMPTY
+            doc.err_off = p
+            return doc
+        }
+
+        // Iterative container stack: frame = (is_obj << 60) | (count << 30) | id
+        var stk = Vec.with_capacity(32)
+        var tape = doc.tape
+
+        while true {
+            if p >= end {
+                doc.err_code = ERR_UNEXPECTED_TOKEN
+                doc.err_off = p
+                return doc
+            }
+            let c = src[p]
+            if c == 34 {
+                // String
+                let np = parse_string_node(mut doc, p, end)
+                if np < 0 { return doc }
+                p = np
+            } else if (c >= 48 && c <= 57) || c == 45 {
+                // Number
+                let np = parse_number_node(mut doc, p, end)
+                if np < 0 { return doc }
+                p = np
+            } else if c == 123 {
+                // Object `{`
+                if stk.len() >= MAX_NESTING_DEPTH {
+                    doc.err_code = ERR_MAX_DEPTH
+                    doc.err_off = p
+                    return doc
+                }
+                let id = tape.len()
+                tape.push(0)
+                p = skip_ws_bytes(src, p + 1, end)
+                if p >= end {
+                    doc.err_code = ERR_UNCLOSED_CONTAINER
+                    doc.err_off = p
+                    return doc
+                }
+                if src[p] == 125 {
+                    tape[id] = jt_pack_cont(T_OBJECT, 0, tape.len())
+                    p += 1
+                } else {
+                    if src[p] != 34 {
+                        doc.err_code = ERR_EXPECTED_KEY
+                        doc.err_off = p
+                        return doc
+                    }
+                    stk.push((1 << 60) | id)
+                    let np = parse_string_node(mut doc, p, end)
+                    if np < 0 { return doc }
+                    p = skip_ws_bytes(src, np, end)
+                    if p >= end || src[p] != 58 {
+                        doc.err_code = ERR_EXPECTED_COLON
+                        doc.err_off = p
+                        return doc
+                    }
+                    p = skip_ws_bytes(src, p + 1, end)
+                    continue
+                }
+            } else if c == 91 {
+                // Array `[`
+                if stk.len() >= MAX_NESTING_DEPTH {
+                    doc.err_code = ERR_MAX_DEPTH
+                    doc.err_off = p
+                    return doc
+                }
+                let id = tape.len()
+                tape.push(0)
+                p = skip_ws_bytes(src, p + 1, end)
+                if p >= end {
+                    doc.err_code = ERR_UNCLOSED_CONTAINER
+                    doc.err_off = p
+                    return doc
+                }
+                if src[p] == 93 {
+                    tape[id] = jt_pack_cont(T_ARRAY, 0, tape.len())
+                    p += 1
+                } else {
+                    stk.push(id)
+                    continue
+                }
+            } else if c == 116 {
+                // `true`
+                if p + 4 <= end && src[p + 1] == 114 && src[p + 2] == 117 && src[p + 3] == 101 {
+                    tape.push((T_BOOL << 60) | 1)
+                    p += 4
+                } else {
+                    doc.err_code = ERR_INVALID_LITERAL
+                    doc.err_off = p
+                    return doc
+                }
+            } else if c == 102 {
+                // `false`
+                if p + 5 <= end && src[p + 1] == 97 && src[p + 2] == 108 && src[p + 3] == 115 && src[p + 4] == 101 {
+                    tape.push(T_BOOL << 60)
+                    p += 5
+                } else {
+                    doc.err_code = ERR_INVALID_LITERAL
+                    doc.err_off = p
+                    return doc
+                }
+            } else if c == 110 {
+                // `null`
+                if p + 4 <= end && src[p + 1] == 117 && src[p + 2] == 108 && src[p + 3] == 108 {
+                    tape.push(T_NULL << 60)
+                    p += 4
+                } else {
+                    doc.err_code = ERR_INVALID_LITERAL
+                    doc.err_off = p
+                    return doc
+                }
+            } else {
+                doc.err_code = ERR_UNEXPECTED_TOKEN
+                doc.err_off = p
+                return doc
+            }
+
+            // Value completed: unwind finished containers or advance to next sibling
+            var want_next = false
+            while stk.len() > 0 {
+                let top = stk.len() - 1
+                let frame = stk[top]
+                let is_obj = bits.lshr(frame, 60)
+                let cnt = (bits.lshr(frame, 30) & MASK29) + 1
+                let id = frame & MASK30
+                stk[top] = (is_obj << 60) | (cnt << 30) | id
+
+                if p < end && is_json_ws(src[p]) {
+                    p = skip_ws_bytes(src, p, end)
+                }
+                if p >= end {
+                    doc.err_code = ERR_UNCLOSED_CONTAINER
+                    doc.err_off = p
+                    return doc
+                }
+                let sep = src[p]
+                if sep == 44 {
+                    // Comma -> expect another element/pair
+                    p = skip_ws_bytes(src, p + 1, end)
+                    if p >= end {
+                        doc.err_code = ERR_TRAILING_COMMA
+                        doc.err_off = p
+                        return doc
+                    }
+                    if is_obj != 0 {
+                        if src[p] == 125 {
+                            doc.err_code = ERR_TRAILING_COMMA
+                            doc.err_off = p
+                            return doc
+                        }
+                        if src[p] != 34 {
+                            doc.err_code = ERR_EXPECTED_KEY
+                            doc.err_off = p
+                            return doc
+                        }
+                        let np = parse_string_node(mut doc, p, end)
+                        if np < 0 { return doc }
+                        p = skip_ws_bytes(src, np, end)
+                        if p >= end || src[p] != 58 {
+                            doc.err_code = ERR_EXPECTED_COLON
+                            doc.err_off = p
+                            return doc
+                        }
+                        p = skip_ws_bytes(src, p + 1, end)
+                    } else {
+                        if src[p] == 93 {
+                            doc.err_code = ERR_TRAILING_COMMA
+                            doc.err_off = p
+                            return doc
+                        }
+                    }
+                    want_next = true
+                    break
+                }
+                if is_obj != 0 && sep == 125 {
+                    let _ = stk.pop()
+                    tape[id] = jt_pack_cont(T_OBJECT, cnt, tape.len())
+                    p += 1
+                    continue
+                }
+                if is_obj == 0 && sep == 93 {
+                    let _ = stk.pop()
+                    tape[id] = jt_pack_cont(T_ARRAY, cnt, tape.len())
+                    p += 1
+                    continue
+                }
+                doc.err_code = ERR_EXPECTED_COMMA_OR_END
+                doc.err_off = p
+                return doc
+            }
+            if !want_next { break }
+        }
+
+        p = skip_ws_bytes(src, p, end)
+        if p != end {
+            doc.err_code = ERR_TRAILING_GARBAGE
+            doc.err_off = p
+            return doc
+        }
+        doc.valid = 1
+        doc
+    }
+
+    pub fn __drop(mut self) {
+        __rt.bytes_free(self.src)
+        __rt.vec_free(self.tape)
+        __rt.bytes_free(self.slab)
+        __rt.vec_free(self.nums)
+        __rt.vec_free(self.ht)
+    }
+
+    /// Returns `true` if the document parsed as valid RFC 8259 JSON.
+    pub fn is_valid(self) -> bool { self.valid != 0 }
+
+    /// Returns a human-readable syntax error message, or `""` if valid.
+    pub fn error_msg(self) -> str {
+        let c = self.err_code
+        if c == ERR_OK { return "" }
+        if c == ERR_EMPTY { return "empty JSON input" }
+        if c == ERR_TRAILING_GARBAGE { return "unexpected trailing characters after JSON value" }
+        if c == ERR_UNEXPECTED_TOKEN { return "unexpected token while parsing JSON value" }
+        if c == ERR_UNTERMINATED_STR { return "unterminated JSON string literal" }
+        if c == ERR_UNESCAPED_CTRL { return "unescaped control character (< 0x20) in string" }
+        if c == ERR_INVALID_ESCAPE { return "invalid escape sequence in string" }
+        if c == ERR_INVALID_UNICODE { return "invalid \\uXXXX unicode escape in string" }
+        if c == ERR_INVALID_SURROGATE { return "invalid UTF-16 surrogate pair in string" }
+        if c == ERR_LEADING_ZERO { return "leading zeros are not allowed in JSON numbers" }
+        if c == ERR_INVALID_NUMBER { return "malformed JSON number" }
+        if c == ERR_EXPECTED_KEY { return "expected quoted string key in object" }
+        if c == ERR_EXPECTED_COLON { return "expected ':' after object key" }
+        if c == ERR_TRAILING_COMMA { return "trailing comma is not allowed in JSON" }
+        if c == ERR_EXPECTED_COMMA_OR_END { return "expected ',' or closing delimiter" }
+        if c == ERR_MAX_DEPTH { return "maximum JSON nesting depth (512) exceeded" }
+        if c == ERR_INVALID_LITERAL { return "invalid JSON literal (expected true, false, or null)" }
+        if c == ERR_UNCLOSED_CONTAINER { return "unclosed JSON object or array" }
+        "JSON parse error"
+    }
+
+    /// Returns the 0-based byte offset where parsing failed, or `-1` if valid.
+    pub fn error_offset(self) -> i64 {
+        if self.valid != 0 { return -1 }
+        self.err_off
+    }
+
+    /// Returns root JSON value kind (`0=null, 1=bool, 2=int, 3=float, 4=str, 5=array, 6=object`, or `-1`).
+    pub fn root_kind(self) -> i64 {
+        if self.valid == 0 || self.tape.len() == 0 { return -1 }
+        jt_pub_kind(jt_tag(self.tape[0]))
+    }
+
+    /// Returns number of top-level elements (object keys or array items), or `0`.
+    pub fn len(self) -> i64 {
+        if self.valid == 0 || self.tape.len() == 0 { return 0 }
+        let w = self.tape[0]
+        let tag = jt_tag(w)
+        if tag == T_ARRAY || tag == T_OBJECT { return jt_cont_len(w) }
+        0
+    }
+
+    /// Returns total number of parsed tape nodes.
+    pub fn count_nodes(self) -> i64 {
+        if self.valid == 0 { return 0 }
+        self.tape.len()
+    }
+
+    /// Returns `true` if top-level object contains `key`.
+    pub fn has_key(self, key: str) -> bool {
+        if self.valid == 0 || self.tape.len() == 0 { return false }
+        obj_find_val_seg(self, 0, key, 0, str.len(key)) >= 0
+    }
+
+    /// Returns integer value for top-level object key `key` (or `0`).
+    pub fn get_i64(self, key: str) -> i64 {
+        if self.valid == 0 || self.tape.len() == 0 { return 0 }
+        let idx = obj_find_val_seg(self, 0, key, 0, str.len(key))
+        node_i64_val(self, idx)
+    }
+
+    /// Returns floating-point value for top-level object key `key` (or `0.0`).
+    pub fn get_f64(self, key: str) -> f64 {
+        if self.valid == 0 || self.tape.len() == 0 { return 0.0 }
+        let idx = obj_find_val_seg(self, 0, key, 0, str.len(key))
+        node_f64_val(self, idx)
+    }
+
+    /// Returns boolean value for top-level object key `key`.
+    pub fn get_bool(self, key: str) -> bool {
+        if self.valid == 0 || self.tape.len() == 0 { return false }
+        let idx = obj_find_val_seg(self, 0, key, 0, str.len(key))
+        node_bool_val(self, idx)
+    }
+
+    /// Returns unescaped string value for top-level object key `key` (or `""`).
+    pub fn get_str(self, key: str) -> str {
+        if self.valid == 0 || self.tape.len() == 0 { return "" }
+        let idx = obj_find_val_seg(self, 0, key, 0, str.len(key))
+        if idx < 0 { return "" }
+        node_str_val(self, idx)
+    }
+
+    /// Returns all top-level object keys in document order (or empty `StrVec`).
+    pub fn keys(self) -> StrVec {
+        collect_obj_keys(self, 0)
+    }
+
+    /// Returns `true` if dot/index path (e.g. `"users.0.name"`) exists.
+    pub fn has_path(self, path: str) -> bool {
+        resolve_path_idx(self, path) >= 0
+    }
+
+    /// Resolves dot/index path (e.g. `"user.tags.0"`) as a string, or `""`.
+    pub fn get_path(self, path: str) -> str {
+        let idx = resolve_path_idx(self, path)
+        node_path_str(self, idx)
+    }
+
+    /// Resolves dot/index path as an `i64`, or `0`.
+    pub fn get_path_i64(self, path: str) -> i64 {
+        let idx = resolve_path_idx(self, path)
+        node_i64_val(self, idx)
+    }
+
+    /// Resolves dot/index path as an `f64`, or `0.0`.
+    pub fn get_path_f64(self, path: str) -> f64 {
+        let idx = resolve_path_idx(self, path)
+        node_f64_val(self, idx)
+    }
+
+    /// Resolves dot/index path as a `bool`.
+    pub fn get_path_bool(self, path: str) -> bool {
+        let idx = resolve_path_idx(self, path)
+        node_bool_val(self, idx)
+    }
+
+    /// Returns number of children of the object or array at `path` (or `0`).
+    pub fn path_len(self, path: str) -> i64 {
+        let idx = resolve_path_idx(self, path)
+        if idx < 0 { return 0 }
+        let w = self.tape[idx]
+        let tag = jt_tag(w)
+        if tag == T_ARRAY || tag == T_OBJECT { return jt_cont_len(w) }
+        0
+    }
+
+    /// Returns JSON kind tag at `path` (`0=null..6=object`, or `-1` if missing).
+    pub fn path_kind(self, path: str) -> i64 {
+        let idx = resolve_path_idx(self, path)
+        if idx < 0 { return -1 }
+        jt_pub_kind(jt_tag(self.tape[idx]))
+    }
+
+    /// Returns all object keys at `path` in document order (or root keys if `path == ""`).
+    pub fn path_keys(self, path: str) -> StrVec {
+        if str.len(path) == 0 { return collect_obj_keys(self, 0) }
+        let idx = resolve_path_idx(self, path)
+        collect_obj_keys(self, idx)
+    }
+
+    /// Returns integer element at index `idx` of a root JSON array.
+    pub fn at_i64(self, idx: i64) -> i64 {
+        if self.valid == 0 || self.tape.len() == 0 { return 0 }
+        let n = arr_find_elem(self.tape, 0, idx)
+        node_i64_val(self, n)
+    }
+
+    /// Returns floating-point element at index `idx` of a root JSON array.
+    pub fn at_f64(self, idx: i64) -> f64 {
+        if self.valid == 0 || self.tape.len() == 0 { return 0.0 }
+        let n = arr_find_elem(self.tape, 0, idx)
+        node_f64_val(self, n)
+    }
+
+    /// Returns boolean element at index `idx` of a root JSON array.
+    pub fn at_bool(self, idx: i64) -> bool {
+        if self.valid == 0 || self.tape.len() == 0 { return false }
+        let n = arr_find_elem(self.tape, 0, idx)
+        node_bool_val(self, n)
+    }
+
+    /// Returns unescaped string element at index `idx` of a root JSON array.
+    pub fn at_str(self, idx: i64) -> str {
+        if self.valid == 0 || self.tape.len() == 0 { return "" }
+        let n = arr_find_elem(self.tape, 0, idx)
+        if n < 0 { return "" }
+        node_str_val(self, n)
+    }
+
+    /// Serializes this parsed document back into compact RFC 8259 JSON.
+    pub fn to_json(self) -> str {
+        serialize_tape(self, 0)
+    }
+
+    /// Serializes this parsed document into pretty-printed RFC 8259 JSON with `indent` spaces per level.
+    pub fn to_pretty(self, indent: i64) -> str {
+        let ind = if indent < 0 { 0 } else { indent }
+        serialize_tape(self, ind)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public `PureJsonBuilder` Struct & Implementation (Zero `__rt.jb_*`)
+// ---------------------------------------------------------------------------
+
+/// Streaming RFC 8259 JSON serializer with SIMD chunked escaping (RAII-freed at scope exit).
+pub struct PureJsonBuilder {
+    sb: StringBuilder,
+    stack: Bytes,
+    expect_val: i64,
+}
+
+fn jb_before_val(mut jb: PureJsonBuilder) {
+    if jb.expect_val != 0 {
+        jb.expect_val = 0
+        return
+    }
+    var stk = jb.stack
+    let d = stk.len()
+    if d > 0 {
+        if stk[d - 1] != 0 {
+            var sb = jb.sb
+            sb.push_byte(44)
+        }
+        stk[d - 1] = 1
+    }
+}
+
+impl PureJsonBuilder {
+    /// Creates a new empty `PureJsonBuilder`.
+    pub fn new() -> PureJsonBuilder {
+        PureJsonBuilder.with_capacity(128)
+    }
+
+    /// Creates a `PureJsonBuilder` pre-allocated with `cap` bytes.
+    pub fn with_capacity(cap: i64) -> PureJsonBuilder {
+        let c = if cap > 16 { cap } else { 64 }
+        PureJsonBuilder {
+            sb: StringBuilder.with_capacity(c),
+            stack: Bytes.with_capacity(16),
+            expect_val: 0,
+        }
+    }
+
+    pub fn __drop(mut self) {
+        __rt.sb_free(self.sb)
+        __rt.bytes_free(self.stack)
+    }
+
+    /// Opens a JSON object `{`.
+    pub fn begin_obj(mut self) {
+        jb_before_val(mut self)
+        var sb = self.sb
+        sb.push_byte(123)
+        var stk = self.stack
+        stk.push(0)
+    }
+
+    /// Closes the current JSON object `}`.
+    pub fn end_obj(mut self) {
+        var sb = self.sb
+        sb.push_byte(125)
+        var stk = self.stack
+        if stk.len() > 0 { stk.truncate(stk.len() - 1) }
+        self.expect_val = 0
+    }
+
+    /// Opens a JSON array `[`.
+    pub fn begin_arr(mut self) {
+        jb_before_val(mut self)
+        var sb = self.sb
+        sb.push_byte(91)
+        var stk = self.stack
+        stk.push(0)
+    }
+
+    /// Closes the current JSON array `]`.
+    pub fn end_arr(mut self) {
+        var sb = self.sb
+        sb.push_byte(93)
+        var stk = self.stack
+        if stk.len() > 0 { stk.truncate(stk.len() - 1) }
+        self.expect_val = 0
+    }
+
+    /// Writes an object key `"k":` before a nested value (`begin_obj` / `begin_arr`).
+    pub fn key(mut self, k: str) {
+        var stk = self.stack
+        let d = stk.len()
+        var sb = self.sb
+        if d > 0 {
+            if stk[d - 1] != 0 { sb.push_byte(44) }
+            stk[d - 1] = 1
+        }
+        sb_push_escaped_str(mut sb, k)
+        sb.push_byte(58)
+        self.expect_val = 1
+    }
+
+    /// Writes `"k":"v"` (escaping `k` and `v` per RFC 8259).
+    pub fn kv_str(mut self, k: str, v: str) {
+        self.key(k)
+        self.expect_val = 0
+        var sb = self.sb
+        sb_push_escaped_str(mut sb, v)
+    }
+
+    /// Writes `"k":v` for integer `v`.
+    pub fn kv_i64(mut self, k: str, v: i64) {
+        self.key(k)
+        self.expect_val = 0
+        var sb = self.sb
+        sb.push_i64(v)
+    }
+
+    /// Writes `"k":v` for floating-point `v` (emits `null` for NaN/Infinity).
+    pub fn kv_f64(mut self, k: str, v: f64) {
+        self.key(k)
+        self.expect_val = 0
+        var sb = self.sb
+        json.write_f64(mut sb, v)
+    }
+
+    /// Writes `"k":true|false`.
+    pub fn kv_bool(mut self, k: str, v: bool) {
+        self.key(k)
+        self.expect_val = 0
+        var sb = self.sb
+        if v { sb.push_str("true") } else { sb.push_str("false") }
+    }
+
+    /// Writes `"k":null`.
+    pub fn kv_null(mut self, k: str) {
+        self.key(k)
+        self.expect_val = 0
+        var sb = self.sb
+        sb.push_str("null")
+    }
+
+    /// Writes `"k":<raw_json>` verbatim without escaping (`null` if empty).
+    pub fn kv_raw(mut self, k: str, raw_json: str) {
+        self.key(k)
+        self.expect_val = 0
+        var sb = self.sb
+        if str.len(raw_json) > 0 { sb.push_str(raw_json) } else { sb.push_str("null") }
+    }
+
+    /// Appends an escaped string value to the current JSON array.
+    pub fn push_str(mut self, v: str) {
+        jb_before_val(mut self)
+        var sb = self.sb
+        sb_push_escaped_str(mut sb, v)
+    }
+
+    /// Appends an integer value to the current JSON array.
+    pub fn push_i64(mut self, v: i64) {
+        jb_before_val(mut self)
+        var sb = self.sb
+        sb.push_i64(v)
+    }
+
+    /// Appends a floating-point value to the current JSON array (emits `null` for NaN/Infinity).
+    pub fn push_f64(mut self, v: f64) {
+        jb_before_val(mut self)
+        var sb = self.sb
+        json.write_f64(mut sb, v)
+    }
+
+    /// Appends a boolean value to the current JSON array.
+    pub fn push_bool(mut self, v: bool) {
+        jb_before_val(mut self)
+        var sb = self.sb
+        if v { sb.push_str("true") } else { sb.push_str("false") }
+    }
+
+    /// Appends `null` to the current JSON array.
+    pub fn push_null(mut self) {
+        jb_before_val(mut self)
+        var sb = self.sb
+        sb.push_str("null")
+    }
+
+    /// Appends `<raw_json>` verbatim to the current JSON array (`null` if empty).
+    pub fn push_raw(mut self, raw_json: str) {
+        jb_before_val(mut self)
+        var sb = self.sb
+        if str.len(raw_json) > 0 { sb.push_str(raw_json) } else { sb.push_str("null") }
+    }
+
+    /// Returns the compact serialized JSON string.
+    pub fn finish(self) -> str {
+        self.sb.finish()
+    }
+
+    /// Returns the serialized JSON formatted with `indent` spaces per nesting level.
+    pub fn pretty(self, indent: i64) -> str {
+        let raw = self.sb.finish()
+        let doc = PureJsonDoc.parse(raw)
+        if !doc.is_valid() { return raw }
+        doc.to_pretty(indent)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Top-Level Convenience Functions
+// ---------------------------------------------------------------------------
+
+/// Parses `s` into a flat-tape `PureJsonDoc` (RAII-freed on scope exit).
+pub fn parse(s: str) -> PureJsonDoc {
+    PureJsonDoc.parse(s)
+}
+
+/// Validates strict RFC 8259 JSON syntax.
+pub fn validate(s: str) -> bool {
+    let doc = PureJsonDoc.parse(s)
+    doc.is_valid()
+}
+
+/// Minifies JSON `s` by stripping insignificant whitespace outside strings.
+pub fn minify(s: str) -> str {
+    let slen = str.len(s)
+    if slen == 0 { return "" }
+    var sb = StringBuilder.with_capacity(slen)
+    var i: i64 = 0
+    var in_str = false
+    var esc = false
+    var run_start: i64 = 0
+    while i < slen {
+        let c = s[i]
+        if in_str {
+            if esc {
+                esc = false
+            } else if c == 92 {
+                esc = true
+            } else if c == 34 {
+                in_str = false
+            }
+            i += 1
+        } else if c == 32 || c == 9 || c == 10 || c == 13 {
+            if i > run_start {
+                sb.push_slice(s, run_start, i)
+            }
+            i += 1
+            while i < slen && (s[i] == 32 || s[i] == 9 || s[i] == 10 || s[i] == 13) {
+                i += 1
+            }
+            run_start = i
+        } else {
+            if c == 34 { in_str = true }
+            i += 1
+        }
+    }
+    if slen > run_start {
+        sb.push_slice(s, run_start, slen)
+    }
+    sb.finish()
+}
+
+/// Parses JSON `s` and returns pretty-printed RFC 8259 JSON with `indent` spaces per level (or `""` if invalid).
+pub fn pretty(s: str, indent: i64) -> str {
+    let doc = PureJsonDoc.parse(s)
+    doc.to_pretty(indent)
+}
+
+/// Serializes a `Vec[i64]` directly into compact JSON `[a,b,c]`.
+pub fn stringify_i64_vec(v: Vec[i64]) -> str {
+    let n = v.len()
+    var sb = StringBuilder.with_capacity(n * 8 + 4)
+    sb.push_byte(91)
+    var i: i64 = 0
+    while i < n {
+        if i > 0 { sb.push_byte(44) }
+        sb.push_i64(v[i])
+        i += 1
+    }
+    sb.push_byte(93)
+    sb.finish()
+}
+
+/// Creates a new RFC 8259 streaming `PureJsonBuilder` (RAII-freed on scope exit).
+pub fn builder() -> PureJsonBuilder {
+    PureJsonBuilder.new()
+}

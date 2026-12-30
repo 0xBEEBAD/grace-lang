@@ -4,6 +4,8 @@
 //! using SWAR 8-byte whitespace skipping and direct slice references.
 //! `JsonDoc` and `JsonBuilder` are RAII-freed automatically at scope exit.
 
+use std.math
+
 /// Parsed flat-tape RFC 8259 JSON document (RAII-freed at scope exit).
 pub struct JsonDoc
 
@@ -111,4 +113,101 @@ pub fn stringify_i64_vec(v: Vec[i64]) -> str {
 /// Creates a new RFC 8259 streaming `JsonBuilder` (RAII-freed on scope exit).
 pub fn builder() -> JsonBuilder {
     JsonBuilder.new()
+}
+
+// Outside the range of the single-word digit loop below, expand m * 2^-shift
+// in base 10^9. For negative binary exponents use 2^-k = 5^k * 10^-k.
+// Rounding the resulting integer to 17 significant digits suffices for binary64.
+fn json_push_extreme_real(mut sb: StringBuilder, m: i64, shift: i64) {
+    let base: i64 = 1000000000
+    var words = Vec.with_capacity(88)
+    words.push(m % base)
+    if m >= base { words.push(m / base) }
+    var left = math.abs(shift)
+    while left > 0 {
+        let count = math.min(left, if shift > 0 { 12 } else { 29 })
+        let factor = if shift > 0 { math.pow(5, count) } else { 1 << count }
+        var carry: i64 = 0
+        var i: i64 = 0
+        while i < words.len() {
+            let v = words[i] * factor + carry
+            words[i] = v % base
+            carry = v / base
+            i += 1
+        }
+        if carry > 0 { words.push(carry) }
+        left -= count
+    }
+    var exponent = if shift > 0 { 0 - shift } else { 0 }
+    var digits = words.pop()
+    while words.len() > 0 && digits < 1000000000 {
+        digits = digits * base + words.pop()
+    }
+    exponent += words.len() * 9
+    if digits >= 100000000000000000 {
+        digits = (digits + 5) / 10
+        exponent += 1
+    } else if words.len() > 0 {
+        // The top two words contain 10..17 digits. Fill the rest from the third.
+        let tail = words.pop()
+        var divisor = base
+        while digits < 10000000000000000 {
+            digits *= 10
+            divisor /= 10
+            exponent -= 1
+        }
+        digits += (tail + divisor / 2) / divisor
+    }
+    while digits % 10 == 0 { digits /= 10; exponent += 1 }
+    sb.push_i64(digits)
+    if exponent != 0 {
+        sb.push_byte(101) // e
+        sb.push_i64(exponent)
+    }
+}
+
+/// Append a JSON number that round-trips to the same binary64 value.
+/// JSON has no NaN or infinity, so encode these as null.
+@hot
+pub fn write_f64(mut sb: StringBuilder, value: f64) {
+    let raw = math.f64_to_bits(value)
+    let exp = (raw >> 52) & 2047
+    if exp == 2047 { sb.push_str("null"); return }
+    if raw < 0 { sb.push_byte(45) }
+    let frac = raw & 0x000fffffffffffff
+    if exp == 0 && frac == 0 { sb.push_byte(48); return }
+    let m = if exp == 0 { frac } else { frac | 0x0010000000000000 }
+    let shift = 1075 - math.max(exp, 1)
+    // Up to 59 bits, ten times the remainder and the largest decimal
+    // scale needed (10^18) both fit in a signed 64-bit word.
+    if shift < 0 || shift > 59 {
+        json_push_extreme_real(mut sb, m, shift)
+        return
+    }
+    sb.push_i64(m >> shift)
+    let denom = 1 << shift
+    var rem = m & (denom - 1)
+    if rem == 0 { return }
+
+    // Long division by a power of two. Stop as soon as rounding down or up
+    // is inside half an ulp. Exact midpoints belong to even significands.
+    // Below a power of two the gap to the preceding float is half as wide.
+    var digits: i64 = 0
+    var scale: i64 = 1
+    while true {
+        rem *= 10
+        scale *= 10
+        digits = digits * 10 + (rem >> shift)
+        rem = rem & (denom - 1)
+        let bound = scale - (m & 1)
+        let down = rem * (if frac == 0 { 4 } else { 2 }) <= bound
+        let up = (denom - rem) * 2 <= bound
+        if down || up {
+            if up && (!down || rem * 2 > denom || (rem * 2 == denom && (digits & 1) != 0)) { digits += 1 }
+            break
+        }
+    }
+    sb.push_byte(46)
+    while scale > 10 && digits < scale / 10 { sb.push_byte(48); scale /= 10 }
+    sb.push_i64(digits)
 }

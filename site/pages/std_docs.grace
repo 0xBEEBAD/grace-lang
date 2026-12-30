@@ -7,47 +7,6 @@ use theme.*
 use content.*
 use components.*
 
-pub const STD_COUNT: i64 = 36
-
-pub fn std_slug(idx: i64) -> str {
-    if idx == 0  { return "ann" }
-    if idx == 1  { return "bits" }
-    if idx == 2  { return "bytes" }
-    if idx == 3  { return "cli" }
-    if idx == 4  { return "collections" }
-    if idx == 5  { return "crypto" }
-    if idx == 6  { return "effects" }
-    if idx == 7  { return "enc" }
-    if idx == 8  { return "fs" }
-    if idx == 9  { return "gguf" }
-    if idx == 10 { return "h2" }
-    if idx == 11 { return "hash" }
-    if idx == 12 { return "hint" }
-    if idx == 13 { return "http" }
-    if idx == 14 { return "io" }
-    if idx == 15 { return "json" }
-    if idx == 16 { return "math" }
-    if idx == 17 { return "mem" }
-    if idx == 18 { return "net" }
-    if idx == 19 { return "prelude" }
-    if idx == 20 { return "rand" }
-    if idx == 21 { return "regex" }
-    if idx == 22 { return "simd" }
-    if idx == 23 { return "sort" }
-    if idx == 24 { return "sse" }
-    if idx == 25 { return "str" }
-    if idx == 26 { return "sync" }
-    if idx == 27 { return "sys" }
-    if idx == 28 { return "test" }
-    if idx == 29 { return "time" }
-    if idx == 30 { return "tls" }
-    if idx == 31 { return "toml" }
-    if idx == 32 { return "ui" }
-    if idx == 33 { return "web" }
-    if idx == 34 { return "ws" }
-    "yaml"
-}
-
 pub fn std_name(idx: i64) -> str {
     str.concat("std.", std_slug(idx))
 }
@@ -62,6 +21,7 @@ pub fn find_std_index(slug: str) -> i64 {
     if str.starts_with(clean, "std.") { clean = str.slice(clean, 4, clean.len()) }
     if str.ends_with(clean, ".html") { clean = str.slice(clean, 0, clean.len() - 5) }
     if str.ends_with(clean, ".md") { clean = str.slice(clean, 0, clean.len() - 3) }
+    if str.ends_with(clean, ".grace") { clean = str.slice(clean, 0, clean.len() - 6) }
     var i: i64 = 0
     while i < STD_COUNT {
         if str.eq(std_slug(i), clean) { return i }
@@ -71,42 +31,56 @@ pub fn find_std_index(slug: str) -> i64 {
 }
 
 pub fn std_md(idx: i64) -> str {
-    if idx == 0  { return include_str("docs/std/ann.md") }
-    if idx == 1  { return include_str("docs/std/bits.md") }
-    if idx == 2  { return include_str("docs/std/bytes.md") }
-    if idx == 3  { return include_str("docs/std/cli.md") }
-    if idx == 4  { return include_str("docs/std/collections.md") }
-    if idx == 5  { return include_str("docs/std/crypto.md") }
-    if idx == 6  { return include_str("docs/std/effects.md") }
-    if idx == 7  { return include_str("docs/std/enc.md") }
-    if idx == 8  { return include_str("docs/std/fs.md") }
-    if idx == 9  { return include_str("docs/std/gguf.md") }
-    if idx == 10 { return include_str("docs/std/h2.md") }
-    if idx == 11 { return include_str("docs/std/hash.md") }
-    if idx == 12 { return include_str("docs/std/hint.md") }
-    if idx == 13 { return include_str("docs/std/http.md") }
-    if idx == 14 { return include_str("docs/std/io.md") }
-    if idx == 15 { return include_str("docs/std/json.md") }
-    if idx == 16 { return include_str("docs/std/math.md") }
-    if idx == 17 { return include_str("docs/std/mem.md") }
-    if idx == 18 { return include_str("docs/std/net.md") }
-    if idx == 19 { return include_str("docs/std/prelude.md") }
-    if idx == 20 { return include_str("docs/std/rand.md") }
-    if idx == 21 { return include_str("docs/std/regex.md") }
-    if idx == 22 { return include_str("docs/std/simd.md") }
-    if idx == 23 { return include_str("docs/std/sort.md") }
-    if idx == 24 { return include_str("docs/std/sse.md") }
-    if idx == 25 { return include_str("docs/std/str.md") }
-    if idx == 26 { return include_str("docs/std/sync.md") }
-    if idx == 27 { return include_str("docs/std/sys.md") }
-    if idx == 28 { return include_str("docs/std/test.md") }
-    if idx == 29 { return include_str("docs/std/time.md") }
-    if idx == 30 { return include_str("docs/std/tls.md") }
-    if idx == 31 { return include_str("docs/std/toml.md") }
-    if idx == 32 { return include_str("docs/std/ui.md") }
-    if idx == 33 { return include_str("docs/std/web.md") }
-    if idx == 34 { return include_str("docs/std/ws.md") }
-    include_str("docs/std/yaml.md")
+    let slug = std_slug(idx)
+    if slug == "ann" { return include_str("docs/std/ann.md") }
+    if slug == "bigint" { return include_str("docs/std/bigint.md") }
+    if slug == "bits" { return include_str("docs/std/bits.md") }
+    if slug == "bytes" { return include_str("docs/std/bytes.md") }
+    if slug == "cli" { return include_str("docs/std/cli.md") }
+    if slug == "collections" { return include_str("docs/std/collections.md") }
+    if slug == "collections_ext" { return include_str("docs/std/collections_ext.md") }
+    if slug == "compress" { return include_str("docs/std/compress.md") }
+    if slug == "crypto" { return include_str("docs/std/crypto.md") }
+    if slug == "csv" { return include_str("docs/std/csv.md") }
+    if slug == "datetime" { return include_str("docs/std/datetime.md") }
+    if slug == "effects" { return include_str("docs/std/effects.md") }
+    if slug == "enc" { return include_str("docs/std/enc.md") }
+    if slug == "fs" { return include_str("docs/std/fs.md") }
+    if slug == "gguf" { return include_str("docs/std/gguf.md") }
+    if slug == "h2" { return include_str("docs/std/h2.md") }
+    if slug == "hash" { return include_str("docs/std/hash.md") }
+    if slug == "hint" { return include_str("docs/std/hint.md") }
+    if slug == "http" { return include_str("docs/std/http.md") }
+    if slug == "io" { return include_str("docs/std/io.md") }
+    if slug == "json" { return include_str("docs/std/json.md") }
+    if slug == "log" { return include_str("docs/std/log.md") }
+    if slug == "math" { return include_str("docs/std/math.md") }
+    if slug == "mem" { return include_str("docs/std/mem.md") }
+    if slug == "net" { return include_str("docs/std/net.md") }
+    if slug == "postgres" { return include_str("docs/std/postgres.md") }
+    if slug == "prelude" { return include_str("docs/std/prelude.md") }
+    if slug == "rand" { return include_str("docs/std/rand.md") }
+    if slug == "regex" { return include_str("docs/std/regex.md") }
+    if slug == "simd" { return include_str("docs/std/simd.md") }
+    if slug == "sort" { return include_str("docs/std/sort.md") }
+    if slug == "sqlite" { return include_str("docs/std/sqlite.md") }
+    if slug == "sse" { return include_str("docs/std/sse.md") }
+    if slug == "str" { return include_str("docs/std/str.md") }
+    if slug == "sync" { return include_str("docs/std/sync.md") }
+    if slug == "sync_ext" { return include_str("docs/std/sync_ext.md") }
+    if slug == "sys" { return include_str("docs/std/sys.md") }
+    if slug == "test" { return include_str("docs/std/test.md") }
+    if slug == "thread" { return include_str("docs/std/thread.md") }
+    if slug == "time" { return include_str("docs/std/time.md") }
+    if slug == "tls" { return include_str("docs/std/tls.md") }
+    if slug == "toml" { return include_str("docs/std/toml.md") }
+    if slug == "ui" { return include_str("docs/std/ui.md") }
+    if slug == "url" { return include_str("docs/std/url.md") }
+    if slug == "uuid" { return include_str("docs/std/uuid.md") }
+    if slug == "web" { return include_str("docs/std/web.md") }
+    if slug == "ws" { return include_str("docs/std/ws.md") }
+    if slug == "yaml" { return include_str("docs/std/yaml.md") }
+    ""
 }
 
 fn std_sidebar_link(id: str, label: str, href: str, active: bool) -> UiNode {
@@ -135,7 +109,7 @@ pub fn build_std_layout(vw: f64, cur: i64, filter_sig: StrSignal, nav_open: Sign
     if vw < 860.0 {
         let is_open = nav_open.get_bool()
         let sticky_top: f64 = if vw < 640.0 { 60.0 } else { 76.0 }
-        let cur_lbl = if cur < 0 { "Overview (36)" } else { std_name(cur) }
+        let cur_lbl = if cur < 0 { "Overview" } else { std_name(cur) }
         let mod_cols: i64 = if vw < 520.0 { 2 } else { 3 }
         return ui {
             VStack(gap: 0, style: Style.new().grow(1).w_full().bg(c_bg())) {
@@ -165,7 +139,7 @@ pub fn build_std_layout(vw: f64, cur: i64, filter_sig: StrSignal, nav_open: Sign
                             style: Style.new().w_full().h(38).px(12).radius(0).mono().font_size(13).bg(c_bg()).color(c_ink()).border(1, c_line2()).focus(Style.new().border_color(c_accent())),
                             on_change: |v| { filter_sig.set(v) }
                         )
-                        Text(style: Style.new().mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "STANDARD LIBRARY (36)" }
+                        Text(style: Style.new().mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "STANDARD LIBRARY" }
                         Grid(cols: mod_cols, gap: 4, style: Style.new().w_full()) {
                             @std_sidebar_link("std-m-all", "Overview", "/std", cur < 0)
                             for i in 0..STD_COUNT {
@@ -197,7 +171,7 @@ pub fn build_std_layout(vw: f64, cur: i64, filter_sig: StrSignal, nav_open: Sign
                         on_change: |v| { filter_sig.set(v) }
                     )
                     VStack(gap: 2, style: Style.new().w_full()) {
-                        Text(style: Style.new().pb(6).mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "STANDARD LIBRARY (36)" }
+                        Text(style: Style.new().pb(6).mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "STANDARD LIBRARY" }
                         @std_sidebar_link("std-all", "Overview", "/std", cur < 0)
                         for i in 0..STD_COUNT {
                             let sl = std_slug(i)
@@ -229,7 +203,7 @@ fn rewrite_std_index_links(md: str) -> str {
 
 pub fn build_std_index_article(has_wv: bool, on_wv_msg: fn(str)) -> UiNode {
     let raw_md = rewrite_std_index_links(include_str("docs/std/INDEX.md"))
-    let html_doc = wrap_editorial_html("STDLIB", "STANDARD LIBRARY · 36 MODULES", raw_md, "", "", std_path(0), std_name(0))
+    let html_doc = wrap_editorial_html("STDLIB", "STANDARD LIBRARY · API REFERENCE", raw_md, "", "", std_path(0), std_name(0))
     if has_wv {
         return ui {
             WebView#std-webview(

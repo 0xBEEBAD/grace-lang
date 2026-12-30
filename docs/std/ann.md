@@ -405,9 +405,9 @@ Theoretical compression ratio vs raw FP32 (`(dim * 4) / pq_m`, e.g., 128-dim PQ1
 pub fn memory_bytes(self) -> i64
 ```
 
-Approximate resident memory bytes of compressed codes + codebooks.
+Approximate resident memory bytes of compressed codes, codebooks, CSR & staging buffers.
 
-### `IvfPqIndex.train` · [L2162](https://github.com/egoist/grace/blob/master/std/ann.grace#L2162)
+### `IvfPqIndex.train` · [L2165](https://github.com/egoist/grace/blob/master/std/ann.grace#L2165)
 
 ```grace
 pub fn train(mut self, train_vecs: Vec[f32], n_train: i64, iters0: i64)
@@ -415,7 +415,7 @@ pub fn train(mut self, train_vecs: Vec[f32], n_train: i64, iters0: i64)
 
 Trains coarse Voronoi centroids and residual PQ subspace codebooks on `n_train` vectors.
 
-### `IvfPqIndex.add` · [L2213](https://github.com/egoist/grace/blob/master/std/ann.grace#L2213)
+### `IvfPqIndex.add` · [L2216](https://github.com/egoist/grace/blob/master/std/ann.grace#L2216)
 
 ```grace
 pub fn add(mut self, ext_id: i64, vec: Vec[f32], off: i64) -> i64
@@ -423,7 +423,7 @@ pub fn add(mut self, ext_id: i64, vec: Vec[f32], off: i64) -> i64
 
 Encodes and inserts `vec[off .. off + dim]` as a `pq_m`-byte compressed residual code.
 
-### `IvfPqIndex.add_batch` · [L2291](https://github.com/egoist/grace/blob/master/std/ann.grace#L2291)
+### `IvfPqIndex.add_batch` · [L2294](https://github.com/egoist/grace/blob/master/std/ann.grace#L2294)
 
 ```grace
 pub fn add_batch(mut self, vecs: Vec[f32], n_vecs: i64)
@@ -431,15 +431,16 @@ pub fn add_batch(mut self, vecs: Vec[f32], n_vecs: i64)
 
 Batch-encodes `n_vecs` contiguous vectors with IDs `0..n_vecs`.
 
-### `IvfPqIndex.compact` · [L2303](https://github.com/egoist/grace/blob/master/std/ann.grace#L2303)
+### `IvfPqIndex.compact` · [L2307](https://github.com/egoist/grace/blob/master/std/ann.grace#L2307)
 
 ```grace
 pub fn compact(mut self)
 ```
 
-Packs inverted lists into contiguous CSR memory layout for sequential L1-hot ADC scanning.
+Packs inverted lists into contiguous CSR memory layout for sequential L1-hot ADC scanning,
+preserving any previously compacted or deserialized CSR entries and releasing staging RAM.
 
-### `IvfPqIndex.search` · [L2353](https://github.com/egoist/grace/blob/master/std/ann.grace#L2353)
+### `IvfPqIndex.search` · [L2408](https://github.com/egoist/grace/blob/master/std/ann.grace#L2408)
 
 ```grace
 pub fn search(mut self, query: Vec[f32], q_off: i64, k: i64, nprobe0: i64) -> Vec[SearchHit]
@@ -447,7 +448,7 @@ pub fn search(mut self, query: Vec[f32], q_off: i64, k: i64, nprobe0: i64) -> Ve
 
 Asymmetric Distance Computation (ADC) search over the top `nprobe` Voronoi cells.
 
-### `IvfPqIndex.search_rerank` · [L2523](https://github.com/egoist/grace/blob/master/std/ann.grace#L2523)
+### `IvfPqIndex.search_rerank` · [L2578](https://github.com/egoist/grace/blob/master/std/ann.grace#L2578)
 
 ```grace
 pub fn search_rerank(
@@ -457,7 +458,7 @@ pub fn search_rerank(
 
 Two-stage IVF-PQ search + exact `f32x8` rerank on top `rerank_k` candidates using `raw_vecs`.
 
-### `IvfPqIndex.to_bytes` · [L2545](https://github.com/egoist/grace/blob/master/std/ann.grace#L2545)
+### `IvfPqIndex.to_bytes` · [L2600](https://github.com/egoist/grace/blob/master/std/ann.grace#L2600)
 
 ```grace
 pub fn to_bytes(mut self) -> Bytes
@@ -465,7 +466,7 @@ pub fn to_bytes(mut self) -> Bytes
 
 Serializes the trained IVF-PQ index (centroids, codebooks, CSR codes & IDs) to `.gann` bytes.
 
-### `IvfPqIndex.from_bytes` · [L2577](https://github.com/egoist/grace/blob/master/std/ann.grace#L2577)
+### `IvfPqIndex.from_bytes` · [L2632](https://github.com/egoist/grace/blob/master/std/ann.grace#L2632)
 
 ```grace
 pub fn from_bytes(buf: Bytes) -> IvfPqIndex

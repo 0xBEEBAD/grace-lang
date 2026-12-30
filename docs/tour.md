@@ -1,6 +1,6 @@
 # Language Tour
 
-A complete tour of Grace in one page — from bindings, literals, and control flow to **`comptime`**, **true references & split borrows**, **zero-GC arenas**, **DBM static proofs**, **algebraic effects**, **tail calls**, **data formats**, and **modules**. Every runnable example below is verified directly by the Grace `v0.2.11` compiler.
+A complete tour of Grace in one page — from bindings, literals, and control flow to **`comptime`**, **true references & split borrows**, **zero-GC arenas**, **DBM static proofs**, **algebraic effects**, **tail calls**, **data formats**, and **modules**. Save a complete example as `app.grace` and run it with `grace run app.grace`.
 
 ## 1. Bindings, Constants, Types & Literals
 
@@ -57,7 +57,7 @@ fn main() -> i64 {
 Functions declare explicit parameter and return types. Single-expression functions can use `= expr`, and the final expression of any block is its return value.
 
 - `must fn` makes ignoring the return value a compile error (`error[unused_must]`).
-- `become fn(...)` guarantees an O(1)-stack tail call compiled to LLVM `musttail call fastcc` (even in `--dev` builds) — see [Tail Calls, Traits & FFI](./systems.html).
+- `become fn(...)` emits an explicit tail call in Grace’s intermediate representation (MIR). The native backend can reuse the stack frame for self-recursion and compatible calls. See [Tail Calls, Traits & FFI](./systems.html).
 - Tuples `(T1, T2, ...)` destructure with `let (a, b) = ...` or index with `.0`, `.1`.
 - Closures (`|x| expr` or `{ x => expr }`) are first-class values (`fn(Args...) -> Ret`) and capture outer variables automatically.
 
@@ -136,7 +136,7 @@ fn main() -> i64 {
 
 Structs and enums encapsulate data with inherent `impl` blocks and `trait` implementations (`impl Trait for Type`). Fields and methods are private by default and exported with `pub`. Two-variant recursive enums with one unit variant automatically use niche optimization (zero tag word).
 
-Errors use typed `throws E` (zero-allocation `%GraceResult` return values), `?` propagation, `catch e => fallback`, `check cond else throw/return`, and LIFO `defer` / `errdefer` blocks:
+Errors use typed `throws E`, `?` propagation, `catch e => fallback`, `check cond else throw/return`, and LIFO `defer` / `errdefer` blocks. The native calling convention uses a thread-local error flag and passes the error payload in a return register.
 
 ```grace
 use std.str
@@ -206,13 +206,13 @@ fn main() -> i64 {
 
 ## 5. Comptime, `include_str` & Tagged Literals (`re"..."`, `sql"..."`)
 
-Grace pushes pure evaluation, constant folding, asset embedding, and string-DSL safety checks to **compile time** — see the full deep dive in [Comptime & Metaprogramming](./comptime.html):
+Grace handles constant folding, asset embedding and literal validation during compilation. See [Comptime & Metaprogramming](./comptime.html).
 
-- **`comptime fn` & `comptime { ... }`** mark pure compile-time computations; **`const`** folds arithmetic/bit expressions directly into immediate LLVM operands.
-- **`include_str("path")`** embeds files into `.rodata` at compile time and tracks SHA-256 digests in `.gmeta`.
+- **`const`** folds supported arithmetic and bit expressions. The compiler checks **`comptime fn`** and **`comptime { ... }`** and lowers their expressions to MIR for optimization.
+- **`include_str("path")`** embeds file contents in the program. The check and executable caches track changes to those contents.
 - **`re"..."`** statically rejects malformed regex syntax (`error[invalid_regex]`).
 - **`sql"..."`** statically rejects interpolated variables inside single quotes (`error[sql_injection]`).
-- **`--supercompile`** evaluates provably pure closed programs at compile time into **142 B+ zero-libc x86-64 ELFs**.
+- **`--supercompile`** can run a closed program during a Linux x86-64 build and emit a small ELF that replays its output and exit status. Use it only with trusted inputs.
 
 ```grace
 use std.regex.{Regex}
@@ -320,9 +320,9 @@ fn main() -> i64 {
 
 ## 7. Scoped Arenas, `requires` Contracts & DBM Static Proofs
 
-Grace has **zero GC** and **zero hidden reference counting**. Containers are freed deterministically via non-lexical last-use (NLL) drops, and `with Arena.new() { ... }` provides **3-instruction bump allocation** with O(1) bulk reclaim.
+Grace uses deterministic cleanup for owned containers. Within `with Arena.new() { ... }`, allocations use a bump pointer and the runtime releases the arena’s slabs together on scope exit.
 
-Meanwhile, Grace's built-in **Octagon/DBM prover** statically discharges `v[i]` slice/Vec bounds, `a / n` division-by-zero checks, and `requires` preconditions before LLVM emits code — see [Static Verification & DBM](./verification.html):
+Grace’s **Octagon/DBM prover** checks index bounds, nonzero divisors and `requires` preconditions. MIR lowering uses these proofs to omit redundant runtime checks. See [Static Verification & DBM](./verification.html).
 
 ```grace
 enum Tree {
@@ -373,7 +373,7 @@ fn main() -> i64 {
 
 ## 8. Algebraic Effects & Deterministic Concurrency
 
-Functions are **pure by default**. Any function touching disk (`fs.Read`, `fs.Write`), network (`net.Listen`, `net.Http`), or time (`Clock`) declares those capabilities in its `with` row — calling I/O from a pure function fails with `error[unhandled_effect]`. You can also declare custom `effect`s (`abort`, `sync`, `ctl`) and replay concurrent races natively in microseconds via `with task.deterministic(seed)` — see [Effects & Concurrency](./effects.html):
+Functions are **pure by default**. Any function touching disk (`fs.Read`, `fs.Write`), network (`net.Listen`, `net.Http`), or time (`Clock`) declares those capabilities in its `with` row — calling I/O from a pure function fails with `error[unhandled_effect]`. You can also declare custom `effect`s (`abort`, `sync`, `ctl`) and replay concurrent races inside `with task.deterministic(seed)` — see [Effects & Concurrency](./effects.html):
 
 ```grace
 use std.fs
@@ -403,7 +403,7 @@ fn main() -> i64 {
 }
 ```
 
-## 9. Modules, Imports & 26-Module SIMD Stdlib
+## 9. Modules, Imports & the Standard Library
 
 Every `.grace` file is an isolated namespace whose items are private unless marked `pub`. Only the minimal [std.prelude](../std/prelude.html) (`Vec`, `Bytes`, `StrVec`, `StringBuilder`, `Arena`, `println`/`print`/`eprintln`/`eprint`, `Clock`, `task`, `sim`) is ambient; every other stdlib type (`Cli`, `Regex`, `HashMap`, `Dict`, `HttpServer`, `Request`, `Response`, `JsonDoc`, `JsonBuilder`, `TomlDoc`, `YamlDoc`, `Html`, `UiNode`, `Rng`, `AtomicI64`, `BitSet`, `Deque`, `BinaryHeap`, ...) **must be imported** from its `std.*` module.
 
@@ -414,8 +414,8 @@ use std.cli                       // module alias: `cli.Cli.new(...)`, `cli.cyan
 use std.cli.{Cli as ArgParser}    // aliased selective import (works in exprs & types!)
 use std.collections as col        // custom module alias: `col.Dict.new()`
 use std.collections.{HashMap}     // selective import: `HashMap.new()`
-use std.toml.{TomlDoc}            // 1.55 GB/s zero-copy SIMD TOML v1.0.0
-use std.yaml.{YamlDoc}            // 1.21 GB/s zero-copy SIMD YAML 1.2
+use std.toml.{TomlDoc}            // TOML v1.0.0 documents
+use std.yaml.{YamlDoc}            // YAML 1.2 documents
 use std.math.{gcd}
 
 fn count_pos(p: ArgParser) -> i64 { p.pos_count() }

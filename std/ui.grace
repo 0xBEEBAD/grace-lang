@@ -5,9 +5,9 @@
 //! layout, fine-grained reactive signals, frame-clock spring/easing animations, 2D Canvas, and
 //! native WebView embedding:
 //!
-//! - **Linux:** GDK 4 / GTK 4 + GPU-accelerated GSK scene graph + Pango/Cairo + lazy WebKitGTK 6.0 (pure C `dlopen`)
-//! - **macOS:** AppKit + QuartzCore (`CALayer`) + CoreGraphics/CoreText + `WKWebView` (pure C ObjC runtime `dlopen`)
-//! - **Web (`--target web`):** WebAssembly (`wasm32-wasi` reactor, ~110 KB) + zero-dependency Browser DOM, HiDPI Canvas2D & `<iframe>` WebView IPC
+//! - **Linux:** GDK 4 / GTK 4 + GPU-accelerated GSK scene graph + Pango/Cairo + lazy WebKitGTK 6.0
+//! - **macOS:** AppKit + QuartzCore (`CALayer`) + CoreGraphics/CoreText + `WKWebView`
+//! - **Web (`--target web`):** WebAssembly + a JavaScript host for the DOM, SVG canvas & `<iframe>` WebView IPC
 //! - **Headless:** Deterministic layout, event simulation, animation stepping & JSON tree snapshots for `grace test`
 
 use std.web.{UiNode}

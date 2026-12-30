@@ -7,6 +7,7 @@ use std.fs
 use std.sys
 use std.crypto
 use compiler.embedded.*
+use compiler.native_target.*
 use compiler.tokens.*
 use compiler.lexer.*
 use compiler.ast.*
@@ -1044,7 +1045,9 @@ fn record_include_str(mid: i64, fpath: str, content: str) with fs.Read {
     var use_p: str = fpath
     if str.len(abs) > 0 { use_p = abs }
     let h = crypto.sha256_str(content)
-    let entry = str.concat(use_p, str.concat("|", h))
+    // Include paths may themselves contain newlines. Keep each digest paired
+    // with exactly one path in the program cache key.
+    let entry = str.concat(gmeta_escape(use_p), str.concat("|", h))
     let prev = g_mod_incs_str.get(mid)
     if str.len(prev) == 0 { g_mod_incs_str.set(mid, entry) }
     else { g_mod_incs_str.set(mid, str.concat(prev, str.concat("\n", entry))) }
@@ -2563,7 +2566,7 @@ fn path_strip_last_segment(path: str) -> str {
 
 static mut g_link_span_cursor: i64 = 0
 static mut g_link_allow_gmeta: i64 = 0
-static mut g_link_mode_key: str = ""
+pub static mut g_link_platform: i64 = 0
 static mut g_link_has_cycle: i64 = 0
 static mut g_link_visiting: Vec = 0
 static mut g_link_v_inited: i64 = 0
@@ -2600,9 +2603,9 @@ fn link_append_dep(mid: i64, dep_key: str) {
 }
 
 // Loads module `mod_path` if it exists (embedded `std.<name>` or local `.grace` file).
-// When `g_link_allow_gmeta != 0`, attempts zero-parse `.gmeta` hydration first!
 // Returns its `mod_id` (>= 0), or `-1` if `mod_path` is not a module.
-fn ensure_module_loaded(mod_path: str, entry_dir: str) -> i64 with fs.Read {
+fn ensure_module_loaded(request: str, entry_dir: str) -> i64 with fs.Read {
+    let mod_path = platform_module(g_link_platform, request)
     if str.len(mod_path) == 0 { return -1 }
     var is_std = false
     var canon: str = mod_path
@@ -2638,7 +2641,7 @@ fn ensure_module_loaded(mod_path: str, entry_dir: str) -> i64 with fs.Read {
     g_mod_src_hash.set(mid, src_hash)
     link_set_visiting(mid, 1)
 
-    // Fast path: hydrate from cached `.gmeta` export interface if valid & all dep ABIs match!
+    // Legacy interface clients only. CLI checks and builds always parse bodies.
     if g_link_allow_gmeta != 0 && mid > 0 {
         let mpath = gmeta_meta_path_ro(canon, src_hash)
         if fs.is_file(mpath) {
@@ -2652,9 +2655,7 @@ fn ensure_module_loaded(mod_path: str, entry_dir: str) -> i64 with fs.Read {
                     if dmid < 0 { all_deps_ok = false; break }
                     di += 1
                 }
-                if all_deps_ok && g_link_has_cycle == 0 && gmeta_dep_abis_match(gtxt) &&
-                    gmeta_has_cached_obj(gtxt, canon, src_hash, g_link_mode_key)
-                {
+                if all_deps_ok && g_link_has_cycle == 0 && gmeta_dep_abis_match(gtxt) {
                     let stub_mod = gmeta_hydrate_module(mid, gtxt)
                     g_mod_root[mid] = stub_mod
                     link_set_visiting(mid, 2)
@@ -2757,6 +2758,14 @@ fn register_module_defs(mid: i64) {
         if str.len(dn) > 0 {
             mod_register_def(mid, dn, it, mod_item_is_pub(it))
         }
+        if g_n_kind[it] == NK_EXTERN {
+            var fi = 0
+            while fi < ast_clen(it) {
+                let f = ast_child(it, fi)
+                mod_register_def(mid, g_n_s0.get(f), f, mod_item_is_pub(f))
+                fi += 1
+            }
+        }
         if g_n_kind[it] == NK_ENUM {
             let nv = ast_clen(it)
             var vi: i64 = 0
@@ -2855,10 +2864,16 @@ fn bind_module_imports(mid: i64) {
 
 /// Internal program parser/linker supporting optional zero-parse `.gmeta` hydration.
 pub fn parse_program_opts(entry_path: str, entry_src: str, allow_gmeta: bool, mode_key: str) -> i64 with fs.Read {
+    parse_program_for_target(entry_path, entry_src, allow_gmeta, mode_key, native_host())
+}
+
+pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bool, mode_key: str, target: i64) -> i64 with fs.Read {
     ast_init()
+    g_link_platform = target
     link_reset_visiting()
-    if allow_gmeta { g_link_allow_gmeta = 1 } else { g_link_allow_gmeta = 0 }
-    g_link_mode_key = mode_key
+    // A stub may omit diagnostics and has no executable body. Never opt in
+    // implicitly for a target-specific check or a code generation mode.
+    g_link_allow_gmeta = if allow_gmeta && mode_key == "check" && !sys.has_env("GRACE_NO_CACHE") { 1 } else { 0 }
     g_link_has_cycle = 0
     let entry_dir = fs.path_parent(entry_path)
     g_link_span_cursor = str.len(entry_src) + 16
@@ -2875,9 +2890,56 @@ pub fn parse_program_opts(entry_path: str, entry_src: str, allow_gmeta: bool, mo
     expand_include_strs_range(root_st, g_n_kind.len(), entry_dir)
     g_mod_root[root_mid] = root
 
-    // Pass 1: Recursively load every reachable module (hydrating from `.gmeta` when cached!)
+    // Pass 1: Recursively load every reachable module.
     load_module_deps(root_mid, entry_dir)
     link_set_visiting(root_mid, 2)
+
+    // The native backend needs executable bodies, including the implementations of
+    // compiler-generated calls. Loading them here keeps their names out of the
+    // entry module's imports and subjects them to the normal resolver and checker.
+    if str.eq(mode_key, "mir") {
+        let _ = ensure_module_loaded("std.rt_core", entry_dir)
+        let _ = ensure_module_loaded("std.rt_swisstable", entry_dir)
+        if g_mod_by_key.contains("std.ui") && !target_windows(target) {
+            let _ = ensure_module_loaded("std.rt_ui_core", entry_dir)
+            let _ = ensure_module_loaded("std.rt_ui_reactive", entry_dir)
+            let _ = ensure_module_loaded("std.rt_ui_router", entry_dir)
+            let _ = ensure_module_loaded("std.rt_ui_ssr", entry_dir)
+            let _ = ensure_module_loaded("std.rt_ui_rpc", entry_dir)
+            let _ = ensure_module_loaded("std.rt_ui_platform", entry_dir)
+        } else {
+            var fi = 0
+            while fi < g_n_kind.len() {
+                if g_n_kind[fi] == NK_FN && (g_n_i0[fi] & FN_SERVER) != 0 {
+                    let _ = ensure_module_loaded("std.rt_ui_rpc", entry_dir)
+                    break
+                }
+                fi += 1
+            }
+        }
+        if target != NATIVE_WEB && (g_mod_by_key.contains("std.net") || g_mod_by_key.contains("std.http")) {
+            let _ = ensure_module_loaded("std.rt_net_http", entry_dir)
+        }
+        if g_mod_by_key.contains("std.crypto") {
+            let _ = ensure_module_loaded("std.rt_entropy", entry_dir)
+            let _ = ensure_module_loaded("std.crypto_pure", entry_dir)
+        }
+        if g_mod_by_key.contains("std.json") { let _ = ensure_module_loaded("std.json_pure", entry_dir) }
+        if g_mod_by_key.contains("std.regex") { let _ = ensure_module_loaded("std.regex_pure", entry_dir) }
+        if g_mod_by_key.contains("std.cli") { let _ = ensure_module_loaded("std.cli_pure", entry_dir) }
+        // html and ui literals lower directly even without an explicit import.
+        var has_view = g_mod_by_key.contains("std.web")
+        var vi = 0
+        while !has_view && vi < g_n_kind.len() {
+            has_view = g_n_kind[vi] == NK_VIEW
+            vi += 1
+        }
+        if has_view { let _ = ensure_module_loaded("std.web_pure", entry_dir) }
+        if g_mod_by_key.contains("std.sys") || g_mod_by_key.contains("std.fs") ||
+           g_mod_by_key.contains("std.time") || g_mod_by_key.contains("std.sqlite") {
+            let _ = ensure_module_loaded("std.rt_fs_sys_time", entry_dir)
+        }
+    }
 
     // Pass 2: Register every module's own top-level definitions & pub flags
     var m: i64 = 0
@@ -2945,8 +3007,7 @@ pub fn parse_program(entry_path: str, entry_src: str) -> i64 with fs.Read {
     parse_program_opts(entry_path, entry_src, false, "mono")
 }
 
-/// Parses `entry_src` with `.gmeta` export-interface hydration for unchanged modules.
+/// Legacy interface reader. Only the bare "check" mode opts into stub hydration.
 pub fn parse_program_cached(entry_path: str, entry_src: str, mode_key: str) -> i64 with fs.Read {
-    let allow = !sys.has_env("GRACE_NO_CACHE")
-    parse_program_opts(entry_path, entry_src, allow, mode_key)
+    parse_program_opts(entry_path, entry_src, true, mode_key)
 }

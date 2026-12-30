@@ -76,14 +76,14 @@ pub fn build_docs_layout(vw: f64, cur: i64, nav_open: Signal) -> UiNode {
                         }
                         VStack(gap: 2, style: Style.new().w_full()) {
                             Text(style: Style.new().pb(6).mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "GUIDES" }
-                            for i in 7..15 {
+                            for i in 7..DOC_COUNT {
                                 let sl = doc_slug(i)
                                 @sidebar_doc_btn("doc-m-$sl", doc_label(i), doc_path(i), cur == i, false)
                             }
                         }
                         VStack(gap: 2, style: Style.new().w_full()) {
                             Text(style: Style.new().pb(6).mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "REFERENCE" }
-                            @sidebar_doc_btn("doc-m-ref-std",  "Standard Library (36)", "/std",          false, false)
+                            @sidebar_doc_btn("doc-m-ref-std",  "Standard Library", "/std",          false, false)
                             @sidebar_doc_btn("doc-m-ref-spec", "Architecture & Design", "/spec",         false, false)
                             @sidebar_doc_btn("doc-m-ref-grm",  "Formal Spec & Grammar", "/spec/grammar", false, false)
                         }
@@ -117,14 +117,14 @@ pub fn build_docs_layout(vw: f64, cur: i64, nav_open: Signal) -> UiNode {
                     }
                     VStack(gap: 2, style: Style.new().w_full()) {
                         Text(style: Style.new().pb(8).mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "GUIDES" }
-                        for i in 7..15 {
+                        for i in 7..DOC_COUNT {
                             let sl = doc_slug(i)
                             @sidebar_doc_btn("doc-$sl", doc_label(i), doc_path(i), cur == i, false)
                         }
                     }
                     VStack(gap: 2, style: Style.new().w_full()) {
                         Text(style: Style.new().pb(8).mono().font_size(11.5).bold().letter_spacing(0.10).color(c_ink3())) { "REFERENCE" }
-                        @sidebar_doc_btn("doc-ref-std",  "Standard Library (36)",     "/std",          false, false)
+                        @sidebar_doc_btn("doc-ref-std",  "Standard Library",     "/std",          false, false)
                         @sidebar_doc_btn("doc-ref-spec", "Architecture & Design",     "/spec",         false, false)
                         @sidebar_doc_btn("doc-ref-grm",  "Formal Spec & Grammar",     "/spec/grammar", false, false)
                     }

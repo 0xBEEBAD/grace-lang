@@ -278,6 +278,10 @@ pub static mut g_src_base: Vec    = 0
 pub static mut g_src_end: Vec     = 0
 pub static mut g_src_path: StrVec = 0
 pub static mut g_src_text: StrVec = 0
+// Lazily indexed source files share a single pool of line-start byte offsets.
+static mut g_src_line_base: Vec = 0
+static mut g_src_line_count: Vec = 0
+static mut g_line_offsets: Vec = 0
 
 // DBM Proof Report pools (span_key = (start << 32) | (end & 0xFFFFFFFF))
 pub static mut g_proved_bounds: HashSet = 0
@@ -353,6 +357,9 @@ pub fn ast_init() {
         g_src_end.clear()
         g_src_path.clear()
         g_src_text.clear()
+        g_src_line_base.clear()
+        g_src_line_count.clear()
+        g_line_offsets.clear()
         g_proved_bounds.clear()
         g_proved_div0.clear()
         g_proved_preconds = 0
@@ -428,6 +435,9 @@ pub fn ast_init() {
     g_src_end   = Vec.with_capacity(32)
     g_src_path  = StrVec.with_capacity(32)
     g_src_text  = StrVec.with_capacity(32)
+    g_src_line_base = Vec.with_capacity(32)
+    g_src_line_count = Vec.with_capacity(32)
+    g_line_offsets = Vec.new()
 
     g_proved_bounds = HashSet.with_capacity(256)
     g_proved_div0   = HashSet.with_capacity(64)
@@ -653,32 +663,64 @@ pub fn ast_register_source(base: i64, end_pos: i64, path: str, src_text: str) {
     g_src_end.push(end_pos)
     g_src_path.push(path)
     g_src_text.push(src_text)
+    g_src_line_base.push(-1)
+    g_src_line_count.push(0)
+}
+
+// The parser registers disjoint source ranges in increasing offset order.
+// End positions are inclusive so an EOF diagnostic belongs to its source.
+fn source_for_offset(offset: i64) -> i64 {
+    var lo = 0
+    var hi = g_src_base.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if g_src_end[mid] < offset { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < g_src_base.len() && g_src_base[lo] <= offset { return lo }
+    -1
+}
+
+// Scan once with length-carrying Bytes. Calling str.byte_at in a loop would
+// remeasure the entire NUL-terminated source for every character. The final
+// sentinel gives the last line the same exclusive end rule as other lines.
+fn index_lines(text: str, mut offsets: Vec) {
+    let buf = Bytes.from_str(text)
+    var start = 0
+    offsets.push(start)
+    while start < buf.len() {
+        let nl = buf.find_byte(10, start)
+        if nl < 0 { break }
+        start = nl + 1
+        offsets.push(start)
+    }
+    offsets.push(buf.len() + 1)
+}
+
+fn ensure_line_index(si: i64) {
+    if g_src_line_base[si] >= 0 { return }
+    let base = g_line_offsets.len()
+    index_lines(g_src_text.get(si), mut g_line_offsets)
+    g_src_line_base[si] = base
+    g_src_line_count[si] = g_line_offsets.len() - base - 1
+}
+
+// Return a zero-based line number. The newline byte ends the preceding line.
+fn line_for_offset(offsets: Vec, base: i64, count: i64, offset: i64) -> i64 {
+    var lo = 0
+    var hi = count
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if offsets[base + mid] <= offset { lo = mid } else { hi = mid }
+    }
+    lo
 }
 
 pub fn ast_format_loc(raw_st: i64) -> str {
-    let nsrc = g_src_base.len()
-    var si: i64 = 0
-    while si < nsrc {
-        let lo: i64 = g_src_base[si]
-        let hi: i64 = g_src_end[si]
-        if raw_st >= lo && raw_st <= hi {
-            let src = g_src_text.get(si)
-            let path = g_src_path.get(si)
-            let slen = str.len(src)
-            var st: i64 = raw_st - lo
-            if st < 0 { st = 0 }
-            if st > slen { st = slen }
-            var line: i64 = 1
-            var p: i64 = 0
-            while p < st {
-                if str.byte_at(src, p) == 10 { line += 1 }
-                p += 1
-            }
-            return str.concat(path, str.concat(":", str.from_i64(line)))
-        }
-        si += 1
-    }
-    ""
+    let si = source_for_offset(raw_st)
+    if si < 0 { return "" }
+    ensure_line_index(si)
+    let line = line_for_offset(g_line_offsets, g_src_line_base[si], g_src_line_count[si], raw_st - g_src_base[si])
+    str.concat(g_src_path.get(si), str.concat(":", str.from_i64(line + 1)))
 }
 
 pub fn diag_clear() {
@@ -726,7 +768,7 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
     let total = g_diag_sev.len()
     if total == 0 { return "" }
     var sb = StringBuilder.with_capacity(512)
-    let nsrc = g_src_base.len()
+    var fallback = Vec.new()
     var i: i64 = 0
     while i < total {
         let sev = g_diag_sev[i]
@@ -741,20 +783,28 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
         var use_path: str = file_path
         var st: i64 = raw_st
         var en: i64 = raw_en
-        var si: i64 = 0
-        while si < nsrc {
-            let sb_lo: i64 = g_src_base[si]
-            let sb_hi: i64 = g_src_end[si]
-            if raw_st >= sb_lo && raw_st <= sb_hi {
-                use_src = g_src_text.get(si)
-                use_path = g_src_path.get(si)
-                st = raw_st - sb_lo
-                en = raw_en - sb_lo
-                break
-            }
-            si += 1
+        let si = source_for_offset(raw_st)
+        var line = 1
+        var line_st = 0
+        var line_en = 0
+        if si >= 0 {
+            use_src = g_src_text.get(si)
+            use_path = g_src_path.get(si)
+            st -= g_src_base[si]
+            en -= g_src_base[si]
+            ensure_line_index(si)
+            let base = g_src_line_base[si]
+            let row = line_for_offset(g_line_offsets, base, g_src_line_count[si], st)
+            line = row + 1
+            line_st = g_line_offsets[base + row]
+            line_en = g_line_offsets[base + row + 1] - 1
+        } else {
+            if fallback.len() == 0 { index_lines(src, mut fallback) }
+            let row = line_for_offset(fallback, 0, fallback.len() - 1, st)
+            line = row + 1
+            line_st = fallback[row]
+            line_en = fallback[row + 1] - 1
         }
-        let slen = str.len(use_src)
 
         if sev == 1 { sb.push_str("error[") } else { sb.push_str("warning[") }
         sb.push_str(code)
@@ -762,25 +812,10 @@ pub fn diag_render_all(src: str, file_path: str) -> str {
         sb.push_str(msg)
         sb.push_byte(10)
 
-        // Compute 1-based line and col
-        var line: i64 = 1
-        var line_st: i64 = 0
-        var p: i64 = 0
-        var clamped_st: i64 = st
+        var clamped_st = st
         if clamped_st < 0 { clamped_st = 0 }
-        if clamped_st > slen { clamped_st = slen }
-        while p < clamped_st {
-            if str.byte_at(use_src, p) == 10 {
-                line += 1
-                line_st = p + 1
-            }
-            p += 1
-        }
+        if clamped_st > line_en { clamped_st = line_en }
         let col = clamped_st - line_st + 1
-        var line_en = line_st
-        while line_en < slen && str.byte_at(use_src, line_en) != 10 {
-            line_en += 1
-        }
         let line_txt = str.slice(use_src, line_st, line_en)
 
         sb.push_str("  --> ")

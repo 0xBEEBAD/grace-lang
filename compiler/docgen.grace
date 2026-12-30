@@ -11,6 +11,7 @@
 // - `--format json`: structured machine-readable API reference (`docs.json`).
 
 use std.str
+use std.sort
 use std.io
 use std.fs
 use std.sys
@@ -31,40 +32,43 @@ const DF_REQUIRES: i64 = 8
 // ---------------------------------------------------------------------------
 // Source Doc Comment & Exact Signature Extraction
 // ---------------------------------------------------------------------------
-fn doc_count_line(src: str, byte_pos: i64) -> i64 {
-    let n = str.len(src)
-    var lim = byte_pos
-    if lim > n { lim = n }
-    var line: i64 = 1
-    var i: i64 = 0
-    while i < lim {
-        if str.byte_at(src, i) == 10 { line += 1 }
-        i += 1
+// AST spans are byte offsets. Index newlines once per file, keeping the
+// length with the bytes so a lookup never scans for the source's final NUL.
+fn doc_line_starts(src: Bytes) -> Vec {
+    var starts = Vec.new()
+    starts.push(0)
+    var pos: i64 = 0
+    while pos < src.len() {
+        let nl = src.find_byte(10, pos)
+        if nl < 0 { break }
+        pos = nl + 1
+        starts.push(pos)
     }
-    line
+    starts
 }
 
-fn doc_strip_comment_prefix(line: str, pfx: str) -> str {
-    let t = str.trim(line)
-    if !str.starts_with(t, pfx) { return "" }
-    let rest = str.slice(t, str.len(pfx), str.len(t))
-    if str.len(rest) > 0 && str.byte_at(rest, 0) == 32 {
-        return str.slice(rest, 1, str.len(rest))
-    }
-    rest
+fn doc_trimmed_line(src: Bytes, starts: Vec, row: i64) -> str {
+    let st = starts[row]
+    let en = if row + 1 < starts.len() { starts[row + 1] - 1 } else { src.len() }
+    str.trim(src.slice_str(st, en - st))
 }
 
-fn doc_extract_mod_doc(src: str) -> str {
-    let lines = str.lines(src)
+// Both /// and //! have a three-byte prefix followed by one optional space.
+fn doc_comment_text(line: str) -> str {
+    let n = str.len(line)
+    let start = if n > 3 && str.byte_at(line, 3) == 32 { 4 } else { 3 }
+    str.slice(line, start, n)
+}
+
+fn doc_extract_mod_doc(src: Bytes, starts: Vec) -> str {
     var sb = StringBuilder.with_capacity(256)
     var started = false
     var i: i64 = 0
-    while i < lines.len() {
-        let ln = lines.get(i)
-        let t = str.trim(ln)
+    while i < starts.len() {
+        let t = doc_trimmed_line(src, starts, i)
         if str.starts_with(t, "//!") {
             started = true
-            sb.push_str(doc_strip_comment_prefix(t, "//!"))
+            sb.push_str(doc_comment_text(t))
             sb.push_byte(10)
         } else if str.len(t) == 0 {
             if started { sb.push_byte(10) }
@@ -77,51 +81,33 @@ fn doc_extract_mod_doc(src: str) -> str {
 }
 
 fn doc_first_summary(mod_doc: str) -> str {
-    let lines = str.lines(mod_doc)
-    var i: i64 = 0
-    while i < lines.len() {
-        var t = str.trim(lines.get(i))
-        if str.len(t) > 0 {
-            while str.starts_with(t, "#") || str.starts_with(t, "-") || str.starts_with(t, "*") {
-                t = str.trim(str.slice(t, 1, str.len(t)))
-            }
-            if str.len(t) > 160 { return str.concat(str.slice(t, 0, 157), "...") }
-            return t
-        }
-        i += 1
+    // Extracted comments are already trimmed. Only the first line is needed.
+    if str.len(mod_doc) == 0 { return "" }
+    let buf = Bytes.from_str(mod_doc)
+    var en = buf.find_byte(10, 0)
+    if en < 0 { en = buf.len() }
+    var st: i64 = 0
+    while st < en {
+        let b = buf[st]
+        if b != 35 && b != 45 && b != 42 && b != 32 && b != 9 { break }
+        st += 1
     }
-    ""
+    if en - st <= 160 { return buf.slice_str(st, en - st) }
+    en = st + 157
+    // Back up to the leading byte if the cutoff splits a UTF-8 character.
+    while en > st && (buf[en] & 192) == 128 { en -= 1 }
+    str.concat(buf.slice_str(st, en - st), "...")
 }
 
-fn doc_extract_item_doc(src: str, item_start: i64) -> str {
-    let n = str.len(src)
-    var pos = item_start
-    if pos < 0 { pos = 0 }
-    if pos > n { pos = n }
-
-    // Walk back to start of the item's own line
-    var line_start = pos
-    while line_start > 0 && str.byte_at(src, line_start - 1) != 10 {
-        line_start -= 1
-    }
-
+fn doc_extract_item_doc(src: Bytes, starts: Vec, row: i64) -> str {
     var rev = StrVec.with_capacity(8)
-    var cursor = line_start
+    var cursor = row
     while cursor > 0 {
-        var prev_end = cursor - 1
-        if prev_end > 0 && str.byte_at(src, prev_end - 1) == 13 { prev_end -= 1 }
-        var prev_start = prev_end
-        while prev_start > 0 && str.byte_at(src, prev_start - 1) != 10 {
-            prev_start -= 1
-        }
-        let raw = str.slice(src, prev_start, prev_end)
-        let t = str.trim(raw)
+        cursor -= 1
+        let t = doc_trimmed_line(src, starts, cursor)
         if str.starts_with(t, "///") && !str.starts_with(t, "////") {
-            rev.push(doc_strip_comment_prefix(t, "///"))
-            cursor = prev_start
-        } else if str.starts_with(t, "@") {
-            cursor = prev_start
-        } else {
+            rev.push(doc_comment_text(t))
+        } else if !str.starts_with(t, "@") {
             break
         }
     }
@@ -137,51 +123,30 @@ fn doc_extract_item_doc(src: str, item_start: i64) -> str {
     str.trim(sb.finish())
 }
 
-fn doc_line_first_nonws(src: str, byte_pos: i64) -> i64 {
-    var p = byte_pos
-    while p > 0 && str.byte_at(src, p - 1) != 10 { p -= 1 }
-    let n = str.len(src)
-    while p < n {
-        let b = str.byte_at(src, p)
-        if b == 32 || b == 9 { p += 1 } else { break }
-    }
-    p
-}
-
-fn doc_extract_fn_sig(src: str, f: i64) -> str {
-    let n = str.len(src)
-    var st: i64 = g_n_start[f]
-    if st < 0 { st = 0 }
-    st = doc_line_first_nonws(src, st)
-    let body: i64 = g_n_i2[f]
-    var en: i64 = g_n_end[f]
-    if body >= 0 && g_n_start[body] > st {
-        en = g_n_start[body]
-    }
-    if en > n { en = n }
-    if en <= st { return "" }
-    var s = str.trim(str.slice(src, st, en))
-    // Strip trailing `=` (expr-body fn) or `{`
-    while str.len(s) > 0 {
-        let last = str.byte_at(s, str.len(s) - 1)
-        if last == 61 || last == 123 || last == 32 || last == 9 || last == 10 || last == 13 {
-            s = str.slice(s, 0, str.len(s) - 1)
-        } else {
-            break
+fn doc_extract_sig(src: Bytes, st: i64, it: i64) -> str {
+    var en: i64 = g_n_end[it]
+    if g_n_kind[it] == NK_FN {
+        let body: i64 = g_n_i2[it]
+        if body >= 0 && g_n_start[body] > st { en = g_n_start[body] }
+        if en > src.len() { en = src.len() }
+        // Trim the expression-body '=' or opening brace before copying.
+        while en > st {
+            let b = src[en - 1]
+            if b != 61 && b != 123 && b != 32 && b != 9 && b != 10 && b != 13 { break }
+            en -= 1
         }
     }
-    s
+    if en <= st { return "" }
+    str.trim(src.slice_str(st, en - st))
 }
 
-fn doc_extract_decl_sig(src: str, it: i64) -> str {
-    let n = str.len(src)
-    var st: i64 = g_n_start[it]
-    var en: i64 = g_n_end[it]
-    if st < 0 { st = 0 }
-    st = doc_line_first_nonws(src, st)
-    if en > n { en = n }
-    if en <= st { return "" }
-    str.trim(str.slice(src, st, en))
+fn doc_record_source(src: Bytes, starts: Vec, it: i64, mut sigs: StrVec, mut docs: StrVec, mut lines: Vec) {
+    // The count of line starts at or before this offset is its 1-based line.
+    let line = sort.upper_bound(starts, g_n_start[it])
+    let row = line - 1
+    lines.push(line)
+    sigs.push(doc_extract_sig(src, starts[row], it))
+    docs.push(doc_extract_item_doc(src, starts, row))
 }
 
 fn doc_collect_fn_effs_and_flags(f: i64, is_pub: bool) -> str {
@@ -237,11 +202,13 @@ fn doc_anchor_id(kind: str, name: str) -> str {
 
 fn doc_extract_items(
     path: str, src: str, include_private: bool,
-    mut kinds: StrVec, mut names: StrVec, mut owners: StrVec,
+    mut kinds: StrVec, mut names: StrVec,
     mut sigs: StrVec, mut docs: StrVec, mut effs: StrVec,
     mut flags: Vec, mut lines: Vec
-) {
+) -> str {
     let root = parse_single_file(path, src)
+    let buf = Bytes.from_str(src)
+    let starts = doc_line_starts(buf)
     let n = ast_clen(root)
     var i: i64 = 0
     while i < n {
@@ -259,12 +226,9 @@ fn doc_extract_items(
                 if (mpub && !str.starts_with(mname, "__")) || include_private {
                     kinds.push("method")
                     names.push(str.concat(target, str.concat(".", mname)))
-                    owners.push(target)
-                    sigs.push(doc_extract_fn_sig(src, mf))
-                    docs.push(doc_extract_item_doc(src, g_n_start[mf]))
+                    doc_record_source(buf, starts, mf, mut sigs, mut docs, mut lines)
                     effs.push(doc_collect_fn_effs_and_flags(mf, mpub))
                     flags.push(doc_fn_flags(mf, mpub))
-                    lines.push(doc_count_line(src, g_n_start[mf]))
                 }
                 mi += 1
             }
@@ -277,12 +241,9 @@ fn doc_extract_items(
         if k == NK_FN {
             kinds.push("fn")
             names.push(g_n_s0.get(it))
-            owners.push("")
-            sigs.push(doc_extract_fn_sig(src, it))
-            docs.push(doc_extract_item_doc(src, g_n_start[it]))
+            doc_record_source(buf, starts, it, mut sigs, mut docs, mut lines)
             effs.push(doc_collect_fn_effs_and_flags(it, is_pub))
             flags.push(doc_fn_flags(it, is_pub))
-            lines.push(doc_count_line(src, g_n_start[it]))
         } else if k == NK_EFFECT || k == NK_TRAIT || k == NK_STRUCT || k == NK_ENUM ||
             k == NK_CONST || k == NK_STATIC || k == NK_TYPE_ALIAS
         {
@@ -295,17 +256,15 @@ fn doc_extract_items(
             else if k == NK_STATIC { ks = "static" }
             kinds.push(ks)
             names.push(g_n_s0.get(it))
-            owners.push("")
-            sigs.push(doc_extract_decl_sig(src, it))
-            docs.push(doc_extract_item_doc(src, g_n_start[it]))
+            doc_record_source(buf, starts, it, mut sigs, mut docs, mut lines)
             effs.push("")
             var fl: i64 = 0
             if is_pub { fl = DF_PUB }
             flags.push(fl)
-            lines.push(doc_count_line(src, g_n_start[it]))
         }
         i += 1
     }
+    doc_extract_mod_doc(buf, starts)
 }
 
 // ---------------------------------------------------------------------------
@@ -880,24 +839,26 @@ pub fn doc_generate_md_dir(
 ) -> i64 with fs.Read + fs.Write {
     if !fs.is_dir(target_path) { return 1 }
     if !fs.mkdir_all(out_dir) { return 1 }
-    let walked = fs.walk_dir(target_path)
-    var files = StrVec.with_capacity(36)
-    var rels = StrVec.with_capacity(36)
-    var wi: i64 = 0
-    while wi < walked.len() {
-        let fp = walked.get(wi)
-        if str.ends_with(fp, ".grace") {
-            files.push(fp)
-            rels.push(doc_strip_root(target_path, fp))
-        }
-        wi += 1
-    }
+    var files = StrVec.new()
+    var rels = StrVec.new()
+    doc_collect_dir(target_path, false, mut files, mut rels)
     if files.len() == 0 { return 1 }
+    let intro = "Zero-dependency standard library embedded directly in the Grace compiler.\n\n"
+    if doc_write_md(files, rels, out_dir, prefix, title, repo_base, false, intro) < 0 { return 1 }
+    0
+}
 
+// Markdown needs neither the HTML search index nor a second parse of each module.
+fn doc_write_md(
+    files: StrVec, rels: StrVec, out_dir: str, prefix: str, title: str, repo_base: str,
+    include_private: bool, intro: str
+) -> i64 with fs.Read + fs.Write {
+    var total_items: i64 = 0
     var idx_md = StringBuilder.with_capacity(4096)
     idx_md.push_str("# ")
     idx_md.push_str(title)
-    idx_md.push_str("\n\nZero-dependency standard library embedded directly in the Grace compiler.\n\n")
+    idx_md.push_str("\n\n")
+    idx_md.push_str(intro)
     idx_md.push_str("| Module | Items | Summary |\n|---|---:|---|\n")
     var mi: i64 = 0
     while mi < files.len() {
@@ -906,19 +867,18 @@ pub fn doc_generate_md_dir(
         let src = fs.read_text(fp)
         let mname = doc_mod_name_from_rel(rel, prefix)
         let slug = doc_slug_from_rel(rel)
-        let mdoc = doc_extract_mod_doc(src)
-        let msum = doc_first_summary(mdoc)
         var kinds = StrVec.with_capacity(16)
         var names = StrVec.with_capacity(16)
-        var owners = StrVec.with_capacity(16)
         var sigs = StrVec.with_capacity(16)
         var docs = StrVec.with_capacity(16)
         var effs = StrVec.with_capacity(16)
         var flags = Vec.with_capacity(16)
         var lines = Vec.with_capacity(16)
-        doc_extract_items(fp, src, false, mut kinds, mut names, mut owners, mut sigs, mut docs, mut effs, mut flags, mut lines)
+        let mdoc = doc_extract_items(fp, src, include_private, mut kinds, mut names, mut sigs, mut docs, mut effs, mut flags, mut lines)
+        let msum = doc_first_summary(mdoc)
         let md_txt = doc_render_module_md(mname, slug, mdoc, kinds, names, sigs, docs, effs, lines, repo_base)
-        let _ = fs.write_text(fs.path_join(out_dir, str.concat(slug, ".md")), md_txt)
+        if !fs.write_text(fs.path_join(out_dir, str.concat(slug, ".md")), md_txt) { return -1 }
+        total_items += names.len()
         idx_md.push_str("| [`")
         idx_md.push_str(mname)
         idx_md.push_str("`](")
@@ -930,8 +890,8 @@ pub fn doc_generate_md_dir(
         idx_md.push_str(" |\n")
         mi += 1
     }
-    let _ = fs.write_text(fs.path_join(out_dir, "INDEX.md"), idx_md.finish())
-    0
+    if !fs.write_text(fs.path_join(out_dir, "INDEX.md"), idx_md.finish()) { return -1 }
+    total_items
 }
 
 // ---------------------------------------------------------------------------
@@ -956,6 +916,9 @@ fn doc_mod_name_from_rel(rel_path: str, prefix: str) -> str {
 }
 
 fn doc_strip_root(root_dir: str, full_path: str) -> str {
+    if (str.ends_with(root_dir, "/") || str.ends_with(root_dir, "\\")) && str.starts_with(full_path, root_dir) {
+        return str.slice(full_path, str.len(root_dir), str.len(full_path))
+    }
     let pfx1 = str.concat(root_dir, "/")
     if str.starts_with(full_path, pfx1) {
         return str.slice(full_path, str.len(pfx1), str.len(full_path))
@@ -965,6 +928,46 @@ fn doc_strip_root(root_dir: str, full_path: str) -> str {
         return str.slice(full_path, str.len(pfx2), str.len(full_path))
     }
     full_path
+}
+
+fn doc_collect_dir(target_path: str, include_private: bool, mut files: StrVec, mut rels: StrVec) with fs.Read {
+    // The std directory contains runtime modules and private implementations
+    // alongside the public APIs. These filename conventions are local to std.
+    // Explicit file requests and --private still allow inspecting them.
+    let absolute = fs.abs_path(target_path).replace("\\", "/")
+    var end = str.len(absolute)
+    while end > 0 && str.byte_at(absolute, end - 1) == 47 { end -= 1 }
+    let public_std = !include_private && str.slice(absolute, 0, end).ends_with("/std")
+    let walked = fs.walk_dir(target_path)
+    for i in 0..walked.len() {
+        let fp = walked.get(i)
+        if !str.ends_with(fp, ".grace") { continue }
+        let rel = doc_strip_root(target_path, fp)
+        if public_std && !rel.contains("/") && !rel.contains("\\") {
+            if rel.starts_with("rt_") || rel.ends_with("_pure.grace") { continue }
+        }
+        files.push(fp)
+        rels.push(rel)
+    }
+}
+
+fn doc_print_summary(fmt: str, out_dir: str, nmods: i64, total_items: i64, t0: i64) {
+    let dt_tenths = (time.now_ns() - t0) / 100000
+    var sum = StringBuilder.with_capacity(128)
+    sum.push_str("generated ")
+    sum.push_str(fmt)
+    sum.push_str(" docs -> ")
+    sum.push_str(out_dir)
+    sum.push_str(" (")
+    sum.push_i64(nmods)
+    sum.push_str(" modules, ")
+    sum.push_i64(total_items)
+    sum.push_str(" items in ")
+    sum.push_i64(dt_tenths / 10)
+    sum.push_byte(46)
+    sum.push_i64(dt_tenths % 10)
+    sum.push_str("ms)")
+    println(sum.finish())
 }
 
 pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
@@ -1023,16 +1026,7 @@ pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
         rels.push(str.concat(fs.path_stem(target_path), ".grace"))
         if str.len(title) == 0 { title = fs.path_stem(target_path) }
     } else if fs.is_dir(target_path) {
-        let walked = fs.walk_dir(target_path)
-        var wi: i64 = 0
-        while wi < walked.len() {
-            let fp = walked.get(wi)
-            if str.ends_with(fp, ".grace") {
-                files.push(fp)
-                rels.push(doc_strip_root(target_path, fp))
-            }
-            wi += 1
-        }
+        doc_collect_dir(target_path, include_private, mut files, mut rels)
         if str.len(title) == 0 { title = str.concat(target_path, " Documentation") }
     } else {
         io.eprintln(str.concat("error: cannot find `", str.concat(target_path, "`")))
@@ -1052,11 +1046,20 @@ pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
         return 1
     }
 
-    // Pass 1: Extract module summaries, counts, and build search/JSON index
     let nmods = files.len()
+    if str.eq(fmt, "md") {
+        let count = doc_write_md(files, rels, out_dir, prefix, title, repo_base, include_private, "")
+        if count < 0 {
+            io.eprintln(str.concat("error: cannot write Markdown docs to ", out_dir))
+            return 1
+        }
+        doc_print_summary(fmt, out_dir, nmods, count, t0)
+        return 0
+    }
+
+    // Pass 1: Extract module summaries, counts, and build search/JSON index
     var mod_names = StrVec.with_capacity(nmods)
     var mod_slugs = StrVec.with_capacity(nmods)
-    var mod_docs = StrVec.with_capacity(nmods)
     var mod_sums = StrVec.with_capacity(nmods)
     var mod_counts = Vec.with_capacity(nmods)
     var mod_srcs = StrVec.with_capacity(nmods)
@@ -1079,22 +1082,19 @@ pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
         let src = fs.read_text(fp)
         let mname = doc_mod_name_from_rel(rel, prefix)
         let slug = doc_slug_from_rel(rel)
-        let mdoc = doc_extract_mod_doc(src)
-        let msum = doc_first_summary(mdoc)
 
         var kinds = StrVec.with_capacity(16)
         var names = StrVec.with_capacity(16)
-        var owners = StrVec.with_capacity(16)
         var sigs = StrVec.with_capacity(16)
         var docs = StrVec.with_capacity(16)
         var effs = StrVec.with_capacity(16)
         var flags = Vec.with_capacity(16)
         var lines = Vec.with_capacity(16)
-        doc_extract_items(fp, src, include_private, mut kinds, mut names, mut owners, mut sigs, mut docs, mut effs, mut flags, mut lines)
+        let mdoc = doc_extract_items(fp, src, include_private, mut kinds, mut names, mut sigs, mut docs, mut effs, mut flags, mut lines)
+        let msum = doc_first_summary(mdoc)
 
         mod_names.push(mname)
         mod_slugs.push(slug)
-        mod_docs.push(mdoc)
         mod_sums.push(msum)
         mod_counts.push(names.len())
         mod_srcs.push(src)
@@ -1141,40 +1141,6 @@ pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             io.eprintln(str.concat("error: cannot write ", dest))
             return 1
         }
-    } else if str.eq(fmt, "md") {
-        var idx_md = StringBuilder.with_capacity(1024)
-        idx_md.push_str("# ")
-        idx_md.push_str(title)
-        idx_md.push_str("\n\n| Module | Items | Summary |\n|---|---:|---|\n")
-        mi = 0
-        while mi < nmods {
-            let fp = files.get(mi)
-            let src = mod_srcs.get(mi)
-            let mname = mod_names.get(mi)
-            let slug = mod_slugs.get(mi)
-            var kinds = StrVec.with_capacity(16)
-            var names = StrVec.with_capacity(16)
-            var owners = StrVec.with_capacity(16)
-            var sigs = StrVec.with_capacity(16)
-            var docs = StrVec.with_capacity(16)
-            var effs = StrVec.with_capacity(16)
-            var flags = Vec.with_capacity(16)
-            var lines = Vec.with_capacity(16)
-            doc_extract_items(fp, src, include_private, mut kinds, mut names, mut owners, mut sigs, mut docs, mut effs, mut flags, mut lines)
-            let md_txt = doc_render_module_md(mname, slug, mod_docs.get(mi), kinds, names, sigs, docs, effs, lines, repo_base)
-            let _ = fs.write_text(fs.path_join(out_dir, str.concat(slug, ".md")), md_txt)
-            idx_md.push_str("| [`")
-            idx_md.push_str(mname)
-            idx_md.push_str("`](")
-            idx_md.push_str(slug)
-            idx_md.push_str(".md) | ")
-            idx_md.push_i64(names.len())
-            idx_md.push_str(" | ")
-            idx_md.push_str(mod_sums.get(mi))
-            idx_md.push_str(" |\n")
-            mi += 1
-        }
-        let _ = fs.write_text(fs.path_join(out_dir, "INDEX.md"), idx_md.finish())
     } else {
         let css_min = doc_css()
         let _ = fs.write_text(fs.path_join(out_dir, "search-index.json"), index_json)
@@ -1193,13 +1159,12 @@ pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             let slug = mod_slugs.get(mi)
             var kinds = StrVec.with_capacity(16)
             var names = StrVec.with_capacity(16)
-            var owners = StrVec.with_capacity(16)
             var sigs = StrVec.with_capacity(16)
             var docs = StrVec.with_capacity(16)
             var effs = StrVec.with_capacity(16)
             var flags = Vec.with_capacity(16)
             var lines = Vec.with_capacity(16)
-            doc_extract_items(fp, src, include_private, mut kinds, mut names, mut owners, mut sigs, mut docs, mut effs, mut flags, mut lines)
+            let mdoc = doc_extract_items(fp, src, include_private, mut kinds, mut names, mut sigs, mut docs, mut effs, mut flags, mut lines)
 
             var prev_m: str = ""
             var prev_s: str = ""
@@ -1209,7 +1174,7 @@ pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             if mi + 1 < nmods { next_m = mod_names.get(mi + 1); next_s = mod_slugs.get(mi + 1) }
 
             let mhtml = doc_render_module_html(
-                mname, slug, rel, src, mod_docs.get(mi),
+                mname, slug, rel, src, mdoc,
                 kinds, names, sigs, docs, effs, flags, lines,
                 mod_names, mod_slugs, mod_counts,
                 prev_m, prev_s, next_m, next_s,
@@ -1221,22 +1186,7 @@ pub fn cmd_doc(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
         }
     }
 
-    let dt_tenths = (time.now_ns() - t0) / 100000
-    var sum = StringBuilder.with_capacity(128)
-    sum.push_str("generated ")
-    sum.push_str(fmt)
-    sum.push_str(" docs -> ")
-    sum.push_str(out_dir)
-    sum.push_str(" (")
-    sum.push_i64(nmods)
-    sum.push_str(" modules, ")
-    sum.push_i64(total_items)
-    sum.push_str(" items in ")
-    sum.push_i64(dt_tenths / 10)
-    sum.push_byte(46)
-    sum.push_i64(dt_tenths % 10)
-    sum.push_str("ms)")
-    println(sum.finish())
+    doc_print_summary(fmt, out_dir, nmods, total_items, t0)
 
     if serve_after && str.eq(fmt, "html") {
         var sm = StringBuilder.with_capacity(64)

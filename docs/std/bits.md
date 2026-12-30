@@ -32,7 +32,7 @@ pub fn zigzag_encode(n: i64) -> i64
 
 Maps signed 64-bit integer to unsigned ZigZag integer (`0 -> 0, -1 -> 1, 1 -> 2, -2 -> 3`).
 
-### `zigzag_decode` · [L39](https://github.com/egoist/grace/blob/master/std/bits.grace#L39)
+### `zigzag_decode` · [L40](https://github.com/egoist/grace/blob/master/std/bits.grace#L40)
 
 ```grace
 pub fn zigzag_decode(z: i64) -> i64
@@ -40,7 +40,7 @@ pub fn zigzag_decode(z: i64) -> i64
 
 Inverse of `zigzag_encode`.
 
-### `varint_len` · [L44](https://github.com/egoist/grace/blob/master/std/bits.grace#L44)
+### `varint_len` · [L46](https://github.com/egoist/grace/blob/master/std/bits.grace#L46)
 
 ```grace
 pub fn varint_len(v0: i64) -> i64
@@ -48,7 +48,7 @@ pub fn varint_len(v0: i64) -> i64
 
 Returns the encoded byte length (1..=10) of an unsigned 64-bit LEB128 varint.
 
-### `bswap64` · [L50](https://github.com/egoist/grace/blob/master/std/bits.grace#L50)
+### `bswap64` · [L52](https://github.com/egoist/grace/blob/master/std/bits.grace#L52)
 
 ```grace
 pub fn bswap64(x: i64) -> i64
@@ -56,7 +56,7 @@ pub fn bswap64(x: i64) -> i64
 
 Byte-swaps a 64-bit word (inline hardware `bswap` / `rev`).
 
-### `bswap32` · [L56](https://github.com/egoist/grace/blob/master/std/bits.grace#L56)
+### `bswap32` · [L58](https://github.com/egoist/grace/blob/master/std/bits.grace#L58)
 
 ```grace
 pub fn bswap32(x: i64) -> i64
@@ -64,7 +64,7 @@ pub fn bswap32(x: i64) -> i64
 
 Byte-swaps the low 32 bits of `x` (inline hardware `bswap` / `rev32`).
 
-### `bswap16` · [L62](https://github.com/egoist/grace/blob/master/std/bits.grace#L62)
+### `bswap16` · [L64](https://github.com/egoist/grace/blob/master/std/bits.grace#L64)
 
 ```grace
 pub fn bswap16(x: i64) -> i64
@@ -72,7 +72,7 @@ pub fn bswap16(x: i64) -> i64
 
 Byte-swaps the low 16 bits of `x`.
 
-### `ctz` · [L68](https://github.com/egoist/grace/blob/master/std/bits.grace#L68)
+### `ctz` · [L70](https://github.com/egoist/grace/blob/master/std/bits.grace#L70)
 
 ```grace
 pub fn ctz(x: i64) -> i64
@@ -80,7 +80,7 @@ pub fn ctz(x: i64) -> i64
 
 Counts trailing zero bits in `x` (inline `tzcnt` / `rbit+clz`; returns 64 for 0).
 
-### `clz` · [L74](https://github.com/egoist/grace/blob/master/std/bits.grace#L74)
+### `clz` · [L76](https://github.com/egoist/grace/blob/master/std/bits.grace#L76)
 
 ```grace
 pub fn clz(x: i64) -> i64
@@ -88,7 +88,7 @@ pub fn clz(x: i64) -> i64
 
 Counts leading zero bits in `x` (inline `lzcnt` / `clz`; returns 64 for 0).
 
-### `popcnt` · [L80](https://github.com/egoist/grace/blob/master/std/bits.grace#L80)
+### `popcnt` · [L82](https://github.com/egoist/grace/blob/master/std/bits.grace#L82)
 
 ```grace
 pub fn popcnt(x: i64) -> i64
@@ -96,7 +96,7 @@ pub fn popcnt(x: i64) -> i64
 
 Counts set bits in `x` (inline hardware `popcnt` / `cnt`).
 
-### `rotl` · [L86](https://github.com/egoist/grace/blob/master/std/bits.grace#L86)
+### `rotl` · [L88](https://github.com/egoist/grace/blob/master/std/bits.grace#L88)
 
 ```grace
 pub fn rotl(x: i64, n: i64) -> i64
@@ -104,7 +104,7 @@ pub fn rotl(x: i64, n: i64) -> i64
 
 Rotates 64-bit `x` left by `n` bits (inline `rol` / `ror`).
 
-### `rotr` · [L92](https://github.com/egoist/grace/blob/master/std/bits.grace#L92)
+### `rotr` · [L94](https://github.com/egoist/grace/blob/master/std/bits.grace#L94)
 
 ```grace
 pub fn rotr(x: i64, n: i64) -> i64
@@ -112,7 +112,7 @@ pub fn rotr(x: i64, n: i64) -> i64
 
 Rotates 64-bit `x` right by `n` bits (inline `ror`).
 
-### `blsr` · [L98](https://github.com/egoist/grace/blob/master/std/bits.grace#L98)
+### `blsr` · [L100](https://github.com/egoist/grace/blob/master/std/bits.grace#L100)
 
 ```grace
 pub fn blsr(x: i64) -> i64
@@ -120,7 +120,7 @@ pub fn blsr(x: i64) -> i64
 
 Clears the lowest set bit (`x & (x - 1)` — single `blsr` instruction on BMI1).
 
-### `blsi` · [L104](https://github.com/egoist/grace/blob/master/std/bits.grace#L104)
+### `blsi` · [L106](https://github.com/egoist/grace/blob/master/std/bits.grace#L106)
 
 ```grace
 pub fn blsi(x: i64) -> i64
@@ -128,7 +128,7 @@ pub fn blsi(x: i64) -> i64
 
 Isolates the lowest set bit (`x & -x` — single `blsi` instruction on BMI1).
 
-### `lshr` · [L110](https://github.com/egoist/grace/blob/master/std/bits.grace#L110)
+### `lshr` · [L112](https://github.com/egoist/grace/blob/master/std/bits.grace#L112)
 
 ```grace
 pub fn lshr(x: i64, n: i64) -> i64
@@ -136,7 +136,7 @@ pub fn lshr(x: i64, n: i64) -> i64
 
 Unsigned logical right shift of 64-bit `x` by `n` bits (`lshr i64`).
 
-### `add_wrap` · [L116](https://github.com/egoist/grace/blob/master/std/bits.grace#L116)
+### `add_wrap` · [L118](https://github.com/egoist/grace/blob/master/std/bits.grace#L118)
 
 ```grace
 pub fn add_wrap(a: i64, b: i64) -> i64
@@ -144,7 +144,7 @@ pub fn add_wrap(a: i64, b: i64) -> i64
 
 Wrapping 64-bit integer addition (never traps even in checked debug mode).
 
-### `sub_wrap` · [L122](https://github.com/egoist/grace/blob/master/std/bits.grace#L122)
+### `sub_wrap` · [L124](https://github.com/egoist/grace/blob/master/std/bits.grace#L124)
 
 ```grace
 pub fn sub_wrap(a: i64, b: i64) -> i64
@@ -152,7 +152,7 @@ pub fn sub_wrap(a: i64, b: i64) -> i64
 
 Wrapping 64-bit integer subtraction (never traps even in checked debug mode).
 
-### `mul_wrap` · [L128](https://github.com/egoist/grace/blob/master/std/bits.grace#L128)
+### `mul_wrap` · [L130](https://github.com/egoist/grace/blob/master/std/bits.grace#L130)
 
 ```grace
 pub fn mul_wrap(a: i64, b: i64) -> i64
@@ -160,7 +160,7 @@ pub fn mul_wrap(a: i64, b: i64) -> i64
 
 Wrapping 64-bit integer multiplication (low 64 bits of `a * b`).
 
-### `mul_u128_hi` · [L134](https://github.com/egoist/grace/blob/master/std/bits.grace#L134)
+### `mul_u128_hi` · [L136](https://github.com/egoist/grace/blob/master/std/bits.grace#L136)
 
 ```grace
 pub fn mul_u128_hi(a: i64, b: i64) -> i64
@@ -168,7 +168,7 @@ pub fn mul_u128_hi(a: i64, b: i64) -> i64
 
 High 64 bits of unsigned 64x64->128-bit product `(u64(a) * u64(b)) >> 64` (hardware `mulx`/`umulh`).
 
-### `ult` · [L140](https://github.com/egoist/grace/blob/master/std/bits.grace#L140)
+### `ult` · [L142](https://github.com/egoist/grace/blob/master/std/bits.grace#L142)
 
 ```grace
 pub fn ult(a: i64, b: i64) -> bool
@@ -176,7 +176,7 @@ pub fn ult(a: i64, b: i64) -> bool
 
 Unsigned 64-bit less-than comparison (`icmp ult`).
 
-### `ule` · [L146](https://github.com/egoist/grace/blob/master/std/bits.grace#L146)
+### `ule` · [L148](https://github.com/egoist/grace/blob/master/std/bits.grace#L148)
 
 ```grace
 pub fn ule(a: i64, b: i64) -> bool
@@ -184,7 +184,7 @@ pub fn ule(a: i64, b: i64) -> bool
 
 Unsigned 64-bit less-than-or-equal comparison (`icmp ule`).
 
-### `ugt` · [L152](https://github.com/egoist/grace/blob/master/std/bits.grace#L152)
+### `ugt` · [L154](https://github.com/egoist/grace/blob/master/std/bits.grace#L154)
 
 ```grace
 pub fn ugt(a: i64, b: i64) -> bool
@@ -192,7 +192,7 @@ pub fn ugt(a: i64, b: i64) -> bool
 
 Unsigned 64-bit greater-than comparison (`icmp ugt`).
 
-### `uge` · [L158](https://github.com/egoist/grace/blob/master/std/bits.grace#L158)
+### `uge` · [L160](https://github.com/egoist/grace/blob/master/std/bits.grace#L160)
 
 ```grace
 pub fn uge(a: i64, b: i64) -> bool
@@ -200,7 +200,7 @@ pub fn uge(a: i64, b: i64) -> bool
 
 Unsigned 64-bit greater-than-or-equal comparison (`icmp uge`).
 
-### `udiv` · [L164](https://github.com/egoist/grace/blob/master/std/bits.grace#L164)
+### `udiv` · [L166](https://github.com/egoist/grace/blob/master/std/bits.grace#L166)
 
 ```grace
 pub fn udiv(a: i64, b: i64) -> i64
@@ -208,7 +208,7 @@ pub fn udiv(a: i64, b: i64) -> i64
 
 Unsigned 64-bit division (`udiv i64`).
 
-### `urem` · [L170](https://github.com/egoist/grace/blob/master/std/bits.grace#L170)
+### `urem` · [L172](https://github.com/egoist/grace/blob/master/std/bits.grace#L172)
 
 ```grace
 pub fn urem(a: i64, b: i64) -> i64
@@ -216,7 +216,7 @@ pub fn urem(a: i64, b: i64) -> i64
 
 Unsigned 64-bit remainder (`urem i64`).
 
-### `rotl32` · [L176](https://github.com/egoist/grace/blob/master/std/bits.grace#L176)
+### `rotl32` · [L178](https://github.com/egoist/grace/blob/master/std/bits.grace#L178)
 
 ```grace
 pub fn rotl32(x: i64, n: i64) -> i64
@@ -224,13 +224,65 @@ pub fn rotl32(x: i64, n: i64) -> i64
 
 Rotates the low 32 bits of `x` left by `n` bits.
 
-### `rotr32` · [L182](https://github.com/egoist/grace/blob/master/std/bits.grace#L182)
+### `rotr32` · [L184](https://github.com/egoist/grace/blob/master/std/bits.grace#L184)
 
 ```grace
 pub fn rotr32(x: i64, n: i64) -> i64
 ```
 
 Rotates the low 32 bits of `x` right by `n` bits.
+
+### `varint_encode` · [L198](https://github.com/egoist/grace/blob/master/std/bits.grace#L198)
+
+```grace
+pub fn varint_encode(mut dst: Bytes, v: i64)
+```
+
+Appends the unsigned 64-bit LEB128 varint encoding of `v` (1..=10 bytes) to `dst`.
+
+### `varint_decode` · [L209](https://github.com/egoist/grace/blob/master/std/bits.grace#L209)
+
+```grace
+pub fn varint_decode(src: Bytes, pos: i64, mut out_len: Vec) -> i64
+```
+
+Decodes an unsigned 64-bit LEB128 varint from `src` starting at byte offset `pos`.
+Writes the number of bytes consumed (`1..=10`, or `0` on truncated/overflowing input) to `out_len[0]`.
+
+### `svarint_encode` · [L230](https://github.com/egoist/grace/blob/master/std/bits.grace#L230)
+
+```grace
+pub fn svarint_encode(mut dst: Bytes, v: i64)
+```
+
+Appends the ZigZag-encoded signed 64-bit LEB128 varint of `v` (1..=10 bytes) to `dst`.
+
+### `svarint_decode` · [L236](https://github.com/egoist/grace/blob/master/std/bits.grace#L236)
+
+```grace
+pub fn svarint_decode(src: Bytes, pos: i64, mut out_len: Vec) -> i64
+```
+
+Decodes a ZigZag-encoded signed 64-bit LEB128 varint from `src` starting at byte offset `pos`.
+Writes the number of bytes consumed (`1..=10`, or `0` on truncated/overflowing input) to `out_len[0]`.
+
+### `add_carry` · [L242](https://github.com/egoist/grace/blob/master/std/bits.grace#L242)
+
+```grace
+pub fn add_carry(a: i64, b: i64, carry_in: i64, mut out_carry: Vec) -> i64
+```
+
+Unsigned 64-bit addition with carry-in (`0` or `1`) for multi-limb arithmetic.
+Returns `(a + b + carry_in) mod 2^64` and stores carry-out (`0` or `1`) in `out_carry[0]`.
+
+### `sub_borrow` · [L254](https://github.com/egoist/grace/blob/master/std/bits.grace#L254)
+
+```grace
+pub fn sub_borrow(a: i64, b: i64, borrow_in: i64, mut out_borrow: Vec) -> i64
+```
+
+Unsigned 64-bit subtraction with borrow-in (`0` or `1`) for multi-limb arithmetic.
+Returns `(a - b - borrow_in) mod 2^64` and stores borrow-out (`0` or `1`) in `out_borrow[0]`.
 
 ## Methods
 

@@ -36,13 +36,15 @@ pub fn zigzag_encode(n: i64) -> i64 {
 }
 
 /// Inverse of `zigzag_encode`.
+@inline
 pub fn zigzag_decode(z: i64) -> i64 {
-    __rt.bits_zigzag_decode(z)
+    lshr(z, 1) ^ -(z & 1)
 }
 
 /// Returns the encoded byte length (1..=10) of an unsigned 64-bit LEB128 varint.
+@inline
 pub fn varint_len(v0: i64) -> i64 {
-    __rt.bits_varint_len(v0)
+    (70 - clz(v0 | 1)) / 7
 }
 
 /// Byte-swaps a 64-bit word (inline hardware `bswap` / `rev`).
@@ -96,13 +98,13 @@ pub fn rotr(x: i64, n: i64) -> i64 {
 /// Clears the lowest set bit (`x & (x - 1)` — single `blsr` instruction on BMI1).
 @inline
 pub fn blsr(x: i64) -> i64 {
-    x & (x - 1)
+    x & sub_wrap(x, 1)
 }
 
 /// Isolates the lowest set bit (`x & -x` — single `blsi` instruction on BMI1).
 @inline
 pub fn blsi(x: i64) -> i64 {
-    x & (0 - x)
+    x & sub_wrap(0, x)
 }
 
 /// Unsigned logical right shift of 64-bit `x` by `n` bits (`lshr i64`).
@@ -181,4 +183,80 @@ pub fn rotl32(x: i64, n: i64) -> i64 {
 @inline
 pub fn rotr32(x: i64, n: i64) -> i64 {
     __rt.bits_rotr32(x, n)
+}
+
+@inline
+fn set_out0(mut out: Vec, val: i64) {
+    if out.len() == 0 {
+        out.push(val)
+    } else {
+        out[0] = val
+    }
+}
+
+/// Appends the unsigned 64-bit LEB128 varint encoding of `v` (1..=10 bytes) to `dst`.
+pub fn varint_encode(mut dst: Bytes, v: i64) {
+    var u = v
+    while uge(u, 128) {
+        dst.push((u & 0x7F) | 0x80)
+        u = lshr(u, 7)
+    }
+    dst.push(u & 0x7F)
+}
+
+/// Decodes an unsigned 64-bit LEB128 varint from `src` starting at byte offset `pos`.
+/// Writes the number of bytes consumed (`1..=10`, or `0` on truncated/overflowing input) to `out_len[0]`.
+pub fn varint_decode(src: Bytes, pos: i64, mut out_len: Vec) -> i64 {
+    let n = src.len()
+    set_out0(mut out_len, 0)
+    if pos < 0 || pos >= n { return 0 }
+    var res: i64 = 0
+    var i: i64 = 0
+    while i < 10 && i < n - pos {
+        let b = src[pos + i]
+        // Only bit 63 can remain in the tenth byte, with no continuation.
+        if i == 9 && b > 1 { return 0 }
+        res = res | ((b & 0x7F) << (i * 7))
+        if (b & 0x80) == 0 {
+            out_len[0] = i + 1
+            return res
+        }
+        i += 1
+    }
+    0
+}
+
+/// Appends the ZigZag-encoded signed 64-bit LEB128 varint of `v` (1..=10 bytes) to `dst`.
+pub fn svarint_encode(mut dst: Bytes, v: i64) {
+    varint_encode(mut dst, zigzag_encode(v))
+}
+
+/// Decodes a ZigZag-encoded signed 64-bit LEB128 varint from `src` starting at byte offset `pos`.
+/// Writes the number of bytes consumed (`1..=10`, or `0` on truncated/overflowing input) to `out_len[0]`.
+pub fn svarint_decode(src: Bytes, pos: i64, mut out_len: Vec) -> i64 {
+    zigzag_decode(varint_decode(src, pos, mut out_len))
+}
+
+/// Unsigned 64-bit addition with carry-in (`0` or `1`) for multi-limb arithmetic.
+/// Returns `(a + b + carry_in) mod 2^64` and stores carry-out (`0` or `1`) in `out_carry[0]`.
+pub fn add_carry(a: i64, b: i64, carry_in: i64, mut out_carry: Vec) -> i64 {
+    let cin: i64 = if carry_in != 0 { 1 } else { 0 }
+    let s1 = add_wrap(a, b)
+    let c1: i64 = if ult(s1, a) { 1 } else { 0 }
+    let s2 = add_wrap(s1, cin)
+    let c2: i64 = if ult(s2, s1) { 1 } else { 0 }
+    set_out0(mut out_carry, c1 | c2)
+    s2
+}
+
+/// Unsigned 64-bit subtraction with borrow-in (`0` or `1`) for multi-limb arithmetic.
+/// Returns `(a - b - borrow_in) mod 2^64` and stores borrow-out (`0` or `1`) in `out_borrow[0]`.
+pub fn sub_borrow(a: i64, b: i64, borrow_in: i64, mut out_borrow: Vec) -> i64 {
+    let bin: i64 = if borrow_in != 0 { 1 } else { 0 }
+    let d1 = sub_wrap(a, b)
+    let b1: i64 = if ult(a, b) { 1 } else { 0 }
+    let d2 = sub_wrap(d1, bin)
+    let b2: i64 = if ult(d1, bin) { 1 } else { 0 }
+    set_out0(mut out_borrow, b1 | b2)
+    d2
 }

@@ -1,8 +1,8 @@
 // compiler/main.grace — Self-Hosted Grace Compiler & CLI Driver.
 //
-// 100% pure Grace + C/SIMD runtime, ZERO Rust dependencies.
+// Direct ELF, Mach-O, PE and WebAssembly code generation.
 // Commands:
-//   new, check, test, run, build (--dev|--release|--target wasm32|--emit-ir|--portable-ir),
+//   new, check, test, run, build (--dev|--release|--target wasm32|--emit-mir|--test-runner),
 //   web build, web dev, fmt, lint, audit, repl, lsp, --version, --help.
 
 use std.str
@@ -16,16 +16,17 @@ use compiler.embedded.*
 use compiler.ast.*
 use compiler.parser.*
 use compiler.checker.*
-use compiler.llvm_codegen.*
 use compiler.wasm_codegen.*
-use compiler.elf_direct.*
+use compiler.native.*
+use compiler.native_cache.{CheckStats, check_cache_path, check_cache_restore, check_cache_store}
+use compiler.native_target.*
 use compiler.build_pipe.*
 use compiler.fmt_lint_lsp.*
 use compiler.docgen.*
 use compiler.pkg.*
 
 fn print_version() {
-    println(str.concat("grace ", str.concat(GRACE_VERSION, " (self-hosted, llvm, wasm32, dbm-verifier, algebraic-effects)")))
+    println(str.concat("grace ", str.concat(GRACE_VERSION, " (self-hosted, x86-64, arm64, wasm32, dbm-verifier, algebraic-effects)")))
 }
 
 fn print_help() {
@@ -40,21 +41,19 @@ fn print_help() {
     println("  install                  Install & lock all dependencies from `package.grace`")
     println("  remove <alias>           Remove a dependency from `package.grace` & `grace.lock`")
     println("  pkg <add|install|rm|ls>  Manage package dependencies")
-    println("  check [file]             Parse, type/borrow/effect check & DBM verify")
+    println("  check [file] [--target T] Parse, type/borrow/effect check & DBM verify")
     println("  test <file>              Compile & run all `test \"...\"` blocks natively")
     println("  run [file] [flags]       Compile & run a Grace program natively (or `--target web`)")
-    println("  build [file] [flags]     Compile to native binary, web bundle, cross-target, LLVM IR, or Wasm32")
-    println("    --dev / -O0              Fast dev build (~15 ms via llc -O0 + shared runtime)")
-    println("    --release / -O3          Standalone optimized binary (~30 ms)")
-    println("    --cpu=native             Tune host `-O3` codegen for local CPU (`-march=native`)")
+    println("  build [file] [flags]     Compile to native binary, web bundle, cross-target, MIR, or Wasm32")
+    println("    --backend native         Use the built-in code generator (default)")
+    println("    --emit-mir, --emit-ir    Write verified MIR (.mir) instead of linking")
+    println("    --dev / -O0              Fast development build")
+    println("    --release / -O3          Standalone optimized binary")
+    println("    --test-runner            Build a test executable for the selected target")
     println("    --supercompile           Effect-verified pure-program residualizer (142 B+ zero-libc ELF)")
     println("    --target <target>        Target: web, linux-x64, linux-arm64, linux-x64-musl,")
     println("                             linux-arm64-musl, macos-arm64, macos-x64, windows-x64,")
-    println("                             windows-arm64, wasm32, or any LLVM target triple")
-    println("    --cc <compiler>          Override cross C compiler/linker (e.g. `zig cc`, `mingw32-gcc`)")
-    println("    --sysroot <dir>          Explicit sysroot directory for cross-linking")
-    println("    --emit-ir                Write LLVM IR (.ll) instead of linking")
-    println("    --portable-ir            Omit target triple for cross-platform bootstrap")
+    println("                             windows-arm64, wasm32, or a matching target triple")
     println("    --checked-arith          Enable signed integer overflow traps")
     println("    --no-ssr                 Skip static HTML SSR prerendering for `--target web`")
     println("    --server                 Emit native live SSR + `@server` RPC server binary (`--target web`)")
@@ -90,18 +89,29 @@ fn format_ms_tenths(ns: i64) -> str {
     sb.finish()
 }
 
-fn cmd_check(path: str) -> i64 with fs.Read {
+fn cmd_check(path: str, target: i64) -> i64 with fs.Read + fs.Write {
     if !fs.is_file(path) {
         io.eprintln(str.concat("error: cannot read `", str.concat(path, "`")))
         return 1
     }
     let t0 = time.now_ns()
     let src = fs.read_text(path)
-    let mod_node = parse_program_cached(path, src, "check")
-    let errs = check_module(mod_node)
-    let rendered = diag_render_all(src, path)
-    if str.len(rendered) > 0 { io.eprint(rendered) }
-    if errs > 0 { return 1 }
+    let mode = "check-" + target_label(target)
+    let mod_node = parse_program_for_target(path, src, false, mode, target)
+    let cache = check_cache_path(path, target)
+    var stats = CheckStats { checked: 0, bounds: 0, div0: 0, preconds: 0, refines: 0 }
+    if !check_cache_restore(cache, mut stats) {
+        let errs = check_module(mod_node)
+        let rendered = diag_render_all(src, path)
+        if str.len(rendered) > 0 { io.eprint(rendered) }
+        if errs > 0 { return 1 }
+        stats.checked = chk_checked_fn_count()
+        stats.bounds = g_proved_bounds.len()
+        stats.div0 = g_proved_div0.len()
+        stats.preconds = g_proved_preconds
+        stats.refines = g_proved_refines
+        check_cache_store(cache, stats)
+    }
 
     let dt = time.now_ns() - t0
     var sb = StringBuilder.with_capacity(128)
@@ -110,51 +120,56 @@ fn cmd_check(path: str) -> i64 with fs.Read {
     sb.push_str(" checked in ")
     sb.push_str(format_ms_tenths(dt))
     sb.push_str(" (")
-    sb.push_i64(chk_checked_fn_count())
+    sb.push_i64(stats.checked)
     sb.push_str(" checked | DBM proved: ")
-    sb.push_i64(g_proved_bounds.len())
+    sb.push_i64(stats.bounds)
     sb.push_str(" bounds, ")
-    sb.push_i64(g_proved_div0.len())
+    sb.push_i64(stats.div0)
     sb.push_str(" div0, ")
-    sb.push_i64(g_proved_preconds)
+    sb.push_i64(stats.preconds)
     sb.push_str(" preconditions, ")
-    sb.push_i64(g_proved_refines)
+    sb.push_i64(stats.refines)
     sb.push_str(" refinements)")
     println(sb.finish())
     0
 }
 
-fn cmd_test(path: str) -> i64 with fs.Read + fs.Write {
+fn valid_backend(name: str) -> bool {
+    if str.eq(name, "native") { return true }
+    io.eprintln("error: the only supported backend is native")
+    false
+}
+
+fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
+    var path: str = ""
+    var backend: str = "native"
+    var level = 0
+    var checked = false
+    var i = 2
+    while i < argc {
+        let a = sys.arg(i)
+        if str.eq(a, "--backend") {
+            i += 1
+            if i >= argc { io.eprintln("error: missing backend"); return 1 }
+            backend = sys.arg(i)
+        } else if str.starts_with(a, "--backend=") { backend = str.slice(a, 10, str.len(a)) }
+        else if str.eq(a, "--native") { backend = "native" }
+        else if str.eq(a, "--release") || str.eq(a, "-O3") { level = 3 }
+        else if str.eq(a, "--dev") || str.eq(a, "-O0") { level = 0 }
+        else if str.eq(a, "-O1") { level = 1 }
+        else if str.eq(a, "-O2") { level = 2 }
+        else if str.eq(a, "--checked-arith") { checked = true }
+        else if str.len(path) == 0 && !str.starts_with(a, "-") { path = a }
+        else { io.eprintln(str.concat("error: unexpected test argument ", a)); return 1 }
+        i += 1
+    }
+    if !valid_backend(backend) { return 1 }
+    if str.len(path) == 0 { io.eprintln("usage: grace test <file> [--release] [--checked-arith]"); return 1 }
     if !fs.is_file(path) {
         io.eprintln(str.concat("error: cannot read `", str.concat(path, "`")))
         return 1
     }
-    bp_set_cross_opts("native", "", "")
-    bp_set_cpu_native(false)
-    let src = fs.read_text(path)
-    let use_sep = !sys.has_env("GRACE_MONOLITHIC")
-    var mod_node: i64 = 0
-    if use_sep { mod_node = parse_program_cached(path, src, bp_mode_key(0, false)) }
-    else { mod_node = parse_program(path, src) }
-    let errs = check_module(mod_node)
-    let rendered = diag_render_all(src, path)
-    if str.len(rendered) > 0 { io.eprint(rendered) }
-    if errs > 0 { return 1 }
-
-    var bin: str = ""
-    if use_sep && g_mod_count >= 2 {
-        bin = bp_compile_separate_to_cached_bin(mod_node, 0, false, true)
-    } else {
-        let ir = cg_emit_test_runner(mod_node)
-        bin = bp_compile_ir_to_cached_bin(ir, 0, false)
-    }
-    if str.len(bin) == 0 {
-        io.eprintln(bp_last_error())
-        return 1
-    }
-    var argv = StrVec.with_capacity(1)
-    argv.push(bin)
-    sys.exec_argv(argv)
+    native_run(path, bp_cache_dir(), level, checked, true, StrVec.new())
 }
 
 fn mod_server_fn_count(mod_node: i64) -> i64 {
@@ -172,23 +187,17 @@ fn mod_server_fn_count(mod_node: i64) -> i64 {
 }
 
 fn web_compile_native_server_bin(entry_path: str, opt_level: i64, checked_arith: bool) -> str with fs.Read + fs.Write {
-    bp_set_cross_opts("native", "", "")
-    bp_set_cpu_native(false)
-    let src = fs.read_text(entry_path)
-    let use_sep = !sys.has_env("GRACE_MONOLITHIC")
-    var mod_node: i64 = 0
-    if use_sep { mod_node = parse_program_cached(entry_path, src, bp_mode_key(opt_level, checked_arith)) }
-    else { mod_node = parse_program(entry_path, src) }
-    let errs = check_module(mod_node)
-    if errs > 0 {
-        io.eprint(diag_render_all(src, entry_path))
-        return ""
-    }
-    if use_sep && g_mod_count >= 2 {
-        return bp_compile_separate_to_cached_bin(mod_node, opt_level, checked_arith, false)
-    }
-    let ir = cg_emit_module(mod_node, false, checked_arith)
-    bp_compile_ir_to_cached_bin(ir, opt_level, checked_arith)
+    let bin = native_tmp(bp_cache_dir())
+    if !native_compile(entry_path, fs.read_text(entry_path), bin, opt_level, checked_arith,
+                       false, false, false, native_host(), "native") { return "" }
+    bin
+}
+
+fn web_compile_client(path: str, level: i64, checked: bool) -> str with fs.Read + fs.Write {
+    let wasm = native_tmp(bp_cache_dir())
+    if !native_compile(path, fs.read_text(path), wasm, level, checked,
+                       false, false, false, NATIVE_WEB, "web") { return "" }
+    wasm
 }
 
 fn web_ssr_prerender(entry_path: str, out_dir: str, js_url: str, wasm_url: str) -> i64 with fs.Read + fs.Write {
@@ -197,6 +206,7 @@ fn web_ssr_prerender(entry_path: str, out_dir: str, js_url: str, wasm_url: str) 
         if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
         return -1
     }
+    defer { let _ = fs.remove(bin) }
     let _ = sys.set_env("GRACE_SSR_OUT", out_dir)
     let _ = sys.set_env("GRACE_SSR_JS", js_url)
     let _ = sys.set_env("GRACE_SSR_WASM", wasm_url)
@@ -227,11 +237,11 @@ fn web_ssr_prerender(entry_path: str, out_dir: str, js_url: str, wasm_url: str) 
 fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
     let t0 = time.now_ns()
     var path: str = ""
+    var backend: str = ""
     var raw_target: str = "native"
     var web_port: i64 = 8080
     var opt_level: i64 = 0
     var checked_arith = false
-    var cpu_native = false
     var force_server = false
     var prog_args = StrVec.with_capacity(8)
     var pass_through = false
@@ -243,22 +253,36 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             prog_args.push(a)
         } else if str.eq(a, "--") {
             pass_through = true
+        } else if str.eq(a, "--backend") {
+            i += 1
+            if i >= argc { io.eprintln("error: missing backend"); return 1 }
+            backend = sys.arg(i)
+            if !valid_backend(backend) { return 1 }
+        } else if str.starts_with(a, "--backend=") {
+            backend = str.slice(a, 10, str.len(a))
+            if !valid_backend(backend) { return 1 }
+        } else if str.eq(a, "--native") {
+            backend = "native"
         } else if str.eq(a, "--target") {
-            if i + 1 < argc { i += 1; raw_target = sys.arg(i) }
+            if i + 1 >= argc { io.eprintln("error: missing target"); return 1 }
+            i += 1
+            raw_target = sys.arg(i)
         } else if str.eq(a, "--port") {
             if i + 1 < argc { i += 1; web_port = str.parse_i64_or(sys.arg(i), 8080) }
         } else if str.eq(a, "--server") {
             force_server = true
         } else if str.eq(a, "--release") || str.eq(a, "-O3") {
             opt_level = 3
-        } else if str.eq(a, "--dev") || str.eq(a, "-O0") || str.eq(a, "--native") {
+        } else if str.eq(a, "--dev") || str.eq(a, "-O0") {
             opt_level = 0
+        } else if str.eq(a, "-O1") {
+            opt_level = 1
         } else if str.eq(a, "-O2") {
             opt_level = 2
         } else if str.eq(a, "--checked-arith") {
             checked_arith = true
         } else if str.eq(a, "--cpu=native") {
-            cpu_native = true
+            io.eprintln("note: the native backend selects instructions for the target architecture")
         } else if str.len(path) == 0 && !str.starts_with(a, "-") {
             path = a
         } else {
@@ -280,23 +304,22 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
     }
 
     let norm_target = bp_normalize_target(raw_target)
-    if str.eq(norm_target, "web") {
-        bp_set_cross_opts("wasm32-unknown-wasi", "", "")
-        bp_set_cpu_native(false)
-        let src = fs.read_text(path)
-        let mod_node = parse_program(path, src)
-        let errs = check_module(mod_node)
-        let rendered = diag_render_all(src, path)
-        if str.len(rendered) > 0 { io.eprint(rendered) }
-        if errs > 0 { return 1 }
-
-        let srv_fns = mod_server_fn_count(mod_node)
-        let ir = cg_emit_module(mod_node, false, checked_arith)
-        let cached_wasm = bp_compile_ir_to_cached_web_wasm(ir, opt_level, checked_arith)
-        if str.len(cached_wasm) == 0 {
-            io.eprintln(bp_last_error())
+    if !str.eq(norm_target, "web") {
+        if !native_supports_target(norm_target) {
+            io.eprintln("error: no direct native backend for this target")
             return 1
         }
+        if native_target(norm_target) != native_host() {
+            io.eprintln("error: cannot run a cross-target program on this host")
+            return 1
+        }
+        return native_run(path, bp_cache_dir(), opt_level, checked_arith, false, prog_args)
+    }
+    if str.eq(norm_target, "web") {
+        let cached_wasm = web_compile_client(path, opt_level, checked_arith)
+        if str.len(cached_wasm) == 0 { return 1 }
+        defer { let _ = fs.remove(cached_wasm) }
+        let srv_fns = mod_server_fn_count(g_mod_root[0])
         let stem = fs.path_stem(path)
         let dev_dir = bp_web_dev_bundle_dir(cached_wasm, stem)
         if str.len(dev_dir) == 0 {
@@ -309,6 +332,7 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
                 if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
                 return 1
             }
+            defer { let _ = fs.remove(srv_bin) }
             let wsz = fs.file_size(cached_wasm)
             let dt = time.now_ns() - t0
             var sb = StringBuilder.with_capacity(160)
@@ -352,52 +376,19 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
         return http.serve_dir(web_port, dev_dir)
     }
 
-    bp_set_cross_opts("native", "", "")
-    bp_set_cpu_native(cpu_native)
-    let src = fs.read_text(path)
-    let use_sep = !sys.has_env("GRACE_MONOLITHIC")
-    var mod_node: i64 = 0
-    if use_sep { mod_node = parse_program_cached(path, src, bp_mode_key(opt_level, checked_arith)) }
-    else { mod_node = parse_program(path, src) }
-    let errs = check_module(mod_node)
-    let rendered = diag_render_all(src, path)
-    if str.len(rendered) > 0 { io.eprint(rendered) }
-    if errs > 0 { return 1 }
-
-    var bin: str = ""
-    if use_sep && g_mod_count >= 2 {
-        bin = bp_compile_separate_to_cached_bin(mod_node, opt_level, checked_arith, false)
-    } else {
-        let ir = cg_emit_module(mod_node, false, checked_arith)
-        bin = bp_compile_ir_to_cached_bin(ir, opt_level, checked_arith)
-    }
-    if str.len(bin) == 0 {
-        io.eprintln(bp_last_error())
-        return 1
-    }
-
-    var argv = StrVec.with_capacity(prog_args.len() + 1)
-    argv.push(bin)
-    i = 0
-    while i < prog_args.len() {
-        argv.push(prog_args.get(i))
-        i += 1
-    }
-    sys.exec_argv(argv)
+    1
 }
 
 fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     let t0 = time.now_ns()
     var path: str = ""
     var out_path: str = ""
+    var backend: str = ""
     var raw_target: str = "native"
-    var cc_override: str = ""
-    var sysroot: str = ""
     var opt_level: i64 = 0
-    var emit_ir = false
-    var portable_ir = false
+    var emit_mir = false
+    var tests = false
     var checked_arith = false
-    var cpu_native = false
     var supercompile = false
     var no_ssr = false
     var force_server = false
@@ -409,23 +400,36 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         else if str.eq(a, "--dev") || str.eq(a, "-O0") { opt_level = 0 }
         else if str.eq(a, "-O1") { opt_level = 1 }
         else if str.eq(a, "-O2") { opt_level = 2 }
-        else if str.eq(a, "--emit-ir") { emit_ir = true }
-        else if str.eq(a, "--portable-ir") { portable_ir = true }
+        else if str.eq(a, "--emit-ir") || str.eq(a, "--emit-mir") { emit_mir = true }
+        else if str.eq(a, "--test-runner") || str.eq(a, "--test") { tests = true }
         else if str.eq(a, "--checked-arith") { checked_arith = true }
-        else if str.eq(a, "--cpu=native") { cpu_native = true }
+        else if str.eq(a, "--cpu=native") { io.eprintln("note: using the target instruction set") }
         else if str.eq(a, "--no-ssr") { no_ssr = true }
         else if str.eq(a, "--server") { force_server = true }
         else if str.eq(a, "--supercompile") || str.eq(a, "--pe") { supercompile = true; opt_level = 3 }
         else if str.eq(a, "-o") || str.eq(a, "--output") {
-            if i + 1 < argc { i += 1; out_path = sys.arg(i) }
+            if i + 1 >= argc { io.eprintln("error: missing output path"); return 1 }
+            i += 1
+            out_path = sys.arg(i)
+        } else if str.eq(a, "--backend") {
+            i += 1
+            if i >= argc { io.eprintln("error: missing backend"); return 1 }
+            backend = sys.arg(i)
+            if !valid_backend(backend) { return 1 }
+        } else if str.starts_with(a, "--backend=") {
+            backend = str.slice(a, 10, str.len(a))
+            if !valid_backend(backend) { return 1 }
+        } else if str.eq(a, "--native") {
+            backend = "native"
         } else if str.eq(a, "--target") {
-            if i + 1 < argc { i += 1; raw_target = sys.arg(i) }
-        } else if str.eq(a, "--cc") {
-            if i + 1 < argc { i += 1; cc_override = sys.arg(i) }
-        } else if str.eq(a, "--sysroot") {
-            if i + 1 < argc { i += 1; sysroot = sys.arg(i) }
+            if i + 1 >= argc { io.eprintln("error: missing target"); return 1 }
+            i += 1
+            raw_target = sys.arg(i)
         } else if str.len(path) == 0 && !str.starts_with(a, "-") {
             path = a
+        } else {
+            io.eprintln("error: unexpected build argument " + a)
+            return 1
         }
         i += 1
     }
@@ -444,42 +448,56 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
 
     let norm_target = bp_normalize_target(raw_target)
     if str.len(norm_target) == 0 {
-        io.eprintln(str.concat("error: unknown target `", str.concat(raw_target, "`\n  supported: web, linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, macos-arm64, macos-x64, windows-x64, windows-arm64, wasm32, or any LLVM triple")))
+        io.eprintln(str.concat("error: unknown target `", str.concat(raw_target, "`\n  supported: web, linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, macos-arm64, macos-x64, windows-x64, windows-arm64, or wasm32")))
         return 1
     }
 
     let is_wasm = str.eq(norm_target, "wasm32")
     let is_web = str.eq(norm_target, "web")
-    if is_wasm {
-        bp_set_cross_opts("native", "", "")
-        bp_set_cpu_native(false)
-    } else if is_web {
-        bp_set_cross_opts("wasm32-unknown-wasi", cc_override, sysroot)
-        bp_set_cpu_native(false)
-    } else {
-        bp_set_cross_opts(norm_target, cc_override, sysroot)
-        bp_set_cpu_native(cpu_native)
+    if (is_wasm || is_web) && (tests || supercompile) {
+        io.eprintln("error: test runners and supercompilation require a native executable target")
+        return 1
     }
-
-    let src = fs.read_text(path)
-    let want_sep = !emit_ir && !portable_ir && !is_wasm && !is_web && !supercompile && !sys.has_env("GRACE_MONOLITHIC")
-    var mod_node: i64 = 0
-    if want_sep { mod_node = parse_program_cached(path, src, bp_mode_key(opt_level, checked_arith)) }
-    else { mod_node = parse_program(path, src) }
-    let errs = check_module(mod_node)
-    let rendered = diag_render_all(src, path)
-    if str.len(rendered) > 0 { io.eprint(rendered) }
-    if errs > 0 { return 1 }
-
-    // Full Native UI Web Backend (`--target web` -> Wasm32 + zero-dependency Browser DOM host)
-    if is_web && !emit_ir {
-        let srv_fns = mod_server_fn_count(mod_node)
-        let ir = cg_emit_module(mod_node, false, checked_arith)
-        let cached_wasm = bp_compile_ir_to_cached_web_wasm(ir, opt_level, checked_arith)
-        if str.len(cached_wasm) == 0 {
-            io.eprintln(bp_last_error())
+    if emit_mir || (!is_web && !is_wasm) {
+        if !native_supports_target(norm_target) {
+            io.eprintln("error: no direct native backend for this target")
             return 1
         }
+        if supercompile && (emit_mir || tests) {
+            io.eprintln("error: incompatible output or toolchain flags for native build")
+            return 1
+        }
+        if str.len(out_path) == 0 {
+            out_path = fs.path_stem(path)
+            if emit_mir { out_path = str.concat(out_path, ".mir") }
+        }
+        let target = native_target(norm_target)
+        if !emit_mir && target_windows(target) && !str.ends_with(out_path, ".exe") {
+            out_path = str.concat(out_path, ".exe")
+        }
+        if supercompile && (target != NATIVE_LINUX_X64 || target != native_host()) {
+            io.eprintln("error: --supercompile requires a Linux x86-64 host and target")
+            return 1
+        }
+        if !native_compile(path, fs.read_text(path), out_path, opt_level, checked_arith, tests, emit_mir, supercompile, target, norm_target) { return 1 }
+        var report = StringBuilder.with_capacity(128)
+        if emit_mir { report.push_str("emitted MIR ") } else { report.push_str("built ") }
+        report.push_str(out_path)
+        report.push_str(" (native ")
+        report.push_str(target_label(target))
+        report.push_str(", -O")
+        report.push_i64(opt_level)
+        report.push_str(") in ")
+        report.push_str(format_ms_tenths(time.now_ns() - t0))
+        println(report.finish())
+        return 0
+    }
+
+    if is_web {
+        let cached_wasm = web_compile_client(path, opt_level, checked_arith)
+        if str.len(cached_wasm) == 0 { return 1 }
+        defer { let _ = fs.remove(cached_wasm) }
+        let srv_fns = mod_server_fn_count(g_mod_root[0])
         let stem = fs.path_stem(path)
         if str.len(out_path) == 0 {
             out_path = str.concat(stem, "-web")
@@ -497,6 +515,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
                 if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
                 return 1
             }
+            defer { let _ = fs.remove(srv_bin) }
             let out_srv = fs.path_join(out_path, "server")
             if !fs.copy_file(srv_bin, out_srv) {
                 io.eprintln(str.concat("error: cannot write ", out_srv))
@@ -529,9 +548,9 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         var ssr_pages: i64 = 0
         if !no_ssr {
             if str.ends_with(out_path, ".html") || str.ends_with(out_path, ".htm") {
-                let tmp_ssr = fs.path_join(sys.temp_dir(), str.concat("grace-ssr-", str.from_i64(sys.pid())))
-                let _ = fs.remove_all(tmp_ssr)
-                let _ = fs.mkdir_all(tmp_ssr)
+                let tmp_ssr = fs.make_temp_dir("grace-ssr-")
+                if str.len(tmp_ssr) == 0 { io.eprintln("error: unable to create a prerender directory"); return 1 }
+                defer { let _ = fs.remove_all(tmp_ssr) }
                 let n = web_ssr_prerender(path, tmp_ssr, "", "")
                 if n > 0 {
                     let ssr_idx = fs.path_join(tmp_ssr, "index.html")
@@ -542,7 +561,6 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
                         }
                     }
                 }
-                let _ = fs.remove_all(tmp_ssr)
             } else {
                 let n = web_ssr_prerender(path, out_path, "/grace_web.js", "/app.wasm")
                 if n > 0 { ssr_pages = n }
@@ -569,8 +587,14 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         return 0
     }
 
-    // Direct zero-clang Wasm32 target
+    // Standalone Wasm exports have no browser host or UI startup.
     if is_wasm {
+        let src = fs.read_text(path)
+        let mod_node = parse_program(path, src)
+        let errs = check_module(mod_node)
+        let rendered = diag_render_all(src, path)
+        if str.len(rendered) > 0 { io.eprint(rendered) }
+        if errs > 0 { return 1 }
         let wasm = wasm_emit_module(mod_node)
         let werr = wasm_last_error()
         if str.len(werr) > 0 {
@@ -599,107 +623,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         return 0
     }
 
-    if emit_ir {
-        let ir = cg_emit_module(mod_node, portable_ir, checked_arith)
-        if str.len(out_path) == 0 {
-            out_path = str.concat(fs.path_stem(path), ".ll")
-        }
-        let parent = fs.path_parent(out_path)
-        if str.len(parent) > 0 { let _ = fs.mkdir_all(parent) }
-        if !fs.write_text(out_path, ir) {
-            io.eprintln(str.concat("error: cannot write ", out_path))
-            return 1
-        }
-        let dt = time.now_ns() - t0
-        var sb = StringBuilder.with_capacity(96)
-        sb.push_str("emitted LLVM IR -> ")
-        sb.push_str(out_path)
-        sb.push_str(" (")
-        sb.push_i64(str.len(ir))
-        sb.push_str(" B in ")
-        sb.push_str(format_ms_tenths(dt))
-        sb.push_str(")")
-        println(sb.finish())
-        return 0
-    }
-
-    if str.len(out_path) == 0 {
-        out_path = fs.path_stem(path)
-        if bp_target_is_windows(norm_target) && !str.ends_with(out_path, ".exe") {
-            out_path = str.concat(out_path, ".exe")
-        }
-    }
-
-    // Sound Effect-Verified Pure-Program Supercompiler -> Direct Zero-Libc x86-64 ELF-64 (142 B+ payload)
-    if supercompile && !emit_ir && !portable_ir && !is_wasm {
-        let host_linux_x64 = str.eq(sys.os(), "linux") && str.eq(sys.arch(), "x86_64")
-        let target_linux_x64 = !bp_is_cross_active() || str.eq(bp_effective_triple(), "x86_64-unknown-linux-gnu") || str.eq(bp_effective_triple(), "x86_64-unknown-linux-musl")
-        if !host_linux_x64 || !target_linux_x64 {
-            io.eprintln("note: --supercompile direct ELF currently requires Linux x86-64; falling back to native LLVM build")
-        } else if !sc_is_program_pure_closed(mod_node) {
-            io.eprintln(str.concat("note: --supercompile skipped (impure/open program: ", str.concat(sc_last_reject_reason(), "); building native LLVM binary")))
-        } else {
-            let ir = cg_emit_module(mod_node, false, checked_arith)
-            let eval_bin = bp_compile_ir_to_cached_bin(ir, 3, checked_arith)
-            if str.len(eval_bin) == 0 {
-                io.eprintln(bp_last_error())
-                return 1
-            }
-            var ev_argv = StrVec.with_capacity(1)
-            ev_argv.push(eval_bin)
-            let ev_rc = sys.exec_capture(ev_argv)
-            let ev_out = sys.last_stdout()
-            let ev_err = sys.last_stderr()
-            if str.len(ev_err) == 0 && ev_rc >= 0 && ev_rc <= 125 {
-                let elf_sz = elf_emit_x64_stdout(out_path, ev_out, ev_rc)
-                if elf_sz > 0 {
-                    let dt = time.now_ns() - t0
-                    var sb = StringBuilder.with_capacity(128)
-                    sb.push_str("supercompiled ")
-                    sb.push_str(out_path)
-                    sb.push_str(" (")
-                    sb.push_i64(elf_sz)
-                    sb.push_str(" B zero-libc x86-64 ELF, pure-effect verified) in ")
-                    sb.push_str(format_ms_tenths(dt))
-                    println(sb.finish())
-                    return 0
-                }
-            }
-            io.eprintln("note: --supercompile evaluation trapped or wrote stderr; falling back to native LLVM binary")
-        }
-    }
-
-    var ok = false
-    if want_sep && g_mod_count >= 2 {
-        ok = bp_compile_separate_to_binary(mod_node, out_path, opt_level, checked_arith)
-    } else {
-        let ir = cg_emit_module(mod_node, portable_ir, checked_arith)
-        ok = bp_compile_ir_to_binary(ir, out_path, opt_level, checked_arith)
-    }
-    if !ok {
-        io.eprintln(bp_last_error())
-        return 1
-    }
-    let dt = time.now_ns() - t0
-    var sb = StringBuilder.with_capacity(160)
-    sb.push_str("built ")
-    sb.push_str(out_path)
-    if bp_is_cross_active() {
-        sb.push_str(" [")
-        sb.push_str(bp_effective_triple())
-        sb.push_byte(93)
-    }
-    sb.push_str(" (-O")
-    sb.push_i64(opt_level)
-    sb.push_str(") in ")
-    sb.push_str(format_ms_tenths(dt))
-    sb.push_str(" (elided ")
-    sb.push_i64(cg_elided_bounds())
-    sb.push_str(" bounds, ")
-    sb.push_i64(cg_elided_div0())
-    sb.push_str(" div0)")
-    println(sb.finish())
-    0
+    1
 }
 
 fn copy_dir_recursive(src_dir: str, dst_dir: str) -> i64 with fs.Read + fs.Write {
@@ -751,22 +675,11 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
     var srv_fn_count: i64 = 0
     var is_fullstack = false
     if fs.is_file(app_entry) {
-        bp_set_cross_opts("wasm32-unknown-wasi", "", "")
-        bp_set_cpu_native(false)
-        let asrc = fs.read_text(app_entry)
-        let amod = parse_program(app_entry, asrc)
-        let aerrs = check_module(amod)
-        let arendered = diag_render_all(asrc, app_entry)
-        if str.len(arendered) > 0 { io.eprint(arendered) }
-        if aerrs > 0 { return 1 }
-        srv_fn_count = mod_server_fn_count(amod)
+        let cached_wasm = web_compile_client(app_entry, 3, false)
+        if str.len(cached_wasm) == 0 { return 1 }
+        defer { let _ = fs.remove(cached_wasm) }
+        srv_fn_count = mod_server_fn_count(g_mod_root[0])
         is_fullstack = force_server || srv_fn_count > 0
-        let air = cg_emit_module(amod, false, false)
-        let cached_wasm = bp_compile_ir_to_cached_web_wasm(air, 3, false)
-        if str.len(cached_wasm) == 0 {
-            io.eprintln(bp_last_error())
-            return 1
-        }
         let app_title = if str.eq(site_dir, "site") {
             "Grace — A systems language that proves its own code"
         } else {
@@ -794,6 +707,7 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
                 if str.len(bp_last_error()) > 0 { io.eprintln(bp_last_error()) }
                 return 1
             }
+            defer { let _ = fs.remove(srv_bin) }
             let out_srv = fs.path_join(out_dir, "server")
             if !fs.copy_file(srv_bin, out_srv) {
                 io.eprintln(str.concat("error: cannot write ", out_srv))
@@ -887,29 +801,9 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
             return 1
         }
     } else {
-        bp_set_cross_opts("native", "", "")
-        let ssrc = fs.read_text(site_entry)
-        let use_sep = !sys.has_env("GRACE_MONOLITHIC")
-        var smod: i64 = 0
-        if use_sep { smod = parse_program_cached(site_entry, ssrc, bp_mode_key(0, false)) }
-        else { smod = parse_program(site_entry, ssrc) }
-        let serrs = check_module(smod)
-        if serrs > 0 {
-            io.eprint(diag_render_all(ssrc, site_entry))
-            return 1
-        }
-        var bin: str = ""
-        if use_sep && g_mod_count >= 2 {
-            bin = bp_compile_separate_to_cached_bin(smod, 0, false, false)
-        } else {
-            let ir = cg_emit_module(smod, false, false)
-            bin = bp_compile_ir_to_cached_bin(ir, 0, false)
-        }
-        if str.len(bin) == 0 {
-            io.eprintln(bp_last_error())
-            return 1
-        }
-
+        let bin = web_compile_native_server_bin(site_entry, 0, false)
+        if str.len(bin) == 0 { return 1 }
+        defer { let _ = fs.remove(bin) }
         let _ = sys.set_env("GRACE_WEB_OUT", out_dir)
         let self_bin = sys.arg(0)
         if str.len(self_bin) > 0 {
@@ -1044,14 +938,30 @@ fn main() -> i64 with fs.Read + fs.Write + net.Listen {
     }
     if str.eq(cmd, "check") {
         var cpath: str = ""
-        if argc >= 3 { cpath = sys.arg(2) }
-        else { cpath = pkg_resolve_default_entry(sys.cwd()) }
-        if str.len(cpath) == 0 { io.eprintln("usage: grace check [file]"); return 1 }
-        return cmd_check(cpath)
+        var target = native_host()
+        var ai = 2
+        while ai < argc {
+            let arg = sys.arg(ai)
+            if str.eq(arg, "--target") {
+                ai += 1
+                if ai >= argc { io.eprintln("error: missing target"); return 1 }
+                target = native_target(bp_normalize_target(sys.arg(ai)))
+                if target == NATIVE_NONE { io.eprintln("error: unsupported check target " + sys.arg(ai)); return 1 }
+            } else if str.len(cpath) == 0 && !str.starts_with(arg, "-") {
+                cpath = arg
+            } else {
+                io.eprintln("error: unexpected check argument " + arg)
+                return 1
+            }
+            ai += 1
+        }
+        if str.len(cpath) == 0 { cpath = pkg_resolve_default_entry(sys.cwd()) }
+        if str.len(cpath) == 0 { io.eprintln("usage: grace check [file] [--target target]"); return 1 }
+        return cmd_check(cpath, target)
     }
     if str.eq(cmd, "test") {
         if argc < 3 { io.eprintln("usage: grace test <file>"); return 1 }
-        return cmd_test(sys.arg(2))
+        return cmd_test(argc)
     }
     if str.eq(cmd, "run") { return cmd_run(argc) }
     if str.eq(cmd, "build") { return cmd_build(argc) }

@@ -2,13 +2,11 @@
 
 Grace gives systems programmers direct control over stack depth, interfaces, C interoperability, low-level literals, and zero-toolchain WebAssembly emission.
 
-## 1. Guaranteed Constant-Stack Tail Calls (`become`)
+## 1. Explicit Tail Calls (`become`)
 
-Recursion in interpreters, state machines, parsers, and event loops normally risks blowing the call stack. Grace's **`become` keyword** guarantees O(1) stack space by compiling tail calls directly to LLVM **`musttail call fastcc`** (even in `--dev` builds!):
+A `become` statement transfers control to another Grace function in tail position. The compiler evaluates the arguments, runs pending cleanup and emits a MIR tail call, including in `--dev` builds.
 
-- `become fn(args...)` replaces the current stack frame instead of pushing a new one.
-- Millions of tail calls execute in constant stack memory (~1.8 MiB RSS).
-- Additionally, Grace's optimizer automatically recognizes general 2-parameter affine modular tail recurrences and accelerates them in **O(log N)** without hardcoded function names or constants.
+On x86-64 and ARM64, the native backend can tear down the current frame and jump directly to the callee when its arguments fit the available registers and incoming stack argument area. The self-recursive examples below use constant stack space. A call that requires a larger outgoing stack area can fall back to a regular call and return.
 
 ```grace
 fn eval_loop(pc: i64, acc: i64) -> i64 {
@@ -34,7 +32,7 @@ See the full runnable example in [examples/tailcall_vm.grace](https://github.com
 
 ## 2. Traits, `impl Trait for Type` & Type Aliases
 
-Define shared interfaces with `trait`, implement them for structs or enums with `impl Trait for Type`, and name domain types with `type`:
+Define shared interfaces with `trait`, implement them for structs or enums with `impl Trait for Type`, and name domain types with `type`.
 
 ```grace
 trait Scorable {
@@ -100,11 +98,11 @@ line 2
 
 ## 4. C FFI (`extern`), `@export` & Sandboxed FFI Architecture
 
-Declare external native C symbols inside `extern "C" { ... }` blocks and export Grace functions with `@export`:
+The compiler and runtime are written in Grace. Use `extern "C" { ... }` to declare platform functions with the C calling convention. The target linker must be able to resolve any symbols you call. The `@export` attribute gives a function an externally visible name for targets that support exports.
 
 ```grace
 extern "C" {
-    fn abs(x: i64) -> i64
+    fn abs(x: i32) -> i32
 }
 
 @export
@@ -118,22 +116,15 @@ fn main() -> i64 {
 }
 ```
 
-Every `extern` block is automatically flagged by `grace audit` (and disqualifies `--supercompile`) so FFI boundaries are never invisible.
+Run `grace audit app.grace` to list external declarations and effects. A user module with an `extern` block is ineligible for `--supercompile`.
 
 ### Two-Tier FFI Isolation (Language Spec)
 
-In the [Grace Architecture Spec](../spec.html) (Pillar 7.3) and [GRACE.md Section 11.4](../grammar.html), third-party C libraries are isolated into two explicit trust tiers:
+The [Grace Architecture Spec](../spec.html) and [language specification](../grammar.html) describe proposed sandboxed WebAssembly and trusted native FFI tiers. The current `extern "C"` interface calls native code in the program’s process. It provides no sandbox isolation.
 
-- **`extern (sandbox: wasm) LibName { ... }`** *(default for third-party C/C++)*: Compiles C parsers/codecs to isolated Wasm32/RLBox linear memory so a C buffer overflow cannot touch Grace's heap or secrets.
-- **`extern (trusted: native) LibName { ... }`**: Zero-overhead direct C ABI linking for audited OS/GPU drivers (`wgpu`, Vulkan, Metal, POSIX), requiring explicit manifest approval and `grace audit` attestation.
+## 5. Standalone WebAssembly (`--target wasm32`)
 
-## 5. Direct Zero-Toolchain WebAssembly (`--target wasm32`)
-
-Grace ships a **pure-Grace WebAssembly 1.0 binary emitter** (`compiler/wasm_codegen.grace`) built straight into the compiler — requiring **zero `clang`, zero `wasm-ld`, zero Rust, and zero Node.js**.
-
-### Standalone Wasm32 Modules (~0.3 ms compile)
-
-Pure numeric modules emit **zero imports** (100% standalone Wasm32 MVP `.wasm` binaries, typically 200 B – 2 KiB):
+The compiler writes WebAssembly binaries directly. The standalone emitter in `compiler/wasm_codegen.grace` exports supported public or `@export` functions. The numeric example below needs no host imports.
 
 ```grace
 pub fn fib(n: i64) -> i64 {
@@ -166,7 +157,7 @@ test "standalone wasm32 math exports" {
 }
 ```
 
-Compile directly to `.wasm` in under a millisecond:
+Build the repository example with the standalone emitter.
 
 ```bash
 grace build examples/wasm_math.grace --target wasm32 -o math.wasm
@@ -174,13 +165,13 @@ grace build examples/wasm_math.grace --target wasm32 -o math.wasm
 
 ### Interactive Wasm32 Browser Islands
 
-For browser UIs, Grace islands lazily import only the host calls they actually reference:
+A standalone island imports the host functions it uses. The following APIs support interactive islands.
 
 - `wasm.state_get(slot)` / `wasm.state_set(slot, val)` — persistent island state in linear memory
 - `mem.load(offset)` / `mem.store(offset, val)` — scratch linear memory
 - `canvas.*` — 2D HTML5 Canvas drawing primitives
 - `dom.*` — DOM text/attribute/class updates
 
-See [Native & Web UI (`std.ui`)](./guide-native-ui.html), [Unified `html` & `ui` View DSL & Wasm32 Islands](./guide-web-ui.html), and [site/app.grace](https://github.com/egoist/grace/blob/master/site/app.grace) (the official Grace website built 100% in `std.ui` and compiled via `--target web`).
+For a full `std.ui` browser application, use `--target web`. That pipeline lowers the app to MIR, emits WebAssembly through `compiler/mir_wasm.grace` and packages a JavaScript DOM host. See [Native & Web UI (`std.ui`)](./guide-native-ui.html), [Unified `html` & `ui` View DSL & Wasm32 Islands](./guide-web-ui.html), and [site/app.grace](https://github.com/egoist/grace/blob/master/site/app.grace) (the official Grace website built 100% in `std.ui` and compiled via `--target web`).
 
 Next: learn how to work with multi-file packages and third-party dependencies in [Packages & Third-Party Dependencies](./guide-packages.html).

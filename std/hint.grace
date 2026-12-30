@@ -1,27 +1,30 @@
-//! Grace Optimizer & Hardware Execution Hints (`std.hint`).
-//!
-//! Zero-cost LLVM intrinsics for branch prediction, invariant propagation,
-//! software cache prefetching, and benchmark barrier fencing.
+//! Optimization and hardware hints for native Grace and WebAssembly.
 
-/// Marks `cond` as expected to be `true` (`@llvm.expect.i1` + `!prof !1`).
+/// Returns `cond` unchanged. A branch using this result favors the true
+/// path when the compiler lays out basic blocks.
 @inline
 pub fn likely(cond: bool) -> bool {
     __rt.hint_likely(cond)
 }
 
-/// Marks `cond` as expected to be `false` (`@llvm.expect.i1` + `!prof !0`).
+/// Returns `cond` unchanged and favors the false path for branch layout.
 @inline
 pub fn unlikely(cond: bool) -> bool {
     __rt.hint_unlikely(cond)
 }
 
-/// Informs the LLVM optimizer that `cond` is guaranteed true (`@llvm.assume`).
+/// States that `cond` is always true here. Development builds trap on false.
+/// Optimized builds may remove the check and simplify subsequent tests using
+/// this guarantee. Validate untrusted inputs separately before using assume.
 @inline
 pub fn assume(cond: bool) {
     __rt.hint_assume(cond)
 }
 
-/// Prevents the optimizer from constant-folding or eliminating `x` in benchmarks.
+/// Returns `x` while keeping its value opaque to the Grace optimizer. Use
+/// `black_box(input)` to hide a known benchmark input, or wrap a computation
+/// to retain it even when its result is unused. This is a compiler hint,
+/// with no hardware memory fence or guarantee about a downstream Wasm JIT.
 @inline
 pub fn black_box(x: i64) -> i64 {
     __rt.hint_black_box(x)

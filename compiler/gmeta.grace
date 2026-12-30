@@ -1,12 +1,6 @@
-// compiler/gmeta.grace — Per-Module `.gmeta` Export Interface Serializer & Hydrator.
-//
-// Enables Go/Odin-style separate compilation with early-cutoff export hashing:
-// - Each module caches its public export signature (`ABI` hash) + `include_str` file
-//   hashes + dependency `ABI` hashes into `$CACHE_DIR/meta/<prefix>_<src_hash>.gmeta`.
-// - Unchanged modules hydrate directly into lightweight stub AST nodes (~0.05 ms),
-//   skipping lexing, parsing, body checking, LLVM IR emission, and `llc`/`clang`.
-// - Editing a function body without changing public exports preserves `ABI` hash,
-//   cutting off downstream `.o` recompilation immediately.
+// Cache directory selection and the legacy .gmeta interface reader.
+// Only callers explicitly requesting bare "check" mode can use these stubs.
+// CLI checks use the fully parsed program and compiler.native_cache instead.
 
 use std.str
 use std.fs
@@ -66,94 +60,6 @@ pub fn gmeta_meta_path(mod_key: str, src_hash: str) -> str with fs.Read + fs.Wri
     fs.path_join(mdir, str.concat(pfx, str.concat("_", str.concat(short_h, ".gmeta"))))
 }
 
-pub fn gmeta_obj_path_ro(mod_key: str, obj_hash: str) -> str {
-    let odir = fs.path_join(gmeta_cache_root_ro(), "obj")
-    var pfx = mod_sym_prefix(mod_key)
-    if str.len(pfx) == 0 { pfx = "gm_main" }
-    let short_h = str.slice(obj_hash, 0, 24)
-    fs.path_join(odir, str.concat(pfx, str.concat("_", str.concat(short_h, ".o"))))
-}
-
-pub fn gmeta_obj_path(mod_key: str, obj_hash: str) -> str with fs.Read + fs.Write {
-    let root = gmeta_cache_root()
-    let odir = fs.path_join(root, "obj")
-    let _ = fs.mkdir_all(odir)
-    var pfx = mod_sym_prefix(mod_key)
-    if str.len(pfx) == 0 { pfx = "gm_main" }
-    let short_h = str.slice(obj_hash, 0, 24)
-    fs.path_join(odir, str.concat(pfx, str.concat("_", str.concat(short_h, ".o"))))
-}
-
-/// Computes the deterministic content-addressed `.o` hash for module `mod_key`.
-/// Depends ONLY on compiler version, host arch/os, `mode_key` (opt/checked/pic),
-/// module source hash, `include_str` hashes, and direct dependency `ABI` hashes.
-pub fn gmeta_compute_obj_hash(
-    mod_key: str, src_hash: str, incs_str: str, dep_keys_csv: str, mode_key: str
-) -> str {
-    var sb = StringBuilder.with_capacity(256)
-    sb.push_str("grace-obj-v1|")
-    sb.push_str(GRACE_VERSION)
-    sb.push_byte(124)
-    sb.push_str(sys.arch())
-    sb.push_byte(124)
-    sb.push_str(sys.os())
-    sb.push_byte(124)
-    sb.push_str(mode_key)
-    sb.push_byte(124)
-    sb.push_str(mod_key)
-    sb.push_byte(124)
-    sb.push_str(src_hash)
-    sb.push_byte(124)
-    sb.push_str(incs_str)
-    if str.len(dep_keys_csv) > 0 {
-        var deps = str.split(dep_keys_csv, ",")
-        deps.sort()
-        var i: i64 = 0
-        while i < deps.len() {
-            let dk = deps.get(i)
-            let dmid = g_mod_by_key.get_or(dk, -1)
-            sb.push_byte(124)
-            sb.push_str(dk)
-            sb.push_byte(61)
-            if dmid >= 0 { sb.push_str(g_mod_abi_hash.get(dmid)) }
-            i += 1
-        }
-    }
-    crypto.sha256_str(sb.finish())
-}
-
-/// Extracts `INC` entries ("path|hash\n...") and `DEP` entries ("k1,k2") from `gmeta_txt`
-/// so we can check whether the module's `.o` file already exists for `mode_key`.
-pub fn gmeta_has_cached_obj(gmeta_txt: str, mod_key: str, src_hash: str, mode_key: str) -> bool with fs.Read {
-    if str.eq(mode_key, "check") { return true }
-    let lines = str.lines(gmeta_txt)
-    var deps_sb = StringBuilder.with_capacity(64)
-    var incs_sb = StringBuilder.with_capacity(64)
-    var i: i64 = 0
-    while i < lines.len() {
-        let ln = lines.get(i)
-        if str.eq(ln, "---BODY---") { break }
-        let tag = gmeta_tab_field(ln, 0)
-        if str.eq(tag, "DEP") {
-            let dk = gmeta_tab_field(ln, 1)
-            if str.len(dk) > 0 {
-                if deps_sb.len() > 0 { deps_sb.push_byte(44) }
-                deps_sb.push_str(dk)
-            }
-        } else if str.eq(tag, "INC") {
-            let ip = gmeta_unescape(gmeta_tab_field(ln, 1))
-            let ih = gmeta_tab_field(ln, 2)
-            if incs_sb.len() > 0 { incs_sb.push_byte(10) }
-            incs_sb.push_str(ip)
-            incs_sb.push_byte(124)
-            incs_sb.push_str(ih)
-        }
-        i += 1
-    }
-    let oh = gmeta_compute_obj_hash(mod_key, src_hash, incs_sb.finish(), deps_sb.finish(), mode_key)
-    fs.is_file(gmeta_obj_path_ro(mod_key, oh))
-}
-
 pub fn gmeta_escape(s: str) -> str {
     let n = str.len(s)
     var sb = StringBuilder.with_capacity(n + 8)
@@ -187,36 +93,6 @@ pub fn gmeta_unescape(s: str) -> str {
         i += 1
     }
     sb.finish()
-}
-
-pub fn gmeta_ty_tag_of_type_node(ty: i64) -> i64 {
-    if ty < 0 { return 0 }
-    let k: i64 = g_n_kind[ty]
-    if k == NK_TY_REF { return 10 + gmeta_ty_tag_of_type_node(g_n_i1[ty]) }
-    if k == NK_TY_REFINED { return gmeta_ty_tag_of_type_node(g_n_i0[ty]) }
-    if k == NK_TY_FN { return 5 }
-    if k == NK_TY_SLICE || k == NK_TY_ARRAY || k == NK_TY_TUPLE { return 6 }
-    if k == NK_TY_PATH {
-        let nm = g_n_s1.get(ty)
-        if str.eq(nm, "i64") || str.eq(nm, "i32") || str.eq(nm, "i16") || str.eq(nm, "i8") ||
-            str.eq(nm, "u64") || str.eq(nm, "u32") || str.eq(nm, "u16") || str.eq(nm, "u8") ||
-            str.eq(nm, "usize") || str.eq(nm, "isize") || str.eq(nm, "char")
-        {
-            return 1
-        }
-        if str.eq(nm, "f64") || str.eq(nm, "f32") { return 2 }
-        if str.eq(nm, "bool") { return 3 }
-        if str.eq(nm, "str") { return 4 }
-        if str.eq(nm, "u8x16") || str.eq(nm, "u8x32") || str.eq(nm, "i32x4") || str.eq(nm, "i32x8") || str.eq(nm, "i32x16") ||
-            str.eq(nm, "i64x2") || str.eq(nm, "i64x4") || str.eq(nm, "f32x4") || str.eq(nm, "f32x8") || str.eq(nm, "f32x16") ||
-            str.eq(nm, "f64x2") || str.eq(nm, "f64x4") || str.eq(nm, "m8x16") || str.eq(nm, "m8x32") ||
-            str.eq(nm, "m32x4") || str.eq(nm, "m32x8") || str.eq(nm, "m32x16") || str.eq(nm, "m64x2") || str.eq(nm, "m64x4")
-        {
-            return 7
-        }
-        return 6
-    }
-    0
 }
 
 fn gmeta_stub_ty_node(ty_tag: i64) -> i64 {

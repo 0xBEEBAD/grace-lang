@@ -17,6 +17,9 @@ use std.h2
 use std.h2.{HpackCtx, H2Client, H2ServerConn}
 use std.http
 use std.http.{HttpServer, Request, Response, HttpClient}
+use std.fs
+use std.sys
+use std.thread
 
 test "std.bits unsigned & 128-bit hardware intrinsics" {
     assert(bits.lshr(-1, 63) == 1, "lshr unsigned top bit")
@@ -759,4 +762,222 @@ test "std.http pure-Grace TLS 1.3 HTTPS server + ALPN HTTP/2 + HTTP/1.1 + wss://
     // 5. Security: untrusted client rejects self-signed cert
     let r_untrusted = http.get("https://" + host_port + "/api/hello/fail")
     assert(r_untrusted.status() == 0, "default system CA rejects self-signed cert")
+}
+
+fn mtls_run_echo(scfg: TlsServerConfig, ccfg: TlsConfig, expect_cn: str, expect_ok: bool) {
+    var lst = TcpListener.bind("127.0.0.1", 0)
+    assert(lst.is_valid(), "mtls listener bind")
+    defer { lst.close() }
+    var got_cn = StrVec.new()
+    var srv_thread = thread.spawn(|| {
+        let sock = lst.accept()
+        sock.set_timeout_ms(3000)
+        var srv = TlsStream.accept(sock, scfg)
+        defer { srv.close() }
+        if !srv.is_valid() { return -1 }
+        got_cn.push(srv.peer_cn())
+        var req = Bytes.new()
+        let n = srv.read_into(mut req, 128)
+        if n <= 0 { return -2 }
+        if !srv.write_all(Bytes.from_str("ack:" + srv.peer_cn() + ":" + req.to_str())) { return -3 }
+        0
+    })
+    assert(srv_thread.is_valid(), "mtls server thread spawn")
+
+    var cli = TlsStream.connect_config("localhost", lst.port, ccfg)
+    defer { cli.close() }
+    if expect_ok {
+        assert(cli.is_valid(), "mtls client handshake failed: " + cli.last_error())
+        assert(cli.write_str("ping"), "mtls client write")
+        var resp = Bytes.new()
+        let nr = cli.read_into(mut resp, 256)
+        assert(nr > 0 && resp.to_str() == "ack:" + expect_cn + ":ping", "mtls response: " + resp.to_str())
+        assert(srv_thread.join() == 0, "mtls server accepted cleanly")
+        assert(got_cn.len() == 1 && got_cn.get(0) == expect_cn, "mtls server peer CN")
+    } else {
+        if cli.is_valid() {
+            let _ = cli.write_str("ping")
+            var resp = Bytes.new()
+            let nr = cli.read_into(mut resp, 256)
+            assert(nr <= 0, "rejected mTLS peer must not receive application data")
+        }
+        assert(srv_thread.join() != 0, "mtls server rejected client")
+    }
+}
+
+test "std.tls TLS 1.3 mutual TLS (ECDSA P-256 PKCS#8/SEC1, Ed25519, chain, context, sig_algs & rejections)" {
+    let ca_pem =
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIBgDCCASagAwIBAgIUDz96QU4fok6bJ4K5jLVFQ9f0rUQwCgYIKoZIzj0EAwIw\n" +
+        "HTEbMBkGA1UEAwwSR3JhY2UgVGVzdCBSb290IENBMCAXDTI2MTIzMDAwMTEzN1oY\n" +
+        "DzIxMjYxMjA2MDAxMTM3WjAdMRswGQYDVQQDDBJHcmFjZSBUZXN0IFJvb3QgQ0Ew\n" +
+        "WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARC5eKKpGp1jvNeCoBPvMuGtiTdVLl9\n" +
+        "Ssm2zsexJ83QdBHKyib4yZb7TRsAcvM1DAtuRCwj5BDdL3CoZWp64hK9o0IwQDAd\n" +
+        "BgNVHQ4EFgQUIWNqsRXoFe8I30hak+9zeziOpZwwDwYDVR0TAQH/BAUwAwEB/zAO\n" +
+        "BgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDSAAwRQIgFfvSKt5Gy+1VBQQ6hBMG\n" +
+        "9EvjR8KLWGPvr4ey18YsJmUCIQD7HJalfovCfHCh8OdUUJ41RKUJx1v+DaWDK3nX\n" +
+        "MXMySA==\n" +
+        "-----END CERTIFICATE-----\n"
+    let srv_cert =
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIBczCCARmgAwIBAgIUFclcsruI686DXvkYK+PBo3dtbMowCgYIKoZIzj0EAwIw\n" +
+        "HTEbMBkGA1UEAwwSR3JhY2UgVGVzdCBSb290IENBMCAXDTI2MTIzMDAwMTEzN1oY\n" +
+        "DzIxMjYxMjA2MDAxMTM3WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjO\n" +
+        "PQIBBggqhkjOPQMBBwNCAAReMUSlKnyTQ8xy4yK8BH2zoSMsyrk76MD4vB7+X6Ey\n" +
+        "RCPxFkpzIcfqrja4R3sWaxXmK0NuX709l5bNBGlv08jNoz4wPDAJBgNVHRMEAjAA\n" +
+        "MBoGA1UdEQQTMBGCCWxvY2FsaG9zdIcEfwAAATATBgNVHSUEDDAKBggrBgEFBQcD\n" +
+        "ATAKBggqhkjOPQQDAgNIADBFAiEA2WYB4fcCjB7DbWCqfpxRbGltukJybhWJ3IuF\n" +
+        "6yJ0n34CIDtUCEm1BMqbg3f1wTWCffccEKIKk1VEZLvIteJ3G/aI\n" +
+        "-----END CERTIFICATE-----\n"
+    let srv_key =
+        "-----BEGIN PRIVATE KEY-----\n" +
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgu13Zcb0E7GZnaGpu\n" +
+        "K8Y0xtkIaoQabivtEPbRQb0iWUahRANCAAReMUSlKnyTQ8xy4yK8BH2zoSMsyrk7\n" +
+        "6MD4vB7+X6EyRCPxFkpzIcfqrja4R3sWaxXmK0NuX709l5bNBGlv08jN\n" +
+        "-----END PRIVATE KEY-----\n"
+    let ec_cert =
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIBVDCB/KADAgECAhQVyVyyu4jrzoNe+Rgr48Gjd21syzAKBggqhkjOPQQDAjAd\n" +
+        "MRswGQYDVQQDDBJHcmFjZSBUZXN0IFJvb3QgQ0EwIBcNMjYxMjMwMDAxMTM3WhgP\n" +
+        "MjEyNjEyMDYwMDExMzdaMBMxETAPBgNVBAMMCGdyYWNlX2VjMFkwEwYHKoZIzj0C\n" +
+        "AQYIKoZIzj0DAQcDQgAEcZgfMAV9clHjBtlCY8UvLeFS2nFoo6OC2MfrjAMOAu7d\n" +
+        "epVE3Cp+v1FPelUSpuQViv9AKBCAnWYWx4SzFfsN4aMiMCAwCQYDVR0TBAIwADAT\n" +
+        "BgNVHSUEDDAKBggrBgEFBQcDAjAKBggqhkjOPQQDAgNHADBEAiBmzYjbZ3I8Xh0l\n" +
+        "1PVeKQKJaz9+/KNidFrNiMoVOD4CWQIgaI5/xp0QWxNubmwghI6NY7eANGOil5Ef\n" +
+        "ccKEoK0+VsE=\n" +
+        "-----END CERTIFICATE-----\n"
+    let ec_key_pkcs8 =
+        "-----BEGIN PRIVATE KEY-----\n" +
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQguo06DAndLYI9foZk\n" +
+        "4RXDUahbDGda9f1aQjDobEszbaChRANCAARxmB8wBX1yUeMG2UJjxS8t4VLacWij\n" +
+        "o4LYx+uMAw4C7t16lUTcKn6/UU96VRKm5BWK/0AoEICdZhbHhLMV+w3h\n" +
+        "-----END PRIVATE KEY-----\n"
+    let ec_key_sec1 =
+        "-----BEGIN EC PRIVATE KEY-----\n" +
+        "MHcCAQEEILqNOgwJ3S2CPX6GZOEVw1GoWwxnWvX9WkIw6GxLM22goAoGCCqGSM49\n" +
+        "AwEHoUQDQgAEcZgfMAV9clHjBtlCY8UvLeFS2nFoo6OC2MfrjAMOAu7depVE3Cp+\n" +
+        "v1FPelUSpuQViv9AKBCAnWYWx4SzFfsN4Q==\n" +
+        "-----END EC PRIVATE KEY-----\n"
+    let ed_cert =
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIBJTCBzaADAgECAhQVyVyyu4jrzoNe+Rgr48Gjd21szDAKBggqhkjOPQQDAjAd\n" +
+        "MRswGQYDVQQDDBJHcmFjZSBUZXN0IFJvb3QgQ0EwIBcNMjYxMjMwMDAxMTM3WhgP\n" +
+        "MjEyNjEyMDYwMDExMzdaMBMxETAPBgNVBAMMCGdyYWNlX2VkMCowBQYDK2VwAyEA\n" +
+        "o4M8hwXp3ePUU5sXOqIKOayJyWv+0bjFpPqCtYEO/bCjIjAgMAkGA1UdEwQCMAAw\n" +
+        "EwYDVR0lBAwwCgYIKwYBBQUHAwIwCgYIKoZIzj0EAwIDRwAwRAIgHA1arKIqEQgF\n" +
+        "AhFcU1CDPJNiZwBRRGPKlD4feWllJZ0CIEZdGuOk90NPFjmgMsgnMGIxUpT6tMOj\n" +
+        "c0jG9wxvuCL7\n" +
+        "-----END CERTIFICATE-----\n"
+    let ed_key =
+        "-----BEGIN PRIVATE KEY-----\n" +
+        "MC4CAQAwBQYDK2VwBCIEIO1zofNqUKKUAlGWFfx302SL3OaPSytIcmDvRIZKBecM\n" +
+        "-----END PRIVATE KEY-----\n"
+    let chain_cert =
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIBYDCCAQegAwIBAgIUJaikCWsZI2ZFuOv5FmllDswcQJkwCgYIKoZIzj0EAwIw\n" +
+        "JTEjMCEGA1UEAwwaR3JhY2UgVGVzdCBJbnRlcm1lZGlhdGUgQ0EwIBcNMjYxMjMw\n" +
+        "MDAxMTM3WhgPMjEyNjEyMDYwMDExMzdaMBYxFDASBgNVBAMMC2dyYWNlX2NoYWlu\n" +
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzedhTSlI+6bHYmyhQzjdCNPBqJbw\n" +
+        "m/U/7ZCLUeH52EhbHaheipKd8EkSQfuOh4kPWxSNvRUlC0Xcc1JY4ezGxaMiMCAw\n" +
+        "CQYDVR0TBAIwADATBgNVHSUEDDAKBggrBgEFBQcDAjAKBggqhkjOPQQDAgNHADBE\n" +
+        "AiBmFxHpIRewx4TIVJ6Qpu9zF5PgIchptmfYZ18pUfN/kAIgbD5OQ4EUpJvJvtEM\n" +
+        "h7D56QOXwjaM20sqJ3keyrnjea0=\n" +
+        "-----END CERTIFICATE-----\n" +
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIBaTCCAQ+gAwIBAgIUFclcsruI686DXvkYK+PBo3dtbM0wCgYIKoZIzj0EAwIw\n" +
+        "HTEbMBkGA1UEAwwSR3JhY2UgVGVzdCBSb290IENBMCAXDTI2MTIzMDAwMTEzN1oY\n" +
+        "DzIxMjYxMjA2MDAxMTM3WjAlMSMwIQYDVQQDDBpHcmFjZSBUZXN0IEludGVybWVk\n" +
+        "aWF0ZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABBAQxDfaO7UcACffWSOd\n" +
+        "ENfaKQRAAG7hEUKMD90H4aKPhR8ix72Ct5D0t60IdtB9A20qZ3nsZWapOKb24EHo\n" +
+        "Nc2jIzAhMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49\n" +
+        "BAMCA0gAMEUCIQDZjUCsoV1fUfGB7jKghTx9OLTio/6MmNnUQ5dtwalf1wIgTy+a\n" +
+        "yS2u6TtMM3lfsS4pOMIb0Igp58CH7s9yTyLewTw=\n" +
+        "-----END CERTIFICATE-----\n"
+    let chain_key =
+        "-----BEGIN PRIVATE KEY-----\n" +
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgLHCFd7T43LNfHOcX\n" +
+        "Pr+ZofyZG7dPyjgzwBPRB8Ixs0ChRANCAATN52FNKUj7psdibKFDON0I08GolvCb\n" +
+        "9T/tkItR4fnYSFsdqF6Kkp3wSRJB+46HiQ9bFI29FSULRdxzUljh7MbF\n" +
+        "-----END PRIVATE KEY-----\n"
+    let evil_cert =
+        "-----BEGIN CERTIFICATE-----\n" +
+        "MIIBEzCBxqADAgECAhRb/NI5IMpuQw65p+fF/RibKSLGSTAFBgMrZXAwDzENMAsG\n" +
+        "A1UEAwwEZXZpbDAgFw0yNjEyMzAwMDExMzdaGA8yMTI2MTIwNjAwMTEzN1owDzEN\n" +
+        "MAsGA1UEAwwEZXZpbDAqMAUGAytlcAMhAIZbEmZ9trW0q4WVSVWpz/T4VwWUBoG/\n" +
+        "aqauhd34XvY5ozIwMDAdBgNVHQ4EFgQU5qKMCPNeHghbUb6H4Y9yvEFPvEAwDwYD\n" +
+        "VR0TAQH/BAUwAwEB/zAFBgMrZXADQQA7OYKkS93RjzYVJlcsBZcacWRIbCy85e3/\n" +
+        "aJC9efZkvHb7Rk55jX5fMCayEndUtZUH7BnZKVcy8DIYs3cXsR4K\n" +
+        "-----END CERTIFICATE-----\n"
+    let evil_key =
+        "-----BEGIN PRIVATE KEY-----\n" +
+        "MC4CAQAwBQYDK2VwBCIEIBAEKQ0QijDcbrEBtd59SmtsHN5V2vmlK0gjY1IAsg58\n" +
+        "-----END PRIVATE KEY-----\n"
+    let p384_key =
+        "-----BEGIN PRIVATE KEY-----\n" +
+        "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDA5OauEHoCZTp+SZNm9\n" +
+        "yqJ0/FBKd3HD5h05ERANVYyEqxs2PdWzEWz/0TgLLfY2Un2hZANiAASFg55JYWn9\n" +
+        "Wm6zPNqakMb0c+BWIvO7G5/p02pCtachxWlo8efcwoyqsZW54HgFp+0wkHa/9fCn\n" +
+        "DoMA8d+FOjbrKukDw0ZPJvkDULfS3GWRqlLhDbM46KyQiv1PSJg+yX4=\n" +
+        "-----END PRIVATE KEY-----\n"
+
+    // 1. Key / cert validation checks (fail closed on mismatch, malformed, encrypted, unsupported)
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, ec_key_pkcs8)) == "", "valid P-256 PKCS#8")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, ec_key_sec1)) == "", "valid P-256 SEC1")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ed_cert, ed_key)) == "", "valid Ed25519 PKCS#8")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(chain_cert, chain_key)) == "", "valid P-256 chain")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, ed_key)) == "tls_client_key_mismatch", "mismatch EC cert + Ed25519 key")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, chain_key)) == "tls_client_key_mismatch", "mismatch EC cert + wrong EC key")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, "")) == "tls_incomplete_client_cert", "incomplete cert only")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem("", ed_key)) == "tls_incomplete_client_cert", "incomplete key only")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, p384_key)) == "tls_unsupported_client_key_type", "unsupported P-384 key")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n")) == "tls_encrypted_client_key_unsupported", "encrypted key rejected")
+    assert(tls.validate_client_cert(TlsConfig.with_ca(ca_pem, "").with_client_cert_pem("not a cert", ed_key)) == "tls_invalid_client_cert", "malformed cert rejected")
+    assert(!TlsServerConfig.from_pem(srv_cert, ec_key_pkcs8, "").is_valid(), "server rejects mismatched cert/key")
+
+    // 2. Full loopback mTLS handshakes: P-256 PKCS#8, P-256 SEC1, Ed25519, and intermediate chain
+    let scfg_req = TlsServerConfig.from_pem(srv_cert, srv_key, "").with_client_ca(ca_pem, true)
+    assert(scfg_req.is_valid(), "P-256 server mTLS config valid")
+
+    mtls_run_echo(scfg_req, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, ec_key_pkcs8), "grace_ec", true)
+    mtls_run_echo(scfg_req, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, ec_key_sec1), "grace_ec", true)
+    mtls_run_echo(scfg_req, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ed_cert, ed_key), "grace_ed", true)
+    mtls_run_echo(scfg_req, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(chain_cert, chain_key), "grace_chain", true)
+
+    // 3. Non-empty certificate_request_context echoed accurately for authenticated and empty-cert clients
+    var scfg_ctx = TlsServerConfig.from_pem(srv_cert, srv_key, "").with_client_ca(ca_pem, false)
+    scfg_ctx.client_req_ctx = Bytes.from_str("req-ctx-42")
+    mtls_run_echo(scfg_ctx, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ed_cert, ed_key), "grace_ed", true)
+    mtls_run_echo(scfg_ctx, TlsConfig.with_ca(ca_pem, ""), "", true)
+
+    // 4. Server CertificateRequest signature_algorithms negotiation: Ed25519-only accepts Ed25519 and rejects P-256
+    var scfg_ed_only = TlsServerConfig.from_pem(srv_cert, srv_key, "").with_client_ca(ca_pem, true)
+    scfg_ed_only.client_sig_algs.push(0x0807)
+    mtls_run_echo(scfg_ed_only, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ed_cert, ed_key), "grace_ed", true)
+    mtls_run_echo(scfg_ed_only, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, ec_key_pkcs8), "", false)
+
+    // 5. Rejections: missing required client cert, untrusted client cert, and mismatched client key
+    mtls_run_echo(scfg_req, TlsConfig.with_ca(ca_pem, ""), "", false)
+    mtls_run_echo(scfg_req, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(evil_cert, evil_key), "", false)
+    mtls_run_echo(scfg_req, TlsConfig.with_ca(ca_pem, "").with_client_cert_pem(ec_cert, ed_key), "", false)
+
+    // 6. TlsConfig.with_client_cert_files enforces regular file & Unix 0600 private-key permissions
+    let tmp = fs.make_temp_dir("grace_tls_mtls_")
+    assert(str.len(tmp) > 0, "tls mtls temp dir")
+    defer { let _ = fs.remove_all(tmp) }
+    let f_cert = fs.path_join(tmp, "client.crt")
+    let f_key = fs.path_join(tmp, "client.key")
+    assert(fs.write_text(f_cert, ed_cert) && fs.write_text(f_key, ed_key), "write client cert/key")
+    let missing = TlsConfig.with_ca(ca_pem, "").with_client_cert_files(fs.path_join(tmp, "none.crt"), f_key)
+    assert(tls.validate_client_cert(missing) == "tls_client_cert_read_failed", "missing cert file fails closed")
+    if sys.os() != "windows" {
+        var ch644 = StrVec.new(); ch644.push("chmod"); ch644.push("644"); ch644.push(f_key)
+        assert(sys.exec_argv(ch644) == 0, "chmod 644")
+        let unsafe_k = TlsConfig.with_ca(ca_pem, "").with_client_cert_files(f_cert, f_key)
+        assert(tls.validate_client_cert(unsafe_k) == "tls_client_key_read_failed", "0644 key rejected")
+        var ch600 = StrVec.new(); ch600.push("chmod"); ch600.push("600"); ch600.push(f_key)
+        assert(sys.exec_argv(ch600) == 0, "chmod 600")
+    }
+    let from_files = TlsConfig.with_ca(ca_pem, "").with_client_cert_files(f_cert, f_key)
+    assert(tls.validate_client_cert(from_files) == "", "0600 key accepted")
+    mtls_run_echo(scfg_req, from_files, "grace_ed", true)
 }
