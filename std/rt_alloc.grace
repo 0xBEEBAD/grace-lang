@@ -232,12 +232,95 @@ fn rt_alloc_unlock(lock_ptr: i64) {
     }
 }
 
-fn rt_alloc_large(bytes: i64) -> i64 {
+// 2-slot lock-protected cache for recently freed large mmap blocks (<= 32 MiB + 4 KiB).
+// Avoids repeated mmap/munmap + kernel page-fault overhead on large-buffer churn
+// (e.g. Vec/Bytes loops). Never reused for `grace_calloc`, which flushes the cache
+// so demand-zeroed allocations never inflate Peak RSS or return dirty pages.
+const LARGE_CACHE_MAX: i64 = 33558528 // 32 MiB + 4 KiB
+
+static mut g_large_rec_lock: i64 = 0
+static mut g_large_rec_p0: i64   = 0
+static mut g_large_rec_s0: i64   = 0
+static mut g_large_rec_p1: i64   = 0
+static mut g_large_rec_s1: i64   = 0
+
+fn rt_large_cache_take(map_size: i64) -> i64 {
+    if map_size > LARGE_CACHE_MAX { return 0 }
+    if __atomic.xchg(__mem.addr_of(g_large_rec_lock), 1) != 0 { return 0 }
+    let max_ok = map_size + (map_size >> 2)
+    var hit: i64 = 0
+    if g_large_rec_p0 != 0 && g_large_rec_s0 >= map_size && g_large_rec_s0 <= max_ok {
+        hit = g_large_rec_p0
+        g_large_rec_p0 = 0
+        g_large_rec_s0 = 0
+    } else if g_large_rec_p1 != 0 && g_large_rec_s1 >= map_size && g_large_rec_s1 <= max_ok {
+        hit = g_large_rec_p1
+        g_large_rec_p1 = 0
+        g_large_rec_s1 = 0
+    }
+    __atomic.store(__mem.addr_of(g_large_rec_lock), 0)
+    hit
+}
+
+fn rt_large_cache_put(base: i64, map_size: i64) -> bool {
+    if map_size > LARGE_CACHE_MAX { return false }
+    if __atomic.xchg(__mem.addr_of(g_large_rec_lock), 1) != 0 { return false }
+    var evict_p: i64 = 0
+    var evict_s: i64 = 0
+    if g_large_rec_p0 == 0 {
+        g_large_rec_p0 = base
+        g_large_rec_s0 = map_size
+    } else if g_large_rec_p1 == 0 {
+        g_large_rec_p1 = base
+        g_large_rec_s1 = map_size
+    } else {
+        evict_p = g_large_rec_p1
+        evict_s = g_large_rec_s1
+        g_large_rec_p1 = base
+        g_large_rec_s1 = map_size
+    }
+    __atomic.store(__mem.addr_of(g_large_rec_lock), 0)
+    if evict_p != 0 {
+        let _ = os_unmap(evict_p, evict_s)
+    }
+    true
+}
+
+fn rt_large_cache_flush() {
+    if __atomic.load(__mem.addr_of(g_large_rec_p0)) == 0 &&
+       __atomic.load(__mem.addr_of(g_large_rec_p1)) == 0
+    {
+        return
+    }
+    if __atomic.xchg(__mem.addr_of(g_large_rec_lock), 1) != 0 { return }
+    let p0 = g_large_rec_p0
+    let s0 = g_large_rec_s0
+    let p1 = g_large_rec_p1
+    let s1 = g_large_rec_s1
+    g_large_rec_p0 = 0
+    g_large_rec_s0 = 0
+    g_large_rec_p1 = 0
+    g_large_rec_s1 = 0
+    __atomic.store(__mem.addr_of(g_large_rec_lock), 0)
+    if p0 != 0 { let _ = os_unmap(p0, s0) }
+    if p1 != 0 { let _ = os_unmap(p1, s1) }
+}
+
+fn rt_alloc_large(bytes: i64, need_zero: bool) -> i64 {
     if bytes > RT_I64_MAX - ALLOC_HDR_SIZE - OS_PAGE_SIZE {
         grace_trap(__mem.ptr_of("oom"), __mem.ptr_of("allocation size overflow"))
     }
     let raw = bytes + ALLOC_HDR_SIZE
     let map_size = (raw + OS_PAGE_SIZE - 1) & (~(OS_PAGE_SIZE - 1))
+    if !need_zero {
+        let hit = rt_large_cache_take(map_size)
+        if hit != 0 {
+            __mem.store_i64(hit, 0, ALLOC_MAGIC_MMAP)
+            return hit + ALLOC_HDR_SIZE
+        }
+    } else {
+        rt_large_cache_flush()
+    }
     let base = os_map(map_size)
     if base == 0 {
         grace_trap(__mem.ptr_of("oom"), __mem.ptr_of("failed to allocate memory"))
@@ -252,7 +335,7 @@ pub fn grace_alloc(bytes: i64) -> i64 {
     var sz: i64 = bytes
     if sz <= 0 { sz = 1 }
     if sz > ALLOC_MAX_SMALL {
-        return rt_alloc_large(sz)
+        return rt_alloc_large(sz, false)
     }
     let cls = rt_size_to_class(sz)
     let meta = rt_alloc_ensure_meta()
@@ -303,7 +386,7 @@ pub fn grace_calloc(count: i64, size: i64) -> i64 {
     let total = rt_size_mul(count, size)
     if total > ALLOC_MAX_SMALL {
         // os_map always returns zero-initialized storage.
-        return rt_alloc_large(total)
+        return rt_alloc_large(total, true)
     }
     let p = grace_alloc(total)
     __mem.memset(p, 0, total)
@@ -328,7 +411,10 @@ pub fn grace_free(ptr: i64) {
     }
     if magic == ALLOC_MAGIC_MMAP && tag >= OS_PAGE_SIZE {
         __mem.store_i64(ptr, -16, ALLOC_MAGIC_FREE)
-        let _ = os_unmap(ptr - ALLOC_HDR_SIZE, tag)
+        let base = ptr - ALLOC_HDR_SIZE
+        if !rt_large_cache_put(base, tag) {
+            let _ = os_unmap(base, tag)
+        }
         return
     }
     grace_trap(__mem.ptr_of("alloc"), __mem.ptr_of("invalid pointer or double free in grace_free"))
@@ -410,11 +496,66 @@ pub fn grace_arena_new() -> i64 {
     a
 }
 
+// Tiny lock-protected recycling cache for large arena slabs (32 KiB .. 4 MiB)
+// so scoped bump arenas (`arena { ... }`) avoid repeated mmap/munmap page faults.
+static mut g_arena_rec_lock: i64 = 0
+static mut g_arena_rec_p0: i64   = 0
+static mut g_arena_rec_c0: i64   = 0
+static mut g_arena_rec_p1: i64   = 0
+static mut g_arena_rec_c1: i64   = 0
+static mut g_arena_rec_p2: i64   = 0
+static mut g_arena_rec_c2: i64   = 0
+static mut g_arena_rec_p3: i64   = 0
+static mut g_arena_rec_c3: i64   = 0
+
+fn rt_arena_take_slab(cap: i64) -> i64 {
+    if cap <= ALLOC_MAX_SMALL || cap > ARENA_MAX_SLAB_CAP { return 0 }
+    if __atomic.xchg(__mem.addr_of(g_arena_rec_lock), 1) != 0 { return 0 }
+    var hit: i64 = 0
+    if g_arena_rec_p0 != 0 && g_arena_rec_c0 == cap {
+        hit = g_arena_rec_p0; g_arena_rec_p0 = 0; g_arena_rec_c0 = 0
+    } else if g_arena_rec_p1 != 0 && g_arena_rec_c1 == cap {
+        hit = g_arena_rec_p1; g_arena_rec_p1 = 0; g_arena_rec_c1 = 0
+    } else if g_arena_rec_p2 != 0 && g_arena_rec_c2 == cap {
+        hit = g_arena_rec_p2; g_arena_rec_p2 = 0; g_arena_rec_c2 = 0
+    } else if g_arena_rec_p3 != 0 && g_arena_rec_c3 == cap {
+        hit = g_arena_rec_p3; g_arena_rec_p3 = 0; g_arena_rec_c3 = 0
+    }
+    __atomic.store(__mem.addr_of(g_arena_rec_lock), 0)
+    hit
+}
+
+fn rt_arena_put_slab(buf: i64, cap: i64) {
+    if buf == 0 { return }
+    if cap > ALLOC_MAX_SMALL && cap <= ARENA_MAX_SLAB_CAP &&
+        __atomic.xchg(__mem.addr_of(g_arena_rec_lock), 1) == 0
+    {
+        var evict: i64 = 0
+        if g_arena_rec_p0 == 0 {
+            g_arena_rec_p0 = buf; g_arena_rec_c0 = cap
+        } else if g_arena_rec_p1 == 0 {
+            g_arena_rec_p1 = buf; g_arena_rec_c1 = cap
+        } else if g_arena_rec_p2 == 0 {
+            g_arena_rec_p2 = buf; g_arena_rec_c2 = cap
+        } else if g_arena_rec_p3 == 0 {
+            g_arena_rec_p3 = buf; g_arena_rec_c3 = cap
+        } else {
+            evict = g_arena_rec_p3
+            g_arena_rec_p3 = buf; g_arena_rec_c3 = cap
+        }
+        __atomic.store(__mem.addr_of(g_arena_rec_lock), 0)
+        if evict != 0 { grace_free(evict) }
+        return
+    }
+    grace_free(buf)
+}
+
 fn rt_arena_add_slab(tls: i64, a: i64, min_bytes: i64) {
     var cap: i64 = __mem.load_i64(a, 32)
     if cap < min_bytes { cap = min_bytes }
     let s = grace_alloc(ARENA_SLAB_SZ)
-    let buf = grace_alloc(cap)
+    var buf = rt_arena_take_slab(cap)
+    if buf == 0 { buf = grace_alloc(cap) }
     __mem.store_i64(s, 0, __mem.load_i64(a, 8))
     __mem.store_i64(s, 8, buf)
     __mem.store_i64(s, 16, cap)
@@ -451,7 +592,8 @@ pub fn grace_arena_free(a: i64) {
     while s != 0 {
         let nxt = __mem.load_i64(s, 0)
         let buf = __mem.load_i64(s, 8)
-        if buf != 0 { grace_free(buf) }
+        let cap = __mem.load_i64(s, 16)
+        if buf != 0 { rt_arena_put_slab(buf, cap) }
         grace_free(s)
         s = nxt
     }

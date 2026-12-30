@@ -490,6 +490,10 @@ fn chk_infer_expr_tname(e: i64) -> str {
             if str.eq(mth, "to_i32x16") { return "i32x16" }
             if str.eq(mth, "as_f32x8") { return "f32x8" }
             if str.eq(mth, "as_f32x16") { return "f32x16" }
+            if str.eq(mth, "as_i32x4") { return "i32x4" }
+            if str.eq(mth, "as_u8x16") { return "u8x16" }
+            if str.eq(mth, "as_i32x8") { return "i32x8" }
+            if str.eq(mth, "as_u8x32") { return "u8x32" }
             if str.eq(mth, "concat") {
                 if str.eq(rt_rec, "u8x16") { return "u8x32" }
                 if str.eq(rt_rec, "f32x8") { return "f32x16" }

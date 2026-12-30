@@ -102,6 +102,9 @@ struct Wasm {
     local: Vec[i64],
     offset: Vec[i64],
     label: Vec[i64],
+    uses: Vec[i64],
+    inlined: Vec[i64],
+    stack_vreg: i64,
     pc: i64,
     tmp: i64,
     frame: i64,
@@ -124,18 +127,23 @@ impl Wasm {
         let _local = mir_take_vec(take self.local)
         let _offset = mir_take_vec(take self.offset)
         let _label = mir_take_vec(take self.label)
+        let _uses = mir_take_vec(take self.uses)
+        let _inlined = mir_take_vec(take self.inlined)
     }
 }
 
 fn new_wasm(m: MirMod) -> Wasm {
+    let nv = m.vreg_ty.len()
     Wasm {
         functions: Vec[i64].new(), slot: slots(m.fn_names.len()),
         import_id: slots(m.ext_syms.len()), imports: Vec[i64].new(),
         ro: slots(m.ro_offs.len()), globals: slots(m.glob_names.len()),
         data: Bytes.new(), stack_base: 0,
         types: StrMap.with_capacity(32), type_data: Bytes.new(),
-        local: slots(m.vreg_ty.len()), offset: slots(m.vreg_ty.len()),
-        label: slots(m.bb_first.len()), pc: 0, tmp: 0, frame: 0,
+        local: slots(nv), offset: slots(nv),
+        label: slots(m.bb_first.len()),
+        uses: Vec[i64].zeroed(nv), inlined: Vec[i64].zeroed(nv),
+        stack_vreg: -1, pc: 0, tmp: 0, frame: 0,
     }
 }
 
@@ -277,12 +285,122 @@ fn signature(mut w: Wasm, m: MirMod, fid: i64, ins: i64, result: i64) -> i64 {
     next
 }
 
-fn get(mut out: Bytes, w: Wasm, v: i64) {
+fn to_i32_signed(c: i64) -> i64 {
+    let lo = c & 0xffffffff
+    if lo >= 0x80000000 { lo - 0x100000000 } else { lo }
+}
+
+fn is_const_i64(m: MirMod, v: i64) -> bool {
+    if v < 0 { return false }
+    let d = m.vreg_def[v]
+    d >= 0 && m.in_dead[d] == 0 && m.in_op[d] == MOP_CONST_I64
+}
+
+fn const_i64(m: MirMod, v: i64) -> i64 {
+    m.in_imm[m.vreg_def[v]]
+}
+
+fn is_const_zero(m: MirMod, v: i64) -> bool {
+    is_const_i64(m, v) && const_i64(m, v) == 0
+}
+
+fn uniform_shift_scalar(m: MirMod, ins: i64) -> i64 {
+    let op = m.in_op[ins]
+    if op != MOP_VSHL && op != MOP_VSHR { return -1 }
+    let kind = m.in_sub[ins] >> 1
+    if kind >= 3 { return -1 }
+    let vb = m.in_b[ins]
+    if vb < 0 { return -1 }
+    let d = m.vreg_def[vb]
+    if d >= 0 && m.in_dead[d] == 0 && m.in_op[d] == MOP_VSPLAT && (m.in_sub[d] >> 1) == kind {
+        return m.in_a[d]
+    }
+    -1
+}
+
+fn is_vec_zero(m: MirMod, v: i64) -> bool {
+    if v < 0 { return false }
+    let d = m.vreg_def[v]
+    if d >= 0 && m.in_dead[d] == 0 && m.in_op[d] == MOP_VSPLAT {
+        let s = m.in_a[d]
+        if is_const_zero(m, s) { return true }
+        if s >= 0 {
+            let ds = m.vreg_def[s]
+            if ds >= 0 && m.in_dead[ds] == 0 && m.in_op[ds] == MOP_CONST_F64 && m.in_imm[ds] == 0 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn is_all_bits_mask(m: MirMod, v: i64, depth: i64) -> bool {
+    if v < 0 || depth <= 0 { return false }
+    let d = m.vreg_def[v]
+    if d < 0 || m.in_dead[d] != 0 { return false }
+    let op = m.in_op[d]
+    if op == MOP_VCMP { return true }
+    if op == MOP_VAND || op == MOP_VOR || op == MOP_VXOR {
+        return is_all_bits_mask(m, m.in_a[d], depth - 1) && is_all_bits_mask(m, m.in_b[d], depth - 1)
+    }
+    if op == MOP_COPY { return is_all_bits_mask(m, m.in_a[d], depth - 1) }
+    false
+}
+
+fn is_safe_u8_splat_mask(m: MirMod, v: i64) -> bool {
+    if v < 0 { return false }
+    let d = m.vreg_def[v]
+    if d >= 0 && m.in_dead[d] == 0 && m.in_op[d] == MOP_VSPLAT && (m.in_sub[d] >> 1) == 0 {
+        let s = m.in_a[d]
+        if is_const_i64(m, s) && (const_i64(m, s) & 0x70) == 0 { return true }
+    }
+    false
+}
+
+fn vshuf_indices_safe(m: MirMod, vb: i64) -> bool {
+    if vb < 0 { return false }
+    if is_safe_u8_splat_mask(m, vb) { return true }
+    let d = m.vreg_def[vb]
+    if d >= 0 && m.in_dead[d] == 0 && m.in_op[d] == MOP_VAND {
+        return is_safe_u8_splat_mask(m, m.in_a[d]) || is_safe_u8_splat_mask(m, m.in_b[d])
+    }
+    false
+}
+
+fn emit_const(mut out: Bytes, w: Wasm, m: MirMod, v: i64) {
+    let d = m.vreg_def[v]
+    let op = m.in_op[d]
+    let imm = m.in_imm[d]
+    if op == MOP_CONST_I64 { iconst(mut out, imm) }
+    else if op == MOP_CONST_STR { iconst(mut out, w.ro[imm]) }
+    else if op == MOP_CONST_GLOBAL { iconst(mut out, w.globals[imm]) }
+    else if op == MOP_CONST_FN { iconst(mut out, w.slot[imm]) }
+    else if op == MOP_CONST_F64 {
+        out.push(0x44)
+        out.push_u64_le(imm)
+        if m.in_ty[d] == MT_F32 { out.push(0xb6) }
+    }
+}
+
+fn get(mut out: Bytes, mut w: Wasm, m: MirMod, v: i64) {
+    if w.stack_vreg == v {
+        w.stack_vreg = -1
+        return
+    }
+    if w.inlined[v] == 1 {
+        emit_const(mut out, w, m, v)
+        return
+    }
     opcode(mut out, 0x20, w.local[v])
 }
 
-fn read_value(mut out: Bytes, w: Wasm, m: MirMod, v: i64) {
-    get(mut out, w, v)
+fn read_value(mut out: Bytes, mut w: Wasm, m: MirMod, v: i64) {
+    if w.inlined[v] == 6 {
+        opcode(mut out, 0x20, w.local[v])
+        opcode(mut out, 0x20, w.local[v])
+        return
+    }
+    get(mut out, mut w, m, v)
     if m.vreg_ty[v] == MT_V256 { opcode(mut out, 0x20, w.local[v] + 1) }
 }
 
@@ -291,9 +409,287 @@ fn save_value(mut out: Bytes, w: Wasm, m: MirMod, v: i64) {
     opcode(mut out, 0x21, w.local[v])
 }
 
-fn addr(mut out: Bytes, w: Wasm, v: i64) {
-    get(mut out, w, v)
+fn addr(mut out: Bytes, mut w: Wasm, m: MirMod, v: i64) {
+    if w.stack_vreg != v && w.inlined[v] == 1 {
+        let d = m.vreg_def[v]
+        let op = m.in_op[d]
+        let imm = m.in_imm[d]
+        if op == MOP_CONST_I64 { index_const(mut out, to_i32_signed(imm)); return }
+        if op == MOP_CONST_STR { index_const(mut out, to_i32_signed(w.ro[imm])); return }
+        if op == MOP_CONST_GLOBAL { index_const(mut out, to_i32_signed(w.globals[imm])); return }
+        if op == MOP_CONST_FN { index_const(mut out, to_i32_signed(w.slot[imm])); return }
+    }
+    get(mut out, mut w, m, v)
     out.push(0xa7) // i32.wrap_i64
+}
+
+fn next_emitted_inst(m: MirMod, w: Wasm, ins: i64) -> i64 {
+    var cur = m.in_next[ins]
+    while cur >= 0 {
+        let op = m.in_op[cur]
+        let dst = m.in_dst[cur]
+        if op == MOP_NOP || (dst >= 0 && (w.inlined[dst] == 1 || w.inlined[dst] == 5)) {
+            cur = m.in_next[cur]
+        } else {
+            return cur
+        }
+    }
+    -1
+}
+
+fn is_comm_int_binop(op: i64) -> bool {
+    op == MOP_ADD || op == MOP_MUL || op == MOP_AND || op == MOP_OR || op == MOP_XOR
+}
+
+fn is_comm_vec_binop(op: i64) -> bool {
+    op == MOP_VAND || op == MOP_VOR || op == MOP_VXOR || op == MOP_VADD || op == MOP_VMUL
+}
+
+fn vec_uses_scalar(op: i64, kind: i64, imm: i64) -> bool {
+    op == MOP_VSHL || op == MOP_VSHR || (op == MOP_VMUL && kind == 0) ||
+    (op == MOP_VDIV && kind < 3) || ((op == MOP_VMIN || op == MOP_VMAX) && kind == 2) ||
+    ((op == MOP_VADD || op == MOP_VSUB) && imm == 1 && (kind == 1 || kind == 2))
+}
+
+// Returns true iff `nxt` is guaranteed to push `dst` as its very first operand
+// on the Wasm value stack (and read it at most once when `single_use` is true).
+fn can_consume_stack_first(m: MirMod, w: Wasm, nxt: i64, dst: i64, single_use: bool) -> bool {
+    let op = m.in_op[nxt]
+    let a = m.in_a[nxt]
+    let b = m.in_b[nxt]
+    let c = m.in_c[nxt]
+    if op == MOP_COPY || op == MOP_BLACK_BOX {
+        return a == dst && width(m.in_ty[nxt]) == 1
+    }
+    if op >= MOP_ADD && op <= MOP_ROTR {
+        if op == MOP_MULHI_U || op == MOP_NEG || op == MOP_BSWAP { return false }
+        if op >= MOP_NOT && op <= MOP_POPCNT { return a == dst }
+        if is_comm_int_binop(op) {
+            return a == dst || b == dst
+        }
+        return a == dst
+    }
+    if op == MOP_ICMP {
+        // Guard against v128.any_true fused operands
+        if a >= 0 && w.inlined[a] == 3 { return false }
+        if b >= 0 && w.inlined[b] == 3 { return false }
+        return a == dst || b == dst
+    }
+    if op == MOP_SELECT {
+        return width(m.in_ty[nxt]) == 1 && b == dst
+    }
+    if op == MOP_BR_ICMP {
+        if mir_unpack_true_bb(m.in_imm[nxt]) == mir_unpack_false_bb(m.in_imm[nxt]) { return false }
+        if a >= 0 && w.inlined[a] == 3 { return false }
+        if b >= 0 && w.inlined[b] == 3 { return false }
+        return a == dst || b == dst
+    }
+    if op == MOP_BR {
+        return b != c && a == dst && w.inlined[a] != 2
+    }
+    if op == MOP_RET {
+        return a == dst && width(m.vreg_ty[dst]) == 1
+    }
+    if op >= MOP_FADD && op <= MOP_F32_TO_F16 {
+        return a == dst
+    }
+    if op == MOP_LOAD || op == MOP_LOAD_IDX || op == MOP_STORE || op == MOP_STORE_IDX || op == MOP_LEA {
+        return a == dst
+    }
+    if op == MOP_VLOAD {
+        return a == dst && m.in_ty[nxt] == MT_V128
+    }
+    if op == MOP_VSTORE {
+        return a == dst && m.vreg_ty[b] == MT_V128
+    }
+    if op == MOP_SET_THREAD_PTR {
+        return a == dst
+    }
+    if op == MOP_CALL || op == MOP_CALL_EXT || op == MOP_CALL_IND {
+        let n = m.in_aux_len[nxt]
+        if n > 0 {
+            let arg0 = m.aux_a[m.in_aux_start[nxt]]
+            return arg0 == dst && width(m.vreg_ty[dst]) == 1
+        }
+        return op == MOP_CALL_IND && a == dst
+    }
+    if op == MOP_VMOVEMASK || op == MOP_VEXTRACT {
+        return a == dst && m.vreg_ty[a] == MT_V128
+    }
+    if op == MOP_VSPLAT {
+        return a == dst && m.in_ty[nxt] == MT_V128
+    }
+    if op >= MOP_VADD && op <= MOP_VSHL && width(m.in_ty[nxt]) == 1 {
+        let kind = m.in_sub[nxt] >> 1
+        let imm = m.in_imm[nxt]
+        if op == MOP_VSHL || op == MOP_VSHR {
+            return a == dst && uniform_shift_scalar(m, nxt) >= 0
+        }
+        if op == MOP_VSHUF {
+            return a == dst && b >= 0 && (!single_use || b != dst)
+        }
+        if op == MOP_VBLEND {
+            if is_vec_zero(m, b) { return c == dst }
+            return b == dst
+        }
+        if op == MOP_VFMA || op == MOP_VINSERT {
+            return a == dst
+        }
+        if op == MOP_VWIDEN || op == MOP_VPACK || op == MOP_VMADDUBSW || op == MOP_VMADDWD || op == MOP_VREDUCE {
+            return false
+        }
+        if vec_uses_scalar(op, kind, imm) { return false }
+        if is_comm_vec_binop(op) { return a == dst || b == dst }
+        return a == dst
+    }
+    false
+}
+
+fn analyze_fn(mut w: Wasm, m: MirMod, fid: i64, blocks: Vec[i64]) {
+    var i = 0
+    while i < m.fn_nparams[fid] {
+        let v = m.fn_param_vregs[m.fn_param_vregs_start[fid] + i]
+        if v >= 0 { w.uses[v] = 0; w.inlined[v] = 0 }
+        i += 1
+    }
+    i = 0
+    while i < blocks.len() {
+        var ins = m.bb_first[blocks[i]]
+        while ins >= 0 {
+            let v = m.in_dst[ins]
+            if v >= 0 { w.uses[v] = 0; w.inlined[v] = 0 }
+            ins = m.in_next[ins]
+        }
+        i += 1
+    }
+    // Count uses across all reachable instructions and phis.
+    i = 0
+    while i < blocks.len() {
+        var ins = m.bb_first[blocks[i]]
+        while ins >= 0 {
+            let op = m.in_op[ins]
+            let mask = mir_op_vreg_mask(op)
+            if (mask & 1) != 0 {
+                let va = m.in_a[ins]
+                if va >= 0 { w.uses[va] = w.uses[va] + 1 }
+            }
+            if (mask & 2) != 0 {
+                let sc = uniform_shift_scalar(m, ins)
+                if sc >= 0 {
+                    // Uniform shift fast path bypasses the splat vector and reads `sc` directly.
+                    if !is_const_i64(m, sc) { w.uses[sc] = w.uses[sc] + 2 }
+                } else if op == MOP_VBLEND && is_vec_zero(m, m.in_b[ins]) {
+                    // vblend(mask, 0, c) -> v128.andnot(c, mask); skips zero vector `b`.
+                } else {
+                    let vb = m.in_b[ins]
+                    if vb >= 0 { w.uses[vb] = w.uses[vb] + 1 }
+                }
+            }
+            if (mask & 4) != 0 {
+                if op == MOP_VBLEND && is_vec_zero(m, m.in_c[ins]) && !is_vec_zero(m, m.in_b[ins]) {
+                    // vblend(mask, b, 0) -> v128.and(b, mask); skips zero vector `c`.
+                } else {
+                    let vc = m.in_c[ins]
+                    if vc >= 0 { w.uses[vc] = w.uses[vc] + 1 }
+                }
+            }
+            if (mask & 8) != 0 {
+                let start = m.in_aux_start[ins]
+                let end = start + m.in_aux_len[ins]
+                var k = start
+                while k < end {
+                    let v = if op == MOP_PHI { m.aux_b[k] } else { m.aux_a[k] }
+                    if v >= 0 { w.uses[v] = w.uses[v] + 1 }
+                    k += 1
+                }
+            }
+            ins = m.in_next[ins]
+        }
+        i += 1
+    }
+    // Pass 1: rematerialize scalar/address constants & drop dead splats.
+    i = 0
+    while i < blocks.len() {
+        var ins = m.bb_first[blocks[i]]
+        while ins >= 0 {
+            let op = m.in_op[ins]
+            let dst = m.in_dst[ins]
+            if dst >= 0 {
+                if op == MOP_CONST_I64 || op == MOP_CONST_STR || op == MOP_CONST_GLOBAL || op == MOP_CONST_FN {
+                    w.inlined[dst] = 1
+                } else if op == MOP_CONST_F64 && w.uses[dst] <= 2 {
+                    w.inlined[dst] = 1
+                } else if op == MOP_VSPLAT && w.uses[dst] == 0 {
+                    w.inlined[dst] = 5
+                } else if op == MOP_VSPLAT && m.in_ty[ins] == MT_V256 {
+                    // Both 128-bit halves of a v256 splat are identical; share one v128 local.
+                    w.inlined[dst] = 6
+                }
+            }
+            ins = m.in_next[ins]
+        }
+        i += 1
+    }
+    // Pass 2: fuse single-use ICMP/FCMP into SELECT/BR, and VMOVEMASK(vcmp) ==/!= 0 into v128.any_true.
+    i = 0
+    while i < blocks.len() {
+        var ins = m.bb_first[blocks[i]]
+        while ins >= 0 {
+            let op = m.in_op[ins]
+            let dst = m.in_dst[ins]
+            if dst >= 0 && w.inlined[dst] == 0 && w.uses[dst] == 1 {
+                if op == MOP_ICMP || op == MOP_FCMP {
+                    let nxt = next_emitted_inst(m, w, ins)
+                    if nxt >= 0 {
+                        let nop = m.in_op[nxt]
+                        if nop == MOP_BR && m.in_a[nxt] == dst && m.in_b[nxt] != m.in_c[nxt] {
+                            w.inlined[dst] = 2
+                        } else if nop == MOP_SELECT && m.in_a[nxt] == dst &&
+                                  m.in_b[nxt] != dst && m.in_c[nxt] != dst &&
+                                  width(m.in_ty[nxt]) == 1 {
+                            w.inlined[dst] = 2
+                        }
+                    }
+                } else if op == MOP_VMOVEMASK && is_all_bits_mask(m, m.in_a[ins], 4) {
+                    let nxt = next_emitted_inst(m, w, ins)
+                    if nxt >= 0 {
+                        let nop = m.in_op[nxt]
+                        let cc = m.in_sub[nxt]
+                        if (nop == MOP_BR_ICMP || nop == MOP_ICMP) && (cc == CC_EQ || cc == CC_NE) {
+                            let na = m.in_a[nxt]
+                            let nb = m.in_b[nxt]
+                            if (na == dst && is_const_zero(m, nb)) || (nb == dst && is_const_zero(m, na)) {
+                                if nop == MOP_ICMP || mir_unpack_true_bb(m.in_imm[nxt]) != mir_unpack_false_bb(m.in_imm[nxt]) {
+                                    w.inlined[dst] = 3
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ins = m.in_next[ins]
+        }
+        i += 1
+    }
+    // Pass 3: single-use stack-top forwarding (avoids allocating a local).
+    i = 0
+    while i < blocks.len() {
+        var ins = m.bb_first[blocks[i]]
+        while ins >= 0 {
+            let op = m.in_op[ins]
+            let dst = m.in_dst[ins]
+            if dst >= 0 && w.inlined[dst] == 0 && w.uses[dst] == 1 &&
+               op != MOP_ARG && op != MOP_PHI && op != MOP_NOP && width(m.vreg_ty[dst]) == 1 {
+                let nxt = next_emitted_inst(m, w, ins)
+                if nxt >= 0 && (m.in_dst[nxt] < 0 || w.inlined[m.in_dst[nxt]] == 0) &&
+                   can_consume_stack_first(m, w, nxt, dst, true) {
+                    w.inlined[dst] = 4
+                }
+            }
+            ins = m.in_next[ins]
+        }
+        i += 1
+    }
 }
 
 fn locals(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, blocks: Vec[i64]) {
@@ -307,7 +703,7 @@ fn locals(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, blocks: Vec[i64]) {
     }
     var types = Bytes.new()
     w.pc = first
-    types.push(0x7f) // i32 program counter
+    types.push(0x7f) // i32 scratch / dispatch selector
     w.tmp = first + 1
     types.push(WASM_I64)
     w.frame = 0
@@ -319,16 +715,21 @@ fn locals(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, blocks: Vec[i64]) {
         while ins >= 0 {
             let v = m.in_dst[ins]
             if v >= 0 && m.in_op[ins] != MOP_ARG {
-                let ty = m.vreg_ty[v]
-                w.local[v] = first + types.len()
-                types.push(val_type(ty))
-                if ty == MT_V256 { types.push(WASM_VEC) }
                 if m.in_op[ins] == MOP_ALLOCA {
                     let a = m.in_sub[ins]
                     if a > 64 || (a & (a - 1)) != 0 { fail("invalid alloca alignment in " + m.fn_names.get(fid)) }
                     if a > 1 { w.frame = align(w.frame, a) }
                     w.offset[v] = w.frame
                     w.frame += m.in_imm[ins]
+                }
+                if w.inlined[v] == 0 {
+                    let ty = m.vreg_ty[v]
+                    w.local[v] = first + types.len()
+                    types.push(val_type(ty))
+                    if ty == MT_V256 { types.push(WASM_VEC) }
+                } else if w.inlined[v] == 6 {
+                    w.local[v] = first + types.len()
+                    types.push(WASM_VEC)
                 }
             }
             ins = m.in_next[ins]
@@ -372,24 +773,50 @@ fn restore_stack(mut out: Bytes, w: Wasm) {
     opcode(mut out, 0x24, 0)
 }
 
+fn has_edge_phis(m: MirMod, from: i64, to: i64) -> bool {
+    var phi = m.bb_first[to]
+    while phi >= 0 && m.in_op[phi] == MOP_PHI {
+        let end = m.in_aux_start[phi] + m.in_aux_len[phi]
+        var k = m.in_aux_start[phi]
+        while k < end && m.aux_a[k] != from { k += 1 }
+        if k < end && m.aux_b[k] != m.in_dst[phi] { return true }
+        phi = m.in_next[phi]
+    }
+    false
+}
+
 // Every phi reads its old input before any destination is overwritten.
 // Popping the operand stack in reverse order also handles cyclic swaps.
-fn edge(mut out: Bytes, w: Wasm, m: MirMod, from: i64, to: i64) {
+fn edge_phis(mut out: Bytes, mut w: Wasm, m: MirMod, from: i64, to: i64) {
     var phi = m.bb_first[to]
     var last = -1
+    var count = 0
     while phi >= 0 && m.in_op[phi] == MOP_PHI {
         let end = m.in_aux_start[phi] + m.in_aux_len[phi]
         var k = m.in_aux_start[phi]
         while k < end && m.aux_a[k] != from { k += 1 }
         if k == end { fail("missing phi input"); return }
-        read_value(mut out, w, m, m.aux_b[k])
+        if m.aux_b[k] != m.in_dst[phi] {
+            read_value(mut out, mut w, m, m.aux_b[k])
+            count += 1
+        }
         last = phi
         phi = m.in_next[phi]
     }
+    if count == 0 { return }
     while last >= 0 {
-        save_value(mut out, w, m, m.in_dst[last])
+        let end = m.in_aux_start[last] + m.in_aux_len[last]
+        var k = m.in_aux_start[last]
+        while k < end && m.aux_a[k] != from { k += 1 }
+        if k < end && m.aux_b[k] != m.in_dst[last] {
+            save_value(mut out, w, m, m.in_dst[last])
+        }
         last = m.in_prev[last]
     }
+}
+
+fn edge(mut out: Bytes, mut w: Wasm, m: MirMod, from: i64, to: i64) {
+    edge_phis(mut out, mut w, m, from, to)
     index_const(mut out, w.label[to])
     opcode(mut out, 0x21, w.pc)
 }
@@ -405,6 +832,84 @@ fn int_cc(cc: i64) -> i64 {
     if cc == CC_ULE { return 0x58 }
     if cc == CC_SGE { return 0x59 }
     0x5a
+}
+
+fn emit_vany_true_i32(mut out: Bytes, mut w: Wasm, m: MirMod, mv_ins: i64, eq_zero: bool) {
+    let vec = m.in_a[mv_ins]
+    vec_get(mut out, mut w, vec, 0)
+    if m.vreg_ty[vec] == MT_V256 {
+        vec_get(mut out, mut w, vec, 1)
+        simd(mut out, 80) // v128.or
+    }
+    simd(mut out, 83) // v128.any_true
+    if eq_zero { out.push(0x45) } // i32.eqz
+}
+
+fn emit_icmp_i32(mut out: Bytes, mut w: Wasm, m: MirMod, a: i64, b: i64, cc: i64) {
+    if (cc == CC_EQ || cc == CC_NE) {
+        if a >= 0 && w.inlined[a] == 3 && is_const_zero(m, b) {
+            emit_vany_true_i32(mut out, mut w, m, m.vreg_def[a], cc == CC_EQ)
+            return
+        }
+        if b >= 0 && w.inlined[b] == 3 && is_const_zero(m, a) {
+            emit_vany_true_i32(mut out, mut w, m, m.vreg_def[b], cc == CC_EQ)
+            return
+        }
+    }
+    if cc == CC_EQ {
+        if is_const_zero(m, b) && w.stack_vreg != b {
+            get(mut out, mut w, m, a)
+            out.push(0x50) // i64.eqz
+            return
+        }
+        if is_const_zero(m, a) && w.stack_vreg != a {
+            get(mut out, mut w, m, b)
+            out.push(0x50) // i64.eqz
+            return
+        }
+    }
+    if w.stack_vreg == b && w.stack_vreg != a {
+        get(mut out, mut w, m, b)
+        get(mut out, mut w, m, a)
+        out.push(int_cc(mir_cc_swap(cc)))
+    } else {
+        get(mut out, mut w, m, a)
+        get(mut out, mut w, m, b)
+        out.push(int_cc(cc))
+    }
+}
+
+fn emit_fcmp_i32(mut out: Bytes, mut w: Wasm, m: MirMod, a: i64, b: i64, cc: i64) {
+    let single = m.vreg_ty[a] == MT_F32
+    get(mut out, mut w, m, a)
+    get(mut out, mut w, m, b)
+    out.push(float_cc(cc) - (if single { 6 } else { 0 }))
+}
+
+fn emit_cond_i32(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64, invert: bool) {
+    let op = m.in_op[ins]
+    let a = m.in_a[ins]
+    if op == MOP_BR_ICMP {
+        let cc = if invert { mir_cc_invert(m.in_sub[ins]) } else { m.in_sub[ins] }
+        emit_icmp_i32(mut out, mut w, m, a, m.in_b[ins], cc)
+        return
+    }
+    // MOP_BR or MOP_SELECT condition `a`
+    if a >= 0 && w.inlined[a] == 2 {
+        let d = m.vreg_def[a]
+        if m.in_op[d] == MOP_ICMP {
+            let cc = if invert { mir_cc_invert(m.in_sub[d]) } else { m.in_sub[d] }
+            emit_icmp_i32(mut out, mut w, m, m.in_a[d], m.in_b[d], cc)
+            return
+        }
+        // MOP_FCMP: preserve NaN semantics by using i32.eqz on inversion.
+        emit_fcmp_i32(mut out, mut w, m, m.in_a[d], m.in_b[d], m.in_sub[d])
+        if invert { out.push(0x45) }
+        return
+    }
+    get(mut out, mut w, m, a)
+    out.push(0x50) // i64.eqz
+    if !invert { out.push(0x45) } // i32.eqz
 }
 
 fn same_type(a: i64, b: i64) -> bool {
@@ -427,11 +932,11 @@ fn call(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64, result: i64) {
             fail("wrong argument type for " + m.fn_names.get(id) + " at index " + str.from_i64(i))
             return
         }
-        read_value(mut out, w, m, v)
+        read_value(mut out, mut w, m, v)
         i += 1
     }
     if op == MOP_CALL_IND || op == MOP_TAILCALL_IND {
-        addr(mut out, w, m.in_a[ins])
+        addr(mut out, mut w, m, m.in_a[ins])
         let code = if op == MOP_TAILCALL_IND { 0x13 } else { 0x11 }
         opcode(mut out, code, signature(mut w, m, -1, ins, result))
         out.push(0)
@@ -473,36 +978,127 @@ fn call(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64, result: i64) {
     }
 }
 
-fn terminator(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, ins: i64, depth: i64) {
+fn find_branch_depth(stk_kind: Vec[i64], stk_target: Vec[i64], cur_pos: i64, target_pos: i64) -> i64 {
+    let want_kind = if target_pos <= cur_pos { 1 } else { 0 }
+    var idx = stk_kind.len() - 1
+    while idx >= 0 {
+        if stk_kind[idx] == want_kind && stk_target[idx] == target_pos {
+            return stk_kind.len() - 1 - idx
+        }
+        idx -= 1
+    }
+    fail("missing structured branch target")
+    0
+}
+
+fn terminator_structured(
+    mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, ins: i64,
+    cur_pos: i64, stk_kind: Vec[i64], stk_target: Vec[i64],
+) {
     let op = m.in_op[ins]
     let a = m.in_a[ins]
     let bb = m.in_bb[ins]
     let imm = m.in_imm[ins]
+    let next_pos = cur_pos + 1
     if op == MOP_JMP {
-        edge(mut out, w, m, bb, imm)
-        opcode(mut out, 0x0c, depth)
+        edge_phis(mut out, mut w, m, bb, imm)
+        let tp = w.label[imm]
+        if tp != next_pos {
+            opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, tp))
+        }
     } else if op == MOP_BR || op == MOP_BR_ICMP {
         var t = m.in_b[ins]
         var f = m.in_c[ins]
-        get(mut out, w, a)
         if op == MOP_BR_ICMP {
-            get(mut out, w, t)
-            out.push(int_cc(m.in_sub[ins]))
             t = mir_unpack_true_bb(imm)
             f = mir_unpack_false_bb(imm)
-        } else {
-            out.push(0x50) // i64.eqz
-            out.push(0x45)
         }
-        opcode(mut out, 0x04, 0x40)
-        edge(mut out, w, m, bb, t)
-        out.push(0x05)
-        edge(mut out, w, m, bb, f)
-        out.push(0x0b)
-        opcode(mut out, 0x0c, depth)
+        if t == f {
+            edge_phis(mut out, mut w, m, bb, t)
+            let tp = w.label[t]
+            if tp != next_pos {
+                opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, tp))
+            }
+            return
+        }
+        let tp = w.label[t]
+        let fp = w.label[f]
+        let t_phi = has_edge_phis(m, bb, t)
+        let f_phi = has_edge_phis(m, bb, f)
+        if tp == next_pos {
+            if !t_phi && !f_phi {
+                emit_cond_i32(mut out, mut w, m, ins, true)
+                opcode(mut out, 0x0d, find_branch_depth(stk_kind, stk_target, cur_pos, fp))
+            } else if !t_phi && f_phi {
+                emit_cond_i32(mut out, mut w, m, ins, true)
+                opcode(mut out, 0x04, 0x40)
+                edge_phis(mut out, mut w, m, bb, f)
+                opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, fp) + 1)
+                out.push(0x0b)
+            } else if t_phi && !f_phi {
+                emit_cond_i32(mut out, mut w, m, ins, true)
+                opcode(mut out, 0x0d, find_branch_depth(stk_kind, stk_target, cur_pos, fp))
+                edge_phis(mut out, mut w, m, bb, t)
+            } else {
+                emit_cond_i32(mut out, mut w, m, ins, false)
+                opcode(mut out, 0x04, 0x40)
+                edge_phis(mut out, mut w, m, bb, t)
+                out.push(0x05)
+                edge_phis(mut out, mut w, m, bb, f)
+                opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, fp) + 1)
+                out.push(0x0b)
+            }
+        } else if fp == next_pos {
+            if !t_phi && !f_phi {
+                emit_cond_i32(mut out, mut w, m, ins, false)
+                opcode(mut out, 0x0d, find_branch_depth(stk_kind, stk_target, cur_pos, tp))
+            } else if t_phi && !f_phi {
+                emit_cond_i32(mut out, mut w, m, ins, false)
+                opcode(mut out, 0x04, 0x40)
+                edge_phis(mut out, mut w, m, bb, t)
+                opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, tp) + 1)
+                out.push(0x0b)
+            } else if !t_phi && f_phi {
+                emit_cond_i32(mut out, mut w, m, ins, false)
+                opcode(mut out, 0x0d, find_branch_depth(stk_kind, stk_target, cur_pos, tp))
+                edge_phis(mut out, mut w, m, bb, f)
+            } else {
+                emit_cond_i32(mut out, mut w, m, ins, false)
+                opcode(mut out, 0x04, 0x40)
+                edge_phis(mut out, mut w, m, bb, t)
+                opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, tp) + 1)
+                out.push(0x05)
+                edge_phis(mut out, mut w, m, bb, f)
+                out.push(0x0b)
+            }
+        } else if !t_phi && !f_phi {
+            emit_cond_i32(mut out, mut w, m, ins, false)
+            opcode(mut out, 0x0d, find_branch_depth(stk_kind, stk_target, cur_pos, tp))
+            opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, fp))
+        } else if t_phi && !f_phi {
+            emit_cond_i32(mut out, mut w, m, ins, true)
+            opcode(mut out, 0x0d, find_branch_depth(stk_kind, stk_target, cur_pos, fp))
+            edge_phis(mut out, mut w, m, bb, t)
+            opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, tp))
+        } else if !t_phi && f_phi {
+            emit_cond_i32(mut out, mut w, m, ins, false)
+            opcode(mut out, 0x0d, find_branch_depth(stk_kind, stk_target, cur_pos, tp))
+            edge_phis(mut out, mut w, m, bb, f)
+            opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, fp))
+        } else {
+            emit_cond_i32(mut out, mut w, m, ins, false)
+            opcode(mut out, 0x04, 0x40)
+            edge_phis(mut out, mut w, m, bb, t)
+            opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, tp) + 1)
+            out.push(0x05)
+            edge_phis(mut out, mut w, m, bb, f)
+            opcode(mut out, 0x0c, find_branch_depth(stk_kind, stk_target, cur_pos, fp) + 1)
+            out.push(0x0b)
+            out.push(0x00)
+        }
     } else if op == MOP_RET {
         restore_stack(mut out, w)
-        if a >= 0 { read_value(mut out, w, m, a) }
+        if a >= 0 { read_value(mut out, mut w, m, a) }
         out.push(0x0f)
     } else if op == MOP_TAILCALL || op == MOP_TAILCALL_IND {
         // 'become' must not grow either the Grace stack or the Wasm stack.
@@ -513,59 +1109,438 @@ fn terminator(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, ins: i64, depth:
     }
 }
 
-fn function_body(mut w: Wasm, m: MirMod, fid: i64) -> Bytes {
-    let blocks = mir_fn_bbs(m, fid)
-    let n = blocks.len()
-    var out = Bytes.with_capacity(256)
-    locals(mut out, mut w, m, fid, blocks)
-    let dispatch = n > 1 || mir_bb_succ_count(m, blocks[0]) != 0
-    var i = 0
-    if dispatch {
-        opcode(mut out, 0x03, 0x40) // loop
-        while i < n { opcode(mut out, 0x02, 0x40); i += 1 }
-        opcode(mut out, 0x20, w.pc) // initially zero, the entry block
-        opcode(mut out, 0x0e, n)
-        i = 0
-        while i < n { uleb(mut out, i); i += 1 }
-        out.push(0)
+fn terminator_dispatch(mut out: Bytes, mut w: Wasm, m: MirMod, fid: i64, ins: i64, depth: i64) {
+    let op = m.in_op[ins]
+    let a = m.in_a[ins]
+    let bb = m.in_bb[ins]
+    let imm = m.in_imm[ins]
+    if op == MOP_JMP {
+        edge(mut out, mut w, m, bb, imm)
+        opcode(mut out, 0x0c, depth)
+    } else if op == MOP_BR || op == MOP_BR_ICMP {
+        var t = m.in_b[ins]
+        var f = m.in_c[ins]
+        if op == MOP_BR_ICMP {
+            t = mir_unpack_true_bb(imm)
+            f = mir_unpack_false_bb(imm)
+        }
+        emit_cond_i32(mut out, mut w, m, ins, false)
+        opcode(mut out, 0x04, 0x40)
+        edge(mut out, mut w, m, bb, t)
+        out.push(0x05)
+        edge(mut out, mut w, m, bb, f)
+        out.push(0x0b)
+        opcode(mut out, 0x0c, depth)
+    } else if op == MOP_RET {
+        restore_stack(mut out, w)
+        if a >= 0 { read_value(mut out, mut w, m, a) }
+        out.push(0x0f)
+    } else if op == MOP_TAILCALL || op == MOP_TAILCALL_IND {
+        // 'become' must not grow either the Grace stack or the Wasm stack.
+        restore_stack(mut out, w)
+        call(mut out, mut w, m, ins, m.fn_ret_ty[fid])
+    } else {
+        out.push(0x00) // trap or unreachable
     }
+}
+
+fn emit_block_insts(mut out: Bytes, mut w: Wasm, m: MirMod, bb: i64) -> i64 {
+    var ins = m.bb_first[bb]
+    while ins >= 0 {
+        let op = m.in_op[ins]
+        if op >= MOP_JMP && op <= MOP_UNREACHABLE {
+            return ins
+        }
+        if op != MOP_ARG && op != MOP_PHI && op != MOP_NOP {
+            let dst = m.in_dst[ins]
+            let inl = if dst >= 0 { w.inlined[dst] } else { 0 }
+            if inl == 0 || inl == 4 || inl == 6 {
+                instruction(mut out, mut w, m, ins)
+                if w.stack_vreg >= 0 { fail("unconsumed stack value") }
+                if dst >= 0 {
+                    if inl == 4 {
+                        w.stack_vreg = dst
+                    } else if inl == 6 {
+                        opcode(mut out, 0x21, w.local[dst])
+                    } else if width(m.vreg_ty[dst]) == 1 {
+                        let nxt = next_emitted_inst(m, w, ins)
+                        if nxt >= 0 && (m.in_dst[nxt] < 0 || w.inlined[m.in_dst[nxt]] == 0) &&
+                           can_consume_stack_first(m, w, nxt, dst, false) {
+                            opcode(mut out, 0x22, w.local[dst]) // local.tee
+                            w.stack_vreg = dst
+                        } else {
+                            save_value(mut out, w, m, dst)
+                        }
+                    } else {
+                        save_value(mut out, w, m, dst)
+                    }
+                }
+            }
+        }
+        ins = m.in_next[ins]
+    }
+    -1
+}
+
+// Compute a loop-contiguous topological block order for reducible CFGs.
+// Returns an empty Vec if the CFG is irreducible (caller falls back to br_table).
+fn stackify_order(m: MirMod, cfg: MirCfg, mut loop_end_out: Vec[i64]) -> Vec[i64] {
+    let n = cfg.n_rpo
+    var cur_hdr = slots(n)
+    var parent_hdr = slots(n)
+    var loop_size = Vec[i64].zeroed(n)
+    var stamp_arr = Vec[i64].zeroed(n)
+    var work = Vec[i64].with_capacity(n)
+    var stamp = 0
+    var h = 0
+    while h < n {
+        if cfg.is_loop_hdr[h] != 0 {
+            parent_hdr[h] = cur_hdr[h]
+            stamp += 1
+            stamp_arr[h] = stamp
+            cur_hdr[h] = h
+            var cnt = 1
+            work.clear()
+            let ps = cfg.pred_start[h]
+            let pl = cfg.pred_len[h]
+            var k = 0
+            while k < pl {
+                let u = cfg.preds[ps + k]
+                if mir_dominates(cfg, h, u) && stamp_arr[u] != stamp {
+                    stamp_arr[u] = stamp
+                    work.push(u)
+                }
+                k += 1
+            }
+            while work.len() > 0 {
+                let cur = work.pop()
+                cur_hdr[cur] = h
+                cnt += 1
+                let cps = cfg.pred_start[cur]
+                let cpl = cfg.pred_len[cur]
+                var pk = 0
+                while pk < cpl {
+                    let p = cfg.preds[cps + pk]
+                    if stamp_arr[p] != stamp {
+                        stamp_arr[p] = stamp
+                        work.push(p)
+                    }
+                    pk += 1
+                }
+            }
+            loop_size[h] = cnt
+        }
+        h += 1
+    }
+
+    var owner = slots(n)
+    var in_deg = Vec[i64].zeroed(n)
+    var r = 0
+    while r < n {
+        owner[r] = if cfg.is_loop_hdr[r] != 0 { parent_hdr[r] } else { cur_hdr[r] }
+        r += 1
+    }
+    var u = 0
+    while u < n {
+        let ss = cfg.succ_start[u]
+        let sl = cfg.succ_len[u]
+        var k = 0
+        while k < sl {
+            let v = cfg.succs[ss + k]
+            if !mir_dominates(cfg, v, u) {
+                in_deg[v] = in_deg[v] + 1
+            }
+            k += 1
+        }
+        u += 1
+    }
+    if in_deg[0] != 0 { return Vec[i64].new() }
+
+    // Intrusive LIFO ready lists per enclosing loop bucket (`owner + 1`).
+    var head = slots(n + 1)
+    var next_ready = slots(n)
+    head[0] = 0
+    var active = Vec[i64].with_capacity(16)
+    active.push(0)
+    var order = Vec[i64].with_capacity(n)
+    var pos = slots(n)
+    while active.len() > 0 {
+        let b = active[active.len() - 1]
+        if head[b] < 0 {
+            let _ = active.pop()
+            continue
+        }
+        let cur = head[b]
+        head[b] = next_ready[cur]
+        pos[cur] = order.len()
+        order.push(cur)
+        let ss = cfg.succ_start[cur]
+        let sl = cfg.succ_len[cur]
+        let cold_true = sl == 2 && mir_branch_hint(m, m.bb_last[cfg.rpo[cur]]) == MH_UNLIKELY
+        var k = 0
+        while k < sl {
+            let idx = if cold_true { k } else { sl - 1 - k }
+            let v = cfg.succs[ss + idx]
+            if !mir_dominates(cfg, v, cur) {
+                in_deg[v] = in_deg[v] - 1
+                if in_deg[v] == 0 {
+                    let vb = owner[v] + 1
+                    next_ready[v] = head[vb]
+                    head[vb] = v
+                }
+            }
+            k += 1
+        }
+        if cfg.is_loop_hdr[cur] != 0 {
+            active.push(cur + 1)
+        }
+    }
+    if order.len() != n { return Vec[i64].new() }
+
+    // Compute loop_end[p] and verify strict contiguity + reducibility.
+    var p = 0
+    while p < n {
+        loop_end_out.push(-1)
+        p += 1
+    }
+    var q = 0
+    while q < n {
+        var hdr = cur_hdr[order[q]]
+        while hdr >= 0 {
+            let hp = pos[hdr]
+            if q > loop_end_out[hp] { loop_end_out[hp] = q }
+            hdr = parent_hdr[hdr]
+        }
+        q += 1
+    }
+    p = 0
+    while p < n {
+        let rnode = order[p]
+        if cfg.is_loop_hdr[rnode] != 0 {
+            if loop_end_out[p] - p + 1 != loop_size[rnode] { return Vec[i64].new() }
+        }
+        let ss = cfg.succ_start[rnode]
+        let sl = cfg.succ_len[rnode]
+        var k = 0
+        while k < sl {
+            let v = cfg.succs[ss + k]
+            let vp = pos[v]
+            if vp <= p {
+                if cfg.is_loop_hdr[v] == 0 || p > loop_end_out[vp] { return Vec[i64].new() }
+            }
+            k += 1
+        }
+        p += 1
+    }
+    order
+}
+
+fn function_body(mut w: Wasm, m: MirMod, fid: i64) -> Bytes {
+    let cfg = mir_analyze_cfg(m, fid, CFG_LOOPS)
+    let n = cfg.n_rpo
+    var out = Bytes.with_capacity(256)
+    w.stack_vreg = -1
+
+    // Single straight-line block without self-loop: emit directly with zero control overhead.
+    if n == 1 && mir_bb_succ_count(m, cfg.rpo[0]) == 0 {
+        analyze_fn(mut w, m, fid, cfg.rpo)
+        locals(mut out, mut w, m, fid, cfg.rpo)
+        let term = emit_block_insts(mut out, mut w, m, cfg.rpo[0])
+        if term >= 0 {
+            var empty_k = Vec[i64].new()
+            var empty_t = Vec[i64].new()
+            terminator_structured(mut out, mut w, m, fid, term, 0, empty_k, empty_t)
+            if w.stack_vreg >= 0 { fail("unconsumed stack value") }
+        }
+        out.push(0x0b)
+        return out
+    }
+
+    var loop_end = Vec[i64].with_capacity(n)
+    let order = stackify_order(m, cfg, mut loop_end)
+    if order.len() == n {
+        var blocks = Vec[i64].with_capacity(n)
+        var i = 0
+        while i < n { blocks.push(cfg.rpo[order[i]]); i += 1 }
+        analyze_fn(mut w, m, fid, blocks)
+        locals(mut out, mut w, m, fid, blocks)
+
+        // Build nested loop and block scopes (CFGStackify).
+        var sc_kind = Vec[i64].with_capacity(n)
+        var sc_start = Vec[i64].with_capacity(n)
+        var sc_end = Vec[i64].with_capacity(n)
+        var sc_target = Vec[i64].with_capacity(n)
+        i = 0
+        while i < n {
+            if cfg.is_loop_hdr[order[i]] != 0 {
+                sc_kind.push(1)
+                sc_start.push(i)
+                sc_end.push(loop_end[i])
+                sc_target.push(i)
+            }
+            i += 1
+        }
+        var first_src = Vec[i64].with_capacity(n)
+        i = 0
+        while i < n { first_src.push(n); i += 1 }
+        i = 0
+        while i < n {
+            let rnode = order[i]
+            let ss = cfg.succ_start[rnode]
+            let sl = cfg.succ_len[rnode]
+            var k = 0
+            while k < sl {
+                let target_bb = cfg.rpo[cfg.succs[ss + k]]
+                let tp = w.label[target_bb]
+                if tp >= i + 2 && i < first_src[tp] {
+                    first_src[tp] = i
+                }
+                k += 1
+            }
+            i += 1
+        }
+        var k = 2
+        while k < n {
+            if first_src[k] < n {
+                var s = first_src[k]
+                let e = k - 1
+                var changed = true
+                while changed {
+                    changed = false
+                    var j = 0
+                    while j < sc_start.len() {
+                        let ss = sc_start[j]
+                        let ee = sc_end[j]
+                        if ss < s && s <= ee && ee < e {
+                            s = ss
+                            changed = true
+                        }
+                        j += 1
+                    }
+                }
+                sc_kind.push(0)
+                sc_start.push(s)
+                sc_end.push(e)
+                sc_target.push(k)
+            }
+            k += 1
+        }
+
+        // Bucket scopes by start position and sort opens: larger end first, block before loop.
+        let nsc = sc_start.len()
+        var open_head = slots(n)
+        var open_next = slots(nsc)
+        i = 0
+        while i < nsc {
+            let st = sc_start[i]
+            open_next[i] = open_head[st]
+            open_head[st] = i
+            i += 1
+        }
+        var stk_kind = Vec[i64].with_capacity(16)
+        var stk_end = Vec[i64].with_capacity(16)
+        var stk_target = Vec[i64].with_capacity(16)
+        var row = Vec[i64].with_capacity(8)
+        i = 0
+        while i < n {
+            row.clear()
+            var cur_sc = open_head[i]
+            while cur_sc >= 0 {
+                row.push(cur_sc)
+                cur_sc = open_next[cur_sc]
+            }
+            // Insertion sort `row` by (end DESC, kind ASC).
+            var ri = 1
+            while ri < row.len() {
+                let key = row[ri]
+                let ke = sc_end[key]
+                let kk = sc_kind[key]
+                var rj = ri - 1
+                while rj >= 0 {
+                    let prev = row[rj]
+                    let pe = sc_end[prev]
+                    let pk = sc_kind[prev]
+                    if pe < ke || (pe == ke && pk > kk) {
+                        row[rj + 1] = prev
+                        rj -= 1
+                    } else {
+                        break
+                    }
+                }
+                row[rj + 1] = key
+                ri += 1
+            }
+            ri = 0
+            while ri < row.len() {
+                let sc = row[ri]
+                let kd = sc_kind[sc]
+                stk_kind.push(kd)
+                stk_end.push(sc_end[sc])
+                stk_target.push(sc_target[sc])
+                opcode(mut out, if kd == 1 { 0x03 } else { 0x02 }, 0x40)
+                ri += 1
+            }
+            let term = emit_block_insts(mut out, mut w, m, blocks[i])
+            if term >= 0 {
+                terminator_structured(mut out, mut w, m, fid, term, i, stk_kind, stk_target)
+                if w.stack_vreg >= 0 { fail("unconsumed stack value") }
+            }
+            while stk_end.len() > 0 && stk_end[stk_end.len() - 1] == i {
+                let _ = stk_kind.pop()
+                let _ = stk_end.pop()
+                let _ = stk_target.pop()
+                out.push(0x0b)
+            }
+            i += 1
+        }
+        if stk_end.len() != 0 { fail("unclosed Wasm control scope") }
+        out.push(0x00) // no fallthrough past final block
+        out.push(0x0b)
+        return out
+    }
+
+    // Fallback: br_table dispatcher for irreducible CFGs.
+    let blocks = cfg.rpo
+    analyze_fn(mut w, m, fid, blocks)
+    locals(mut out, mut w, m, fid, blocks)
+    var i = 0
+    opcode(mut out, 0x03, 0x40) // loop
+    while i < n { opcode(mut out, 0x02, 0x40); i += 1 }
+    opcode(mut out, 0x20, w.pc) // initially zero, the entry block
+    opcode(mut out, 0x0e, n)
+    i = 0
+    while i < n { uleb(mut out, i); i += 1 }
+    out.push(0)
     i = 0
     while i < n {
-        if dispatch { out.push(0x0b) }
-        let bb = blocks[i]
-        var ins = m.bb_first[bb]
-        while ins >= 0 {
-            let op = m.in_op[ins]
-            if op >= MOP_JMP && op <= MOP_UNREACHABLE {
-                terminator(mut out, mut w, m, fid, ins, n - i - 1)
-            } else if op != MOP_ARG && op != MOP_PHI && op != MOP_NOP {
-                instruction(mut out, mut w, m, ins)
-                let dst = m.in_dst[ins]
-                if dst >= 0 { save_value(mut out, w, m, dst) }
-            }
-            ins = m.in_next[ins]
+        out.push(0x0b)
+        let term = emit_block_insts(mut out, mut w, m, blocks[i])
+        if term >= 0 {
+            terminator_dispatch(mut out, mut w, m, fid, term, n - i - 1)
+            if w.stack_vreg >= 0 { fail("unconsumed stack value") }
         }
         i += 1
     }
-    if dispatch {
-        out.push(0x0b)
-        out.push(0x00) // no fallthrough from the dispatcher
-    }
+    out.push(0x0b)
+    out.push(0x00) // no fallthrough from the dispatcher
     out.push(0x0b)
     out
 }
 
-fn effective_addr(mut out: Bytes, w: Wasm, base: i64, idx: i64, scale: i64, disp: i64) {
-    get(mut out, w, base)
+fn effective_addr(mut out: Bytes, mut w: Wasm, m: MirMod, base: i64, idx: i64, scale: i64, disp: i64) {
+    get(mut out, mut w, m, base)
     if idx >= 0 {
-        get(mut out, w, idx)
-        if scale != 1 { iconst(mut out, scale); out.push(0x7e) }
+        get(mut out, mut w, m, idx)
+        if scale == 2 { iconst(mut out, 1); out.push(0x86) }
+        else if scale == 4 { iconst(mut out, 2); out.push(0x86) }
+        else if scale == 8 { iconst(mut out, 3); out.push(0x86) }
+        else if scale != 1 { iconst(mut out, scale); out.push(0x7e) }
         out.push(0x7c)
     }
     if disp != 0 { iconst(mut out, disp); out.push(0x7c) }
 }
 
-fn memory_op(mut out: Bytes, mw: i64, store: bool) {
+fn memory_op(mut out: Bytes, mw: i64, store: bool, mem_off: i64) {
     // Conservative alignment hints allow packed and unaligned accesses.
     if mw == MW_V128 || mw == MW_V256 { opcode(mut out, 0xfd, if store { 11 } else { 0 }) }
     else if mw == MW_F64 { out.push(if store { 0x39 } else { 0x2b }) }
@@ -579,10 +1554,10 @@ fn memory_op(mut out: Bytes, mw: i64, store: bool) {
     else if mw == MW_U32 { out.push(0x35) }
     else { out.push(0x34) }
     out.push(0)
-    out.push(0)
+    uleb(mut out, mem_off)
 }
 
-fn memory(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
+fn memory(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64) {
     let op = m.in_op[ins]
     let a = m.in_a[ins]
     let b = m.in_b[ins]
@@ -590,11 +1565,11 @@ fn memory(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
     let sub = m.in_sub[ins]
     let disp = m.in_imm[ins]
     if op == MOP_PREFETCH { return }
-    if op == MOP_LEA { effective_addr(mut out, w, a, b, c, disp); return }
+    if op == MOP_LEA { effective_addr(mut out, mut w, m, a, b, c, disp); return }
     if op == MOP_MEMCPY || op == MOP_MEMMOVE || op == MOP_MEMSET {
-        addr(mut out, w, a)
-        addr(mut out, w, b)
-        addr(mut out, w, c)
+        addr(mut out, mut w, m, a)
+        addr(mut out, mut w, m, b)
+        addr(mut out, mut w, m, c)
         opcode(mut out, 0xfc, if op == MOP_MEMSET { 11 } else { 10 })
         out.push(0)
         if op != MOP_MEMSET { out.push(0) }
@@ -611,10 +1586,19 @@ fn memory(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
     }
     var part = 0
     loop {
-        effective_addr(mut out, w, a, index, scale, disp + part * 16)
-        out.push(0xa7)
-        if store { opcode(mut out, 0x20, w.local[val] + part) }
-        memory_op(mut out, mw, store)
+        let off = disp + part * 16
+        let use_memarg = off >= 0 && off <= 0x7fffffff
+        if index < 0 && use_memarg {
+            addr(mut out, mut w, m, a)
+        } else {
+            effective_addr(mut out, mut w, m, a, index, scale, if use_memarg { 0 } else { off })
+            out.push(0xa7)
+        }
+        if store {
+            if mw == MW_V256 { vec_get(mut out, mut w, val, part) }
+            else { get(mut out, mut w, m, val) }
+        }
+        memory_op(mut out, mw, store, if use_memarg { off } else { 0 })
         if mw != MW_V256 || part == 1 { break }
         part += 1
     }
@@ -622,26 +1606,26 @@ fn memory(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
 
 // Memory is private to the browser instance. With no calls during an update,
 // a load/modify/store is indivisible, even when a host call re-enters Wasm.
-fn atomic(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
+fn atomic(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64) {
     let op = m.in_op[ins]
     if op == MOP_FENCE || op == MOP_PAUSE { return }
     let a = m.in_a[ins]
     let b = m.in_b[ins]
-    addr(mut out, w, a)
+    addr(mut out, mut w, m, a)
     if op == MOP_ATOMIC_STORE {
-        get(mut out, w, b)
-        memory_op(mut out, MW_I64, true)
+        get(mut out, mut w, m, b)
+        memory_op(mut out, MW_I64, true, 0)
         return
     }
-    memory_op(mut out, MW_I64, false)
+    memory_op(mut out, MW_I64, false, 0)
     if op == MOP_ATOMIC_LOAD { return }
     if op == MOP_ATOMIC_CAS {
-        get(mut out, w, b)
+        get(mut out, mut w, m, b)
         out.push(0x51)
         opcode(mut out, 0x04, WASM_I64)
-        addr(mut out, w, a)
-        get(mut out, w, m.in_c[ins])
-        memory_op(mut out, MW_I64, true)
+        addr(mut out, mut w, m, a)
+        get(mut out, mut w, m, m.in_c[ins])
+        memory_op(mut out, MW_I64, true, 0)
         iconst(mut out, 1)
         out.push(0x05)
         iconst(mut out, 0)
@@ -649,14 +1633,14 @@ fn atomic(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
         return
     }
     opcode(mut out, 0x22, w.tmp) // local.tee old value for the result
-    addr(mut out, w, a)
+    addr(mut out, mut w, m, a)
     if op != MOP_ATOMIC_XCHG { opcode(mut out, 0x20, w.tmp) }
-    get(mut out, w, b)
+    get(mut out, mut w, m, b)
     if op == MOP_ATOMIC_XADD { out.push(0x7c) }
     else if op == MOP_ATOMIC_AND { out.push(0x83) }
     else if op == MOP_ATOMIC_OR { out.push(0x84) }
     else if op == MOP_ATOMIC_XOR { out.push(0x85) }
-    memory_op(mut out, MW_I64, true)
+    memory_op(mut out, MW_I64, true, 0)
 }
 
 fn int_op(op: i64) -> i64 {
@@ -677,20 +1661,57 @@ fn int_op(op: i64) -> i64 {
     0x8a
 }
 
-fn half(mut out: Bytes, w: Wasm, v: i64, high: bool) {
-    get(mut out, w, v)
+fn half(mut out: Bytes, mut w: Wasm, m: MirMod, v: i64, high: bool) {
+    if is_const_i64(m, v) {
+        let c = const_i64(m, v)
+        iconst(mut out, if high { (c >> 32) & 0xffffffff } else { c & 0xffffffff })
+        return
+    }
+    get(mut out, mut w, m, v)
     if high { iconst(mut out, 32); out.push(0x88) }
     else { out.push(0xa7); out.push(0xad) }
 }
 
 // Four unsigned 32x32 products. Save t = ah*bl + high(al*bl), then
 // high(a*b) = ah*bh + high(t) + high(low(t) + al*bh).
-fn mul_high(mut out: Bytes, w: Wasm, a: i64, b: i64) {
-    half(mut out, w, a, true)
-    half(mut out, w, b, false)
+fn mul_high(mut out: Bytes, mut w: Wasm, m: MirMod, a: i64, b: i64) {
+    if is_const_i64(m, b) {
+        let c = const_i64(m, b)
+        let bl = c & 0xffffffff
+        let bh = (c >> 32) & 0xffffffff
+        if bl == 0 {
+            if bh == 0 { iconst(mut out, 0); return }
+            half(mut out, mut w, m, a, true)
+            iconst(mut out, bh)
+            out.push(0x7e)
+            half(mut out, mut w, m, a, false)
+            iconst(mut out, bh)
+            out.push(0x7e)
+            iconst(mut out, 32)
+            out.push(0x88)
+            out.push(0x7c)
+            return
+        }
+        if bh == 0 {
+            half(mut out, mut w, m, a, true)
+            iconst(mut out, bl)
+            out.push(0x7e)
+            half(mut out, mut w, m, a, false)
+            iconst(mut out, bl)
+            out.push(0x7e)
+            iconst(mut out, 32)
+            out.push(0x88)
+            out.push(0x7c)
+            iconst(mut out, 32)
+            out.push(0x88)
+            return
+        }
+    }
+    half(mut out, mut w, m, a, true)
+    half(mut out, mut w, m, b, false)
     out.push(0x7e)
-    half(mut out, w, a, false)
-    half(mut out, w, b, false)
+    half(mut out, mut w, m, a, false)
+    half(mut out, mut w, m, b, false)
     out.push(0x7e)
     iconst(mut out, 32)
     out.push(0x88)
@@ -698,15 +1719,15 @@ fn mul_high(mut out: Bytes, w: Wasm, a: i64, b: i64) {
     opcode(mut out, 0x22, w.tmp)
     iconst(mut out, 32)
     out.push(0x88)
-    half(mut out, w, a, true)
-    half(mut out, w, b, true)
+    half(mut out, mut w, m, a, true)
+    half(mut out, mut w, m, b, true)
     out.push(0x7e)
     out.push(0x7c)
     opcode(mut out, 0x20, w.tmp)
     out.push(0xa7)
     out.push(0xad)
-    half(mut out, w, a, false)
-    half(mut out, w, b, true)
+    half(mut out, mut w, m, a, false)
+    half(mut out, mut w, m, b, true)
     out.push(0x7e)
     out.push(0x7c)
     iconst(mut out, 32)
@@ -714,29 +1735,29 @@ fn mul_high(mut out: Bytes, w: Wasm, a: i64, b: i64) {
     out.push(0x7c)
 }
 
-fn checked_int(mut out: Bytes, w: Wasm, op: i64, a: i64, b: i64) {
+fn checked_int(mut out: Bytes, mut w: Wasm, m: MirMod, op: i64, a: i64, b: i64) {
     if op == MOP_SMUL_OVF {
         // Avoid both trap cases of i64.div_s when testing (a*b)/b != a.
-        get(mut out, w, b)
+        get(mut out, mut w, m, b)
         out.push(0x50)
         opcode(mut out, 0x04, WASM_I64)
         iconst(mut out, 0)
         out.push(0x05)
-        get(mut out, w, b)
+        get(mut out, mut w, m, b)
         iconst(mut out, -1)
         out.push(0x51)
         opcode(mut out, 0x04, WASM_I64)
-        get(mut out, w, a)
+        get(mut out, mut w, m, a)
         iconst(mut out, 0x8000000000000000)
         out.push(0x51)
         out.push(0xad)
         out.push(0x05)
-        get(mut out, w, a)
-        get(mut out, w, b)
+        get(mut out, mut w, m, a)
+        get(mut out, mut w, m, b)
         out.push(0x7e)
-        get(mut out, w, b)
+        get(mut out, mut w, m, b)
         out.push(0x7f)
-        get(mut out, w, a)
+        get(mut out, mut w, m, a)
         out.push(0x52)
         out.push(0xad)
         out.push(0x0b)
@@ -744,21 +1765,21 @@ fn checked_int(mut out: Bytes, w: Wasm, op: i64, a: i64, b: i64) {
         return
     }
     let add = op == MOP_SADD_OVF || op == MOP_SADD_SAT
-    get(mut out, w, a)
-    get(mut out, w, b)
+    get(mut out, mut w, m, a)
+    get(mut out, mut w, m, b)
     out.push(if add { 0x7c } else { 0x7d })
     opcode(mut out, 0x22, w.tmp)
-    get(mut out, w, a)
+    get(mut out, mut w, m, a)
     out.push(0x85)
-    if add { opcode(mut out, 0x20, w.tmp) } else { get(mut out, w, a) }
-    get(mut out, w, b)
+    if add { opcode(mut out, 0x20, w.tmp) } else { get(mut out, mut w, m, a) }
+    get(mut out, mut w, m, b)
     out.push(0x85)
     out.push(0x83)
     iconst(mut out, 0)
     out.push(0x53)
     if op == MOP_SADD_OVF || op == MOP_SSUB_OVF { out.push(0xad); return }
     opcode(mut out, 0x04, WASM_I64)
-    get(mut out, w, a)
+    get(mut out, mut w, m, a)
     iconst(mut out, 63)
     out.push(0x87)
     iconst(mut out, 0x7fffffffffffffff)
@@ -768,32 +1789,114 @@ fn checked_int(mut out: Bytes, w: Wasm, op: i64, a: i64, b: i64) {
     out.push(0x0b)
 }
 
-fn integer(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
+fn integer(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64) {
     let op = m.in_op[ins]
     let a = m.in_a[ins]
     let b = m.in_b[ins]
-    if op == MOP_NEG { iconst(mut out, 0); get(mut out, w, a); out.push(0x7d) }
-    else if op == MOP_NOT { get(mut out, w, a); iconst(mut out, -1); out.push(0x85) }
+    if op == MOP_NEG { iconst(mut out, 0); get(mut out, mut w, m, a); out.push(0x7d) }
+    else if op == MOP_NOT { get(mut out, mut w, m, a); iconst(mut out, -1); out.push(0x85) }
     else if op >= MOP_CLZ && op <= MOP_POPCNT {
-        get(mut out, w, a)
+        get(mut out, mut w, m, a)
         out.push(0x79 + op - MOP_CLZ)
     } else if op == MOP_BSWAP {
         let n = if m.in_sub[ins] == 0 { 8 } else { m.in_sub[ins] }
-        var i = 0
-        while i < n {
-            get(mut out, w, a)
-            if i > 0 { iconst(mut out, 8 * i); out.push(0x88) }
-            iconst(mut out, 255)
+        if n == 4 {
+            // Fast 32-bit byte swap using i32.rotr/rotl in scratch w.pc.
+            get(mut out, mut w, m, a)
+            out.push(0xa7)
+            opcode(mut out, 0x22, w.pc)
+            index_const(mut out, 8)
+            out.push(0x78) // i32.rotr
+            index_const(mut out, -16711936) // 0xff00ff00 as signed i32
+            out.push(0x71) // i32.and
+            opcode(mut out, 0x20, w.pc)
+            index_const(mut out, 8)
+            out.push(0x77) // i32.rotl
+            index_const(mut out, 0x00ff00ff)
+            out.push(0x71) // i32.and
+            out.push(0x72) // i32.or
+            out.push(0xad) // i64.extend_i32_u
+        } else if n == 8 {
+            // Parallel SWAR 64-bit byte swap in scratch w.tmp.
+            get(mut out, mut w, m, a)
+            opcode(mut out, 0x22, w.tmp)
+            iconst(mut out, 0x00ff00ff00ff00ff)
             out.push(0x83)
-            if i + 1 < n { iconst(mut out, 8 * (n - 1 - i)); out.push(0x86) }
-            if i > 0 { out.push(0x84) }
-            i += 1
+            iconst(mut out, 8)
+            out.push(0x86)
+            opcode(mut out, 0x20, w.tmp)
+            iconst(mut out, 8)
+            out.push(0x88)
+            iconst(mut out, 0x00ff00ff00ff00ff)
+            out.push(0x83)
+            out.push(0x84)
+            opcode(mut out, 0x22, w.tmp)
+            iconst(mut out, 0x0000ffff0000ffff)
+            out.push(0x83)
+            iconst(mut out, 16)
+            out.push(0x86)
+            opcode(mut out, 0x20, w.tmp)
+            iconst(mut out, 16)
+            out.push(0x88)
+            iconst(mut out, 0x0000ffff0000ffff)
+            out.push(0x83)
+            out.push(0x84)
+            iconst(mut out, 32)
+            out.push(0x8a) // i64.rotr
+        } else {
+            var i = 0
+            while i < n {
+                get(mut out, mut w, m, a)
+                if i > 0 { iconst(mut out, 8 * i); out.push(0x88) }
+                iconst(mut out, 255)
+                out.push(0x83)
+                if i + 1 < n { iconst(mut out, 8 * (n - 1 - i)); out.push(0x86) }
+                if i > 0 { out.push(0x84) }
+                i += 1
+            }
         }
-    } else if op == MOP_MULHI_U { mul_high(mut out, w, a, b) }
-    else if op >= MOP_SADD_SAT { checked_int(mut out, w, op, a, b) }
-    else {
-        get(mut out, w, a)
-        get(mut out, w, b)
+    } else if op == MOP_MULHI_U {
+        mul_high(mut out, mut w, m, a, b)
+        if m.in_sub[ins] != 0 {
+            // Signed mulhi_s(a, b) = mulhi_u(a, b) - ((a >> 63) & b) - ((b >> 63) & a)
+            get(mut out, mut w, m, a)
+            iconst(mut out, 63)
+            out.push(0x87)
+            get(mut out, mut w, m, b)
+            out.push(0x83)
+            out.push(0x7d)
+            if is_const_i64(m, b) {
+                if const_i64(m, b) < 0 {
+                    get(mut out, mut w, m, a)
+                    out.push(0x7d)
+                }
+            } else {
+                get(mut out, mut w, m, b)
+                iconst(mut out, 63)
+                out.push(0x87)
+                get(mut out, mut w, m, a)
+                out.push(0x83)
+                out.push(0x7d)
+            }
+        }
+    }
+    else if op >= MOP_SADD_SAT { checked_int(mut out, mut w, m, op, a, b) }
+    else if op == MOP_AND && is_const_i64(m, b) && const_i64(m, b) == 0xffffffff {
+        get(mut out, mut w, m, a)
+        out.push(0xa7) // i32.wrap_i64
+        out.push(0xad) // i64.extend_i32_u
+    } else if op == MOP_AND && is_const_i64(m, a) && const_i64(m, a) == 0xffffffff {
+        get(mut out, mut w, m, b)
+        out.push(0xa7)
+        out.push(0xad)
+    } else {
+        if is_comm_int_binop(op) && w.stack_vreg == b && w.stack_vreg != a {
+            get(mut out, mut w, m, b)
+            get(mut out, mut w, m, a)
+        } else {
+            get(mut out, mut w, m, a)
+            get(mut out, mut w, m, b)
+        }
         out.push(int_op(op))
     }
 }
@@ -919,15 +2022,15 @@ fn f32_to_f16(mut out: Bytes, w: Wasm) {
     out.push(0x72)
 }
 
-fn floating(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
+fn floating(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64) {
     let op = m.in_op[ins]
     let a = m.in_a[ins]
     let b = m.in_b[ins]
     let single = m.vreg_ty[a] == MT_F32
     let delta = if single { 14 } else { 0 }
-    get(mut out, w, a)
+    get(mut out, mut w, m, a)
     if op == MOP_FCMP {
-        get(mut out, w, b)
+        get(mut out, mut w, m, b)
         out.push(float_cc(m.in_sub[ins]) - (if single { 6 } else { 0 }))
         out.push(0xad)
     } else if op == MOP_I64_TO_F64 { out.push(0xb9) }
@@ -941,12 +2044,12 @@ fn floating(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
     else if op == MOP_F16_TO_F32 { f16_to_f32(mut out, w) }
     else if op == MOP_F32_TO_F16 { f32_to_f16(mut out, w); out.push(0xad) }
     else if op == MOP_FFMA {
-        get(mut out, w, b)
+        get(mut out, mut w, m, b)
         out.push(0xa2 - delta)
-        get(mut out, w, m.in_c[ins])
+        get(mut out, mut w, m, m.in_c[ins])
         out.push(0xa0 - delta)
     } else {
-        if op <= MOP_FDIV || op == MOP_FMIN || op == MOP_FMAX { get(mut out, w, b) }
+        if op <= MOP_FDIV || op == MOP_FMIN || op == MOP_FMAX { get(mut out, mut w, m, b) }
         out.push(float_op(op) - delta)
     }
 }
@@ -969,41 +2072,47 @@ fn instruction(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64) {
     } else if op == MOP_CONST_STR { iconst(mut out, w.ro[imm]) }
     else if op == MOP_CONST_GLOBAL { iconst(mut out, w.globals[imm]) }
     else if op == MOP_CONST_FN { iconst(mut out, w.slot[imm]) }
-    else if op == MOP_COPY || op == MOP_BLACK_BOX { read_value(mut out, w, m, a) }
+    else if op == MOP_COPY || op == MOP_BLACK_BOX { read_value(mut out, mut w, m, a) }
     else if op == MOP_ALLOCA {
         opcode(mut out, 0x23, 0)
         let offset = w.offset[m.in_dst[ins]]
         if offset != 0 { iconst(mut out, offset); out.push(0x7c) }
-    } else if op >= MOP_ADD && op <= MOP_SMUL_OVF { integer(mut out, w, m, ins) }
+    } else if op >= MOP_ADD && op <= MOP_SMUL_OVF { integer(mut out, mut w, m, ins) }
     else if op == MOP_ICMP {
-        get(mut out, w, a)
-        get(mut out, w, b)
-        out.push(int_cc(m.in_sub[ins]))
+        emit_icmp_i32(mut out, mut w, m, a, b, m.in_sub[ins])
         out.push(0xad)
     } else if op == MOP_SELECT {
-        var i = 0
-        while i < width(m.in_ty[ins]) {
-            opcode(mut out, 0x20, w.local[b] + i)
-            opcode(mut out, 0x20, w.local[c] + i)
-            get(mut out, w, a)
-            out.push(0x50)
-            out.push(0x45)
+        let wd = width(m.in_ty[ins])
+        if wd == 1 {
+            get(mut out, mut w, m, b)
+            get(mut out, mut w, m, c)
+            emit_cond_i32(mut out, mut w, m, ins, false)
             out.push(0x1b)
-            i += 1
+        } else {
+            var i = 0
+            while i < wd {
+                vec_get(mut out, mut w, b, i)
+                vec_get(mut out, mut w, c, i)
+                get(mut out, mut w, m, a)
+                out.push(0x50)
+                out.push(0x45)
+                out.push(0x1b)
+                i += 1
+            }
         }
-    } else if op >= MOP_FADD && op <= MOP_F32_TO_F16 { floating(mut out, w, m, ins) }
+    } else if op >= MOP_FADD && op <= MOP_F32_TO_F16 { floating(mut out, mut w, m, ins) }
     else if (op >= MOP_LOAD && op <= MOP_PREFETCH) || op == MOP_VLOAD || op == MOP_VSTORE {
-        memory(mut out, w, m, ins)
+        memory(mut out, mut w, m, ins)
     } else if op >= MOP_CALL && op <= MOP_CALL_EXT {
         call(mut out, mut w, m, ins, m.in_ty[ins])
         if m.in_dst[ins] < 0 && m.in_ty[ins] != MT_VOID {
             out.push(0x1a)
             if m.in_ty[ins] == MT_V256 { out.push(0x1a) }
         }
-    } else if op >= MOP_ATOMIC_LOAD && op <= MOP_PAUSE { atomic(mut out, w, m, ins) }
+    } else if op >= MOP_ATOMIC_LOAD && op <= MOP_PAUSE { atomic(mut out, mut w, m, ins) }
     else if op == MOP_THREAD_PTR { opcode(mut out, 0x23, 1) }
-    else if op == MOP_SET_THREAD_PTR { get(mut out, w, a); opcode(mut out, 0x24, 1) }
-    else if op >= MOP_VSPLAT && op <= MOP_VSHL { vector(mut out, w, m, ins) }
+    else if op == MOP_SET_THREAD_PTR { get(mut out, mut w, m, a); opcode(mut out, 0x24, 1) }
+    else if op >= MOP_VSPLAT && op <= MOP_VSHL { vector(mut out, mut w, m, ins) }
     else { unsupported(m, ins) }
 }
 
@@ -1156,7 +2265,15 @@ pub fn wasm_codegen_mir(m: MirMod, entry_fn: i64, init_fn: i64) -> Bytes {
 // v128 halves. The remaining bits select u8, i32, i64, f32 or f64.
 fn simd(mut out: Bytes, op: i64) { opcode(mut out, 0xfd, op) }
 
-fn vec_get(mut out: Bytes, w: Wasm, v: i64, part: i64) {
+fn vec_get(mut out: Bytes, mut w: Wasm, v: i64, part: i64) {
+    if w.inlined[v] == 6 {
+        opcode(mut out, 0x20, w.local[v])
+        return
+    }
+    if part == 0 && w.stack_vreg == v {
+        w.stack_vreg = -1
+        return
+    }
     opcode(mut out, 0x20, w.local[v] + part)
 }
 
@@ -1166,9 +2283,9 @@ fn lanes(kind: i64) -> i64 {
     2
 }
 
-fn lane_get(mut out: Bytes, w: Wasm, v: i64, kind: i64, i: i64) {
+fn lane_get(mut out: Bytes, mut w: Wasm, v: i64, kind: i64, i: i64) {
     let n = lanes(kind)
-    vec_get(mut out, w, v, i / n)
+    vec_get(mut out, mut w, v, i / n)
     simd(mut out, if kind == 0 { 22 } else { 25 + 2 * kind })
     out.push(i % n)
     if kind == 0 { out.push(0xad) }
@@ -1181,21 +2298,21 @@ fn lane_set(mut out: Bytes, kind: i64, i: i64) {
     out.push(i)
 }
 
-fn reduce(mut out: Bytes, w: Wasm, a: i64, sub: i64, mode: i64) {
+fn reduce(mut out: Bytes, mut w: Wasm, a: i64, sub: i64, mode: i64) {
     let kind = sub >> 1
     let n = mir_vsub_lane_count(sub)
-    lane_get(mut out, w, a, kind, 0)
+    lane_get(mut out, mut w, a, kind, 0)
     var i = 1
     while i < n {
         if kind < 3 && mode != 0 {
             opcode(mut out, 0x22, w.tmp)
-            lane_get(mut out, w, a, kind, i)
+            lane_get(mut out, mut w, a, kind, i)
             opcode(mut out, 0x20, w.tmp)
-            lane_get(mut out, w, a, kind, i)
+            lane_get(mut out, mut w, a, kind, i)
             out.push(if mode == 1 { 0x53 } else { 0x55 })
             out.push(0x1b)
         } else {
-            lane_get(mut out, w, a, kind, i)
+            lane_get(mut out, mut w, a, kind, i)
             if kind < 3 { out.push(0x7c) }
             else {
                 let op = if mode == 0 { 0xa0 } else { 0xa3 + mode }
@@ -1240,18 +2357,18 @@ fn vec_binary(op: i64, kind: i64, imm: i64) -> i64 {
 
 // Wasm has scalar-count shifts and no integer SIMD division. Evaluate
 // these operations lane-wise while retaining the packed vector ABI.
-fn vec_scalar(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
+fn vec_scalar(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64, part: i64) {
     let kind = m.in_sub[ins] >> 1
     let n = lanes(kind)
     let op = m.in_op[ins]
     let a = m.in_a[ins]
     let b = m.in_b[ins]
-    vec_get(mut out, w, a, part)
+    vec_get(mut out, mut w, a, part)
     var i = 0
     while i < n {
         let idx = part * n + i
-        lane_get(mut out, w, a, kind, idx)
-        lane_get(mut out, w, b, kind, idx)
+        lane_get(mut out, mut w, a, kind, idx)
+        lane_get(mut out, mut w, b, kind, idx)
         if op == MOP_VSHL || op == MOP_VSHR {
             iconst(mut out, 128 / n - 1)
             out.push(0x83)
@@ -1260,8 +2377,8 @@ fn vec_scalar(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
         } else if op == MOP_VMUL { out.push(0x7e) }
         else if op == MOP_VDIV { out.push(if kind == 0 { 0x80 } else { 0x7f }) }
         else if op == MOP_VMIN || op == MOP_VMAX {
-            lane_get(mut out, w, a, kind, idx)
-            lane_get(mut out, w, b, kind, idx)
+            lane_get(mut out, mut w, a, kind, idx)
+            lane_get(mut out, mut w, b, kind, idx)
             out.push(if op == MOP_VMIN { 0x53 } else { 0x55 })
             out.push(0x1b)
         } else {
@@ -1269,11 +2386,11 @@ fn vec_scalar(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
             out.push(if op == MOP_VADD { 0x7c } else { 0x7d })
             let shift = if kind == 1 { 31 } else { 63 }
             opcode(mut out, 0x22, w.tmp)
-            lane_get(mut out, w, a, kind, idx)
+            lane_get(mut out, mut w, a, kind, idx)
             out.push(0x85)
             if op == MOP_VADD { opcode(mut out, 0x20, w.tmp) }
-            else { lane_get(mut out, w, a, kind, idx) }
-            lane_get(mut out, w, b, kind, idx)
+            else { lane_get(mut out, mut w, a, kind, idx) }
+            lane_get(mut out, mut w, b, kind, idx)
             out.push(0x85)
             out.push(0x83)
             iconst(mut out, 1 << shift)
@@ -1282,7 +2399,7 @@ fn vec_scalar(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
             opcode(mut out, 0x04, WASM_I64)
             opcode(mut out, 0x20, w.tmp)
             out.push(0x05)
-            lane_get(mut out, w, a, kind, idx)
+            lane_get(mut out, mut w, a, kind, idx)
             iconst(mut out, shift)
             out.push(0x87)
             iconst(mut out, if kind == 1 { 0x7fffffff } else { 0x7fffffffffffffff })
@@ -1294,15 +2411,15 @@ fn vec_scalar(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
     }
 }
 
-fn vec_widen(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
+fn vec_widen(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64, part: i64) {
     let a = m.in_a[ins]
     let mode = m.in_imm[ins]
     if mode == 4 {
-        vec_get(mut out, w, a, part)
+        vec_get(mut out, mut w, a, part)
         simd(mut out, if m.in_sub[ins] >= VSUB_F32X4 { 250 } else { 248 })
         return
     }
-    get(mut out, w, a)
+    get(mut out, mut w, m, a)
     if mir_ty_is_int(m.vreg_ty[a]) { simd(mut out, 18) } // i64x2.splat
     let unsigned = if (mode & 1) == 0 { 2 } else { 0 }
     if mode < 2 { simd(mut out, 135 + unsigned) } // i16x8.extend_low_i8x16
@@ -1310,7 +2427,7 @@ fn vec_widen(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
     if m.in_sub[ins] >= VSUB_F32X4 { simd(mut out, 250) }
 }
 
-fn vec_pack(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
+fn vec_pack(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64, part: i64) {
     let a = m.in_a[ins]
     let b = m.in_b[ins]
     let sub = m.in_sub[ins]
@@ -1320,7 +2437,7 @@ fn vec_pack(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
         out.push_u64_le(0)
         var lane = 0
         while lane < 4 * width(m.vreg_ty[a]) {
-            lane_get(mut out, w, a, 3, lane)
+            lane_get(mut out, mut w, a, 3, lane)
             f32_to_f16(mut out, w)
             simd(mut out, 26) // i16x8.replace_lane
             out.push(lane)
@@ -1329,9 +2446,9 @@ fn vec_pack(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
         return
     }
     let src = if part == 0 { a } else { b }
-    get(mut out, w, src)
+    get(mut out, mut w, m, src)
     if sub == VSUB_U8X16 { return } // concatenate two halves
-    vec_get(mut out, w, src, 1)
+    vec_get(mut out, mut w, src, 1)
     simd(mut out, 13) // i8x16.shuffle: truncate i32 -> i16 or i16 -> i8
     var i = 0
     while i < 16 {
@@ -1340,7 +2457,7 @@ fn vec_pack(mut out: Bytes, w: Wasm, m: MirMod, ins: i64, part: i64) {
     }
 }
 
-fn vector(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
+fn vector(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64) {
     let op = m.in_op[ins]
     let sub = m.in_sub[ins]
     let a = m.in_a[ins]
@@ -1350,17 +2467,17 @@ fn vector(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
     let kind = sub >> 1
     let n = lanes(kind)
     if op == MOP_VEXTRACT {
-        lane_get(mut out, w, a, kind, imm)
+        lane_get(mut out, mut w, a, kind, imm)
         if kind == 3 { out.push(0xbb) }
         return
     }
-    if op == MOP_VREDUCE { reduce(mut out, w, a, sub, imm); return }
+    if op == MOP_VREDUCE { reduce(mut out, mut w, a, sub, imm); return }
     if op == MOP_VMOVEMASK {
         let mask = if n == 16 { 100 } else if n == 4 { 164 } else { 196 }
-        get(mut out, w, a)
+        vec_get(mut out, mut w, a, 0)
         simd(mut out, mask)
         if m.vreg_ty[a] == MT_V256 {
-            vec_get(mut out, w, a, 1)
+            vec_get(mut out, mut w, a, 1)
             simd(mut out, mask)
             index_const(mut out, n)
             out.push(0x74)
@@ -1369,32 +2486,51 @@ fn vector(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
         out.push(0xad)
         return
     }
+    let shift_sc = uniform_shift_scalar(m, ins)
+    let shuf_safe = if op == MOP_VSHUF && kind != 3 && b >= 0 { vshuf_indices_safe(m, b) } else { false }
+    let blend_b0 = op == MOP_VBLEND && is_vec_zero(m, b)
+    let blend_c0 = op == MOP_VBLEND && !blend_b0 && is_vec_zero(m, c)
+    let nparts = if op == MOP_VSPLAT && m.in_dst[ins] >= 0 && w.inlined[m.in_dst[ins]] == 6 { 1 } else { width(m.in_ty[ins]) }
     var part = 0
-    while part < width(m.in_ty[ins]) {
+    while part < nparts {
         if op == MOP_VSPLAT {
-            get(mut out, w, a)
-            if kind < 2 { out.push(0xa7) }
+            if kind < 2 && is_const_i64(m, a) {
+                index_const(mut out, to_i32_signed(const_i64(m, a)))
+            } else {
+                get(mut out, mut w, m, a)
+                if kind < 2 { out.push(0xa7) }
+            }
             simd(mut out, if kind == 0 { 15 } else { 16 + kind })
         } else if op == MOP_VINSERT {
-            vec_get(mut out, w, a, part)
+            vec_get(mut out, mut w, a, part)
             if imm / n == part {
-                get(mut out, w, b)
+                get(mut out, mut w, m, b)
                 lane_set(mut out, kind, imm % n)
             }
         } else if op == MOP_VBLEND {
-            vec_get(mut out, w, b, part)
-            vec_get(mut out, w, c, part)
-            vec_get(mut out, w, a, part)
-            simd(mut out, 82)
+            if blend_b0 {
+                vec_get(mut out, mut w, c, part)
+                vec_get(mut out, mut w, a, part)
+                simd(mut out, 79) // v128.andnot(c, mask)
+            } else if blend_c0 {
+                vec_get(mut out, mut w, b, part)
+                vec_get(mut out, mut w, a, part)
+                simd(mut out, 78) // v128.and(b, mask)
+            } else {
+                vec_get(mut out, mut w, b, part)
+                vec_get(mut out, mut w, c, part)
+                vec_get(mut out, mut w, a, part)
+                simd(mut out, 82)
+            }
         } else if op == MOP_VFMA {
-            vec_get(mut out, w, a, part)
-            vec_get(mut out, w, b, part)
+            vec_get(mut out, mut w, a, part)
+            vec_get(mut out, mut w, b, part)
             simd(mut out, vec_binary(MOP_VMUL, kind, 0))
-            vec_get(mut out, w, c, part)
+            vec_get(mut out, mut w, c, part)
             simd(mut out, vec_binary(MOP_VADD, kind, 0))
         } else if op == MOP_VSHUF {
-            vec_get(mut out, w, a, part)
-            vec_get(mut out, w, if b < 0 { a } else { b }, part)
+            vec_get(mut out, mut w, a, part)
+            vec_get(mut out, mut w, if b < 0 { a } else { b }, part)
             if kind == 3 {
                 simd(mut out, 13)
                 var i = 0
@@ -1404,33 +2540,56 @@ fn vector(mut out: Bytes, w: Wasm, m: MirMod, ins: i64) {
                     i += 1
                 }
             } else {
-                index_const(mut out, 0x8f)
-                simd(mut out, 15)
-                simd(mut out, 78)
+                if !shuf_safe {
+                    index_const(mut out, 0x8f)
+                    simd(mut out, 15)
+                    simd(mut out, 78)
+                }
                 simd(mut out, 14)
             }
-        } else if op == MOP_VWIDEN { vec_widen(mut out, w, m, ins, part) }
-        else if op == MOP_VPACK { vec_pack(mut out, w, m, ins, part) }
+        } else if op == MOP_VWIDEN { vec_widen(mut out, mut w, m, ins, part) }
+        else if op == MOP_VPACK { vec_pack(mut out, mut w, m, ins, part) }
         else if op == MOP_VMADDUBSW || op == MOP_VMADDWD {
             var i = 0
             while i < width(m.vreg_ty[a]) {
-                vec_get(mut out, w, a, i)
+                vec_get(mut out, mut w, a, i)
                 simd(mut out, (if op == MOP_VMADDUBSW { 137 } else { 135 }) + part)
-                vec_get(mut out, w, b, i)
+                vec_get(mut out, mut w, b, i)
                 simd(mut out, 135 + part)
                 simd(mut out, 186) // i32x4.dot_i16x8_s
                 if i > 0 { simd(mut out, 174) }
                 i += 1
             }
-        } else if op == MOP_VSHL || op == MOP_VSHR || (op == MOP_VMUL && kind == 0) ||
-                  (op == MOP_VDIV && kind < 3) || ((op == MOP_VMIN || op == MOP_VMAX) && kind == 2) ||
-                  ((op == MOP_VADD || op == MOP_VSUB) && imm == 1 && (kind == 1 || kind == 2)) {
-            vec_scalar(mut out, w, m, ins, part)
+        } else if shift_sc >= 0 {
+            // Fast path: uniform vector shift via native Wasm SIMD shift opcodes!
+            let base = if kind == 0 { 96 } else { 128 + 32 * kind }
+            let shift_op = if op == MOP_VSHL { base + 11 }
+                           else if imm == 1 { base + 12 }
+                           else { base + 13 }
+            vec_get(mut out, mut w, a, part)
+            if is_const_i64(m, shift_sc) {
+                let cnt = const_i64(m, shift_sc) & (128 / n - 1)
+                if cnt != 0 {
+                    index_const(mut out, cnt)
+                    simd(mut out, shift_op)
+                }
+            } else {
+                get(mut out, mut w, m, shift_sc)
+                out.push(0xa7)
+                simd(mut out, shift_op)
+            }
+        } else if vec_uses_scalar(op, kind, imm) {
+            vec_scalar(mut out, mut w, m, ins, part)
         } else {
             let code = vec_binary(op, kind, imm)
             if code < 0 { unsupported(m, ins); return }
-            vec_get(mut out, w, a, part)
-            if b >= 0 { vec_get(mut out, w, b, part) }
+            if b >= 0 && is_comm_vec_binop(op) && part == 0 && w.stack_vreg == b && w.stack_vreg != a {
+                vec_get(mut out, mut w, b, part)
+                vec_get(mut out, mut w, a, part)
+            } else {
+                vec_get(mut out, mut w, a, part)
+                if b >= 0 { vec_get(mut out, mut w, b, part) }
+            }
             simd(mut out, code)
         }
         part += 1

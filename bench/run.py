@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Head-to-head Runtime Speed & True Peak Memory (RSS) Benchmark Suite:
-Grace v0.1.0 vs Blood v0.0.25 vs C (clang 23 -O3 -march=x86-64-v3).
+Grace (self-hosted native) vs Blood vs C (clang -O3 -march=x86-64-v3).
 
 Uses a minimal C `vfork() + execvp() + wait4()` harness (`bench/measure.c`) so
 `ru_maxrss` reports exact per-process Peak RSS down to ~1.2 MiB with ZERO
@@ -9,16 +9,14 @@ parent-process RSS floor, and runs interleaved rounds across all candidates.
 
 import json
 import os
+import shutil
 import statistics
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GRACE = str(ROOT / "build/grace")
-BLOOD = os.environ.get(
-    "BLOOD_BIN",
-    "/home/egoist/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/5b2ac84d-49d3-4ac8-bda3-7d564021fa70/scratch/blood-bin/blood",
-)
+BLOOD = os.environ.get("BLOOD_BIN") or shutil.which("blood") or "blood"
 OUT_DIR = Path("/tmp/grace_vs_blood_bench")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 MEASURE_BIN = OUT_DIR / "measure"

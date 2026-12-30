@@ -27,6 +27,7 @@ use std.rt_alloc.*
 use std.rt_common.*
 use std.rt_os.{os_getrandom}
 use std.rt_str.*
+use std.simd.{u8x16}
 
 // ===========================================================================
 // 1. Constants & Low-Level Bit Helpers
@@ -350,11 +351,16 @@ fn rt_map_alloc_table(m: i64, cap0: i64) {
     __mem.store_i64(m + 16, cap)
     __mem.store_i64(m + 24, 0)
     __mem.store_i64(m + 32, (cap * 7) >> 3)
+    if __mem.load_i64(m + 56) < 0 {
+        __mem.store_i64(m + 56, -2)
+    } else {
+        __mem.store_i64(m + 56, 0)
+    }
 }
 
 fn rt_map_create(cap_hint: i64, secure: i64) -> i64 {
     let m = grace_calloc(1, 64)
-    __mem.store_i64(m + 56, secure)
+    __mem.store_i64(m + 56, if secure != 0 { -2 } else { 0 })
     if secure != 0 && os_getrandom(m + 40, 16) != 16 {
         grace_trap(__mem.ptr_of("random"), __mem.ptr_of("failed to seed SecureMap"))
     }
@@ -376,7 +382,7 @@ fn rt_map_rehash(m: i64, new_cap: i64) {
     let old_cap = __mem.load_i64(m + 16)
     let k0 = __mem.load_i64(m + 40)
     let k1 = __mem.load_i64(m + 48)
-    let secure = __mem.load_i64(m + 56)
+    let secure = if __mem.load_i64(m + 56) < 0 { 1 } else { 0 }
 
     rt_map_alloc_table(m, new_cap)
     let ctrl = __mem.load_i64(m + 0)
@@ -385,6 +391,7 @@ fn rt_map_rehash(m: i64, new_cap: i64) {
     var new_len: i64 = 0
     var gl = __mem.load_i64(m + 32)
 
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var i: i64 = 0
     while i < old_cap {
         if (__mem.load_u8(old_ctrl + i) & 0x80) == 0 {
@@ -394,9 +401,8 @@ fn rt_map_rehash(m: i64, new_cap: i64) {
             let h2 = h & 0x7F
             var pos = swiss_fastrange(h, cap)
             while true {
-                let w0 = __mem.load_i64(ctrl + pos)
-                let w1 = __mem.load_i64(ctrl + pos + 8)
-                let emp = swiss_match_empty16(w0, w1)
+                let g = __mem.load_u8x16(ctrl + pos)
+                let emp = g.eq(v_empty).bitmask()
                 if emp != 0 {
                     var idx = pos + __cpu.ctz(emp)
                     if idx >= cap { idx -= cap }
@@ -418,8 +424,7 @@ fn rt_map_rehash(m: i64, new_cap: i64) {
     if old_ctrl != 0 { grace_free(old_ctrl) }
 }
 
-pub fn grace_map_insert(m: i64, key: i64, val: i64) {
-    if m == 0 { return }
+fn rt_map_insert_secure(m: i64, key: i64, val: i64) {
     var gl = __mem.load_i64(m + 32)
     if gl == 0 {
         let ocap = __mem.load_i64(m + 16)
@@ -432,20 +437,17 @@ pub fn grace_map_insert(m: i64, key: i64, val: i64) {
     let entries = __mem.load_i64(m + 8)
     let cap = __mem.load_i64(m + 16)
     let len = __mem.load_i64(m + 24)
-    let k0 = __mem.load_i64(m + 40)
-    let k1 = __mem.load_i64(m + 48)
-    let secure = __mem.load_i64(m + 56)
-
-    let h = swiss_hash_int(key, secure, k0, k1)
+    let h = rt_siphash13_u64(key, __mem.load_i64(m + 40), __mem.load_i64(m + 48))
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     let no_tombstones = (len + gl) == (cap - (cap >> 3))
     var first_avail: i64 = -1
 
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
@@ -455,7 +457,7 @@ pub fn grace_map_insert(m: i64, key: i64, val: i64) {
             }
             match_mask = match_mask & (match_mask - 1)
         }
-        let emp = swiss_match_empty16(w0, w1)
+        let emp = g.eq(v_empty).bitmask()
         if emp != 0 {
             var dst: i64 = 0
             if no_tombstones {
@@ -466,7 +468,7 @@ pub fn grace_map_insert(m: i64, key: i64, val: i64) {
                 if first_avail >= 0 {
                     dst = first_avail
                 } else {
-                    let avail = swiss_match_avail16(w0, w1)
+                    let avail = g.movemask()
                     dst = pos + __cpu.ctz(avail)
                     if dst >= cap { dst -= cap }
                 }
@@ -481,7 +483,7 @@ pub fn grace_map_insert(m: i64, key: i64, val: i64) {
             return
         }
         if !no_tombstones && first_avail < 0 {
-            let avail = swiss_match_avail16(w0, w1)
+            let avail = g.movemask()
             if avail != 0 {
                 var idx = pos + __cpu.ctz(avail)
                 if idx >= cap { idx -= cap }
@@ -493,22 +495,176 @@ pub fn grace_map_insert(m: i64, key: i64, val: i64) {
     }
 }
 
-pub fn grace_map_get_or(m: i64, key: i64, default_val: i64) -> i64 {
-    if m == 0 || __mem.load_i64(m + 24) == 0 { return default_val }
+fn rt_map_insert_slow(m: i64, key: i64, val: i64) {
+    if __mem.load_i64(m + 56) < 0 {
+        become rt_map_insert_secure(m, key, val)
+    }
+    var gl = __mem.load_i64(m + 32)
+    if gl == 0 {
+        let ocap = __mem.load_i64(m + 16)
+        let olen = __mem.load_i64(m + 24)
+        let ncap = if ocap == 0 { 16 } else if olen * 2 < ocap { ocap } else { ocap * 2 }
+        rt_map_rehash(m, ncap)
+        gl = __mem.load_i64(m + 32)
+    }
     let ctrl = __mem.load_i64(m + 0)
     let entries = __mem.load_i64(m + 8)
     let cap = __mem.load_i64(m + 16)
-    let k0 = __mem.load_i64(m + 40)
-    let k1 = __mem.load_i64(m + 48)
-    let secure = __mem.load_i64(m + 56)
+    let len = __mem.load_i64(m + 24)
 
-    let h = swiss_hash_int(key, secure, k0, k1)
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
+    var pos = swiss_fastrange(h, cap)
+    let max_load = cap - (cap >> 3)
+    let no_tombstones = (len + gl) == max_load
+    var first_avail: i64 = -1
+
+    while true {
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
+        while match_mask != 0 {
+            var idx = pos + __cpu.ctz(match_mask)
+            if idx >= cap { idx -= cap }
+            if __mem.load_i64(entries + (idx << 4)) == key {
+                __mem.store_i64(entries + (idx << 4) + 8, val)
+                return
+            }
+            match_mask = match_mask & (match_mask - 1)
+        }
+        let emp = g.eq(v_empty).bitmask()
+        if emp != 0 {
+            var dst: i64 = 0
+            var new_gl = gl
+            if no_tombstones {
+                dst = pos + __cpu.ctz(emp)
+                if dst >= cap { dst -= cap }
+                new_gl = gl - 1
+                __mem.store_i64(m + 32, new_gl)
+            } else {
+                if first_avail >= 0 {
+                    dst = first_avail
+                } else {
+                    let avail = g.movemask()
+                    dst = pos + __cpu.ctz(avail)
+                    if dst >= cap { dst -= cap }
+                }
+                if __mem.load_u8(ctrl + dst) == SWISS_EMPTY {
+                    new_gl = gl - 1
+                    __mem.store_i64(m + 32, new_gl)
+                }
+            }
+            swiss_set_ctrl(ctrl, cap, dst, h2)
+            __mem.store_i64(entries + (dst << 4), key)
+            __mem.store_i64(entries + (dst << 4) + 8, val)
+            let new_len = len + 1
+            __mem.store_i64(m + 24, new_len)
+            if (new_len + new_gl) == max_load {
+                __mem.store_i64(m + 56, 0)
+            }
+            return
+        }
+        if !no_tombstones && first_avail < 0 {
+            let avail = g.movemask()
+            if avail != 0 {
+                var idx = pos + __cpu.ctz(avail)
+                if idx >= cap { idx -= cap }
+                first_avail = idx
+            }
+        }
+        pos += SWISS_GROUP
+        if pos >= cap { pos -= cap }
+    }
+}
+
+fn rt_map_insert_probe(m: i64, key: i64, val: i64) {
+    let ctrl = __mem.load_i64(m + 0)
+    let entries = __mem.load_i64(m + 8)
+    let cap = __mem.load_i64(m + 16)
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
+    let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
     var pos = swiss_fastrange(h, cap)
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
+        while match_mask != 0 {
+            var idx = pos + __cpu.ctz(match_mask)
+            if idx >= cap { idx -= cap }
+            if __mem.load_i64(entries + (idx << 4)) == key {
+                __mem.store_i64(entries + (idx << 4) + 8, val)
+                return
+            }
+            match_mask = match_mask & (match_mask - 1)
+        }
+        let emp = g.movemask()
+        if emp != 0 {
+            var dst = pos + __cpu.ctz(emp)
+            if dst >= cap { dst -= cap }
+            swiss_set_ctrl(ctrl, cap, dst, h2)
+            __mem.store_i64(entries + (dst << 4), key)
+            __mem.store_i64(entries + (dst << 4) + 8, val)
+            __mem.store_i64(m + 24, __mem.load_i64(m + 24) + 1)
+            __mem.store_i64(m + 32, __mem.load_i64(m + 32) - 1)
+            return
+        }
+        pos += SWISS_GROUP
+        if pos >= cap { pos -= cap }
+    }
+}
+
+@hot
+pub fn grace_map_insert(m: i64, key: i64, val: i64) {
+    if m == 0 { return }
+    if __mem.load_i64(m + 32) == 0 {
+        become rt_map_insert_slow(m, key, val)
+    }
+    if __mem.load_i64(m + 56) != 0 {
+        become rt_map_insert_slow(m, key, val)
+    }
+    let cap = __mem.load_i64(m + 16)
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
+    let v_tag = u8x16.splat(h & 0x7F)
+    let pos = swiss_fastrange(h, cap)
+    let g = __mem.load_u8x16(__mem.load_i64(m + 0) + pos)
+
+    if g.eq(v_tag).bitmask() != 0 {
+        become rt_map_insert_probe(m, key, val)
+    }
+    // Invariant: flags == 0 guarantees secure == 0 and zero tombstones (0xFE),
+    // so bit 7 == 1 uniquely identifies SWISS_EMPTY (0x80).
+    let emp = g.movemask()
+    if emp == 0 {
+        become rt_map_insert_probe(m, key, val)
+    }
+    var dst = pos + __cpu.ctz(emp)
+    if dst >= cap { dst -= cap }
+    swiss_set_ctrl(__mem.load_i64(m + 0), cap, dst, v_tag.lane(0))
+    let ep = __mem.load_i64(m + 8) + (dst << 4)
+    __mem.store_i64(ep, key)
+    __mem.store_i64(ep + 8, val)
+    __mem.store_i64(m + 24, __mem.load_i64(m + 24) + 1)
+    __mem.store_i64(m + 32, __mem.load_i64(m + 32) - 1)
+}
+
+fn rt_map_get_or_secure(m: i64, key: i64, default_val: i64) -> i64 {
+    let ctrl = __mem.load_i64(m + 0)
+    let entries = __mem.load_i64(m + 8)
+    let cap = __mem.load_i64(m + 16)
+    let h = rt_siphash13_u64(key, __mem.load_i64(m + 40), __mem.load_i64(m + 48))
+    let v_tag = u8x16.splat(h & 0x7F)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
+    var pos = swiss_fastrange(h, cap)
+    while true {
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
@@ -517,74 +673,233 @@ pub fn grace_map_get_or(m: i64, key: i64, default_val: i64) -> i64 {
             }
             match_mask = match_mask & (match_mask - 1)
         }
-        if swiss_match_empty16(w0, w1) != 0 { return default_val }
+        if g.eq(v_empty).bitmask() != 0 { return default_val }
         pos += SWISS_GROUP
         if pos >= cap { pos -= cap }
     }
     default_val
 }
 
-pub fn grace_map_contains(m: i64, key: i64) -> i64 {
-    if m == 0 || __mem.load_i64(m + 24) == 0 { return 0 }
+fn rt_map_get_or_slow(m: i64, key: i64, default_val: i64) -> i64 {
     let ctrl = __mem.load_i64(m + 0)
     let entries = __mem.load_i64(m + 8)
     let cap = __mem.load_i64(m + 16)
-    let k0 = __mem.load_i64(m + 40)
-    let k1 = __mem.load_i64(m + 48)
-    let secure = __mem.load_i64(m + 56)
-
-    let h = swiss_hash_int(key, secure, k0, k1)
-    let h2 = h & 0x7F
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
+    let v_tag = u8x16.splat(h & 0x7F)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
+        while match_mask != 0 {
+            var idx = pos + __cpu.ctz(match_mask)
+            if idx >= cap { idx -= cap }
+            if __mem.load_i64(entries + (idx << 4)) == key {
+                return __mem.load_i64(entries + (idx << 4) + 8)
+            }
+            match_mask = match_mask & (match_mask - 1)
+        }
+        if g.eq(v_empty).bitmask() != 0 { return default_val }
+        pos += SWISS_GROUP
+        if pos >= cap { pos -= cap }
+    }
+    default_val
+}
+
+@hot
+pub fn grace_map_get_or(m: i64, key: i64, default_val: i64) -> i64 {
+    if m == 0 { return default_val }
+    if __mem.load_i64(m + 24) == 0 { return default_val }
+    if __mem.load_i64(m + 56) < 0 {
+        become rt_map_get_or_secure(m, key, default_val)
+    }
+    let cap = __mem.load_i64(m + 16)
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
+    let v_tag = u8x16.splat(h & 0x7F)
+    let pos = swiss_fastrange(h, cap)
+    let g = __mem.load_u8x16(__mem.load_i64(m + 0) + pos)
+    let match_mask = g.eq(v_tag).bitmask()
+    if match_mask != 0 {
+        var idx = pos + __cpu.ctz(match_mask)
+        if idx >= cap { idx -= cap }
+        let ep = __mem.load_i64(m + 8) + (idx << 4)
+        if __mem.load_i64(ep) == key {
+            return __mem.load_i64(ep + 8)
+        }
+        become rt_map_get_or_slow(m, key, default_val)
+    }
+    if g.eq(u8x16.splat(SWISS_EMPTY)).bitmask() != 0 { return default_val }
+    become rt_map_get_or_slow(m, key, default_val)
+}
+
+fn rt_map_contains_secure(m: i64, key: i64) -> i64 {
+    let ctrl = __mem.load_i64(m + 0)
+    let entries = __mem.load_i64(m + 8)
+    let cap = __mem.load_i64(m + 16)
+    let h = rt_siphash13_u64(key, __mem.load_i64(m + 40), __mem.load_i64(m + 48))
+    let v_tag = u8x16.splat(h & 0x7F)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
+    var pos = swiss_fastrange(h, cap)
+    while true {
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
             if __mem.load_i64(entries + (idx << 4)) == key { return 1 }
             match_mask = match_mask & (match_mask - 1)
         }
-        if swiss_match_empty16(w0, w1) != 0 { return 0 }
+        if g.eq(v_empty).bitmask() != 0 { return 0 }
         pos += SWISS_GROUP
         if pos >= cap { pos -= cap }
     }
     0
 }
 
-pub fn grace_map_remove(m: i64, key: i64) -> i64 {
-    if m == 0 || __mem.load_i64(m + 24) == 0 { return 0 }
+fn rt_map_contains_slow(m: i64, key: i64) -> i64 {
     let ctrl = __mem.load_i64(m + 0)
     let entries = __mem.load_i64(m + 8)
     let cap = __mem.load_i64(m + 16)
-    let len = __mem.load_i64(m + 24)
-    let k0 = __mem.load_i64(m + 40)
-    let k1 = __mem.load_i64(m + 48)
-    let secure = __mem.load_i64(m + 56)
-
-    let h = swiss_hash_int(key, secure, k0, k1)
-    let h2 = h & 0x7F
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
+    let v_tag = u8x16.splat(h & 0x7F)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
+        while match_mask != 0 {
+            var idx = pos + __cpu.ctz(match_mask)
+            if idx >= cap { idx -= cap }
+            if __mem.load_i64(entries + (idx << 4)) == key { return 1 }
+            match_mask = match_mask & (match_mask - 1)
+        }
+        if g.eq(v_empty).bitmask() != 0 { return 0 }
+        pos += SWISS_GROUP
+        if pos >= cap { pos -= cap }
+    }
+    0
+}
+
+@hot
+pub fn grace_map_contains(m: i64, key: i64) -> i64 {
+    if m == 0 { return 0 }
+    if __mem.load_i64(m + 24) == 0 { return 0 }
+    if __mem.load_i64(m + 56) < 0 {
+        become rt_map_contains_secure(m, key)
+    }
+    let cap = __mem.load_i64(m + 16)
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
+    let v_tag = u8x16.splat(h & 0x7F)
+    let pos = swiss_fastrange(h, cap)
+    let g = __mem.load_u8x16(__mem.load_i64(m + 0) + pos)
+    let match_mask = g.eq(v_tag).bitmask()
+    if match_mask != 0 {
+        var idx = pos + __cpu.ctz(match_mask)
+        if idx >= cap { idx -= cap }
+        if __mem.load_i64(__mem.load_i64(m + 8) + (idx << 4)) == key { return 1 }
+        become rt_map_contains_slow(m, key)
+    }
+    if g.eq(u8x16.splat(SWISS_EMPTY)).bitmask() != 0 { return 0 }
+    become rt_map_contains_slow(m, key)
+}
+
+fn rt_map_remove_secure(m: i64, key: i64) -> i64 {
+    let ctrl = __mem.load_i64(m + 0)
+    let entries = __mem.load_i64(m + 8)
+    let cap = __mem.load_i64(m + 16)
+    let h = rt_siphash13_u64(key, __mem.load_i64(m + 40), __mem.load_i64(m + 48))
+    let v_tag = u8x16.splat(h & 0x7F)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
+    var pos = swiss_fastrange(h, cap)
+    while true {
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
             if __mem.load_i64(entries + (idx << 4)) == key {
                 swiss_set_ctrl(ctrl, cap, idx, SWISS_DELETED)
-                __mem.store_i64(m + 24, len - 1)
+                __mem.store_i64(m + 24, __mem.load_i64(m + 24) - 1)
+                __mem.store_i64(m + 56, -1)
                 return 1
             }
             match_mask = match_mask & (match_mask - 1)
         }
-        if swiss_match_empty16(w0, w1) != 0 { return 0 }
+        if g.eq(v_empty).bitmask() != 0 { return 0 }
         pos += SWISS_GROUP
         if pos >= cap { pos -= cap }
     }
     0
+}
+
+fn rt_map_remove_slow(m: i64, key: i64) -> i64 {
+    let ctrl = __mem.load_i64(m + 0)
+    let entries = __mem.load_i64(m + 8)
+    let cap = __mem.load_i64(m + 16)
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
+    let v_tag = u8x16.splat(h & 0x7F)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
+    var pos = swiss_fastrange(h, cap)
+    while true {
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
+        while match_mask != 0 {
+            var idx = pos + __cpu.ctz(match_mask)
+            if idx >= cap { idx -= cap }
+            if __mem.load_i64(entries + (idx << 4)) == key {
+                swiss_set_ctrl(ctrl, cap, idx, SWISS_DELETED)
+                __mem.store_i64(m + 24, __mem.load_i64(m + 24) - 1)
+                __mem.store_i64(m + 56, 2)
+                return 1
+            }
+            match_mask = match_mask & (match_mask - 1)
+        }
+        if g.eq(v_empty).bitmask() != 0 { return 0 }
+        pos += SWISS_GROUP
+        if pos >= cap { pos -= cap }
+    }
+    0
+}
+
+@hot
+pub fn grace_map_remove(m: i64, key: i64) -> i64 {
+    if m == 0 { return 0 }
+    if __mem.load_i64(m + 24) == 0 { return 0 }
+    if __mem.load_i64(m + 56) < 0 {
+        become rt_map_remove_secure(m, key)
+    }
+    let cap = __mem.load_i64(m + 16)
+    var x = key
+    x = (x ^ rt_u64_shr(x, 30)) * SPLITMIX_MUL1
+    let h = x ^ rt_u64_shr(x, 27)
+    let v_tag = u8x16.splat(h & 0x7F)
+    let pos = swiss_fastrange(h, cap)
+    let ctrl = __mem.load_i64(m + 0)
+    let g = __mem.load_u8x16(ctrl + pos)
+    let match_mask = g.eq(v_tag).bitmask()
+    if match_mask != 0 {
+        var idx = pos + __cpu.ctz(match_mask)
+        if idx >= cap { idx -= cap }
+        if __mem.load_i64(__mem.load_i64(m + 8) + (idx << 4)) == key {
+            swiss_set_ctrl(ctrl, cap, idx, SWISS_DELETED)
+            __mem.store_i64(m + 24, __mem.load_i64(m + 24) - 1)
+            __mem.store_i64(m + 56, 2)
+            return 1
+        }
+        become rt_map_remove_slow(m, key)
+    }
+    if g.eq(u8x16.splat(SWISS_EMPTY)).bitmask() != 0 { return 0 }
+    become rt_map_remove_slow(m, key)
 }
 
 pub fn grace_map_len(m: i64) -> i64 {
@@ -600,6 +915,11 @@ pub fn grace_map_clear(m: i64) {
     __mem.memset(ctrl, SWISS_EMPTY, cap + SWISS_GROUP)
     __mem.store_i64(m + 24, 0)
     __mem.store_i64(m + 32, (cap * 7) >> 3)
+    if __mem.load_i64(m + 56) < 0 {
+        __mem.store_i64(m + 56, -2)
+    } else {
+        __mem.store_i64(m + 56, 0)
+    }
 }
 
 pub fn grace_map_sum_values(m: i64) -> i64 {
@@ -718,6 +1038,7 @@ fn rt_set_rehash(s: i64, new_cap: i64) {
     var new_len: i64 = 0
     var gl = __mem.load_i64(s + 32)
 
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var i: i64 = 0
     while i < ocap {
         if (__mem.load_u8(oc + i) & 0x80) == 0 {
@@ -726,9 +1047,8 @@ fn rt_set_rehash(s: i64, new_cap: i64) {
             let h2 = h & 0x7F
             var pos = swiss_fastrange(h, cap)
             while true {
-                let w0 = __mem.load_i64(ctrl + pos)
-                let w1 = __mem.load_i64(ctrl + pos + 8)
-                let emp = swiss_match_empty16(w0, w1)
+                let g = __mem.load_u8x16(ctrl + pos)
+                let emp = g.eq(v_empty).bitmask()
                 if emp != 0 {
                     var idx = pos + __cpu.ctz(emp)
                     if idx >= cap { idx -= cap }
@@ -766,13 +1086,14 @@ pub fn grace_set_insert(s: i64, key: i64) -> i64 {
 
     let h = swiss_hash_int(key, 0, 0, 0)
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     var first_avail: i64 = -1
 
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
@@ -780,14 +1101,14 @@ pub fn grace_set_insert(s: i64, key: i64) -> i64 {
             match_mask = match_mask & (match_mask - 1)
         }
         if first_avail < 0 {
-            let avail = swiss_match_avail16(w0, w1)
+            let avail = g.movemask()
             if avail != 0 {
                 var idx = pos + __cpu.ctz(avail)
                 if idx >= cap { idx -= cap }
                 first_avail = idx
             }
         }
-        let emp = swiss_match_empty16(w0, w1)
+        let emp = g.eq(v_empty).bitmask()
         if emp != 0 {
             var dst: i64 = 0
             if first_avail >= 0 {
@@ -818,18 +1139,19 @@ pub fn grace_set_contains(s: i64, key: i64) -> i64 {
 
     let h = swiss_hash_int(key, 0, 0, 0)
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
             if __mem.load_i64(keys + (idx << 3)) == key { return 1 }
             match_mask = match_mask & (match_mask - 1)
         }
-        if swiss_match_empty16(w0, w1) != 0 { return 0 }
+        if g.eq(v_empty).bitmask() != 0 { return 0 }
         pos += SWISS_GROUP
         if pos >= cap { pos -= cap }
     }
@@ -845,11 +1167,12 @@ pub fn grace_set_remove(s: i64, key: i64) -> i64 {
 
     let h = swiss_hash_int(key, 0, 0, 0)
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
@@ -860,7 +1183,7 @@ pub fn grace_set_remove(s: i64, key: i64) -> i64 {
             }
             match_mask = match_mask & (match_mask - 1)
         }
-        if swiss_match_empty16(w0, w1) != 0 { return 0 }
+        if g.eq(v_empty).bitmask() != 0 { return 0 }
         pos += SWISS_GROUP
         if pos >= cap { pos -= cap }
     }
@@ -956,6 +1279,7 @@ fn rt_strmap_rehash(m: i64, new_cap: i64) {
     var new_len: i64 = 0
     var gl = __mem.load_i64(m + 32)
 
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var i: i64 = 0
     while i < ocap {
         if (__mem.load_u8(oc + i) & 0x80) == 0 {
@@ -967,9 +1291,8 @@ fn rt_strmap_rehash(m: i64, new_cap: i64) {
             let h2 = h & 0x7F
             var pos = swiss_fastrange(h, cap)
             while true {
-                let w0 = __mem.load_i64(ctrl + pos)
-                let w1 = __mem.load_i64(ctrl + pos + 8)
-                let emp = swiss_match_empty16(w0, w1)
+                let g = __mem.load_u8x16(ctrl + pos)
+                let emp = g.eq(v_empty).bitmask()
                 if emp != 0 {
                     var idx = pos + __cpu.ctz(emp)
                     if idx >= cap { idx -= cap }
@@ -1011,13 +1334,14 @@ pub fn grace_strmap_insert(m: i64, key: i64, val: i64) {
 
     let h = rt_wyhash_raw(key, klen, SPLITMIX_INC)
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     var first_avail: i64 = -1
 
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
@@ -1033,14 +1357,14 @@ pub fn grace_strmap_insert(m: i64, key: i64, val: i64) {
             match_mask = match_mask & (match_mask - 1)
         }
         if first_avail < 0 {
-            let avail = swiss_match_avail16(w0, w1)
+            let avail = g.movemask()
             if avail != 0 {
                 var idx = pos + __cpu.ctz(avail)
                 if idx >= cap { idx -= cap }
                 first_avail = idx
             }
         }
-        let emp = swiss_match_empty16(w0, w1)
+        let emp = g.eq(v_empty).bitmask()
         if emp != 0 {
             var dst: i64 = 0
             if first_avail >= 0 {
@@ -1077,11 +1401,12 @@ pub fn grace_strmap_get_or(m: i64, key: i64, def: i64) -> i64 {
 
     let h = rt_wyhash_raw(key, klen, SPLITMIX_INC)
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
@@ -1094,7 +1419,7 @@ pub fn grace_strmap_get_or(m: i64, key: i64, def: i64) -> i64 {
             }
             match_mask = match_mask & (match_mask - 1)
         }
-        if swiss_match_empty16(w0, w1) != 0 { return def }
+        if g.eq(v_empty).bitmask() != 0 { return def }
         pos += SWISS_GROUP
         if pos >= cap { pos -= cap }
     }
@@ -1110,11 +1435,12 @@ pub fn grace_strmap_contains(m: i64, key: i64) -> i64 {
 
     let h = rt_wyhash_raw(key, klen, SPLITMIX_INC)
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
@@ -1125,7 +1451,7 @@ pub fn grace_strmap_contains(m: i64, key: i64) -> i64 {
             }
             match_mask = match_mask & (match_mask - 1)
         }
-        if swiss_match_empty16(w0, w1) != 0 { return 0 }
+        if g.eq(v_empty).bitmask() != 0 { return 0 }
         pos += SWISS_GROUP
         if pos >= cap { pos -= cap }
     }
@@ -1142,11 +1468,12 @@ pub fn grace_strmap_remove(m: i64, key: i64) -> i64 {
 
     let h = rt_wyhash_raw(key, klen, SPLITMIX_INC)
     let h2 = h & 0x7F
+    let v_tag = u8x16.splat(h2)
+    let v_empty = u8x16.splat(SWISS_EMPTY)
     var pos = swiss_fastrange(h, cap)
     while true {
-        let w0 = __mem.load_i64(ctrl + pos)
-        let w1 = __mem.load_i64(ctrl + pos + 8)
-        var match_mask = swiss_match_byte16(w0, w1, h2)
+        let g = __mem.load_u8x16(ctrl + pos)
+        var match_mask = g.eq(v_tag).bitmask()
         while match_mask != 0 {
             var idx = pos + __cpu.ctz(match_mask)
             if idx >= cap { idx -= cap }
@@ -1163,7 +1490,7 @@ pub fn grace_strmap_remove(m: i64, key: i64) -> i64 {
             }
             match_mask = match_mask & (match_mask - 1)
         }
-        if swiss_match_empty16(w0, w1) != 0 { return 0 }
+        if g.eq(v_empty).bitmask() != 0 { return 0 }
         pos += SWISS_GROUP
         if pos >= cap { pos -= cap }
     }

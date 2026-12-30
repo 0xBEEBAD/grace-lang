@@ -149,6 +149,15 @@ fn dst_xmm_or(ra: RegAllocResult, v: i64, fallback: i64) -> i64 {
 fn load_gpr(mut a: X64Asm, ra: RegAllocResult, v: i64, scratch: i64) -> i64 {
     let loc = ra.vreg_loc[v]
     if loc >= 0 { return loc }
+    let rk = ra.vreg_remat_kind[v]
+    if rk == 1 {
+        mov_ri64(mut a, scratch, ra.vreg_remat_val[v])
+        return scratch
+    }
+    if rk == 2 {
+        lea_rm(mut a, scratch, RBP, ra.vreg_remat_val[v])
+        return scratch
+    }
     mov_rm(mut a, scratch, RBP, ra.vreg_spill_off[v])
     scratch
 }
@@ -159,9 +168,54 @@ fn load_gpr_into(mut a: X64Asm, ra: RegAllocResult, v: i64, dst_reg: i64) {
         if loc != dst_reg {
             mov_rr(mut a, dst_reg, loc)
         }
-    } else {
-        mov_rm(mut a, dst_reg, RBP, ra.vreg_spill_off[v])
+        return
     }
+    let rk = ra.vreg_remat_kind[v]
+    if rk == 1 {
+        mov_ri64(mut a, dst_reg, ra.vreg_remat_val[v])
+        return
+    }
+    if rk == 2 {
+        lea_rm(mut a, dst_reg, RBP, ra.vreg_remat_val[v])
+        return
+    }
+    mov_rm(mut a, dst_reg, RBP, ra.vreg_spill_off[v])
+}
+
+fn load_gpr_noflags(mut a: X64Asm, ra: RegAllocResult, v: i64, scratch: i64) -> i64 {
+    let loc = ra.vreg_loc[v]
+    if loc >= 0 { return loc }
+    let rk = ra.vreg_remat_kind[v]
+    if rk == 1 {
+        mov_ri64_noflags(mut a, scratch, ra.vreg_remat_val[v])
+        return scratch
+    }
+    if rk == 2 {
+        lea_rm(mut a, scratch, RBP, ra.vreg_remat_val[v])
+        return scratch
+    }
+    mov_rm(mut a, scratch, RBP, ra.vreg_spill_off[v])
+    scratch
+}
+
+fn load_gpr_into_noflags(mut a: X64Asm, ra: RegAllocResult, v: i64, dst_reg: i64) {
+    let loc = ra.vreg_loc[v]
+    if loc >= 0 {
+        if loc != dst_reg {
+            mov_rr(mut a, dst_reg, loc)
+        }
+        return
+    }
+    let rk = ra.vreg_remat_kind[v]
+    if rk == 1 {
+        mov_ri64_noflags(mut a, dst_reg, ra.vreg_remat_val[v])
+        return
+    }
+    if rk == 2 {
+        lea_rm(mut a, dst_reg, RBP, ra.vreg_remat_val[v])
+        return
+    }
+    mov_rm(mut a, dst_reg, RBP, ra.vreg_spill_off[v])
 }
 
 fn store_gpr(mut a: X64Asm, ra: RegAllocResult, v: i64, src_reg: i64) {
@@ -279,7 +333,273 @@ fn emit_stack_reserve(mut a: X64Asm, size: i64) {
     }
 }
 
-fn emit_prologue(mut a: X64Asm, m: MirMod, fid: i64, ra: RegAllocResult) {
+fn try_emit_shrinkwrap_fast_ret(mut a: X64Asm, m: MirMod, fid: i64, cfg: MirCfg, ra: RegAllocResult) {
+    if ra.omit_fp || cfg.n_rpo < 2 || cfg.pred_len[0] != 0 { return }
+    let ret_ty = m.fn_ret_ty[fid]
+    if x64_ty_is_xmm(ret_ty) { return }
+    let entry = cfg.rpo[0]
+    var br_bb = entry
+    var term = m.bb_last[entry]
+    var via_hdr = false
+    if term < 0 { return }
+    // Ensure entry block has ONLY MOP_ARG / MOP_CONST_I64 before its terminator
+    var scan = m.bb_first[entry]
+    while scan >= 0 && scan != term {
+        let sop = m.in_op[scan]
+        if sop != MOP_ARG && sop != MOP_CONST_I64 && sop != MOP_NOP { return }
+        scan = m.in_next[scan]
+    }
+    // Also peek through `entry -> jmp hdr_bb` (e.g., post-TCO / post-accum-TCO loop header!)
+    if m.in_op[term] == MOP_JMP {
+        let hdr = m.in_imm[term]
+        let hterm = m.bb_last[hdr]
+        if hterm < 0 || m.in_op[hterm] != MOP_BR_ICMP { return }
+        var hscan = m.bb_first[hdr]
+        while hscan >= 0 && hscan != hterm {
+            let hop = m.in_op[hscan]
+            if hop != MOP_PHI && hop != MOP_CONST_I64 && hop != MOP_NOP { return }
+            hscan = m.in_next[hscan]
+        }
+        br_bb = hdr
+        term = hterm
+        via_hdr = true
+    } else if m.in_op[term] != MOP_BR_ICMP {
+        return
+    }
+
+    var va = m.in_a[term]
+    var vb = m.in_b[term]
+    var cc = m.in_sub[term]
+    let tbb = mir_unpack_true_bb(m.in_imm[term])
+    let fbb = mir_unpack_false_bb(m.in_imm[term])
+    if tbb == fbb { return }
+    // Match `val <cc> const_imm32`
+    var imm: i64 = 0
+    if x64_imm_operand(m, MOP_ICMP, va, vb) == 2 {
+        imm = const_i64_val(m, vb)
+    } else if x64_imm_operand(m, MOP_ICMP, va, vb) == 1 {
+        imm = const_i64_val(m, va)
+        va = vb
+        cc = mir_cc_swap(cc)
+    } else {
+        return
+    }
+    // If comparing a PHI in `hdr`, resolve its incoming value from `entry`
+    if via_hdr && va >= 0 && m.vreg_def[va] >= 0 {
+        let da = m.vreg_def[va]
+        if m.in_bb[da] == br_bb && m.in_op[da] == MOP_PHI {
+            let st = m.in_aux_start[da]
+            let ln = m.in_aux_len[da]
+            var ev: i64 = -1
+            var k: i64 = 0
+            while k < ln {
+                if m.aux_a[st + k] == entry { ev = m.aux_b[st + k]; break }
+                k += 1
+            }
+            if ev < 0 { return }
+            va = ev
+        }
+    }
+    // Check that `va` is one of the first 6 incoming GPR parameters
+    let nparams = m.fn_nparams[fid]
+    let pbase = m.fn_param_vregs_start[fid]
+    var arg_reg: i64 = -1
+    var int_idx: i64 = 0
+    var pi: i64 = 0
+    while pi < nparams {
+        let pv = m.fn_param_vregs[pbase + pi]
+        let pty = if pv >= 0 && pv < m.vreg_ty.len() { m.vreg_ty[pv] } else { MT_I64 }
+        if !x64_ty_is_xmm(pty) {
+            if pv == va && int_idx < 6 {
+                arg_reg = x64_sysv_int_reg(int_idx)
+                break
+            }
+            int_idx += 1
+        }
+        pi += 1
+    }
+    if arg_reg < 0 { return }
+
+    // Check if `tbb` (or `fbb`) is a pure immediate/void early return block
+    // (including post-accum-TCO `ret (add acc_phi_0, const_c)`)
+    var fast_xcc = mir_cc_to_xcc(cc)
+    var found = false
+    var ret_has_val = false
+    var ret_imm: i64 = 0
+    var side: i64 = 0
+    while side < 2 && !found {
+        let cbb = if side == 0 { tbb } else { fbb }
+        let cterm = m.bb_last[cbb]
+        if cterm >= 0 && m.in_op[cterm] == MOP_RET {
+            let rv = m.in_a[cterm]
+            var pure_ret = true
+            var add_iid: i64 = -1
+            var ci = m.bb_first[cbb]
+            while ci >= 0 && ci != cterm {
+                let cop = m.in_op[ci]
+                if cop == MOP_CONST_I64 || cop == MOP_NOP {
+                    // ok
+                } else if via_hdr && cop == MOP_ADD && m.in_dst[ci] == rv && add_iid < 0 {
+                    add_iid = ci
+                } else {
+                    pure_ret = false
+                    break
+                }
+                ci = m.in_next[ci]
+            }
+            if pure_ret {
+                if rv < 0 && add_iid < 0 {
+                    found = true
+                    ret_has_val = false
+                    fast_xcc = if side == 0 { mir_cc_to_xcc(cc) } else { xcc_invert(mir_cc_to_xcc(cc)) }
+                } else if add_iid < 0 && rv >= 0 && m.vreg_def[rv] >= 0 &&
+                          m.in_dead[m.vreg_def[rv]] == 0 && m.in_op[m.vreg_def[rv]] == MOP_CONST_I64
+                {
+                    found = true
+                    ret_has_val = true
+                    ret_imm = m.in_imm[m.vreg_def[rv]]
+                    fast_xcc = if side == 0 { mir_cc_to_xcc(cc) } else { xcc_invert(mir_cc_to_xcc(cc)) }
+                } else if add_iid >= 0 {
+                    // Evaluate `add(a, b)` on entry where each operand is const or entry-const PHI
+                    let aa = m.in_a[add_iid]
+                    let ab = m.in_b[add_iid]
+                    var ok_a = false
+                    var val_a: i64 = 0
+                    var ok_b = false
+                    var val_b: i64 = 0
+                    if aa >= 0 && m.vreg_def[aa] >= 0 {
+                        let d0 = m.vreg_def[aa]
+                        if m.in_op[d0] == MOP_CONST_I64 { ok_a = true; val_a = m.in_imm[d0] }
+                        else if m.in_bb[d0] == br_bb && m.in_op[d0] == MOP_PHI {
+                            let st = m.in_aux_start[d0]
+                            let ln = m.in_aux_len[d0]
+                            var k: i64 = 0
+                            while k < ln {
+                                if m.aux_a[st + k] == entry {
+                                    let ev = m.aux_b[st + k]
+                                    if ev >= 0 && m.vreg_def[ev] >= 0 && m.in_op[m.vreg_def[ev]] == MOP_CONST_I64 {
+                                        ok_a = true
+                                        val_a = m.in_imm[m.vreg_def[ev]]
+                                    }
+                                    break
+                                }
+                                k += 1
+                            }
+                        }
+                    }
+                    if ab >= 0 && m.vreg_def[ab] >= 0 {
+                        let d1 = m.vreg_def[ab]
+                        if m.in_op[d1] == MOP_CONST_I64 { ok_b = true; val_b = m.in_imm[d1] }
+                        else if m.in_bb[d1] == br_bb && m.in_op[d1] == MOP_PHI {
+                            let st = m.in_aux_start[d1]
+                            let ln = m.in_aux_len[d1]
+                            var k: i64 = 0
+                            while k < ln {
+                                if m.aux_a[st + k] == entry {
+                                    let ev = m.aux_b[st + k]
+                                    if ev >= 0 && m.vreg_def[ev] >= 0 && m.in_op[m.vreg_def[ev]] == MOP_CONST_I64 {
+                                        ok_b = true
+                                        val_b = m.in_imm[m.vreg_def[ev]]
+                                    }
+                                    break
+                                }
+                                k += 1
+                            }
+                        }
+                    }
+                    if ok_a && ok_b {
+                        found = true
+                        ret_has_val = true
+                        ret_imm = val_a + val_b
+                        fast_xcc = if side == 0 { mir_cc_to_xcc(cc) } else { xcc_invert(mir_cc_to_xcc(cc)) }
+                    }
+                }
+            }
+        } else if cterm >= 0 && m.in_op[cterm] == MOP_JMP {
+            // Also recognize `cbb -> jmp ret_bb` where `ret_bb` merges a constant into `MOP_RET`
+            // (e.g. `match t { .Leaf => 1, .Node(...) => ... }` in recursive functions).
+            var pure_jmp = true
+            var ci = m.bb_first[cbb]
+            while ci >= 0 && ci != cterm {
+                let cop = m.in_op[ci]
+                if cop != MOP_CONST_I64 && cop != MOP_NOP {
+                    pure_jmp = false
+                    break
+                }
+                ci = m.in_next[ci]
+            }
+            if pure_jmp {
+                let jbb = m.in_imm[cterm]
+                let jterm = m.bb_last[jbb]
+                if jterm >= 0 && m.in_op[jterm] == MOP_RET {
+                    var pure_jret = true
+                    var ji = m.bb_first[jbb]
+                    while ji >= 0 && ji != jterm {
+                        let jop = m.in_op[ji]
+                        if jop != MOP_PHI && jop != MOP_CONST_I64 && jop != MOP_NOP {
+                            pure_jret = false
+                            break
+                        }
+                        ji = m.in_next[ji]
+                    }
+                    if pure_jret {
+                        let jrv = m.in_a[jterm]
+                        if jrv < 0 {
+                            found = true
+                            ret_has_val = false
+                            fast_xcc = if side == 0 { mir_cc_to_xcc(cc) } else { xcc_invert(mir_cc_to_xcc(cc)) }
+                        } else if m.vreg_def[jrv] >= 0 && m.in_dead[m.vreg_def[jrv]] == 0 {
+                            let jd = m.vreg_def[jrv]
+                            if m.in_op[jd] == MOP_CONST_I64 {
+                                found = true
+                                ret_has_val = true
+                                ret_imm = m.in_imm[jd]
+                                fast_xcc = if side == 0 { mir_cc_to_xcc(cc) } else { xcc_invert(mir_cc_to_xcc(cc)) }
+                            } else if m.in_bb[jd] == jbb && m.in_op[jd] == MOP_PHI {
+                                let st = m.in_aux_start[jd]
+                                let ln = m.in_aux_len[jd]
+                                var k: i64 = 0
+                                while k < ln {
+                                    if m.aux_a[st + k] == cbb {
+                                        let ev = m.aux_b[st + k]
+                                        if ev >= 0 && m.vreg_def[ev] >= 0 && m.in_dead[m.vreg_def[ev]] == 0 &&
+                                           m.in_op[m.vreg_def[ev]] == MOP_CONST_I64
+                                        {
+                                            found = true
+                                            ret_has_val = true
+                                            ret_imm = m.in_imm[m.vreg_def[ev]]
+                                            fast_xcc = if side == 0 { mir_cc_to_xcc(cc) } else { xcc_invert(mir_cc_to_xcc(cc)) }
+                                        }
+                                        break
+                                    }
+                                    k += 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        side += 1
+    }
+    if !found { return }
+
+    let lbl_slow = x64_new_label(mut a)
+    if imm == 0 {
+        test_rr(mut a, arg_reg, arg_reg)
+    } else {
+        cmp_ri(mut a, arg_reg, imm)
+    }
+    jcc_lbl(mut a, xcc_invert(fast_xcc), lbl_slow)
+    if ret_has_val {
+        mov_ri64(mut a, RAX, ret_imm)
+    }
+    ret(mut a)
+    x64_bind_label(mut a, lbl_slow)
+}
+
+fn emit_prologue(mut a: X64Asm, m: MirMod, fid: i64, cfg: MirCfg, ra: RegAllocResult) {
+    try_emit_shrinkwrap_fast_ret(mut a, m, fid, cfg, ra)
     if !ra.omit_fp {
         push_r(mut a, RBP)
         mov_rr(mut a, RBP, RSP)
@@ -488,6 +808,7 @@ fn isel_const_copy_alloca(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64
         lea_rip_fn(mut a, dr, m.in_imm[iid])
         store_gpr(mut a, ra, dst, dr)
     } else if op == MOP_ALLOCA {
+        if ra.vreg_loc[dst] < 0 && ra.vreg_spill_off[dst] == 0 { return }
         let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
         lea_rm(mut a, dr, RBP, ra.alloca_off[iid])
         if m.in_sub[iid] > 16 { and_ri(mut a, dr, -m.in_sub[iid]) }
@@ -592,9 +913,9 @@ fn isel_int_binop(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
                 if is_comm {
                     emit_gpr_binop_rr(mut a, op, dloc, aloc)
                 } else {
-                    mov_rr(mut a, SCRATCH_GPR, bloc)
-                    mov_rr(mut a, dloc, aloc)
-                    emit_gpr_binop_rr(mut a, op, dloc, SCRATCH_GPR)
+                    // Non-commutative SUB: `a - b = (-b) + a` in 2 instructions, 0 scratch!
+                    neg_r(mut a, dloc)
+                    add_rr(mut a, dloc, aloc)
                 }
             } else if op == MOP_ADD {
                 lea_sib(mut a, dloc, aloc, bloc, 1, 0)
@@ -610,9 +931,9 @@ fn isel_int_binop(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         return
     }
 
-    // Case 2: `a` in GPR, `b` spilled
+    // Case 2: `a` in GPR, `b` spilled/remat
     if aloc >= 0 && bloc < 0 {
-        mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[vb])
+        load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
         if dloc >= 0 {
             if dloc != aloc { mov_rr(mut a, dloc, aloc) }
             emit_gpr_binop_rr(mut a, op, dloc, SCRATCH_GPR)
@@ -628,28 +949,28 @@ fn isel_int_binop(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         return
     }
 
-    // Case 3: `a` spilled, `b` in GPR
+    // Case 3: `a` spilled/remat, `b` in GPR
     if aloc < 0 && bloc >= 0 {
         if dloc >= 0 && dloc != bloc {
-            mov_rm(mut a, dloc, RBP, ra.vreg_spill_off[va])
+            load_gpr_into(mut a, ra, va, dloc)
             emit_gpr_binop_rr(mut a, op, dloc, bloc)
         } else {
-            mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[va])
+            load_gpr_into(mut a, ra, va, SCRATCH_GPR)
             emit_gpr_binop_rr(mut a, op, SCRATCH_GPR, bloc)
             store_gpr(mut a, ra, dst, SCRATCH_GPR)
         }
         return
     }
 
-    // Case 4: Both `a` and `b` spilled
+    // Case 4: Both `a` and `b` spilled/remat
     if dloc >= 0 {
-        mov_rm(mut a, dloc, RBP, ra.vreg_spill_off[va])
-        mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[vb])
+        load_gpr_into(mut a, ra, va, dloc)
+        load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
         emit_gpr_binop_rr(mut a, op, dloc, SCRATCH_GPR)
     } else {
         push_r(mut a, RAX)
-        mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[va])
-        mov_rm(mut a, RAX, RBP, ra.vreg_spill_off[vb])
+        load_gpr_into(mut a, ra, va, SCRATCH_GPR)
+        load_gpr_into(mut a, ra, vb, RAX)
         emit_gpr_binop_rr(mut a, op, SCRATCH_GPR, RAX)
         mov_mr(mut a, RBP, ra.vreg_spill_off[dst], SCRATCH_GPR)
         pop_r(mut a, RAX)
@@ -663,30 +984,41 @@ fn isel_int_div_mulhi(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     let vb = m.in_b[iid]
     let dloc = if dst >= 0 { ra.vreg_loc[dst] } else { -1 }
 
-    // Preserve RAX and RDX unless they are the destination register itself
-    if dloc != RAX { push_r(mut a, RAX) }
-    if dloc != RDX { push_r(mut a, RDX) }
+    // Only preserve RAX/RDX when actually live across this instruction!
+    let smask = ra.div_save_mask[iid]
+    let save_rax = (smask & 1) != 0 && dloc != RAX
+    let save_rdx = (smask & 2) != 0 && dloc != RDX
+    if save_rax { push_r(mut a, RAX) }
+    if save_rdx { push_r(mut a, RDX) }
 
-    // Load `b` into R11 FIRST (before modifying RAX/RDX, in case `b` lives in RAX/RDX!)
-    load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
+    // Keep `b` in its own GPR when it is not RAX/RDX (avoids redundant `mov r11, b`).
+    let bloc = ra.vreg_loc[vb]
+    let br = if bloc >= 0 && bloc != RAX && bloc != RDX { bloc } else { SCRATCH_GPR }
+    if br == SCRATCH_GPR {
+        load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
+    }
     load_gpr_into(mut a, ra, va, RAX)
 
     if op == MOP_SDIV || op == MOP_SREM {
         cqo(mut a)
-        idiv_r(mut a, SCRATCH_GPR)
+        idiv_r(mut a, br)
     } else if op == MOP_UDIV || op == MOP_UREM {
         xor_rr(mut a, RDX, RDX)
-        div_r(mut a, SCRATCH_GPR)
+        div_r(mut a, br)
     } else {
-        // MOP_MULHI_U: unsigned 128-bit product RDX:RAX = RAX * R11
-        mul_r(mut a, SCRATCH_GPR)
+        // MOP_MULHI_U: sub=0 -> unsigned `mul`, sub=1 -> signed `imul` (128-bit RDX:RAX)
+        if m.in_sub[iid] != 0 {
+            imul_r(mut a, br)
+        } else {
+            mul_r(mut a, br)
+        }
     }
 
     let res_reg = if op == MOP_SREM || op == MOP_UREM || op == MOP_MULHI_U { RDX } else { RAX }
     store_gpr(mut a, ra, dst, res_reg)
 
-    if dloc != RDX { pop_r(mut a, RDX) }
-    if dloc != RAX { pop_r(mut a, RAX) }
+    if save_rdx { pop_r(mut a, RDX) }
+    if save_rax { pop_r(mut a, RAX) }
 }
 
 fn isel_int_shift(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
@@ -724,6 +1056,67 @@ fn isel_int_shift(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     else if op == MOP_ROTR { ror_cl(mut a, SCRATCH_GPR) }
     store_gpr(mut a, ra, dst, SCRATCH_GPR)
     if dloc != RCX { pop_r(mut a, RCX) }
+}
+
+// Computes signed add/sub/mul into `SCRATCH_GPR` leaving OF and SF set.
+fn emit_ovf_flags(mut a: X64Asm, m: MirMod, ra: RegAllocResult, op: i64, va: i64, vb: i64) {
+    let folded = x64_imm_operand(m, op, va, vb)
+    if folded == 2 {
+        let imm = const_i64_val(m, vb)
+        if op == MOP_SADD_SAT || op == MOP_SADD_OVF {
+            load_gpr_into(mut a, ra, va, SCRATCH_GPR)
+            add_ri(mut a, SCRATCH_GPR, imm)
+        } else if op == MOP_SSUB_SAT || op == MOP_SSUB_OVF {
+            load_gpr_into(mut a, ra, va, SCRATCH_GPR)
+            sub_ri(mut a, SCRATCH_GPR, imm)
+        } else {
+            let ar = load_gpr(mut a, ra, va, SCRATCH_GPR)
+            imul_rri(mut a, SCRATCH_GPR, ar, imm)
+        }
+        return
+    }
+    if folded == 1 {
+        let imm = const_i64_val(m, va)
+        if op == MOP_SADD_SAT || op == MOP_SADD_OVF {
+            load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
+            add_ri(mut a, SCRATCH_GPR, imm)
+        } else {
+            let br = load_gpr(mut a, ra, vb, SCRATCH_GPR)
+            imul_rri(mut a, SCRATCH_GPR, br, imm)
+        }
+        return
+    }
+    let aloc = ra.vreg_loc[va]
+    let bloc = ra.vreg_loc[vb]
+    if bloc >= 0 {
+        load_gpr_into(mut a, ra, va, SCRATCH_GPR)
+        if op == MOP_SADD_SAT || op == MOP_SADD_OVF {
+            add_rr(mut a, SCRATCH_GPR, bloc)
+        } else if op == MOP_SSUB_SAT || op == MOP_SSUB_OVF {
+            sub_rr(mut a, SCRATCH_GPR, bloc)
+        } else {
+            imul_rr(mut a, SCRATCH_GPR, bloc)
+        }
+    } else if aloc >= 0 && op != MOP_SSUB_SAT && op != MOP_SSUB_OVF {
+        load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
+        if op == MOP_SADD_SAT || op == MOP_SADD_OVF {
+            add_rr(mut a, SCRATCH_GPR, aloc)
+        } else {
+            imul_rr(mut a, SCRATCH_GPR, aloc)
+        }
+    } else {
+        push_r(mut a, RAX)
+        load_gpr_into(mut a, ra, va, SCRATCH_GPR)
+        load_gpr_into(mut a, ra, vb, RAX)
+        if op == MOP_SADD_SAT || op == MOP_SADD_OVF {
+            add_rr(mut a, SCRATCH_GPR, RAX)
+        } else if op == MOP_SSUB_SAT || op == MOP_SSUB_OVF {
+            sub_rr(mut a, SCRATCH_GPR, RAX)
+        } else {
+            imul_rr(mut a, SCRATCH_GPR, RAX)
+        }
+        pop_r(mut a, RAX)
+    }
 }
 
 fn isel_int_unary_sat_ovf(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
@@ -764,29 +1157,7 @@ fn isel_int_unary_sat_ovf(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64
 
     // The checked arithmetic instructions return the overflow predicate.
     // The frontend supplies the branch and the source-specific trap.
-    let bloc = ra.vreg_loc[vb]
-    if bloc >= 0 {
-        load_gpr_into(mut a, ra, va, SCRATCH_GPR)
-        if op == MOP_SADD_SAT || op == MOP_SADD_OVF {
-            add_rr(mut a, SCRATCH_GPR, bloc)
-        } else if op == MOP_SSUB_SAT || op == MOP_SSUB_OVF {
-            sub_rr(mut a, SCRATCH_GPR, bloc)
-        } else {
-            imul_rr(mut a, SCRATCH_GPR, bloc)
-        }
-    } else {
-        push_r(mut a, RAX)
-        load_gpr_into(mut a, ra, va, SCRATCH_GPR)
-        mov_rm(mut a, RAX, RBP, ra.vreg_spill_off[vb])
-        if op == MOP_SADD_SAT || op == MOP_SADD_OVF {
-            add_rr(mut a, SCRATCH_GPR, RAX)
-        } else if op == MOP_SSUB_SAT || op == MOP_SSUB_OVF {
-            sub_rr(mut a, SCRATCH_GPR, RAX)
-        } else {
-            imul_rr(mut a, SCRATCH_GPR, RAX)
-        }
-        pop_r(mut a, RAX)
-    }
+    emit_ovf_flags(mut a, m, ra, op, va, vb)
 
     if op == MOP_SADD_OVF || op == MOP_SSUB_OVF || op == MOP_SMUL_OVF {
         let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
@@ -814,13 +1185,23 @@ fn isel_int_unary_sat_ovf(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64
 fn emit_icmp_flags(mut a: X64Asm, m: MirMod, ra: RegAllocResult, va: i64, vb: i64, cc: i64) -> i64 {
     let folded = x64_imm_operand(m, MOP_ICMP, va, vb)
     if folded == 2 {
+        let imm = const_i64_val(m, vb)
         let ar = load_gpr(mut a, ra, va, SCRATCH_GPR)
-        cmp_ri(mut a, ar, const_i64_val(m, vb))
+        if imm == 0 {
+            test_rr(mut a, ar, ar)
+        } else {
+            cmp_ri(mut a, ar, imm)
+        }
         return mir_cc_to_xcc(cc)
     }
     if folded == 1 {
+        let imm = const_i64_val(m, va)
         let br = load_gpr(mut a, ra, vb, SCRATCH_GPR)
-        cmp_ri(mut a, br, const_i64_val(m, va))
+        if imm == 0 {
+            test_rr(mut a, br, br)
+        } else {
+            cmp_ri(mut a, br, imm)
+        }
         return mir_cc_to_xcc(mir_cc_swap(cc))
     }
     let aloc = ra.vreg_loc[va]
@@ -828,19 +1209,44 @@ fn emit_icmp_flags(mut a: X64Asm, m: MirMod, ra: RegAllocResult, va: i64, vb: i6
     if aloc >= 0 && bloc >= 0 {
         cmp_rr(mut a, aloc, bloc)
     } else if aloc >= 0 {
-        mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[vb])
+        load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
         cmp_rr(mut a, aloc, SCRATCH_GPR)
     } else if bloc >= 0 {
-        mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[va])
+        load_gpr_into(mut a, ra, va, SCRATCH_GPR)
         cmp_rr(mut a, SCRATCH_GPR, bloc)
     } else {
         push_r(mut a, RAX)
-        mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[va])
-        mov_rm(mut a, RAX, RBP, ra.vreg_spill_off[vb])
+        load_gpr_into(mut a, ra, va, SCRATCH_GPR)
+        load_gpr_into(mut a, ra, vb, RAX)
         cmp_rr(mut a, SCRATCH_GPR, RAX)
         pop_r(mut a, RAX)
     }
     mir_cc_to_xcc(cc)
+}
+
+fn emit_gpr_select_with_flags(mut a: X64Asm, ra: RegAllocResult, xcc: i64, dst: i64, vt: i64, vf: i64) {
+    let dloc = ra.vreg_loc[dst]
+    let tloc = ra.vreg_loc[vt]
+    if dloc >= 0 {
+        if dloc == tloc {
+            let fr = load_gpr_noflags(mut a, ra, vf, SCRATCH_GPR)
+            cmovcc_rr(mut a, xcc_invert(xcc), dloc, fr)
+        } else {
+            load_gpr_into_noflags(mut a, ra, vf, dloc)
+            let tr = load_gpr_noflags(mut a, ra, vt, SCRATCH_GPR)
+            cmovcc_rr(mut a, xcc, dloc, tr)
+        }
+    } else {
+        let lbl_f = x64_new_label(mut a)
+        let lbl_done = x64_new_label(mut a)
+        jcc_lbl(mut a, xcc_invert(xcc), lbl_f)
+        load_gpr_into(mut a, ra, vt, SCRATCH_GPR)
+        jmp_lbl(mut a, lbl_done)
+        x64_bind_label(mut a, lbl_f)
+        load_gpr_into(mut a, ra, vf, SCRATCH_GPR)
+        x64_bind_label(mut a, lbl_done)
+        mov_mr(mut a, RBP, ra.vreg_spill_off[dst], SCRATCH_GPR)
+    }
 }
 
 fn isel_icmp_select(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
@@ -880,31 +1286,9 @@ fn isel_icmp_select(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     }
 
     // GPR MOP_SELECT using branchless `test` + `cmovcc`!
-    let dloc = ra.vreg_loc[dst]
-    let tloc = ra.vreg_loc[vt]
     let cr = load_gpr(mut a, ra, vcond, SCRATCH_GPR)
-    test_rr(mut a, cr, cr) // sets ZF=(cond==0); subsequent movs preserve RFLAGS!
-
-    if dloc >= 0 {
-        if dloc == tloc {
-            let fr = load_gpr(mut a, ra, vf, SCRATCH_GPR)
-            cmovcc_rr(mut a, XCC_E, dloc, fr)
-        } else {
-            load_gpr_into(mut a, ra, vf, dloc)
-            let tr = load_gpr(mut a, ra, vt, SCRATCH_GPR)
-            cmovcc_rr(mut a, XCC_NE, dloc, tr)
-        }
-    } else {
-        let lbl_f = x64_new_label(mut a)
-        let lbl_done = x64_new_label(mut a)
-        jcc_lbl(mut a, XCC_E, lbl_f)
-        load_gpr_into(mut a, ra, vt, SCRATCH_GPR)
-        jmp_lbl(mut a, lbl_done)
-        x64_bind_label(mut a, lbl_f)
-        load_gpr_into(mut a, ra, vf, SCRATCH_GPR)
-        x64_bind_label(mut a, lbl_done)
-        mov_mr(mut a, RBP, ra.vreg_spill_off[dst], SCRATCH_GPR)
-    }
+    test_rr(mut a, cr, cr) // sets ZF=(cond==0); noflags loads preserve RFLAGS!
+    emit_gpr_select_with_flags(mut a, ra, XCC_NE, dst, vt, vf)
 }
 
 // ===========================================================================
@@ -1301,6 +1685,11 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             if is_x {
                 let vx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM0)
                 emit_store_mw_reg(mut a, sub, RBP, aoff + disp, vx)
+            } else if ra.vreg_loc[vb] < 0 && ra.vreg_remat_kind[vb] == 1 &&
+                      fits_i32(ra.vreg_remat_val[vb]) && (sub == MW_I64 || sub == MW_U8 || sub == MW_I8)
+            {
+                if sub == MW_I64 { mov_m64_i(mut a, RBP, aoff + disp, ra.vreg_remat_val[vb]) }
+                else { mov_m8_i(mut a, RBP, aoff + disp, ra.vreg_remat_val[vb]) }
             } else {
                 let vr = load_gpr(mut a, ra, vb, SCRATCH_GPR)
                 emit_store_mw_reg(mut a, sub, RBP, aoff + disp, vr)
@@ -1324,10 +1713,17 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         if aloc >= 0 && bloc >= 0 && fits_i32(disp) {
             emit_store_mw_reg(mut a, sub, aloc, disp, bloc)
         } else if aloc >= 0 && fits_i32(disp) {
-            mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[vb])
-            emit_store_mw_reg(mut a, sub, aloc, disp, SCRATCH_GPR)
+            if ra.vreg_remat_kind[vb] == 1 && fits_i32(ra.vreg_remat_val[vb]) &&
+               (sub == MW_I64 || sub == MW_U8 || sub == MW_I8)
+            {
+                if sub == MW_I64 { mov_m64_i(mut a, aloc, disp, ra.vreg_remat_val[vb]) }
+                else { mov_m8_i(mut a, aloc, disp, ra.vreg_remat_val[vb]) }
+            } else {
+                load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
+                emit_store_mw_reg(mut a, sub, aloc, disp, SCRATCH_GPR)
+            }
         } else if bloc >= 0 && fits_i32(disp) {
-            mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[va])
+            load_gpr_into(mut a, ra, va, SCRATCH_GPR)
             emit_store_mw_reg(mut a, sub, SCRATCH_GPR, disp, bloc)
         } else {
             emit_compute_sib_addr(mut a, ra, va, -1, 1, disp, SCRATCH_GPR)
@@ -1381,6 +1777,12 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             else if mw == MW_U8 || mw == MW_I8 { mov_m8_r_sib(mut a, bloc, iloc, scale, disp, vloc) }
             else if mw == MW_U16 || mw == MW_I16 { mov_m16_r_sib(mut a, bloc, iloc, scale, disp, vloc) }
             else { mov_m32_r_sib(mut a, bloc, iloc, scale, disp, vloc) }
+        } else if valid_sib && !is_x && ra.vreg_remat_kind[vc] == 1 && fits_i32(ra.vreg_remat_val[vc]) {
+            let imm = ra.vreg_remat_val[vc]
+            if mw == MW_I64 { mov_m64_i_sib(mut a, bloc, iloc, scale, disp, imm) }
+            else if mw == MW_U8 || mw == MW_I8 { mov_m8_i_sib(mut a, bloc, iloc, scale, disp, imm) }
+            else if mw == MW_U16 || mw == MW_I16 { mov_m16_i_sib(mut a, bloc, iloc, scale, disp, imm) }
+            else { mov_m32_i_sib(mut a, bloc, iloc, scale, disp, imm) }
         } else if is_x {
             emit_compute_sib_addr(mut a, ra, va, vb, scale, disp, SCRATCH_GPR)
             let vx = load_xmm(mut a, m, ra, vc, SCRATCH_XMM0)
@@ -1391,7 +1793,7 @@ fn isel_mem_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
                 emit_store_mw_reg(mut a, mw, SCRATCH_GPR, 0, vloc)
             } else {
                 push_r(mut a, RAX)
-                mov_rm(mut a, RAX, RBP, ra.vreg_spill_off[vc])
+                load_gpr_into(mut a, ra, vc, RAX)
                 emit_store_mw_reg(mut a, mw, SCRATCH_GPR, 0, RAX)
                 pop_r(mut a, RAX)
             }
@@ -1618,6 +2020,9 @@ fn isel_call(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64, is_tail: bo
                 if ty == MT_V256 { vmovdqu_my(mut a, RSP, off, ax) }
                 else if ty == MT_V128 { vmovdqu_mx(mut a, RSP, off, ax) }
                 else { movsd_mx(mut a, RSP, off, ax) }
+            } else if ra.vreg_remat_kind[av] == 1 {
+                mov_ri64(mut a, SCRATCH_GPR, ra.vreg_remat_val[av])
+                mov_mr(mut a, RSP, off, SCRATCH_GPR)
             } else {
                 let ar = load_gpr(mut a, ra, av, SCRATCH_GPR)
                 mov_mr(mut a, RSP, off, ar)
@@ -1755,15 +2160,15 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         if aloc >= 0 && bloc >= 0 {
             mov_mr(mut a, aloc, 0, bloc)
         } else if aloc >= 0 {
-            mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[vb])
+            load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
             mov_mr(mut a, aloc, 0, SCRATCH_GPR)
         } else if bloc >= 0 {
-            mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[va])
+            load_gpr_into(mut a, ra, va, SCRATCH_GPR)
             mov_mr(mut a, SCRATCH_GPR, 0, bloc)
         } else {
             push_r(mut a, RAX)
-            mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[va])
-            mov_rm(mut a, RAX, RBP, ra.vreg_spill_off[vb])
+            load_gpr_into(mut a, ra, va, SCRATCH_GPR)
+            load_gpr_into(mut a, ra, vb, RAX)
             mov_mr(mut a, SCRATCH_GPR, 0, RAX)
             pop_r(mut a, RAX)
         }
@@ -1785,7 +2190,7 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             let dloc = if dst >= 0 { ra.vreg_loc[dst] } else { -1 }
             if dloc != RAX { push_r(mut a, RAX) }
             load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
-            mov_rm(mut a, RAX, RBP, ra.vreg_spill_off[va])
+            load_gpr_into(mut a, ra, va, RAX)
             if op == MOP_ATOMIC_XADD {
                 lock_xadd_mr(mut a, RAX, 0, SCRATCH_GPR)
             } else {
@@ -1836,7 +2241,7 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             } else {
                 push_r(mut a, RAX)
                 load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
-                mov_rm(mut a, RAX, RBP, ra.vreg_spill_off[va])
+                load_gpr_into(mut a, ra, va, RAX)
                 if op == MOP_ATOMIC_AND { lock_and_mr(mut a, RAX, 0, SCRATCH_GPR) }
                 else if op == MOP_ATOMIC_OR { lock_or_mr(mut a, RAX, 0, SCRATCH_GPR) }
                 else { lock_xor_mr(mut a, RAX, 0, SCRATCH_GPR) }
@@ -1930,13 +2335,13 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             let dr = dst_gpr_or(ra, dst, SCRATCH_GPR)
             if dr != SCRATCH_GPR {
                 load_gpr_into(mut a, ra, va, dr)
-                mov_rm(mut a, SCRATCH_GPR, RBP, ra.vreg_spill_off[vb])
+                load_gpr_into(mut a, ra, vb, SCRATCH_GPR)
                 if op == MOP_CRC32_U64 { crc32_r64_r64(mut a, dr, SCRATCH_GPR) }
                 else { crc32_r64_r8(mut a, dr, SCRATCH_GPR) }
             } else {
                 push_r(mut a, RAX)
                 load_gpr_into(mut a, ra, va, SCRATCH_GPR)
-                mov_rm(mut a, RAX, RBP, ra.vreg_spill_off[vb])
+                load_gpr_into(mut a, ra, vb, RAX)
                 if op == MOP_CRC32_U64 { crc32_r64_r64(mut a, SCRATCH_GPR, RAX) }
                 else { crc32_r64_r8(mut a, SCRATCH_GPR, RAX) }
                 mov_mr(mut a, RBP, ra.vreg_spill_off[dst], SCRATCH_GPR)
@@ -1950,14 +2355,17 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
        op == MOP_SHA256MSG1 || op == MOP_SHA256MSG2
     {
         if dst < 0 { return }
+        let dloc = ra.vreg_loc[dst]
+        let bloc = ra.vreg_loc[vb]
+        let dx = if dloc >= 0 && dloc != bloc { dloc } else { SCRATCH_XMM0 }
         let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
-        load_xmm_into(mut a, m, ra, va, SCRATCH_XMM0)
-        if op == MOP_AESENC { aesenc(mut a, SCRATCH_XMM0, bx) }
-        else if op == MOP_AESENCLAST { aesenclast(mut a, SCRATCH_XMM0, bx) }
-        else if op == MOP_PCLMUL { pclmulqdq(mut a, SCRATCH_XMM0, bx, m.in_imm[iid]) }
-        else if op == MOP_SHA256MSG1 { sha256msg1(mut a, SCRATCH_XMM0, bx) }
-        else { sha256msg2(mut a, SCRATCH_XMM0, bx) }
-        store_xmm(mut a, m, ra, dst, SCRATCH_XMM0)
+        load_xmm_into(mut a, m, ra, va, dx)
+        if op == MOP_AESENC { aesenc(mut a, dx, bx) }
+        else if op == MOP_AESENCLAST { aesenclast(mut a, dx, bx) }
+        else if op == MOP_PCLMUL { pclmulqdq(mut a, dx, bx, m.in_imm[iid]) }
+        else if op == MOP_SHA256MSG1 { sha256msg1(mut a, dx, bx) }
+        else { sha256msg2(mut a, dx, bx) }
+        store_xmm(mut a, m, ra, dst, dx)
         return
     }
 
@@ -1973,15 +2381,20 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     if op == MOP_SHA256RNDS2 {
         if dst < 0 { return }
         let dloc = ra.vreg_loc[dst]
-        let need_save_x0 = vc >= 0 && dloc != XMM0
+        let bloc = ra.vreg_loc[vb]
+        let cloc = if vc >= 0 { ra.vreg_loc[vc] } else { -1 }
+        let need_load_x0 = vc >= 0 && cloc != XMM0
+        let need_save_x0 = need_load_x0 && dloc != XMM0
+        let in_place = dloc >= 0 && dloc != bloc && !(vc >= 0 && dloc == XMM0) && !(need_load_x0 && dloc == cloc)
+        let dx = if in_place { dloc } else { SCRATCH_XMM0 }
         if need_save_x0 {
             // SCRATCH_XMM1 may be needed for a spilled second operand.
             if ra.uses_ymm { vmovdqu_yy(mut a, SCRATCH_XMM2, YMM0) }
             else { vmovdqu_xx(mut a, SCRATCH_XMM2, XMM0) }
         }
-        load_xmm_into(mut a, m, ra, va, SCRATCH_XMM0)
+        load_xmm_into(mut a, m, ra, va, dx)
         var bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
-        if vc >= 0 {
+        if need_load_x0 {
             // If `b` was in XMM0, move `b` aside before setting XMM0 = wk
             if bx == XMM0 && !need_save_x0 {
                 vmovdqu_xx(mut a, SCRATCH_XMM1, XMM0)
@@ -1991,12 +2404,12 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             }
             load_xmm_into(mut a, m, ra, vc, XMM0)
         }
-        sha256rnds2(mut a, SCRATCH_XMM0, bx)
+        sha256rnds2(mut a, dx, bx)
         if need_save_x0 {
             if ra.uses_ymm { vmovdqu_yy(mut a, YMM0, SCRATCH_XMM2) }
             else { vmovdqu_xx(mut a, XMM0, SCRATCH_XMM2) }
         }
-        store_xmm(mut a, m, ra, dst, SCRATCH_XMM0)
+        store_xmm(mut a, m, ra, dst, dx)
         return
     }
 
@@ -2089,10 +2502,10 @@ fn isel_vector_shift(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         // A constant count splat (e.g. extracting high nibbles) only needs
         // one masked word shift regardless of the number of lanes.
         let db = m.vreg_def[vb]
-        if db >= 0 && m.in_op[db] == MOP_VSPLAT {
+        if db >= 0 && m.in_dead[db] == 0 && m.in_op[db] == MOP_VSPLAT {
             let scalar = m.in_a[db]
             let ds = m.vreg_def[scalar]
-            if ds >= 0 && m.in_op[ds] == MOP_CONST_I64 {
+            if ds >= 0 && m.in_dead[ds] == 0 && m.in_op[ds] == MOP_CONST_I64 {
                 emit_byte_shift(mut a, wide, left, dx, ax, m.in_imm[ds] & 7)
                 store_xmm(mut a, m, ra, dst, dx)
                 return
@@ -2113,6 +2526,31 @@ fn isel_vector_shift(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             i += 1
         }
     } else {
+        // Fast path: uniform constant shift count -> single immediate shift instruction!
+        let db = m.vreg_def[vb]
+        if db >= 0 && m.in_dead[db] == 0 && m.in_op[db] == MOP_VSPLAT {
+            let scalar = m.in_a[db]
+            let ds = m.vreg_def[scalar]
+            if ds >= 0 && m.in_dead[ds] == 0 && m.in_op[ds] == MOP_CONST_I64 {
+                let cnt = m.in_imm[ds] & (bytes * 8 - 1)
+                if bytes == 4 {
+                    vpshiftd_imm(mut a, wide, left, arith, dx, ax, cnt)
+                } else if arith {
+                    if wide { vpxor(mut a, SCRATCH_XMM2, SCRATCH_XMM2, SCRATCH_XMM2) }
+                    else { vpxor_128(mut a, SCRATCH_XMM2, SCRATCH_XMM2, SCRATCH_XMM2) }
+                    vpcmpq(mut a, wide, true, SCRATCH_XMM2, SCRATCH_XMM2, ax)
+                    if wide { vpxor(mut a, SCRATCH_XMM0, ax, SCRATCH_XMM2) }
+                    else { vpxor_128(mut a, SCRATCH_XMM0, ax, SCRATCH_XMM2) }
+                    vpshiftq_imm(mut a, wide, false, SCRATCH_XMM0, SCRATCH_XMM0, cnt)
+                    if wide { vpxor(mut a, dx, SCRATCH_XMM0, SCRATCH_XMM2) }
+                    else { vpxor_128(mut a, dx, SCRATCH_XMM0, SCRATCH_XMM2) }
+                } else {
+                    vpshiftq_imm(mut a, wide, left, dx, ax, cnt)
+                }
+                store_xmm(mut a, m, ra, dst, dx)
+                return
+            }
+        }
         // Mask counts to Grace's lane width; x86 saturates unmasked counts.
         let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
         mov_ri64(mut a, SCRATCH_GPR, bytes * 8 - 1)
@@ -2270,6 +2708,7 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     if dst < 0 { return }
 
     if op == MOP_VSPLAT {
+        if ra.vreg_loc[dst] < 0 && ra.vreg_spill_off[dst] == 0 { return }
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
         // Put scalar into low lane of SCRATCH_XMM0
         if x64_ty_is_xmm(m.vreg_ty[va]) {
@@ -2340,7 +2779,11 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
         let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
         let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
         let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
-        if vsub_lane_bytes(sub) == 1 {
+        if imm == 1 {
+            vpmullw(mut a, is_256, dx, ax, bx)
+        } else if imm == 2 {
+            vpmulhuw(mut a, is_256, dx, ax, bx)
+        } else if vsub_lane_bytes(sub) == 1 {
             // Multiply even bytes in place and odd bytes after a word shift.
             vpmullw(mut a, is_256, SCRATCH_XMM2, ax, bx)
             vpshiftw(mut a, is_256, true, SCRATCH_XMM2, SCRATCH_XMM2, 8)
@@ -2614,6 +3057,16 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
             vshufps_128(mut a, dx, ax, bx, imm)
         } else if sub == VSUB_F32X8 {
             vshufps(mut a, dx, ax, bx, imm)
+        } else if sub == VSUB_I32X4 {
+            vpshufd_128(mut a, dx, ax, imm)
+        } else if sub == VSUB_I64X2 {
+            vpalignr_128(mut a, dx, ax, bx, imm)
+        } else if sub == VSUB_I64X4 {
+            if imm == 0 {
+                if dx != ax { vmovdqu_xx(mut a, dx, ax) }
+            } else {
+                vextracti128(mut a, dx, ax, 1)
+            }
         } else if is_256 {
             vpshufb(mut a, dx, ax, bx)
         } else {
@@ -2624,6 +3077,15 @@ fn isel_simd_op(mut a: X64Asm, m: MirMod, ra: RegAllocResult, iid: i64) {
     }
 
     if op == MOP_VMADDUBSW || op == MOP_VMADDWD {
+        if imm == 1 {
+            let ax = load_xmm(mut a, m, ra, va, SCRATCH_XMM0)
+            let bx = load_xmm(mut a, m, ra, vb, SCRATCH_XMM1)
+            let dx = dst_xmm_or(ra, dst, SCRATCH_XMM0)
+            if op == MOP_VMADDUBSW { vpmaddubsw(mut a, dx, ax, bx) }
+            else { vpmaddwd(mut a, dx, ax, bx) }
+            store_xmm(mut a, m, ra, dst, dx)
+            return
+        }
         // Widen before multiplication. Direct VPMADDUBSW would saturate sums
         // outside [-32768, 32767] even though the API returns i32 lanes.
         let signed = op == MOP_VMADDWD
@@ -2972,11 +3434,28 @@ fn emit_cond_branch_with_phis(
     }
 }
 
+fn is_pure_br_icmp_hdr(m: MirMod, bb: i64) -> bool {
+    let hterm = m.bb_last[bb]
+    if hterm < 0 || m.in_op[hterm] != MOP_BR_ICMP { return false }
+    let tbb = mir_unpack_true_bb(m.in_imm[hterm])
+    let fbb = mir_unpack_false_bb(m.in_imm[hterm])
+    if tbb == fbb { return false }
+    var hi = m.bb_first[bb]
+    while hi >= 0 && hi != hterm {
+        let hop = m.in_op[hi]
+        if hop != MOP_PHI && hop != MOP_NOP { return false }
+        hi = m.in_next[hi]
+    }
+    true
+}
+
 fn isel_terminator(
     mut a: X64Asm,
     m: MirMod,
+    cfg: MirCfg,
     ra: RegAllocResult,
     bb: i64,
+    cur_rpo: i64,
     next_bb: i64,
     iid: i64,
     rpo_idx: HashMap,
@@ -2987,6 +3466,20 @@ fn isel_terminator(
     if op == MOP_JMP {
         let tgt = m.in_imm[iid]
         emit_phi_edge_copies(mut a, m, ra, bb, tgt)
+        // Bottom-test folding on loop back-edges: if `tgt` is a pure `PHI + BR_ICMP`
+        // loop header, duplicate its compare+branch directly at the latch to eliminate
+        // the unconditional back-edge `jmp` and turn the loop into bottom-tested form.
+        if tgt != next_bb && tgt != bb && cfg.loop_depth[cur_rpo] > 0 {
+            let tr = rpo_idx.get_or(tgt, -1)
+            if tr >= 0 && cfg.is_loop_hdr[tr] != 0 && is_pure_br_icmp_hdr(m, tgt) {
+                let hterm = m.bb_last[tgt]
+                let tbb = mir_unpack_true_bb(m.in_imm[hterm])
+                let fbb = mir_unpack_false_bb(m.in_imm[hterm])
+                let xcc = emit_icmp_flags(mut a, m, ra, m.in_a[hterm], m.in_b[hterm], m.in_sub[hterm])
+                emit_cond_branch_with_phis(mut a, m, ra, tgt, next_bb, xcc, tbb, fbb, rpo_idx, bb_lbls)
+                return
+            }
+        }
         if tgt != next_bb {
             jmp_lbl(mut a, bb_lbls[rpo_idx.get_or(tgt, -1)])
         }
@@ -3076,6 +3569,37 @@ pub fn x64_codegen_fn(mut a: X64Asm, m: MirMod, fid: i64) {
     x64_codegen_fn_into(mut a, m, fid, mut ra)
 }
 
+fn vreg_used_outside_sel_chain(m: MirMod, cfg: MirCfg, v: i64, first_sel: i64, after_sel: i64) -> bool {
+    var ri: i64 = 0
+    while ri < cfg.n_rpo {
+        var cur = m.bb_first[cfg.rpo[ri]]
+        while cur >= 0 {
+            if cur == first_sel {
+                cur = after_sel
+                continue
+            }
+            let op = m.in_op[cur]
+            let mask = mir_op_vreg_mask(op)
+            if (mask & 1) != 0 && m.in_a[cur] == v { return true }
+            if (mask & 2) != 0 && m.in_b[cur] == v { return true }
+            if (mask & 4) != 0 && m.in_c[cur] == v { return true }
+            if (mask & 8) != 0 {
+                let st = m.in_aux_start[cur]
+                let ln = m.in_aux_len[cur]
+                var k: i64 = 0
+                while k < ln {
+                    let av = if op == MOP_PHI { m.aux_b[st + k] } else { m.aux_a[st + k] }
+                    if av == v { return true }
+                    k += 1
+                }
+            }
+            cur = m.in_next[cur]
+        }
+        ri += 1
+    }
+    false
+}
+
 fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResult) {
     let cfg = mir_analyze_cfg(m, fid, CFG_LOOPS)
     x64_regalloc_target_into(m, cfg, a.darwin, mut ra)
@@ -3093,20 +3617,86 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
         r += 1
     }
 
-    // Emit function prologue & ABI parameter unpacking
-    emit_prologue(mut a, m, fid, ra)
+    // Emit function prologue & ABI parameter unpacking (with shrink-wrapped early return)
+    emit_prologue(mut a, m, fid, cfg, ra)
 
-    // Emit every reachable block in canonical RPO order
+    // Build block emission order: sink cold trap blocks (`MOP_UNREACHABLE`) and
+    // cold slow-path call blocks inside loops (e.g. `grace_vec_grow`) to the end
+    // so hot fast paths fall straight through in dense L1i cache lines.
+    var bb_has_call = Vec[i64].zeroed(n_rpo)
+    var is_cold = Vec[i64].zeroed(n_rpo)
+    var align_body = Vec[i64].zeroed(n_rpo)
     r = 0
     while r < n_rpo {
         let bb = cfg.rpo[r]
-        let next_bb = if r + 1 < n_rpo { cfg.rpo[r + 1] } else { -1 }
-
-        // Align natural loop headers (and blocks with loop_depth > 0 that are headers) to 16 bytes
-        if r > 0 && (cfg.is_loop_hdr[r] != 0 || m.bb_loop_depth[bb] > 0) {
-            if cfg.is_loop_hdr[r] != 0 {
-                x64_align(mut a, 16)
+        var ci = m.bb_first[bb]
+        while ci >= 0 {
+            let cop = m.in_op[ci]
+            if cop == MOP_CALL || cop == MOP_CALL_IND || cop == MOP_CALL_EXT {
+                bb_has_call[r] = 1
+                break
             }
+            ci = m.in_next[ci]
+        }
+        if r > 0 {
+            let term = m.bb_last[bb]
+            if term >= 0 && m.in_op[term] == MOP_UNREACHABLE {
+                is_cold[r] = 1
+            }
+        }
+        // Align the in-loop body successor of a pure `PHI + BR_ICMP` loop header
+        // so bottom-tested back-edge branches land on a 16-byte boundary.
+        if cfg.is_loop_hdr[r] != 0 && is_pure_br_icmp_hdr(m, bb) {
+            let hterm = m.bb_last[bb]
+            let tbb = mir_unpack_true_bb(m.in_imm[hterm])
+            let fbb = mir_unpack_false_bb(m.in_imm[hterm])
+            let tr = cfg.bb_to_rpo.get_or(tbb, -1)
+            let fr = cfg.bb_to_rpo.get_or(fbb, -1)
+            if tr > 0 && cfg.loop_depth[tr] >= cfg.loop_depth[r] { align_body[tr] = 1 }
+            if fr > 0 && cfg.loop_depth[fr] >= cfg.loop_depth[r] { align_body[fr] = 1 }
+        }
+        r += 1
+    }
+    r = 1
+    while r < n_rpo {
+        if is_cold[r] == 0 && bb_has_call[r] != 0 && cfg.loop_depth[r] > 0 &&
+           cfg.is_loop_hdr[r] == 0 && cfg.pred_len[r] == 1
+        {
+            let pr = cfg.preds[cfg.pred_start[r]]
+            if cfg.loop_depth[pr] == cfg.loop_depth[r] && cfg.succ_len[pr] == 2 {
+                let s0 = cfg.succs[cfg.succ_start[pr]]
+                let s1 = cfg.succs[cfg.succ_start[pr] + 1]
+                let sib = if s0 == r { s1 } else { s0 }
+                if sib != r && cfg.loop_depth[sib] == cfg.loop_depth[r] && bb_has_call[sib] == 0 {
+                    is_cold[r] = 1
+                }
+            }
+        }
+        r += 1
+    }
+
+    var emit_order = Vec[i64].with_capacity(n_rpo)
+    r = 0
+    while r < n_rpo {
+        if is_cold[r] == 0 { emit_order.push(r) }
+        r += 1
+    }
+    r = 0
+    while r < n_rpo {
+        if is_cold[r] != 0 { emit_order.push(r) }
+        r += 1
+    }
+
+    // Emit every reachable block in hot-first order
+    var ei: i64 = 0
+    while ei < n_rpo {
+        r = emit_order[ei]
+        let bb = cfg.rpo[r]
+        let next_bb = if ei + 1 < n_rpo { cfg.rpo[emit_order[ei + 1]] } else { -1 }
+
+        // Align natural loop headers and bottom-tested loop bodies to 16 bytes
+        if r > 0 && is_cold[r] == 0 && (cfg.is_loop_hdr[r] != 0 || align_body[r] != 0) {
+            x64_align(mut a, 16)
         }
         x64_bind_label(mut a, bb_lbls[r])
 
@@ -3125,6 +3715,78 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
             } else if op == MOP_ADD || op == MOP_SUB || op == MOP_MUL ||
                       op == MOP_AND || op == MOP_OR || op == MOP_XOR
             {
+                // Fuse adjacent `MOP_AND(x, imm32)` + `MOP_ICMP(and_v, 0)` + GPR `MOP_SELECT` chain
+                // (or `MOP_BR_ICMP(and_v, 0)` without PHI copies) directly into `test r, imm32`!
+                if op == MOP_AND && m.in_dst[iid] >= 0 {
+                    let adst = m.in_dst[iid]
+                    let folded = x64_imm_operand(m, MOP_AND, m.in_a[iid], m.in_b[iid])
+                    let nxt_i = m.in_next[iid]
+                    if folded != 0 && nxt_i >= 0 {
+                        let x_v = if folded == 1 { m.in_b[iid] } else { m.in_a[iid] }
+                        let imm_v = if folded == 1 { m.in_a[iid] } else { m.in_b[iid] }
+                        let mask_imm = const_i64_val(m, imm_v)
+                        let nop = m.in_op[nxt_i]
+                        if (nop == MOP_ICMP || nop == MOP_BR_ICMP) &&
+                           (m.in_sub[nxt_i] == CC_EQ || m.in_sub[nxt_i] == CC_NE) &&
+                           m.in_a[nxt_i] == adst &&
+                           x64_imm_operand(m, MOP_ICMP, m.in_a[nxt_i], m.in_b[nxt_i]) == 2 &&
+                           const_i64_val(m, m.in_b[nxt_i]) == 0
+                        {
+                            let xcc = if m.in_sub[nxt_i] == CC_EQ { XCC_E } else { XCC_NE }
+                            if nop == MOP_ICMP && m.in_dst[nxt_i] >= 0 {
+                                let cdst = m.in_dst[nxt_i]
+                                let first_sel = m.in_next[nxt_i]
+                                var scan = first_sel
+                                var chain_len: i64 = 0
+                                while scan >= 0 && m.in_op[scan] == MOP_SELECT &&
+                                      m.in_a[scan] == cdst && m.in_b[scan] != cdst && m.in_c[scan] != cdst &&
+                                      m.in_b[scan] != adst && m.in_c[scan] != adst &&
+                                      m.in_dst[scan] >= 0 && !x64_ty_is_xmm(m.in_ty[scan]) &&
+                                      ra.vreg_loc[m.in_dst[scan]] >= 0
+                                {
+                                    chain_len += 1
+                                    scan = m.in_next[scan]
+                                }
+                                if chain_len > 0 &&
+                                   !vreg_used_outside_sel_chain(m, cfg, adst, nxt_i, first_sel) &&
+                                   !vreg_used_outside_sel_chain(m, cfg, cdst, first_sel, scan)
+                                {
+                                    let xr = load_gpr(mut a, ra, x_v, SCRATCH_GPR)
+                                    test_ri(mut a, xr, mask_imm)
+                                    var si = first_sel
+                                    while si != scan {
+                                        emit_gpr_select_with_flags(mut a, ra, xcc, m.in_dst[si], m.in_b[si], m.in_c[si])
+                                        si = m.in_next[si]
+                                    }
+                                    iid = scan
+                                    continue
+                                }
+                            } else if nop == MOP_BR_ICMP {
+                                let tbb = mir_unpack_true_bb(m.in_imm[nxt_i])
+                                let fbb = mir_unpack_false_bb(m.in_imm[nxt_i])
+                                if !phi_edge_needs_copy(m, ra, bb, tbb) &&
+                                   !phi_edge_needs_copy(m, ra, bb, fbb) &&
+                                   !vreg_used_outside_sel_chain(m, cfg, adst, nxt_i, m.in_next[nxt_i])
+                                {
+                                    let xr = load_gpr(mut a, ra, x_v, SCRATCH_GPR)
+                                    test_ri(mut a, xr, mask_imm)
+                                    let t_lbl = bb_lbls[cfg.bb_to_rpo.get_or(tbb, 0)]
+                                    let f_lbl = bb_lbls[cfg.bb_to_rpo.get_or(fbb, 0)]
+                                    if fbb == next_bb {
+                                        jcc_lbl(mut a, xcc, t_lbl)
+                                    } else if tbb == next_bb {
+                                        jcc_lbl(mut a, xcc_invert(xcc), f_lbl)
+                                    } else {
+                                        jcc_lbl(mut a, xcc, t_lbl)
+                                        jmp_lbl(mut a, f_lbl)
+                                    }
+                                    iid = m.in_next[nxt_i]
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
                 isel_int_binop(mut a, m, ra, iid)
             } else if op == MOP_SDIV || op == MOP_SREM || op == MOP_UDIV ||
                       op == MOP_UREM || op == MOP_MULHI_U
@@ -3135,15 +3797,61 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
             {
                 isel_int_shift(mut a, m, ra, iid)
             } else if (op >= MOP_NEG && op <= MOP_BSWAP) || (op >= MOP_SADD_SAT && op <= MOP_SMUL_OVF) {
+                if (op == MOP_SADD_OVF || op == MOP_SSUB_OVF || op == MOP_SMUL_OVF) && m.in_dst[iid] >= 0 {
+                    let odst = m.in_dst[iid]
+                    let nxt_i = m.in_next[iid]
+                    if nxt_i >= 0 && m.in_op[nxt_i] == MOP_BR && m.in_a[nxt_i] == odst &&
+                       !vreg_used_outside_sel_chain(m, cfg, odst, nxt_i, m.in_next[nxt_i])
+                    {
+                        let tbb = m.in_b[nxt_i]
+                        let fbb = m.in_c[nxt_i]
+                        if tbb == fbb {
+                            emit_phi_edge_copies(mut a, m, ra, bb, tbb)
+                            if tbb != next_bb {
+                                jmp_lbl(mut a, bb_lbls[cfg.bb_to_rpo.get_or(tbb, -1)])
+                            }
+                        } else {
+                            emit_ovf_flags(mut a, m, ra, op, m.in_a[iid], m.in_b[iid])
+                            emit_cond_branch_with_phis(mut a, m, ra, bb, next_bb, XCC_O, tbb, fbb, cfg.bb_to_rpo, bb_lbls)
+                        }
+                        iid = m.in_next[nxt_i]
+                        continue
+                    }
+                }
                 isel_int_unary_sat_ovf(mut a, m, ra, iid)
             } else if op == MOP_ICMP || op == MOP_SELECT {
+                // Fuse `MOP_ICMP` + consecutive GPR `MOP_SELECT` chain into direct `cmp/test` + `cmovcc`!
+                if op == MOP_ICMP && m.in_dst[iid] >= 0 {
+                    let cdst = m.in_dst[iid]
+                    let first_sel = m.in_next[iid]
+                    var scan = first_sel
+                    var chain_len: i64 = 0
+                    while scan >= 0 && m.in_op[scan] == MOP_SELECT &&
+                          m.in_a[scan] == cdst && m.in_b[scan] != cdst && m.in_c[scan] != cdst &&
+                          m.in_dst[scan] >= 0 && !x64_ty_is_xmm(m.in_ty[scan]) &&
+                          ra.vreg_loc[m.in_dst[scan]] >= 0
+                    {
+                        chain_len += 1
+                        scan = m.in_next[scan]
+                    }
+                    if chain_len > 0 && !vreg_used_outside_sel_chain(m, cfg, cdst, first_sel, scan) {
+                        let xcc = emit_icmp_flags(mut a, m, ra, m.in_a[iid], m.in_b[iid], m.in_sub[iid])
+                        var si = first_sel
+                        while si != scan {
+                            emit_gpr_select_with_flags(mut a, ra, xcc, m.in_dst[si], m.in_b[si], m.in_c[si])
+                            si = m.in_next[si]
+                        }
+                        iid = scan
+                        continue
+                    }
+                }
                 isel_icmp_select(mut a, m, ra, iid)
             } else if op >= MOP_FADD && op <= MOP_F32_TO_F16 {
                 isel_float_op(mut a, m, ra, iid)
             } else if op >= MOP_LOAD && op <= MOP_PREFETCH {
                 isel_mem_op(mut a, m, ra, iid)
             } else if op >= MOP_JMP && op <= MOP_UNREACHABLE {
-                isel_terminator(mut a, m, ra, bb, next_bb, iid, cfg.bb_to_rpo, bb_lbls)
+                isel_terminator(mut a, m, cfg, ra, bb, r, next_bb, iid, cfg.bb_to_rpo, bb_lbls)
             } else if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT {
                 isel_call(mut a, m, ra, iid, false)
             } else if op >= MOP_SYSCALL && op <= MOP_SET_THREAD_PTR {
@@ -3153,7 +3861,7 @@ fn x64_codegen_fn_into(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResul
             }
             iid = m.in_next[iid]
         }
-        r += 1
+        ei += 1
     }
 
     x64_patch_labels(mut a)

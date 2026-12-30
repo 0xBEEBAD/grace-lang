@@ -8,6 +8,8 @@
 //! The caller retains the record, closure and TLS until os_thread_join returns.
 //! Wait and wake operations use the low 32 bits of aligned 64-bit words.
 
+use std.simd.{u8x32}
+
 // Offsets in the shared join record. The two platform words contain stack
 // mapping information on Linux or native thread handles on other systems.
 pub const RT_THREAD_ID: i64 = 0
@@ -125,21 +127,29 @@ pub fn rt_count_byte(ptr: i64, len: i64, needle: i64) -> i64 {
 }
 
 /// Returns the byte length of NUL-terminated string `s` (0 if `s == 0`).
-/// Aligns to 8 bytes first so 64-bit SWAR loads never cross a page boundary.
+/// Uses a page-safe unaligned 32-byte AVX2 head load for short strings, then
+/// 32-byte aligned 256-bit SIMD scans so loads never cross an unmapped page.
+@hot
 pub fn rt_cstr_len(s: i64) -> i64 {
     if s == 0 { return 0 }
     var p: i64 = s
-    while (p & 7) != 0 {
-        if __mem.load_u8(p, 0) == 0 { return p - s }
-        p += 1
+    let vz = u8x32.zero()
+    if (p & 4095) <= 4064 {
+        let m0 = __mem.load_u8x32(p, 0).eq(vz).bitmask()
+        if m0 != 0 { return __cpu.ctz(m0) }
+        p = (p + 32) & (~31)
+    } else {
+        while (p & 31) != 0 {
+            if __mem.load_u8(p, 0) == 0 { return p - s }
+            p += 1
+        }
     }
     while true {
-        let w = __mem.load_i64(p, 0)
-        let z = (w - RT_SWAR_ONES) & (~w) & RT_SWAR_HI1
-        if z != 0 {
-            return (p - s) + (__cpu.ctz(z) >> 3)
+        let m = __mem.load_u8x32(p, 0).eq(vz).bitmask()
+        if m != 0 {
+            return (p - s) + __cpu.ctz(m)
         }
-        p += 8
+        p += 32
     }
     0
 }

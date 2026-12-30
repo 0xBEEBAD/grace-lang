@@ -137,6 +137,7 @@ pub fn os_write_all(fd: i64, ptr: i64, len: i64) -> i64 {
 
 pub fn os_getrandom(ptr: i64, len: i64) -> i64 { grace_js_random(ptr, len) }
 pub fn os_exit(code: i64) { grace_js_exit(code) }
+pub fn os_has_arm64_sha2() -> bool { false }
 pub fn os_monotonic_ns() -> i64 { grace_js_monotonic_ns() }
 pub fn os_thread_id() -> i64 { 1 }
 

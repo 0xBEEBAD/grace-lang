@@ -23,7 +23,8 @@ use std.rt_json_write.{json_push_escaped}
 use std.bits
 use std.math
 use std.hint
-use std.simd.{u8x32}
+use std.simd.{u8x16, u8x32}
+use std.rt_common.{rt_memcmp}
 
 // ---------------------------------------------------------------------------
 // 8-Byte Flat-Tape Tag & Packing Constants
@@ -1127,15 +1128,750 @@ fn serialize_tape(doc: PureJsonDoc, indent: i64) -> str {
     sb.finish()
 }
 
+@cold
+fn ensure_tape_room(mut tape: Vec, tape_hdr: i64, cur_len: i64) {
+    __mem.store_i64(tape_hdr, 8, cur_len)
+    let cap = __mem.load_i64(tape_hdr, 16)
+    let need = cur_len + 8
+    var ncap = if cap < 64 { 64 } else { cap * 2 }
+    while ncap < need { ncap = ncap * 2 }
+    tape.reserve(ncap - cur_len)
+}
+
+// Container stack frame word layout:
+//   bits 60..63: exact final tape tag (`T_OBJECT = 6` or `T_ARRAY = 5`; always != 0 when open!)
+//                bit 61 (`(frame >> 61) & 1 != 0`) distinguishes object (6=0110) vs array (5=0101)
+//   bits 30..58: element / key-value pair count (incremented by `1 << 30`)
+//   bits  0..29: container header tape index `id`
+// Closing a container packs the final tape word in 2 ops: `(frame & -1073741824) | next_idx`!
+const FRAME_ARR_HDR: i64 = 0x5000000000000000       // T_ARRAY << 60
+const FRAME_OBJ_HDR: i64 = 0x6000000000000000       // T_OBJECT << 60
+const FRAME_CNT_MASK: i64 = -1073741824             // 0xFFFFFFFFC0000000 (imm32: clears bits 0..29)
+const WS_BITMASK: i64    = 0x100002600              // bits 9 (\t), 10 (\n), 13 (\r), 32 (' ')
+
+// Zero-call, zero-spill NUL-sentinel fast-path leaf parser.
+// Preconditions:
+//   - `src_ptr` is NUL-terminated at `src_ptr[slen] == 0` (`end_m16 = src_ptr + slen - 16`)
+//   - `stk_base[0] == 0` (bottom sentinel so `top_frame == 0` iff `sp == 0`)
+//   - `state_ptr` layout (40B): [0]=p, [8]=tlen, [16]=sp, [24]=stk_base, [32]=stk_lim
+// Structured so peak linear-scan live GPRs stays <= 13 everywhere (zero hot-loop spills!):
+//   - Cold paths `return` directly instead of merging via `break` PHIs at function end
+//   - `tp += 8` happens ONCE after value dispatch (eliminating 8 overlapping `tp` intervals)
+//   - `{}` / `[]` / whitespace / escapes / floats / negative / long strings hand off to `parse_doc_body`
+@hot
+fn parse_fast_leaf(src_ptr: i64, end_m16: i64, tptr: i64, tlim: i64, state_ptr: i64) -> i64 {
+    let v_q = u8x16.splat(34)
+    let v_bs = u8x16.splat(92)
+    let v_31 = u8x16.splat(31)
+
+    var cur = src_ptr + __mem.load_i64(state_ptr, 0)
+    var tp = tptr + (__mem.load_i64(state_ptr, 8) << 3)
+    var stk = __mem.load_i64(state_ptr, 24) + (__mem.load_i64(state_ptr, 16) << 3)
+    var top_frame = __mem.load_i64(stk)
+
+    while true {
+        if tp >= tlim {
+            __mem.store_i64(stk, top_frame)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+            __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+            return 1
+        }
+        let c = __mem.load_u8(cur)
+        if c == 34 {
+            let cstart = cur + 1
+            if cstart > end_m16 {
+                __mem.store_i64(stk, top_frame)
+                __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                return 2
+            }
+            let ch0 = __mem.load_u8x16(cstart, 0)
+            let bm0 = (ch0.eq(v_q) | ch0.eq(v_bs) | ch0.le(v_31)).bitmask()
+            if bm0 == 0 {
+                __mem.store_i64(stk, top_frame)
+                __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                return 2
+            }
+            let slen = __cpu.ctz(bm0)
+            let q = cstart + slen
+            if __mem.load_u8(q) != 34 {
+                __mem.store_i64(stk, top_frame)
+                __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                return 2
+            }
+            __mem.store_i64(tp, (T_STR << 60) | ((cstart - src_ptr) << 28) | slen)
+            cur = q + 1
+        } else {
+            if c == 123 {
+                if stk >= __mem.load_i64(state_ptr, 32) {
+                    __mem.store_i64(stk, top_frame)
+                    __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                    __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                    __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                    return 0 - ERR_MAX_DEPTH
+                }
+                if __mem.load_u8(cur + 1) == 34 {
+                    let kstart = cur + 2
+                    if kstart <= end_m16 {
+                        let ch0 = __mem.load_u8x16(kstart, 0)
+                        let bm0 = (ch0.eq(v_q) | ch0.eq(v_bs) | ch0.le(v_31)).bitmask()
+                        if bm0 != 0 {
+                            let klen = __cpu.ctz(bm0)
+                            let q = kstart + klen
+                            if __mem.load_u8(q) == 34 {
+                                let id = (tp - tptr) >> 3
+                                __mem.store_i64(tp, 0)
+                                __mem.store_i64(tp, 8, (T_STR << 60) | ((kstart - src_ptr) << 28) | klen)
+                                __mem.store_i64(stk, top_frame)
+                                stk += 8
+                                top_frame = FRAME_OBJ_HDR | id
+                                tp += 16
+                                cur = q + 1
+                                if __mem.load_u8(cur) == 58 {
+                                    cur += 1
+                                    continue
+                                }
+                                __mem.store_i64(stk, top_frame)
+                                __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                                __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                                __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                                return 8
+                            }
+                        }
+                    }
+                }
+                __mem.store_i64(stk, top_frame)
+                __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                return 6
+            }
+            if c == 91 {
+                if stk >= __mem.load_i64(state_ptr, 32) {
+                    __mem.store_i64(stk, top_frame)
+                    __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                    __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                    __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                    return 0 - ERR_MAX_DEPTH
+                }
+                let fc = __mem.load_u8(cur + 1)
+                if fc <= 32 || fc == 93 {
+                    __mem.store_i64(stk, top_frame)
+                    __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                    __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                    __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                    return 7
+                }
+                let id = (tp - tptr) >> 3
+                __mem.store_i64(tp, 0)
+                tp += 8
+                __mem.store_i64(stk, top_frame)
+                stk += 8
+                top_frame = FRAME_ARR_HDR | id
+                cur += 1
+                continue
+            }
+            if c >= 97 {
+                if c == 116 {
+                    if !(cur <= end_m16 && __mem.load_u32(cur) == 0x65757274) &&
+                        !(__mem.load_u8(cur + 1) == 114 && __mem.load_u8(cur + 2) == 117 && __mem.load_u8(cur + 3) == 101)
+                    {
+                        __mem.store_i64(stk, top_frame)
+                        __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                        __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                        __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                        return 0 - ERR_INVALID_LITERAL
+                    }
+                    __mem.store_i64(tp, (T_BOOL << 60) | 1)
+                    cur += 4
+                } else if c == 102 {
+                    if !(cur <= end_m16 && __mem.load_u32(cur + 1) == 0x65736c61) &&
+                        !(__mem.load_u8(cur + 1) == 97 && __mem.load_u8(cur + 2) == 108 && __mem.load_u8(cur + 3) == 115 && __mem.load_u8(cur + 4) == 101)
+                    {
+                        __mem.store_i64(stk, top_frame)
+                        __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                        __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                        __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                        return 0 - ERR_INVALID_LITERAL
+                    }
+                    __mem.store_i64(tp, T_BOOL << 60)
+                    cur += 5
+                } else if c == 110 {
+                    if !(cur <= end_m16 && __mem.load_u32(cur) == 0x6c6c756e) &&
+                        !(__mem.load_u8(cur + 1) == 117 && __mem.load_u8(cur + 2) == 108 && __mem.load_u8(cur + 3) == 108)
+                    {
+                        __mem.store_i64(stk, top_frame)
+                        __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                        __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                        __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                        return 0 - ERR_INVALID_LITERAL
+                    }
+                    __mem.store_i64(tp, T_NULL << 60)
+                    cur += 4
+                } else {
+                    __mem.store_i64(stk, top_frame)
+                    __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                    __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                    __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                    return 0 - ERR_UNEXPECTED_TOKEN
+                }
+            } else {
+                if ((c - 49) & 255) > 8 {
+                    if c == 32 || c == 10 || c == 13 || c == 9 {
+                        cur += 1
+                        continue
+                    }
+                    __mem.store_i64(stk, top_frame)
+                    __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                    __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                    __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                    if c == 48 || c == 45 { return 4 }
+                    return 0 - ERR_UNEXPECTED_TOKEN
+                }
+                // `c` is completely dead after `uv = c - 48`!
+                var uv = c - 48
+                var q = cur + 1
+                while uv < 1000000000 {
+                    let d = (__mem.load_u8(q) - 48) & 255
+                    if d > 9 { break }
+                    uv = uv * 10 + d
+                    q += 1
+                }
+                let nx = __mem.load_u8(q)
+                if nx != 44 {
+                    if nx != 125 && nx != 93 {
+                        __mem.store_i64(stk, top_frame)
+                        __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                        __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                        __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                        return 4
+                    }
+                }
+                __mem.store_i64(tp, (T_INT << 60) | uv)
+                cur = q
+            }
+        }
+        tp += 8
+
+        // Value completed!
+        if top_frame == 0 {
+            __mem.store_i64(stk, top_frame)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+            __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+            return 0
+        }
+
+        // 80% fast path: immediate ',' sibling separator right after value!
+        var sep = __mem.load_u8(cur)
+        if sep == 44 {
+            if ((top_frame >> 61) & 1) != 0 {
+                if __mem.load_u8(cur + 1) == 34 {
+                    let kstart = cur + 2
+                    if kstart <= end_m16 {
+                        let ch0 = __mem.load_u8x16(kstart, 0)
+                        let bm0 = (ch0.eq(v_q) | ch0.eq(v_bs) | ch0.le(v_31)).bitmask()
+                        if bm0 != 0 {
+                            let klen = __cpu.ctz(bm0)
+                            let q = kstart + klen
+                            if __mem.load_u8(q) == 34 {
+                                top_frame += 1073741824 // cnt += 1
+                                __mem.store_i64(tp, (T_STR << 60) | ((kstart - src_ptr) << 28) | klen)
+                                tp += 8
+                                cur = q + 1
+                                if __mem.load_u8(cur) == 58 {
+                                    cur += 1
+                                    continue
+                                }
+                                __mem.store_i64(stk, top_frame)
+                                __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                                __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                                __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                                return 8
+                            }
+                        }
+                    }
+                }
+                top_frame += 1073741824
+                cur += 1
+                __mem.store_i64(stk, top_frame)
+                __mem.store_i64(state_ptr, 0, cur - src_ptr)
+                __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+                __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+                return 9
+            }
+            top_frame += 1073741824 // cnt += 1
+            cur += 1
+            let ac = __mem.load_u8(cur)
+            if ac > 32 && ac != 93 { continue }
+            __mem.store_i64(stk, top_frame)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, (tp - tptr) >> 3)
+            __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+            return 9
+        }
+
+        // Container close path (up to 2 inline closes, e.g. `["a","b"]},`; deeper hands off to rc=5)
+        let next_idx = (tp - tptr) >> 3
+        let want1 = if ((top_frame >> 61) & 1) != 0 { 125 } else { 93 }
+        if sep != want1 {
+            __mem.store_i64(stk, top_frame)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, next_idx)
+            __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+            if sep <= 32 { return 5 }
+            return 0 - ERR_EXPECTED_COMMA_OR_END
+        }
+        top_frame += 1073741824
+        __mem.store_i64(tptr + ((top_frame & MASK30) << 3), (top_frame & FRAME_CNT_MASK) | next_idx)
+        stk -= 8
+        top_frame = __mem.load_i64(stk)
+        cur += 1
+        if top_frame == 0 {
+            __mem.store_i64(stk, 0)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, next_idx)
+            __mem.store_i64(state_ptr, 16, 0)
+            return 0
+        }
+        sep = __mem.load_u8(cur)
+        if sep == 44 {
+            top_frame += 1073741824
+            cur += 1
+            if ((top_frame >> 61) & 1) == 0 {
+                let ac = __mem.load_u8(cur)
+                if ac > 32 && ac != 93 { continue }
+            }
+            __mem.store_i64(stk, top_frame)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, next_idx)
+            __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+            return 9
+        }
+        let want2 = if ((top_frame >> 61) & 1) != 0 { 125 } else { 93 }
+        if sep != want2 {
+            __mem.store_i64(stk, top_frame)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, next_idx)
+            __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+            if sep <= 32 { return 5 }
+            return 0 - ERR_EXPECTED_COMMA_OR_END
+        }
+        top_frame += 1073741824
+        __mem.store_i64(tptr + ((top_frame & MASK30) << 3), (top_frame & FRAME_CNT_MASK) | next_idx)
+        stk -= 8
+        top_frame = __mem.load_i64(stk)
+        cur += 1
+        if top_frame == 0 {
+            __mem.store_i64(stk, 0)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, next_idx)
+            __mem.store_i64(state_ptr, 16, 0)
+            return 0
+        }
+        sep = __mem.load_u8(cur)
+        if sep == 44 {
+            top_frame += 1073741824
+            cur += 1
+            if ((top_frame >> 61) & 1) == 0 {
+                let ac = __mem.load_u8(cur)
+                if ac > 32 && ac != 93 { continue }
+            }
+            __mem.store_i64(stk, top_frame)
+            __mem.store_i64(state_ptr, 0, cur - src_ptr)
+            __mem.store_i64(state_ptr, 8, next_idx)
+            __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+            return 9
+        }
+        __mem.store_i64(stk, top_frame)
+        __mem.store_i64(state_ptr, 0, cur - src_ptr)
+        __mem.store_i64(state_ptr, 8, next_idx)
+        __mem.store_i64(state_ptr, 16, (stk - __mem.load_i64(state_ptr, 24)) >> 3)
+        return 5
+    }
+    0
+}
+
+// Cold-path container unwind after `parse_string_node` or `parse_number_node`.
+// Updates state_ptr [0]=p, [8]=tlen, [16]=sp. Returns 0=root done, 1=ready for next value, <0=error (doc.err_* set).
+@cold
+fn unwind_after_cold(
+    mut doc: PureJsonDoc, src_ptr: i64, end: i64,
+    tape_hdr: i64, stk_ptr: i64, state_ptr: i64,
+    p0: i64, sp0: i64,
+) -> i64 {
+    var p = p0
+    var sp = sp0
+    while sp > 0 {
+        let faddr = stk_ptr + (sp << 3)
+        let frame = __mem.load_i64(faddr) + 1073741824
+        __mem.store_i64(faddr, frame)
+        while p < end {
+            let b = __mem.load_u8(src_ptr + p)
+            if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { p += 1 } else { break }
+        }
+        if p >= end {
+            doc.err_code = ERR_UNCLOSED_CONTAINER
+            doc.err_off = p
+            return -1
+        }
+        let sep = __mem.load_u8(src_ptr + p)
+        if sep == 44 {
+            p += 1
+            while p < end {
+                let b = __mem.load_u8(src_ptr + p)
+                if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { p += 1 } else { break }
+            }
+            if ((frame >> 61) & 1) != 0 {
+                if p >= end || __mem.load_u8(src_ptr + p) == 125 {
+                    doc.err_code = ERR_TRAILING_COMMA
+                    doc.err_off = p
+                    return -1
+                }
+                let np = parse_string_node(mut doc, p, end)
+                if np < 0 { return -1 }
+                p = np
+                while p < end {
+                    let b = __mem.load_u8(src_ptr + p)
+                    if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { p += 1 } else { break }
+                }
+                if p >= end || __mem.load_u8(src_ptr + p) != 58 {
+                    doc.err_code = ERR_EXPECTED_COLON
+                    doc.err_off = p
+                    return -1
+                }
+                p += 1
+                while p < end {
+                    let b = __mem.load_u8(src_ptr + p)
+                    if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { p += 1 } else { break }
+                }
+            } else {
+                if p >= end || __mem.load_u8(src_ptr + p) == 93 {
+                    doc.err_code = ERR_TRAILING_COMMA
+                    doc.err_off = p
+                    return -1
+                }
+            }
+            __mem.store_i64(state_ptr, 0, p)
+            __mem.store_i64(state_ptr, 8, __mem.load_i64(tape_hdr, 8))
+            __mem.store_i64(state_ptr, 16, sp)
+            return 1
+        }
+        let tptr = __mem.load_i64(tape_hdr, 0)
+        let tlen = __mem.load_i64(tape_hdr, 8)
+        let is_obj = ((frame >> 61) & 1) != 0
+        if is_obj && sep == 125 {
+            __mem.store_i64(tptr + ((frame & MASK30) << 3), (frame & FRAME_CNT_MASK) | (tlen & MASK30))
+            sp -= 1
+            p += 1
+            continue
+        }
+        if !is_obj && sep == 93 {
+            __mem.store_i64(tptr + ((frame & MASK30) << 3), (frame & FRAME_CNT_MASK) | (tlen & MASK30))
+            sp -= 1
+            p += 1
+            continue
+        }
+        doc.err_code = ERR_EXPECTED_COMMA_OR_END
+        doc.err_off = p
+        return -1
+    }
+    __mem.store_i64(state_ptr, 0, p)
+    __mem.store_i64(state_ptr, 8, __mem.load_i64(tape_hdr, 8))
+    __mem.store_i64(state_ptr, 16, 0)
+    0
+}
+
+// Core parser shared by `PureJsonDoc.parse` (copying) and `PureJsonDoc.__parse_owned` (zero-copy).
+// Requires `doc.src` to have valid NUL-terminated buffer at `src_ptr` of length `slen`.
+@hot
+fn parse_doc_body(mut doc: PureJsonDoc, src_ptr: i64, slen: i64) {
+    let end = slen
+    let end_m16 = src_ptr + end - 16
+
+    let tape_hdr = __mem.ptr_of(doc.tape)
+    var tptr = __mem.load_i64(tape_hdr, 0)
+    var tlen: i64 = 0
+    var tcap = __mem.load_i64(tape_hdr, 16)
+    var tape = doc.tape
+
+    // Fixed 513-entry stack (sentinel [0]=0 + 512 frames = 4104B) + 48B state handoff buffer
+    var stk_buf = Bytes.with_capacity(4224)
+    let stk_ptr = __mem.load_i64(__mem.ptr_of(stk_buf), 0)
+    __mem.store_i64(stk_ptr, 0, 0)
+    let state_ptr = stk_ptr + 4128
+    var sp: i64 = 0
+
+    var p: i64 = 0
+    while p < end {
+        let b = __mem.load_u8(src_ptr + p)
+        if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { p += 1 } else { break }
+    }
+    if p >= end {
+        doc.err_code = ERR_EMPTY
+        doc.err_off = p
+        return
+    }
+
+    __mem.store_i64(state_ptr, 0, p)
+    __mem.store_i64(state_ptr, 8, 0)
+    __mem.store_i64(state_ptr, 16, 0)
+    __mem.store_i64(state_ptr, 24, stk_ptr)
+    __mem.store_i64(state_ptr, 32, stk_ptr + (MAX_NESTING_DEPTH << 3))
+    __mem.store_i64(state_ptr, 40, 0)
+
+    while true {
+        let tlim = tptr + ((tcap - 4) << 3)
+        let rc = parse_fast_leaf(src_ptr, end_m16, tptr, tlim, state_ptr)
+        p = __mem.load_i64(state_ptr, 0)
+        tlen = __mem.load_i64(state_ptr, 8)
+        sp = __mem.load_i64(state_ptr, 16)
+        if rc == 0 {
+            break
+        } else if rc == 1 {
+            ensure_tape_room(mut tape, tape_hdr, tlen)
+            tptr = __mem.load_i64(tape_hdr, 0)
+            tcap = __mem.load_i64(tape_hdr, 16)
+        } else if rc == 2 || rc == 4 {
+            __mem.store_i64(tape_hdr, 8, tlen)
+            let np = if rc == 2 { parse_string_node(mut doc, p, end) } else { parse_number_node(mut doc, p, end) }
+            if np < 0 { return }
+            let urc = unwind_after_cold(mut doc, src_ptr, end, tape_hdr, stk_ptr, state_ptr, np, sp)
+            if urc < 0 { return }
+            tptr = __mem.load_i64(tape_hdr, 0)
+            tlen = __mem.load_i64(tape_hdr, 8)
+            tcap = __mem.load_i64(tape_hdr, 16)
+            p = __mem.load_i64(state_ptr, 0)
+            sp = __mem.load_i64(state_ptr, 16)
+            if urc == 0 { break }
+            if tlen + 4 >= tcap {
+                ensure_tape_room(mut tape, tape_hdr, tlen)
+                tptr = __mem.load_i64(tape_hdr, 0)
+                tcap = __mem.load_i64(tape_hdr, 16)
+            }
+        } else if rc == 3 || rc == 8 {
+            __mem.store_i64(tape_hdr, 8, tlen)
+            var kp = p
+            if rc == 3 {
+                kp = parse_string_node(mut doc, p, end)
+                if kp < 0 { return }
+            }
+            tptr = __mem.load_i64(tape_hdr, 0)
+            tlen = __mem.load_i64(tape_hdr, 8)
+            tcap = __mem.load_i64(tape_hdr, 16)
+            while kp < end {
+                let b = __mem.load_u8(src_ptr + kp)
+                if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { kp += 1 } else { break }
+            }
+            if kp >= end || __mem.load_u8(src_ptr + kp) != 58 {
+                doc.err_code = ERR_EXPECTED_COLON
+                doc.err_off = kp
+                return
+            }
+            kp += 1
+            while kp < end {
+                let b = __mem.load_u8(src_ptr + kp)
+                if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { kp += 1 } else { break }
+            }
+            if tlen + 4 >= tcap {
+                ensure_tape_room(mut tape, tape_hdr, tlen)
+                tptr = __mem.load_i64(tape_hdr, 0)
+                tcap = __mem.load_i64(tape_hdr, 16)
+            }
+            __mem.store_i64(state_ptr, 0, kp)
+            __mem.store_i64(state_ptr, 8, tlen)
+            __mem.store_i64(state_ptr, 16, sp)
+        } else if rc == 5 {
+            __mem.store_i64(tape_hdr, 8, tlen)
+            let urc = unwind_after_cold(mut doc, src_ptr, end, tape_hdr, stk_ptr, state_ptr, p, sp)
+            if urc < 0 { return }
+            tptr = __mem.load_i64(tape_hdr, 0)
+            tlen = __mem.load_i64(tape_hdr, 8)
+            tcap = __mem.load_i64(tape_hdr, 16)
+            p = __mem.load_i64(state_ptr, 0)
+            sp = __mem.load_i64(state_ptr, 16)
+            if urc == 0 { break }
+            if tlen + 4 >= tcap {
+                ensure_tape_room(mut tape, tape_hdr, tlen)
+                tptr = __mem.load_i64(tape_hdr, 0)
+                tcap = __mem.load_i64(tape_hdr, 16)
+            }
+        } else if rc == 6 || rc == 7 {
+            if sp >= MAX_NESTING_DEPTH {
+                doc.err_code = ERR_MAX_DEPTH
+                doc.err_off = p
+                return
+            }
+            __mem.store_i64(tape_hdr, 8, tlen)
+            let id = tlen
+            __mem.store_i64(tptr + (id << 3), 0)
+            tlen += 1
+            __mem.store_i64(tape_hdr, 8, tlen)
+            var kp = p + 1
+            while kp < end {
+                let b = __mem.load_u8(src_ptr + kp)
+                if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { kp += 1 } else { break }
+            }
+            if kp >= end {
+                doc.err_code = ERR_UNCLOSED_CONTAINER
+                doc.err_off = kp
+                return
+            }
+            let fc = __mem.load_u8(src_ptr + kp)
+            if rc == 6 {
+                if fc == 125 {
+                    __mem.store_i64(tptr + (id << 3), (T_OBJECT << 60) | (tlen & MASK30))
+                    let urc = unwind_after_cold(mut doc, src_ptr, end, tape_hdr, stk_ptr, state_ptr, kp + 1, sp)
+                    if urc < 0 { return }
+                    tptr = __mem.load_i64(tape_hdr, 0)
+                    tlen = __mem.load_i64(tape_hdr, 8)
+                    tcap = __mem.load_i64(tape_hdr, 16)
+                    p = __mem.load_i64(state_ptr, 0)
+                    sp = __mem.load_i64(state_ptr, 16)
+                    if urc == 0 { break }
+                } else {
+                    sp += 1
+                    __mem.store_i64(stk_ptr + (sp << 3), FRAME_OBJ_HDR | id)
+                    let np = parse_string_node(mut doc, kp, end)
+                    if np < 0 { return }
+                    kp = np
+                    while kp < end {
+                        let b = __mem.load_u8(src_ptr + kp)
+                        if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { kp += 1 } else { break }
+                    }
+                    if kp >= end || __mem.load_u8(src_ptr + kp) != 58 {
+                        doc.err_code = ERR_EXPECTED_COLON
+                        doc.err_off = kp
+                        return
+                    }
+                    kp += 1
+                    while kp < end {
+                        let b = __mem.load_u8(src_ptr + kp)
+                        if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { kp += 1 } else { break }
+                    }
+                    tptr = __mem.load_i64(tape_hdr, 0)
+                    tlen = __mem.load_i64(tape_hdr, 8)
+                    tcap = __mem.load_i64(tape_hdr, 16)
+                    __mem.store_i64(state_ptr, 0, kp)
+                    __mem.store_i64(state_ptr, 8, tlen)
+                    __mem.store_i64(state_ptr, 16, sp)
+                }
+            } else {
+                if fc == 93 {
+                    __mem.store_i64(tptr + (id << 3), (T_ARRAY << 60) | (tlen & MASK30))
+                    let urc = unwind_after_cold(mut doc, src_ptr, end, tape_hdr, stk_ptr, state_ptr, kp + 1, sp)
+                    if urc < 0 { return }
+                    tptr = __mem.load_i64(tape_hdr, 0)
+                    tlen = __mem.load_i64(tape_hdr, 8)
+                    tcap = __mem.load_i64(tape_hdr, 16)
+                    p = __mem.load_i64(state_ptr, 0)
+                    sp = __mem.load_i64(state_ptr, 16)
+                    if urc == 0 { break }
+                } else {
+                    sp += 1
+                    __mem.store_i64(stk_ptr + (sp << 3), FRAME_ARR_HDR | id)
+                    __mem.store_i64(state_ptr, 0, kp)
+                    __mem.store_i64(state_ptr, 8, tlen)
+                    __mem.store_i64(state_ptr, 16, sp)
+                }
+            }
+            if tlen + 4 >= tcap {
+                ensure_tape_room(mut tape, tape_hdr, tlen)
+                tptr = __mem.load_i64(tape_hdr, 0)
+                tcap = __mem.load_i64(tape_hdr, 16)
+            }
+        } else if rc == 9 {
+            __mem.store_i64(tape_hdr, 8, tlen)
+            var kp = p
+            while kp < end {
+                let b = __mem.load_u8(src_ptr + kp)
+                if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { kp += 1 } else { break }
+            }
+            let frame = __mem.load_i64(stk_ptr + (sp << 3))
+            if ((frame >> 61) & 1) != 0 {
+                if kp >= end || __mem.load_u8(src_ptr + kp) == 125 {
+                    doc.err_code = ERR_TRAILING_COMMA
+                    doc.err_off = kp
+                    return
+                }
+                let np = parse_string_node(mut doc, kp, end)
+                if np < 0 { return }
+                kp = np
+                while kp < end {
+                    let b = __mem.load_u8(src_ptr + kp)
+                    if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { kp += 1 } else { break }
+                }
+                if kp >= end || __mem.load_u8(src_ptr + kp) != 58 {
+                    doc.err_code = ERR_EXPECTED_COLON
+                    doc.err_off = kp
+                    return
+                }
+                kp += 1
+                while kp < end {
+                    let b = __mem.load_u8(src_ptr + kp)
+                    if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { kp += 1 } else { break }
+                }
+            } else {
+                if kp >= end || __mem.load_u8(src_ptr + kp) == 93 {
+                    doc.err_code = ERR_TRAILING_COMMA
+                    doc.err_off = kp
+                    return
+                }
+            }
+            tptr = __mem.load_i64(tape_hdr, 0)
+            tlen = __mem.load_i64(tape_hdr, 8)
+            tcap = __mem.load_i64(tape_hdr, 16)
+            if tlen + 4 >= tcap {
+                ensure_tape_room(mut tape, tape_hdr, tlen)
+                tptr = __mem.load_i64(tape_hdr, 0)
+                tcap = __mem.load_i64(tape_hdr, 16)
+            }
+            __mem.store_i64(state_ptr, 0, kp)
+            __mem.store_i64(state_ptr, 8, tlen)
+            __mem.store_i64(state_ptr, 16, sp)
+        } else {
+            __mem.store_i64(tape_hdr, 8, tlen)
+            doc.err_code = 0 - rc
+            doc.err_off = p
+            return
+        }
+    }
+
+    __mem.store_i64(tape_hdr, 8, tlen)
+    while p < end {
+        let b = __mem.load_u8(src_ptr + p)
+        if b <= 32 && ((WS_BITMASK >> b) & 1) != 0 { p += 1 } else { break }
+    }
+    if p != end {
+        doc.err_code = ERR_TRAILING_GARBAGE
+        doc.err_off = p
+        return
+    }
+    doc.valid = 1
+}
+
 impl PureJsonDoc {
     /// Parses RFC 8259 JSON string `s` into an owning 8-byte flat-tape `PureJsonDoc`.
     @hot
     pub fn parse(s: str) -> PureJsonDoc {
         let slen = str.len(s)
-        let init_cap = (slen / 5) + 32
+        var src_bytes = Bytes.with_capacity(slen + 1)
+        let src_hdr = __mem.ptr_of(src_bytes)
+        let src_ptr = __mem.load_i64(src_hdr, 0)
+        if slen > 0 {
+            __mem.memcpy(src_ptr, __mem.ptr_of(s), slen)
+        }
+        __mem.store_u8(src_ptr, slen, 0)
+        __mem.store_i64(src_hdr, 8, slen)
         var doc = PureJsonDoc {
-            src: Bytes.from_str(s),
-            tape: Vec.with_capacity(init_cap),
+            src: src_bytes,
+            tape: Vec.with_capacity((slen / 6) + 32),
             slab: Bytes.new(),
             nums: Vec.new(),
             ht: Vec.new(),
@@ -1143,213 +1879,35 @@ impl PureJsonDoc {
             err_code: ERR_OK,
             err_off: -1,
         }
-        let src = doc.src
-        let end = src.len()
-        var p = skip_ws_bytes(src, 0, end)
-        if p >= end {
-            doc.err_code = ERR_EMPTY
-            doc.err_off = p
-            return doc
+        parse_doc_body(mut doc, src_ptr, slen)
+        doc
+    }
+
+    /// Compiler-only zero-copy entry point: adopts a heap-allocated `LK_OWNED_STR`
+    /// transferred from a last-use caller binding (freed by `PureJsonDoc.__drop`).
+    @hot
+    pub fn __parse_owned(s: str) -> PureJsonDoc {
+        let raw_ptr = __mem.ptr_of(s)
+        if raw_ptr == 0 {
+            return PureJsonDoc.parse("")
         }
-
-        // Iterative container stack: frame = (is_obj << 60) | (count << 30) | id
-        var stk = Vec.with_capacity(32)
-        var tape = doc.tape
-
-        while true {
-            if p >= end {
-                doc.err_code = ERR_UNEXPECTED_TOKEN
-                doc.err_off = p
-                return doc
-            }
-            let c = src[p]
-            if c == 34 {
-                // String
-                let np = parse_string_node(mut doc, p, end)
-                if np < 0 { return doc }
-                p = np
-            } else if (c >= 48 && c <= 57) || c == 45 {
-                // Number
-                let np = parse_number_node(mut doc, p, end)
-                if np < 0 { return doc }
-                p = np
-            } else if c == 123 {
-                // Object `{`
-                if stk.len() >= MAX_NESTING_DEPTH {
-                    doc.err_code = ERR_MAX_DEPTH
-                    doc.err_off = p
-                    return doc
-                }
-                let id = tape.len()
-                tape.push(0)
-                p = skip_ws_bytes(src, p + 1, end)
-                if p >= end {
-                    doc.err_code = ERR_UNCLOSED_CONTAINER
-                    doc.err_off = p
-                    return doc
-                }
-                if src[p] == 125 {
-                    tape[id] = jt_pack_cont(T_OBJECT, 0, tape.len())
-                    p += 1
-                } else {
-                    if src[p] != 34 {
-                        doc.err_code = ERR_EXPECTED_KEY
-                        doc.err_off = p
-                        return doc
-                    }
-                    stk.push((1 << 60) | id)
-                    let np = parse_string_node(mut doc, p, end)
-                    if np < 0 { return doc }
-                    p = skip_ws_bytes(src, np, end)
-                    if p >= end || src[p] != 58 {
-                        doc.err_code = ERR_EXPECTED_COLON
-                        doc.err_off = p
-                        return doc
-                    }
-                    p = skip_ws_bytes(src, p + 1, end)
-                    continue
-                }
-            } else if c == 91 {
-                // Array `[`
-                if stk.len() >= MAX_NESTING_DEPTH {
-                    doc.err_code = ERR_MAX_DEPTH
-                    doc.err_off = p
-                    return doc
-                }
-                let id = tape.len()
-                tape.push(0)
-                p = skip_ws_bytes(src, p + 1, end)
-                if p >= end {
-                    doc.err_code = ERR_UNCLOSED_CONTAINER
-                    doc.err_off = p
-                    return doc
-                }
-                if src[p] == 93 {
-                    tape[id] = jt_pack_cont(T_ARRAY, 0, tape.len())
-                    p += 1
-                } else {
-                    stk.push(id)
-                    continue
-                }
-            } else if c == 116 {
-                // `true`
-                if p + 4 <= end && src[p + 1] == 114 && src[p + 2] == 117 && src[p + 3] == 101 {
-                    tape.push((T_BOOL << 60) | 1)
-                    p += 4
-                } else {
-                    doc.err_code = ERR_INVALID_LITERAL
-                    doc.err_off = p
-                    return doc
-                }
-            } else if c == 102 {
-                // `false`
-                if p + 5 <= end && src[p + 1] == 97 && src[p + 2] == 108 && src[p + 3] == 115 && src[p + 4] == 101 {
-                    tape.push(T_BOOL << 60)
-                    p += 5
-                } else {
-                    doc.err_code = ERR_INVALID_LITERAL
-                    doc.err_off = p
-                    return doc
-                }
-            } else if c == 110 {
-                // `null`
-                if p + 4 <= end && src[p + 1] == 117 && src[p + 2] == 108 && src[p + 3] == 108 {
-                    tape.push(T_NULL << 60)
-                    p += 4
-                } else {
-                    doc.err_code = ERR_INVALID_LITERAL
-                    doc.err_off = p
-                    return doc
-                }
-            } else {
-                doc.err_code = ERR_UNEXPECTED_TOKEN
-                doc.err_off = p
-                return doc
-            }
-
-            // Value completed: unwind finished containers or advance to next sibling
-            var want_next = false
-            while stk.len() > 0 {
-                let top = stk.len() - 1
-                let frame = stk[top]
-                let is_obj = bits.lshr(frame, 60)
-                let cnt = (bits.lshr(frame, 30) & MASK29) + 1
-                let id = frame & MASK30
-                stk[top] = (is_obj << 60) | (cnt << 30) | id
-
-                if p < end && is_json_ws(src[p]) {
-                    p = skip_ws_bytes(src, p, end)
-                }
-                if p >= end {
-                    doc.err_code = ERR_UNCLOSED_CONTAINER
-                    doc.err_off = p
-                    return doc
-                }
-                let sep = src[p]
-                if sep == 44 {
-                    // Comma -> expect another element/pair
-                    p = skip_ws_bytes(src, p + 1, end)
-                    if p >= end {
-                        doc.err_code = ERR_TRAILING_COMMA
-                        doc.err_off = p
-                        return doc
-                    }
-                    if is_obj != 0 {
-                        if src[p] == 125 {
-                            doc.err_code = ERR_TRAILING_COMMA
-                            doc.err_off = p
-                            return doc
-                        }
-                        if src[p] != 34 {
-                            doc.err_code = ERR_EXPECTED_KEY
-                            doc.err_off = p
-                            return doc
-                        }
-                        let np = parse_string_node(mut doc, p, end)
-                        if np < 0 { return doc }
-                        p = skip_ws_bytes(src, np, end)
-                        if p >= end || src[p] != 58 {
-                            doc.err_code = ERR_EXPECTED_COLON
-                            doc.err_off = p
-                            return doc
-                        }
-                        p = skip_ws_bytes(src, p + 1, end)
-                    } else {
-                        if src[p] == 93 {
-                            doc.err_code = ERR_TRAILING_COMMA
-                            doc.err_off = p
-                            return doc
-                        }
-                    }
-                    want_next = true
-                    break
-                }
-                if is_obj != 0 && sep == 125 {
-                    let _ = stk.pop()
-                    tape[id] = jt_pack_cont(T_OBJECT, cnt, tape.len())
-                    p += 1
-                    continue
-                }
-                if is_obj == 0 && sep == 93 {
-                    let _ = stk.pop()
-                    tape[id] = jt_pack_cont(T_ARRAY, cnt, tape.len())
-                    p += 1
-                    continue
-                }
-                doc.err_code = ERR_EXPECTED_COMMA_OR_END
-                doc.err_off = p
-                return doc
-            }
-            if !want_next { break }
+        let slen = str.len(s)
+        var src_bytes = Bytes.new()
+        let src_hdr = __mem.ptr_of(src_bytes)
+        __mem.store_i64(src_hdr, 0, raw_ptr)
+        __mem.store_i64(src_hdr, 8, slen)
+        __mem.store_i64(src_hdr, 16, slen + 1)
+        var doc = PureJsonDoc {
+            src: src_bytes,
+            tape: Vec.with_capacity((slen / 6) + 32),
+            slab: Bytes.new(),
+            nums: Vec.new(),
+            ht: Vec.new(),
+            valid: 0,
+            err_code: ERR_OK,
+            err_off: -1,
         }
-
-        p = skip_ws_bytes(src, p, end)
-        if p != end {
-            doc.err_code = ERR_TRAILING_GARBAGE
-            doc.err_off = p
-            return doc
-        }
-        doc.valid = 1
+        parse_doc_body(mut doc, raw_ptr, slen)
         doc
     }
 

@@ -5,10 +5,221 @@
 //! standard-only characters. Both variants accept padded and unpadded inputs.
 
 use std.str
+use std.rt_alloc.{grace_alloc}
+use std.rt_arch.{ARCH_X64, rt_b64_encode_avx2, rt_b64_decode_avx2}
+use std.simd.{u8x16, u8x32, i32x4, i32x8}
 
 const B64_STD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 const B64_URL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 const B32_STD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+static mut g_b64_lut_ready: i64 = 0
+static mut g_b64_enc12_std: i64 = 0
+static mut g_b64_enc12_url: i64 = 0
+static mut g_b64_dec_std: i64 = 0
+static mut g_b64_dec_url: i64 = 0
+static mut g_b64_d4_std: i64 = 0
+static mut g_b64_d4_url: i64 = 0
+static mut g_b64_simd_tbl: i64 = 0
+static mut g_b64_dec_simd_tbl: i64 = 0
+static mut g_b64_dec_avx2_tbl: i64 = 0
+
+fn ensure_b64_luts() {
+    if g_b64_lut_ready != 0 { return }
+    let e_std = grace_alloc(8192)
+    let e_url = grace_alloc(8192)
+    let p_std = __mem.ptr_of(B64_STD)
+    let p_url = __mem.ptr_of(B64_URL)
+    var i: i64 = 0
+    while i < 4096 {
+        let hi = i >> 6
+        let lo = i & 63
+        __mem.store_u16(e_std, i << 1, __mem.load_u8(p_std, hi) | (__mem.load_u8(p_std, lo) << 8))
+        __mem.store_u16(e_url, i << 1, __mem.load_u8(p_url, hi) | (__mem.load_u8(p_url, lo) << 8))
+        i += 1
+    }
+    let d_std = grace_alloc(256)
+    let d_url = grace_alloc(256)
+    __mem.memset(d_std, 255, 256)
+    __mem.memset(d_url, 255, 256)
+    i = 0
+    while i < 64 {
+        __mem.store_u8(d_std, __mem.load_u8(p_std, i), i)
+        __mem.store_u8(d_url, __mem.load_u8(p_url, i), i)
+        i += 1
+    }
+    // Standard decoder accepts both standard (+/) and URL-safe (-_) alphabets.
+    __mem.store_u8(d_std, 45, 62)
+    __mem.store_u8(d_std, 95, 63)
+
+    // Pre-shifted 4x256x4B decode tables (4096B each): single OR validates & packs 3 bytes!
+    let d4_std = grace_alloc(4096)
+    let d4_url = grace_alloc(4096)
+    i = 0
+    while i < 256 {
+        let vs = __mem.load_u8(d_std, i)
+        let vu = __mem.load_u8(d_url, i)
+        if vs < 64 {
+            __mem.store_u32(d4_std, i << 2, vs << 2)
+            __mem.store_u32(d4_std, 1024 + (i << 2), (vs >> 4) | ((vs & 15) << 12))
+            __mem.store_u32(d4_std, 2048 + (i << 2), ((vs >> 2) << 8) | ((vs & 3) << 22))
+            __mem.store_u32(d4_std, 3072 + (i << 2), vs << 16)
+        } else {
+            __mem.store_u32(d4_std, i << 2, 0x80000000)
+            __mem.store_u32(d4_std, 1024 + (i << 2), 0x80000000)
+            __mem.store_u32(d4_std, 2048 + (i << 2), 0x80000000)
+            __mem.store_u32(d4_std, 3072 + (i << 2), 0x80000000)
+        }
+        if vu < 64 {
+            __mem.store_u32(d4_url, i << 2, vu << 2)
+            __mem.store_u32(d4_url, 1024 + (i << 2), (vu >> 4) | ((vu & 15) << 12))
+            __mem.store_u32(d4_url, 2048 + (i << 2), ((vu >> 2) << 8) | ((vu & 3) << 22))
+            __mem.store_u32(d4_url, 3072 + (i << 2), vu << 16)
+        } else {
+            __mem.store_u32(d4_url, i << 2, 0x80000000)
+            __mem.store_u32(d4_url, 1024 + (i << 2), 0x80000000)
+            __mem.store_u32(d4_url, 2048 + (i << 2), 0x80000000)
+            __mem.store_u32(d4_url, 3072 + (i << 2), 0x80000000)
+        }
+        i += 1
+    }
+
+    // 128-byte SIMD Muła-Lemire Base64 encode tables (4 x 32-byte vectors):
+    //   +0:  shuf_in (12B -> 4x24-bit big-endian dwords per 128-bit lane)
+    //   +32: offset_lut_std
+    //   +64: offset_lut_url
+    //   +96: shuf_avx2 (Muła-Lemire [1,0,2,1, 4,3,5,4, 7,6,8,7, 10,9,11,10] x2)
+    let stbl = grace_alloc(128)
+    var lane: i64 = 0
+    while lane < 2 {
+        let base = lane * 16
+        var g: i64 = 0
+        while g < 4 {
+            let b = g * 3
+            __mem.store_u8(stbl, base + g * 4 + 0, b + 2)
+            __mem.store_u8(stbl, base + g * 4 + 1, b + 1)
+            __mem.store_u8(stbl, base + g * 4 + 2, b + 0)
+            __mem.store_u8(stbl, base + g * 4 + 3, 0x80)
+            __mem.store_u8(stbl, 96 + base + g * 4 + 0, b + 1)
+            __mem.store_u8(stbl, 96 + base + g * 4 + 1, b + 0)
+            __mem.store_u8(stbl, 96 + base + g * 4 + 2, b + 2)
+            __mem.store_u8(stbl, 96 + base + g * 4 + 3, b + 1)
+            g += 1
+        }
+        // Standard offsets: [0]=71, [1..10]=252 (-4), [11]=237 (-19), [12]=240 (-16), [13]=65
+        let so = 32 + base
+        __mem.store_u8(stbl, so + 0, 71)
+        var k: i64 = 1
+        while k <= 10 { __mem.store_u8(stbl, so + k, 252); k += 1 }
+        __mem.store_u8(stbl, so + 11, 237)
+        __mem.store_u8(stbl, so + 12, 240)
+        __mem.store_u8(stbl, so + 13, 65)
+        __mem.store_u8(stbl, so + 14, 0)
+        __mem.store_u8(stbl, so + 15, 0)
+        // URL offsets: [0]=71, [1..10]=252 (-4), [11]=239 (-17), [12]=32 (+32), [13]=65
+        let uo = 64 + base
+        __mem.store_u8(stbl, uo + 0, 71)
+        k = 1
+        while k <= 10 { __mem.store_u8(stbl, uo + k, 252); k += 1 }
+        __mem.store_u8(stbl, uo + 11, 239)
+        __mem.store_u8(stbl, uo + 12, 32)
+        __mem.store_u8(stbl, uo + 13, 65)
+        __mem.store_u8(stbl, uo + 14, 0)
+        __mem.store_u8(stbl, uo + 15, 0)
+        lane += 1
+    }
+
+    // 112-byte SIMD Muła-Lemire Base64 decode tables (7 x 16-byte u8x16 vectors):
+    //   +0:  lo_lut         (bitmask by low nibble 0..15)
+    //   +16: hi_lut_std     (pure standard alphabet: A-Z, a-z, 0-9, +, /)
+    //   +32: hi_lut_url     (pure URL alphabet: A-Z, a-z, 0-9, -, _)
+    //   +48: hi_off_lut_std (hi=2 -> +19 for '+', '/' adjusted by -3)
+    //   +64: hi_off_lut_url (hi=2 -> +17 for '-', '_' adjusted by +33)
+    //   +80: shuf_pack      (compacts 4x3 bytes from 4x4 i32 lanes -> 12 contiguous bytes)
+    let dtbl = grace_alloc(112)
+    __mem.memset(dtbl, 0, 112)
+    // lo_lut: bit0='/', bit1='+', bit2='-', bit3='_', bit4='0..9', bit5='A..O/a..o', bit6='P..Z/p..z'
+    var lo: i64 = 0
+    while lo < 16 {
+        var mask: i64 = 0
+        if lo == 15 { mask = mask | 0x01 | 0x08 } // '/' (0x2F) and '_' (0x5F)
+        if lo == 11 { mask = mask | 0x02 }        // '+' (0x2B)
+        if lo == 13 { mask = mask | 0x04 }        // '-' (0x2D)
+        if lo <= 9  { mask = mask | 0x10 }        // '0'..'9'
+        if lo >= 1  { mask = mask | 0x20 }        // 'A'..'O', 'a'..'o'
+        if lo <= 10 { mask = mask | 0x40 }        // 'P'..'Z', 'p'..'z'
+        __mem.store_u8(dtbl, lo, mask)
+        lo += 1
+    }
+    // hi_lut_std (+16): pure standard (+/); mixed -_ cleanly falls back to 4-LUT scalar
+    __mem.store_u8(dtbl, 16 + 2, 0x03) // '/', '+'
+    __mem.store_u8(dtbl, 16 + 3, 0x10) // '0'..'9'
+    __mem.store_u8(dtbl, 16 + 4, 0x20) // 'A'..'O'
+    __mem.store_u8(dtbl, 16 + 5, 0x40) // 'P'..'Z'
+    __mem.store_u8(dtbl, 16 + 6, 0x20) // 'a'..'o'
+    __mem.store_u8(dtbl, 16 + 7, 0x40) // 'p'..'z'
+    // hi_lut_url (+32): pure URL-safe (-_)
+    __mem.store_u8(dtbl, 32 + 2, 0x04) // '-'
+    __mem.store_u8(dtbl, 32 + 3, 0x10) // '0'..'9'
+    __mem.store_u8(dtbl, 32 + 4, 0x20) // 'A'..'O'
+    __mem.store_u8(dtbl, 32 + 5, 0x48) // 'P'..'Z', '_'
+    __mem.store_u8(dtbl, 32 + 6, 0x20) // 'a'..'o'
+    __mem.store_u8(dtbl, 32 + 7, 0x40) // 'p'..'z'
+    // hi_off_lut_std (+48): hi=2 -> +19 ('+'=62), hi=3 -> +4, hi=4/5 -> -65 (191), hi=6/7 -> -71 (185)
+    __mem.store_u8(dtbl, 48 + 2, 19)
+    __mem.store_u8(dtbl, 48 + 3, 4)
+    __mem.store_u8(dtbl, 48 + 4, 191)
+    __mem.store_u8(dtbl, 48 + 5, 191)
+    __mem.store_u8(dtbl, 48 + 6, 185)
+    __mem.store_u8(dtbl, 48 + 7, 185)
+    // hi_off_lut_url (+64): hi=2 -> +17 ('-'=62), hi=3 -> +4, hi=4/5 -> -65 (191), hi=6/7 -> -71 (185)
+    __mem.store_u8(dtbl, 64 + 2, 17)
+    __mem.store_u8(dtbl, 64 + 3, 4)
+    __mem.store_u8(dtbl, 64 + 4, 191)
+    __mem.store_u8(dtbl, 64 + 5, 191)
+    __mem.store_u8(dtbl, 64 + 6, 185)
+    __mem.store_u8(dtbl, 64 + 7, 185)
+    // shuf_pack (+80): [0,1,2, 4,5,6, 8,9,10, 12,13,14, 0x80,0x80,0x80,0x80]
+    __mem.store_u8(dtbl, 80 + 0, 0);  __mem.store_u8(dtbl, 80 + 1, 1);  __mem.store_u8(dtbl, 80 + 2, 2)
+    __mem.store_u8(dtbl, 80 + 3, 4);  __mem.store_u8(dtbl, 80 + 4, 5);  __mem.store_u8(dtbl, 80 + 5, 6)
+    __mem.store_u8(dtbl, 80 + 6, 8);  __mem.store_u8(dtbl, 80 + 7, 9);  __mem.store_u8(dtbl, 80 + 8, 10)
+    __mem.store_u8(dtbl, 80 + 9, 12); __mem.store_u8(dtbl, 80 + 10, 13); __mem.store_u8(dtbl, 80 + 11, 14)
+    __mem.store_u8(dtbl, 80 + 12, 0x80); __mem.store_u8(dtbl, 80 + 13, 0x80)
+    __mem.store_u8(dtbl, 80 + 14, 0x80); __mem.store_u8(dtbl, 80 + 15, 0x80)
+
+    // 192-byte AVX2 Muła-Lemire 256-bit decode tables (6 x 32-byte vectors):
+    //   +0: lo_lut, +32: hi_lut_std, +64: hi_lut_url,
+    //   +96: hi_off_std, +128: hi_off_url, +160: pack_shuf ([2,1,0, 6,5,4, 10,9,8, 14,13,12, -1,-1,-1,-1] x2)
+    let dtbl2 = grace_alloc(192)
+    var t_idx: i64 = 0
+    while t_idx < 5 {
+        __mem.memcpy(dtbl2 + t_idx * 32, dtbl + t_idx * 16, 16)
+        __mem.memcpy(dtbl2 + t_idx * 32 + 16, dtbl + t_idx * 16, 16)
+        t_idx += 1
+    }
+    lane = 0
+    while lane < 2 {
+        let pbase = 160 + lane * 16
+        __mem.store_u8(dtbl2, pbase + 0, 2);  __mem.store_u8(dtbl2, pbase + 1, 1);  __mem.store_u8(dtbl2, pbase + 2, 0)
+        __mem.store_u8(dtbl2, pbase + 3, 6);  __mem.store_u8(dtbl2, pbase + 4, 5);  __mem.store_u8(dtbl2, pbase + 5, 4)
+        __mem.store_u8(dtbl2, pbase + 6, 10); __mem.store_u8(dtbl2, pbase + 7, 9);  __mem.store_u8(dtbl2, pbase + 8, 8)
+        __mem.store_u8(dtbl2, pbase + 9, 14); __mem.store_u8(dtbl2, pbase + 10, 13); __mem.store_u8(dtbl2, pbase + 11, 12)
+        __mem.store_u8(dtbl2, pbase + 12, 0x80); __mem.store_u8(dtbl2, pbase + 13, 0x80)
+        __mem.store_u8(dtbl2, pbase + 14, 0x80); __mem.store_u8(dtbl2, pbase + 15, 0x80)
+        lane += 1
+    }
+
+    g_b64_enc12_std = e_std
+    g_b64_enc12_url = e_url
+    g_b64_dec_std = d_std
+    g_b64_dec_url = d_url
+    g_b64_d4_std = d4_std
+    g_b64_d4_url = d4_url
+    g_b64_simd_tbl = stbl
+    g_b64_dec_simd_tbl = dtbl
+    g_b64_dec_avx2_tbl = dtbl2
+    g_b64_lut_ready = 1
+}
 
 // Immutable inverse alphabets, indexed by input byte. Encode the digit as
 // '0' + value so zero is representable in a string literal. '~' decodes to
@@ -112,10 +323,43 @@ pub fn hex_decode(s: str) -> Bytes {
     out
 }
 
-fn b64_encode(b: Bytes, alphabet: str, padded: bool) -> str {
-    let n = b.len()
+@hot
+fn b64_encode_simd_loop(src_ptr: i64, dst_ptr: i64, simd_end: i64, is_url: bool) -> i64 {
+    let stbl = g_b64_simd_tbl
+    let shuf_in = __mem.load_u8x32(stbl, 0)
+    let off_lut = __mem.load_u8x32(stbl, if is_url { 64 } else { 32 })
+    let m63 = i32x8.splat(63)
+    let v51 = u8x32.splat(51)
+    let v26 = u8x32.splat(26)
+    let v13 = u8x32.splat(13)
+    let v0  = u8x32.zero()
+
+    var i: i64 = 0
+    var o: i64 = 0
+    while i <= simd_end {
+        let lo16 = __mem.load_u8x16(src_ptr + i, 0)
+        let hi16 = __mem.load_u8x16(src_ptr + i, 12)
+        let w = lo16.concat(hi16).shuffle(shuf_in).as_i32x8()
+        let s0 = w.shr(18)
+        let s1 = (w.shr(12) & m63).shl(8)
+        let s2 = (w.shr(6) & m63).shl(16)
+        let s3 = (w & m63).shl(24)
+        let idx = (s0 | s1 | s2 | s3).as_u8x32()
+        let r = idx.sat_sub(v51) + idx.lt(v26).select(v13, v0)
+        let ascii = idx + off_lut.shuffle(r)
+        __mem.store_u8x32(dst_ptr + o, ascii)
+        i += 24
+        o += 32
+    }
+    i
+}
+
+@hot
+fn b64_encode_raw(src_ptr: i64, n: i64, is_url: bool, padded: bool) -> str {
     if n <= 0 { return "" }
-    let tbl = Bytes.from_str(alphabet)
+    ensure_b64_luts()
+    let lut12 = if is_url { g_b64_enc12_url } else { g_b64_enc12_std }
+    let tbl_ptr = __mem.ptr_of(if is_url { B64_URL } else { B64_STD })
     let full = n / 3
     let rem = n - full * 3
     let tail_len = if rem == 0 {
@@ -127,89 +371,220 @@ fn b64_encode(b: Bytes, alphabet: str, padded: bool) -> str {
     } else {
         3
     }
-    var out = Bytes.zeroed(full * 4 + tail_len)
+    let out_len = full * 4 + tail_len
+    let dst_ptr = grace_alloc(out_len + 1)
+
     var i: i64 = 0
     var o: i64 = 0
-    // Unrolled 6-byte -> 8-char fast loop (single 64-bit store per 6 bytes)
-    while i + 6 <= n {
-        let v0 = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2]
-        let v1 = (b[i + 3] << 16) | (b[i + 4] << 8) | b[i + 5]
-        let w0 = tbl[(v0 >> 18) & 63] |
-                 (tbl[(v0 >> 12) & 63] << 8) |
-                 (tbl[(v0 >> 6) & 63] << 16) |
-                 (tbl[v0 & 63] << 24)
-        let w1 = tbl[(v1 >> 18) & 63] |
-                 (tbl[(v1 >> 12) & 63] << 8) |
-                 (tbl[(v1 >> 6) & 63] << 16) |
-                 (tbl[v1 & 63] << 24)
-        out.write_u64_le(o, w0 | (w1 << 32))
+    // Muła-Lemire 256-bit SIMD fast loop: 24 bytes -> 32 Base64 chars per iteration!
+    // Requires 28-byte input lookahead (`load_u8x16` at +12 reads up to +27).
+    if n >= 28 {
+        if ARCH_X64 != 0 {
+            i = rt_b64_encode_avx2(src_ptr, dst_ptr, n - 28, g_b64_simd_tbl, is_url)
+        } else {
+            i = b64_encode_simd_loop(src_ptr, dst_ptr, n - 28, is_url)
+        }
+        o = (i / 3) * 4
+    }
+    let fast_end = n - 8
+    while i <= fast_end {
+        let raw = __cpu.bswap64(__mem.load_i64(src_ptr + i))
+        let p0 = __mem.load_u16(lut12 + (((raw >> 52) & 4095) << 1))
+        let p1 = __mem.load_u16(lut12 + (((raw >> 40) & 4095) << 1))
+        let p2 = __mem.load_u16(lut12 + (((raw >> 28) & 4095) << 1))
+        let p3 = __mem.load_u16(lut12 + (((raw >> 16) & 4095) << 1))
+        __mem.store_i64(dst_ptr + o, p0 | (p1 << 16) | (p2 << 32) | (p3 << 48))
         i += 6
         o += 8
     }
     while i + 3 <= n {
-        let v = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2]
-        let w = tbl[(v >> 18) & 63] |
-                (tbl[(v >> 12) & 63] << 8) |
-                (tbl[(v >> 6) & 63] << 16) |
-                (tbl[v & 63] << 24)
-        out.write_u32_le(o, w)
+        let v = (__mem.load_u8(src_ptr + i) << 16) |
+                (__mem.load_u8(src_ptr + i + 1) << 8) |
+                __mem.load_u8(src_ptr + i + 2)
+        let p0 = __mem.load_u16(lut12 + (((v >> 12) & 4095) << 1))
+        let p1 = __mem.load_u16(lut12 + ((v & 4095) << 1))
+        __mem.store_u32(dst_ptr + o, p0 | (p1 << 16))
         i += 3
         o += 4
     }
     if rem == 1 {
-        let b0 = b[i]
-        out[o] = tbl[(b0 >> 2) & 63]
-        out[o + 1] = tbl[(b0 & 3) << 4]
+        let b0 = __mem.load_u8(src_ptr + i)
+        __mem.store_u8(dst_ptr + o, __mem.load_u8(tbl_ptr, (b0 >> 2) & 63))
+        __mem.store_u8(dst_ptr + o + 1, __mem.load_u8(tbl_ptr, (b0 & 3) << 4))
         if padded {
-            out[o + 2] = 61 // '='
-            out[o + 3] = 61
+            __mem.store_u8(dst_ptr + o + 2, 61)
+            __mem.store_u8(dst_ptr + o + 3, 61)
         }
     } else if rem == 2 {
-        let b0 = b[i]
-        let b1 = b[i + 1]
-        out[o] = tbl[(b0 >> 2) & 63]
-        out[o + 1] = tbl[((b0 & 3) << 4) | ((b1 >> 4) & 15)]
-        out[o + 2] = tbl[(b1 & 15) << 2]
+        let b0 = __mem.load_u8(src_ptr + i)
+        let b1 = __mem.load_u8(src_ptr + i + 1)
+        __mem.store_u8(dst_ptr + o, __mem.load_u8(tbl_ptr, (b0 >> 2) & 63))
+        __mem.store_u8(dst_ptr + o + 1, __mem.load_u8(tbl_ptr, ((b0 & 3) << 4) | ((b1 >> 4) & 15)))
+        __mem.store_u8(dst_ptr + o + 2, __mem.load_u8(tbl_ptr, (b1 & 15) << 2))
         if padded {
-            out[o + 3] = 61 // '='
+            __mem.store_u8(dst_ptr + o + 3, 61)
         }
     }
-    out.to_str()
+    __mem.store_u8(dst_ptr, out_len, 0)
+    __mem.str_from_ptr(dst_ptr)
 }
 
-// Share the unrolled encoding loops for byte buffers and UTF-8 strings.
+@hot
+fn b64_decode_simd_loop(src_ptr: i64, dst_ptr: i64, simd_end: i64, is_url: bool) -> i64 {
+    let dtbl = g_b64_dec_simd_tbl
+    let lo_lut     = __mem.load_u8x16(dtbl, 0)
+    let hi_lut     = __mem.load_u8x16(dtbl, if is_url { 32 } else { 16 })
+    let hi_off_lut = __mem.load_u8x16(dtbl, if is_url { 64 } else { 48 })
+    let shuf_pack  = __mem.load_u8x16(dtbl, 80)
+
+    let v0f        = u8x16.splat(15)
+    let v0         = u8x16.zero()
+    let v_spec     = u8x16.splat(if is_url { 95 } else { 47 })
+    let v_spec_adj = u8x16.splat(if is_url { 33 } else { 253 })
+    let m_3f       = i32x4.splat(0x0000003F)
+    let m_03       = i32x4.splat(0x00000003)
+    let m_0f00     = i32x4.splat(0x00000F00)
+
+    var i: i64 = 0
+    var o: i64 = 0
+    // Zero-spill 11-constant Muła-Lemire SIMD decode (16 chars -> 12 bytes/iter!)
+    while i <= simd_end {
+        let inp = __mem.load_u8x16(src_ptr + i, 0)
+        let hi  = inp.as_i32x4().shr(4).as_u8x16() & v0f
+        let ok  = lo_lut.shuffle(inp & v0f) & hi_lut.shuffle(hi)
+        if ok.eq(v0).any() {
+            return i
+        }
+        let sv = (inp + hi_off_lut.shuffle(hi) + inp.eq(v_spec).select(v_spec_adj, v0)).as_i32x4()
+        let pk = ((sv & m_3f).shl(2)) |
+                 (sv.shr(12) & m_03) |
+                 ((sv & m_0f00).shl(4)) |
+                 (sv.shr(10) & m_0f00) |
+                 ((sv.shr(16) & m_03).shl(22)) |
+                 (sv.shr(24).shl(16))
+        __mem.store_u8x16(dst_ptr + o, pk.as_u8x16().shuffle(shuf_pack))
+        i += 16
+        o += 12
+    }
+    i
+}
+
+@hot
+fn b64_decode_raw(s: str, is_url: bool) -> Bytes {
+    let n = str.len(s)
+    if n == 0 { return Bytes.new() }
+    ensure_b64_luts()
+    let lut = if is_url { g_b64_dec_url } else { g_b64_dec_std }
+    let d4 = if is_url { g_b64_d4_url } else { g_b64_d4_std }
+    let d0 = d4
+    let d1 = d4 + 1024
+    let d2 = d4 + 2048
+    let d3 = d4 + 3072
+    let src_ptr = __mem.ptr_of(s)
+    let out_cap = ((n * 6) >> 3) + 16
+    var out = Bytes.with_capacity(out_cap)
+    let out_hdr = __mem.ptr_of(out)
+    let dst_ptr = __mem.load_i64(out_hdr, 0)
+
+    var i: i64 = 0
+    var o: i64 = 0
+    // Muła-Lemire SIMD fast loop: 32->24B AVX2 on x64, 16->12B portable elsewhere!
+    if ARCH_X64 != 0 && n >= 36 {
+        i = rt_b64_decode_avx2(src_ptr, dst_ptr, n - 36, g_b64_dec_avx2_tbl, is_url)
+        o = (i >> 2) * 3
+    } else if n >= 20 {
+        i = b64_decode_simd_loop(src_ptr, dst_ptr, n - 20, is_url)
+        o = (i >> 2) * 3
+    }
+    // Fast 8-char -> 6-byte 4-LUT pre-shifted decode tail
+    let fast_end = n - 8
+    while i <= fast_end {
+        let q = __mem.load_i64(src_ptr + i)
+        let w0 = __mem.load_u32(d0 + ((q & 255) << 2)) |
+                 __mem.load_u32(d1 + (((q >> 8) & 255) << 2)) |
+                 __mem.load_u32(d2 + (((q >> 16) & 255) << 2)) |
+                 __mem.load_u32(d3 + (((q >> 24) & 255) << 2))
+        let w1 = __mem.load_u32(d0 + (((q >> 32) & 255) << 2)) |
+                 __mem.load_u32(d1 + (((q >> 40) & 255) << 2)) |
+                 __mem.load_u32(d2 + (((q >> 48) & 255) << 2)) |
+                 __mem.load_u32(d3 + (((q >> 56) & 255) << 2))
+        if ((w0 | w1) & 0x80000000) != 0 {
+            if __mem.load_u8(src_ptr + i + 7) == 61 { break }
+            return out
+        }
+        __mem.store_i64(dst_ptr + o, w0 | (w1 << 24))
+        i += 8
+        o += 6
+    }
+
+    var acc: i64 = 0
+    var pending: i64 = 0
+    var pad: i64 = 0
+    while i < n {
+        let ch = __mem.load_u8(src_ptr + i)
+        if ch == 61 {
+            pad += 1
+        } else {
+            let digit = __mem.load_u8(lut + ch)
+            if pad != 0 || digit >= 64 {
+                return out
+            }
+            acc = (acc << 6) | digit
+            pending += 6
+            if pending >= 8 {
+                pending -= 8
+                __mem.store_u8(dst_ptr + o, (acc >> pending) & 255)
+                o += 1
+            }
+        }
+        i += 1
+    }
+
+    if pending >= 6 || pad >= 4 || (pad > 0 && (n & 3) != 0) {
+        return out
+    }
+    __mem.store_i64(out_hdr, 8, o)
+    out
+}
+
 /// Encodes `b` with RFC 4648 standard Base64 (`+/` alphabet, `=` padded).
 pub fn base64_encode_bytes(b: Bytes) -> str {
-    b64_encode(b, B64_STD, true)
+    let n = b.len()
+    if n <= 0 { return "" }
+    b64_encode_raw(__mem.load_i64(__mem.ptr_of(b), 0), n, false, true)
 }
 
 /// Encodes UTF-8 bytes of `s` with RFC 4648 standard Base64 (`+/` alphabet, `=` padded).
 pub fn base64_encode_str(s: str) -> str {
-    let input = Bytes.from_str(s)
-    b64_encode(input, B64_STD, true)
+    let n = str.len(s)
+    if n <= 0 { return "" }
+    b64_encode_raw(__mem.ptr_of(s), n, false, true)
 }
 
 /// Decodes padded or unpadded Base64 with the standard or URL-safe alphabet.
 /// Returns empty `Bytes` on invalid input.
 pub fn base64_decode(s: str) -> Bytes {
-    decode(s, B64_DEC, 6)
+    b64_decode_raw(s, false)
 }
 
 /// Encodes `b` with RFC 4648 Base64URL (`-_` alphabet, unpadded).
 pub fn base64url_encode_bytes(b: Bytes) -> str {
-    b64_encode(b, B64_URL, false)
+    let n = b.len()
+    if n <= 0 { return "" }
+    b64_encode_raw(__mem.load_i64(__mem.ptr_of(b), 0), n, true, false)
 }
 
 /// Encodes UTF-8 bytes of `s` with RFC 4648 Base64URL (`-_` alphabet, unpadded).
 pub fn base64url_encode_str(s: str) -> str {
-    let input = Bytes.from_str(s)
-    b64_encode(input, B64_URL, false)
+    let n = str.len(s)
+    if n <= 0 { return "" }
+    b64_encode_raw(__mem.ptr_of(s), n, true, false)
 }
 
 /// Decodes RFC 4648 Base64URL (`-_` alphabet, accepts both padded & unpadded).
 /// Returns empty `Bytes` on invalid input.
 pub fn base64url_decode(s: str) -> Bytes {
-    decode(s, URL_DEC, 6)
+    b64_decode_raw(s, true)
 }
 
 // ===========================================================================

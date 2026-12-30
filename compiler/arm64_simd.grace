@@ -376,8 +376,14 @@ fn neon_crypto(mut a: Arm64Asm, op: i64, d: i64, n: i64, m: i64, wk: i64, imm: i
             a64_rrr(mut a, 0x0ee0e000, d, 0, if hi_n { m } else { n })
         }
     } else if op == MOP_SHA256MSG1 {
-        a64_vmov(mut a, d, n)
-        a64_rr(mut a, 0x5e282800, d, m) // SHA256SU0
+        if d == m {
+            a64_vmov(mut a, 3, n)
+            a64_rr(mut a, 0x5e282800, 3, m) // SHA256SU0
+            a64_vmov(mut a, d, 3)
+        } else {
+            if d != n { a64_vmov(mut a, d, n) }
+            a64_rr(mut a, 0x5e282800, d, m) // SHA256SU0
+        }
     } else if op == MOP_SHA256MSG2 {
         // MSG2 already includes the W[t-7] addend. Zero those four
         // addends in SU1 while retaining W[t-2] and W[t-1].
@@ -386,6 +392,17 @@ fn neon_crypto(mut a: Arm64Asm, op: i64, d: i64, n: i64, m: i64, wk: i64, imm: i
         a64_rr(mut a, 0x6e184400, 1, m) // MOV v1.d[1], vM.d[1]
         a64_vmov(mut a, d, n)
         a64_rrr(mut a, 0x5e006000, d, 0, 1) // SHA256SU1
+    } else if imm >= 1 && imm <= 3 {
+        // Native ARMv8 SHA-256 Crypto Extensions (imm: 1=SHA256H, 2=SHA256H2, 3=SHA256SU1)
+        let enc = if imm == 1 { 0x5e004000 } else if imm == 2 { 0x5e005000 } else { 0x5e006000 }
+        if d == m || d == wk {
+            a64_vmov(mut a, 3, n)
+            a64_rrr(mut a, enc, 3, m, wk)
+            a64_vmov(mut a, d, 3)
+        } else {
+            if d != n { a64_vmov(mut a, d, n) }
+            a64_rrr(mut a, enc, d, m, wk)
+        }
     } else {
         // Form ABCD, EFGH from the low-to-high x86 groups HGDC, FEBA.
         // After four rounds CDGH are precisely ABEF after two rounds,

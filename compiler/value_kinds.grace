@@ -360,16 +360,18 @@ pub fn simd_method_ret_kind(rk: i64, method: str, a0k: i64) -> i64 {
             str.eq(method, "and") || str.eq(method, "or") || str.eq(method, "xor") || str.eq(method, "not") ||
             str.eq(method, "shl") || str.eq(method, "shr") || str.eq(method, "min") || str.eq(method, "max") ||
             str.eq(method, "sat_add") || str.eq(method, "sat_sub") || str.eq(method, "select") || str.eq(method, "with_lane") ||
-            str.eq(method, "fma") || str.eq(method, "sqrt") || str.eq(method, "abs")
+            str.eq(method, "fma") || str.eq(method, "sqrt") || str.eq(method, "abs") || str.eq(method, "shuffle")
         {
             return rk
         }
         if str.eq(method, "to_f32x16") || str.eq(method, "as_f32x16") { return LK_F32X16 }
         if str.eq(method, "to_i32x16") { return LK_I32X16 }
-        if str.eq(method, "to_f32x8") { return LK_F32X8 }
-        if str.eq(method, "to_i32x8") { return LK_I32X8 }
-        if str.eq(method, "to_f32x4") { return LK_F32X4 }
-        if str.eq(method, "to_i32x4") { return LK_I32X4 }
+        if str.eq(method, "to_f32x8") || str.eq(method, "as_f32x8") { return LK_F32X8 }
+        if str.eq(method, "to_i32x8") || str.eq(method, "as_i32x8") { return LK_I32X8 }
+        if str.eq(method, "to_f32x4") || str.eq(method, "as_f32x4") { return LK_F32X4 }
+        if str.eq(method, "to_i32x4") || str.eq(method, "as_i32x4") { return LK_I32X4 }
+        if str.eq(method, "as_u8x16") { return LK_U8X16 }
+        if str.eq(method, "as_u8x32") { return LK_U8X32 }
         if str.eq(method, "concat") && rk == LK_U8X16 { return LK_U8X32 }
         if str.eq(method, "concat") && rk == LK_F32X8 { return LK_F32X16 }
         if (str.eq(method, "dot_i8_vec") || str.eq(method, "dot_u8_i8_vec")) && rk == LK_U8X32 { return LK_I32X8 }

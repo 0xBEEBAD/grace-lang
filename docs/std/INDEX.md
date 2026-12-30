@@ -1,5 +1,7 @@
 # Grace Standard Library
 
+Zero-dependency standard library embedded directly in the Grace compiler.
+
 | Module | Items | Summary |
 |---|---:|---|
 | [`std.ann`](ann.md) | 48 | Grace Pure-Grace SIMD Approximate Nearest Neighbor & Vector Search Engine (`std.ann`). |
@@ -31,7 +33,7 @@
 | [`std.prelude`](prelude.md) | 86 | Grace Standard Library Prelude (`std.prelude`). |
 | [`std.rand`](rand.md) | 12 | Grace Fast Deterministic PRNG (`std.rand`). |
 | [`std.regex`](regex.md) | 14 | Grace Extended Regular Expressions (`std.regex`). |
-| [`std.simd`](simd.md) | 345 | Grace Portable Hardware SIMD Vectors (`std.simd`). |
+| [`std.simd`](simd.md) | 351 | Grace Portable Hardware SIMD Vectors (`std.simd`). |
 | [`std.sort`](sort.md) | 12 | Grace 100% Pure-Grace Sorting, Selection & Binary Search (`std.sort`). |
 | [`std.sqlite`](sqlite.md) | 159 | In-memory relational engine with SQLite SQL and binary file I/O. |
 | [`std.sse`](sse.md) | 31 | Pure-Grace WHATWG Server-Sent Events (`std.sse`) — Streaming Client & Server. |

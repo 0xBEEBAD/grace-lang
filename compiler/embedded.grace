@@ -5,7 +5,7 @@
 
 use std.str
 
-pub const GRACE_VERSION: str = "0.2.17"
+pub const GRACE_VERSION: str = "0.3.0"
 
 pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "prelude")     { return include_str("std/prelude.grace") }
@@ -85,6 +85,7 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "rt_windows_fs")   { return include_str("std/rt_windows_fs.grace") }
     if str.eq(name, "rt_arch_arm64") { return include_str("std/rt_arch_arm64.grace") }
     if str.eq(name, "rt_arch_x64") { return include_str("std/rt_arch_x64.grace") }
+    if str.eq(name, "rt_arch_wasm") { return include_str("std/rt_arch_wasm.grace") }
     if str.eq(name, "rt_ui_appkit") { return include_str("std/rt_ui_appkit.grace") }
     if str.eq(name, "rt_ui_browser") { return include_str("std/rt_ui_browser.grace") }
     if str.eq(name, "rt_ui_core") { return include_str("std/rt_ui_core.grace") }

@@ -233,3 +233,227 @@ test "Wasm SQLite keeps memory transactions independent of native file locks" {
     let checks = start_checks().replace("grace_js_write:", "grace_js_unix_ms:()=>0n,grace_js_random:(p,n)=>{require('node:crypto').randomFillSync(Buffer.from(e.memory.buffer,Number(p),Number(n)));return n},grace_js_write:")
     run_source("memory.grace", src, 3, checks + "assert.equal(e.start(),42n)")
 }
+
+test "Wasm signed mulhi_s, constant mulhi fast paths, bswap32/64 and const div lowering" {
+    var m = mir_new()
+    let main = mir_add_fn(mut m, "main", 0, MT_VOID, 0)
+    ret(mut m, mir_add_bb(mut m, main), -1)
+
+    let smulhi = mir_add_fn(mut m, "smulhi", 2, MT_I64, MF_EXPORT)
+    let sb = mir_add_bb(mut m, smulhi)
+    let sa = arg(mut m, sb, MT_I64, 0)
+    let sbv = arg(mut m, sb, MT_I64, 1)
+    ret(mut m, sb, value(mut m, sb, MOP_MULHI_U, MT_I64, 1, sa, sbv, -1, 0))
+
+    // Constant rhs cases: bl==0, bh==0, positive magic, negative magic
+    let c_pos = mir_add_fn(mut m, "smulhi_pos", 1, MT_I64, MF_EXPORT)
+    let pb = mir_add_bb(mut m, c_pos)
+    let pa = arg(mut m, pb, MT_I64, 0)
+    ret(mut m, pb, value(mut m, pb, MOP_MULHI_U, MT_I64, 1, pa, constant(mut m, pb, 4736576211504157687), -1, 0))
+
+    let c_neg = mir_add_fn(mut m, "smulhi_neg", 1, MT_I64, MF_EXPORT)
+    let nb = mir_add_bb(mut m, c_neg)
+    let na = arg(mut m, nb, MT_I64, 0)
+    ret(mut m, nb, value(mut m, nb, MOP_MULHI_U, MT_I64, 1, na, constant(mut m, nb, -6148914691236517205), -1, 0))
+
+    let c_lo0 = mir_add_fn(mut m, "umulhi_lo0", 1, MT_I64, MF_EXPORT)
+    let lb = mir_add_bb(mut m, c_lo0)
+    let la = arg(mut m, lb, MT_I64, 0)
+    ret(mut m, lb, value(mut m, lb, MOP_MULHI_U, MT_I64, 0, la, constant(mut m, lb, 0x1234567800000000), -1, 0))
+
+    let c_hi0 = mir_add_fn(mut m, "umulhi_hi0", 1, MT_I64, MF_EXPORT)
+    let hb = mir_add_bb(mut m, c_hi0)
+    let ha = arg(mut m, hb, MT_I64, 0)
+    ret(mut m, hb, value(mut m, hb, MOP_MULHI_U, MT_I64, 0, ha, constant(mut m, hb, 0x89abcdef), -1, 0))
+
+    let bs32 = mir_add_fn(mut m, "bswap32", 1, MT_I64, MF_EXPORT)
+    let b32 = mir_add_bb(mut m, bs32)
+    ret(mut m, b32, value(mut m, b32, MOP_BSWAP, MT_I64, 4, arg(mut m, b32, MT_I64, 0), -1, -1, 0))
+
+    let bs64 = mir_add_fn(mut m, "bswap64", 1, MT_I64, MF_EXPORT)
+    let b64 = mir_add_bb(mut m, bs64)
+    ret(mut m, b64, value(mut m, b64, MOP_BSWAP, MT_I64, 8, arg(mut m, b64, MT_I64, 0), -1, -1, 0))
+
+    let checks = "const e=new WebAssembly.Instance(mod,{}).exports;" +
+        "const min=-(1n<<63n),max=~min,u=n=>BigInt.asUintN(64,n),s=n=>BigInt.asIntN(64,n);" +
+        "const vals=[min,min+1n,-1000000007n,-1n,0n,1n,2n,997n,0xffffffffn,0x100000001n,max-1n,max];" +
+        "for(const a of vals){" +
+        "for(const b of vals)assert.equal(e.smulhi(a,b),s((a*b)>>64n));" +
+        "assert.equal(e.smulhi_pos(a),s((a*4736576211504157687n)>>64n));" +
+        "assert.equal(e.smulhi_neg(a),s((a*-6148914691236517205n)>>64n));" +
+        "assert.equal(u(e.umulhi_lo0(a)),(u(a)*0x1234567800000000n)>>64n);" +
+        "assert.equal(u(e.umulhi_hi0(a)),(u(a)*0x89abcdefn)>>64n)}" +
+        "assert.equal(e.bswap32(0x1122334455667788n),0x88776655n);" +
+        "assert.equal(u(e.bswap64(0x0123456789abcdefn)),0xefcdab8967452301n)"
+    run_wasm(m, main, -1, checks)
+
+    let div_src = "fn check_div(x:i64)->i64 { (x/3)+(x%3)+(x/7)+(x%7)+(x/10)+(x%10)+(x/997)+(x%997) }\n" +
+        "fn main()->i64 { var s=0; var x=-5000; while x<=5000 { s+=check_div(x); x+=37 }; s }"
+    let expect = start_checks() + "let s=0n;for(let x=-5000n;x<=5000n;x+=37n){s+=(x/3n)+(x%3n)+(x/7n)+(x%7n)+(x/10n)+(x%10n)+(x/997n)+(x%997n)}assert.equal(e.start(),s)"
+    run_source("const_div.grace", div_src, 0, expect)
+    run_source("const_div.grace", div_src, 3, expect)
+}
+
+test "Wasm SIMD uniform shifts, swizzle fast path, bitcasts, zero-blend and any_true" {
+    let src = "use std.simd.{u8x16, u8x32, i32x4, i32x8, i64x4}\n" +
+        "fn runtime_shift(v: i32x8, k: i64) -> i32x8 { v.shl(k).shr(k + 1) }\n" +
+        "fn main() -> i64 {\n" +
+        "    // Uniform constant and runtime shifts across u8/i32/i64 wide and narrow vectors\n" +
+        "    let b16 = u8x16.splat(0xab).with_lane(3, 0x5c)\n" +
+        "    assert b16.shr(4).lane(0) == 0x0a && b16.shr(4).lane(3) == 0x05\n" +
+        "    assert b16.shl(3).lane(0) == ((0xab << 3) & 255)\n" +
+        "    assert b16.shl(8).eq(b16).all()\n" +
+        "    let w4 = b16.as_i32x4()\n" +
+        "    assert w4.as_u8x16().eq(b16).all()\n" +
+        "    let w8 = b16.concat(b16).as_i32x8()\n" +
+        "    assert w8.as_u8x32().eq(b16.concat(b16)).all()\n" +
+        "    let r8 = runtime_shift(i32x8.splat(-1024).with_lane(5, 4096), 3)\n" +
+        "    assert r8.lane(0) == -512 && r8.lane(5) == 2048\n" +
+        "    let q4 = i64x4.splat(-64).with_lane(2, 128)\n" +
+        "    assert q4.shr(2).lane(0) == -16 && q4.shr(2).lane(2) == 32 && q4.shl(2).lane(2) == 512\n" +
+        "    // Shuffle: masked (& 15) fast path + high-bit zeroing + bits 4..6 ignored (VPSHUFB semantics)\n" +
+        "    var tbl = Bytes.zeroed(16)\n" +
+        "    var i = 0\n" +
+        "    while i < 16 { tbl[i] = 100 + i; i += 1 }\n" +
+        "    let tv = u8x16.load(tbl, 0)\n" +
+        "    let raw_idx = u8x16.splat(0x35).with_lane(1, 0x80).with_lane(2, 0xf2)\n" +
+        "    let sh1 = tv.shuffle(raw_idx)\n" +
+        "    assert sh1.lane(0) == 105 && sh1.lane(1) == 0 && sh1.lane(2) == 0\n" +
+        "    let masked_idx = raw_idx & u8x16.splat(15)\n" +
+        "    let sh2 = tv.shuffle(masked_idx)\n" +
+        "    assert sh2.lane(0) == 105 && sh2.lane(1) == 100 && sh2.lane(2) == 102\n" +
+        "    // vblend with zero vector (v128.and / v128.andnot) + v128.any_true (.any() / .none())\n" +
+        "    let z = u8x32.zero()\n" +
+        "    let v = u8x32.splat(7).with_lane(29, 99)\n" +
+        "    let m = v.eq(u8x32.splat(99))\n" +
+        "    assert m.any() && !m.none()\n" +
+        "    assert !v.eq(u8x32.splat(42)).any() && v.eq(u8x32.splat(42)).none()\n" +
+        "    let b_and = m.select(u8x32.splat(13), z)\n" +
+        "    let b_andnot = m.select(z, u8x32.splat(13))\n" +
+        "    assert b_and.lane(29) == 13 && b_and.lane(0) == 0\n" +
+        "    assert b_andnot.lane(29) == 0 && b_andnot.lane(0) == 13\n" +
+        "    0\n" +
+        "}\n"
+    run_source("wasm_simd_opt.grace", src, 0, start_checks() + "assert.equal(e.start(),0n)")
+    run_source("wasm_simd_opt.grace", src, 3, start_checks() + "assert.equal(e.start(),0n)")
+}
+
+test "Wasm structured CFG nested loops, autovec reduce, unroll and irreducible fallback" {
+    let src = "fn nested(n: i64) -> i64 {\n" +
+        "    var acc = 0\n" +
+        "    var i = 0\n" +
+        "    while i < n {\n" +
+        "        var j = 0\n" +
+        "        while j < n {\n" +
+        "            j += 1\n" +
+        "            if j == 3 { continue }\n" +
+        "            if i + j == 17 { break }\n" +
+        "            acc += i * 10 + j\n" +
+        "            if acc > 100000 { return acc }\n" +
+        "        }\n" +
+        "        i += 1\n" +
+        "    }\n" +
+        "    acc\n" +
+        "}\n" +
+        "fn lcg(n: i64, st: i64) -> i64 {\n" +
+        "    if n <= 0 { return st }\n" +
+        "    become lcg(n - 1, (st * 1103515245 + 12345) & 2147483647)\n" +
+        "}\n" +
+        "fn main() -> i64 {\n" +
+        "    var v = Vec.new()\n" +
+        "    for i in 0..257 { v.push(i * 3 - 7) }\n" +
+        "    var sum = 0\n" +
+        "    for i in 0..v.len() { sum += v[i] }\n" +
+        "    sum + nested(12) + (lcg(100, 42) & 1023)\n" +
+        "}\n"
+    let checks = start_checks() +
+        "let sum=0n;for(let i=0n;i<257n;i++)sum+=i*3n-7n;" +
+        "let acc=0n;for(let i=0n;i<12n;i++){for(let j=0n;j<12n;){j+=1n;if(j===3n)continue;if(i+j===17n)break;acc+=i*10n+j}}" +
+        "let st=42n;for(let k=0;k<100;k++)st=(st*1103515245n+12345n)&2147483647n;" +
+        "assert.equal(e.start(),sum+acc+(st&1023n))"
+    run_source("cfg_opt.grace", src, 0, checks)
+    run_source("cfg_opt.grace", src, 3, checks)
+
+    // Irreducible 2-entry loop constructed directly in MIR exercises the br_table fallback.
+    var m = mir_new()
+    let main = mir_add_fn(mut m, "main", 0, MT_I64, 0)
+    let entry = mir_add_bb(mut m, main)
+    ret(mut m, entry, constant(mut m, entry, 0))
+    let f_irred = mir_add_fn(mut m, "irred", 1, MT_I64, MF_EXPORT)
+    let e0 = mir_add_bb(mut m, f_irred)
+    let l1 = mir_add_bb(mut m, f_irred)
+    let l2 = mir_add_bb(mut m, f_irred)
+    let done = mir_add_bb(mut m, f_irred)
+    let x = arg(mut m, e0, MT_I64, 0)
+    let z = constant(mut m, e0, 0)
+    let one = constant(mut m, e0, 1)
+    let _ = mir_emit(mut m, e0, MOP_BR_ICMP, MT_VOID, CC_EQ, -1, bin(mut m, e0, MOP_AND, x, one), z, -1, mir_pack_bb_pair(l1, l2))
+    let p1 = mir_new_vreg(mut m, MT_I64)
+    let p2 = mir_new_vreg(mut m, MT_I64)
+    let d1 = mir_new_vreg(mut m, MT_I64)
+    let d2 = mir_new_vreg(mut m, MT_I64)
+    var b1 = Vec[i64].new(); b1.push(e0); b1.push(l2)
+    var v1 = Vec[i64].new(); v1.push(x); v1.push(d2)
+    let _ = mir_emit_phi(mut m, l1, MT_I64, p1, b1, v1)
+    let _ = mir_emit(mut m, l1, MOP_SUB, MT_I64, 0, d1, p1, one, -1, 0)
+    let _ = mir_emit(mut m, l1, MOP_BR_ICMP, MT_VOID, CC_SGT, -1, d1, z, -1, mir_pack_bb_pair(l2, done))
+    var b2 = Vec[i64].new(); b2.push(e0); b2.push(l1)
+    var v2 = Vec[i64].new(); v2.push(x); v2.push(d1)
+    let _ = mir_emit_phi(mut m, l2, MT_I64, p2, b2, v2)
+    let _ = mir_emit(mut m, l2, MOP_SUB, MT_I64, 0, d2, p2, one, -1, 0)
+    let _ = mir_emit(mut m, l2, MOP_BR_ICMP, MT_VOID, CC_SGT, -1, d2, z, -1, mir_pack_bb_pair(l1, done))
+    let out_v = mir_new_vreg(mut m, MT_I64)
+    var bo = Vec[i64].new(); bo.push(l1); bo.push(l2)
+    var vo = Vec[i64].new(); vo.push(d1); vo.push(d2)
+    let _ = mir_emit_phi(mut m, done, MT_I64, out_v, bo, vo)
+    ret(mut m, done, out_v)
+    run_wasm(m, main, -1, "const e=new WebAssembly.Instance(mod,{}).exports;assert.equal(e.irred(6n),0n);assert.equal(e.irred(7n),0n)")
+}
+
+test "Wasm stdlib integration: rt_arch_wasm, enc, sort, crypto, swisstable, json and cstr_len" {
+    let src = "use std.rt_arch.{ARCH_X64, ARCH_ARM64, rt_sha256_has_hw}\n" +
+        "use std.enc\n" +
+        "use std.sort\n" +
+        "use std.crypto\n" +
+        "use std.collections.{HashMap}\n" +
+        "use std.json\n" +
+        "use std.str\n" +
+        "fn main() -> i64 {\n" +
+        "    assert ARCH_X64 == 0 && ARCH_ARM64 == 0 && !rt_sha256_has_hw(0)\n" +
+        "    // Base64 SIMD encode + decode (std and url, > 28 bytes)\n" +
+        "    var raw = Bytes.zeroed(137)\n" +
+        "    var i = 0\n" +
+        "    while i < 137 { raw[i] = (i * 53 + 11) & 255; i += 1 }\n" +
+        "    let b64 = enc.base64_encode_bytes(raw)\n" +
+        "    let dec = enc.base64_decode(b64)\n" +
+        "    assert dec.len() == 137 && dec[0] == raw[0] && dec[136] == raw[136]\n" +
+        "    let b64u = enc.base64url_encode_bytes(raw)\n" +
+        "    let decu = enc.base64url_decode(b64u)\n" +
+        "    assert decu.len() == 137 && decu[73] == raw[73]\n" +
+        "    // Sort (exercises both PDQSort and MSB radix / copy256_simd)\n" +
+        "    var v = Vec.with_capacity(2500)\n" +
+        "    var st = 42\n" +
+        "    for k in 0..2500 { st = (st * 1103515245 + 12345) & 2147483647; v.push(st) }\n" +
+        "    sort.asc(mut v)\n" +
+        "    for k in 1..v.len() { assert v[k - 1] <= v[k] }\n" +
+        "    // SHA-256 scalar path (NIST vector)\n" +
+        "    assert crypto.sha256_str(\"abc\") == \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"\n" +
+        "    // SwissTable HashMap (u8x16 SIMD probe)\n" +
+        "    var hm = HashMap.with_capacity(256)\n" +
+        "    for k in 0..200 { hm.insert(k * 17, k * 3 + 1) }\n" +
+        "    for k in 0..200 { assert hm.get_or(k * 17, -1) == k * 3 + 1 }\n" +
+        "    for k in 0..100 { hm.remove(k * 17) }\n" +
+        "    assert hm.len() == 100\n" +
+        "    // JSON SIMD u8x32 parse + builder + rt_cstr_len u8x32 path\n" +
+        "    let long_s = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef!\"\n" +
+        "    assert str.len(long_s) == 65\n" +
+        "    var jb = json.JsonBuilder.new()\n" +
+        "    jb.begin_obj(); jb.kv_str(\"msg\", long_s); jb.kv_i64(\"n\", 42); jb.end_obj()\n" +
+        "    let doc = json.parse(jb.finish())\n" +
+        "    assert doc.is_valid() && doc.get_i64(\"n\") == 42 && doc.get_str(\"msg\") == long_s\n" +
+        "    0\n" +
+        "}\n"
+    let checks = start_checks().replace("grace_js_write:", "grace_js_random:(p,n)=>{require('node:crypto').randomFillSync(Buffer.from(e.memory.buffer,Number(p),Number(n)));return n},grace_js_write:") + "assert.equal(e.start(),0n)"
+    run_source("wasm_stdlib.grace", src, 0, checks)
+    run_source("wasm_stdlib.grace", src, 3, checks)
+}

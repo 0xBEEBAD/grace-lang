@@ -46,6 +46,7 @@ pub fn build_home_view(
     cmd_tab: Signal,
     cmd_hover: Signal,
     copied_sig: Signal,
+    bench_tab: Signal,
     library_tab: Signal,
     dbm_i: Signal,
     dbm_n: Signal,
@@ -70,6 +71,7 @@ pub fn build_home_view(
     let band_py = calc_band_py(vw)
     let narrow = vw < 960.0
     let mobile = vw < 640.0
+    let bench_mobile = vw < 720.0
     let effect_mobile = vw < 720.0
     let canvas_mobile = vw < 680.0
     let metric_cols: i64 = if vw < 600.0 { 1 } else if vw < 1080.0 { 2 } else { 4 }
@@ -80,6 +82,7 @@ pub fn build_home_view(
     let is_copied = copied_sig.get_bool()
     let cur_cmd = cmd_for_tab(ct)
 
+    let bt = bench_tab.get()
     let selected = library_tab.get()
     let di = dbm_i.get()
     let dn = dbm_n.get()
@@ -167,17 +170,127 @@ pub fn build_home_view(
 
                     // Monumental 4-Column Architectural Metric Strip
                     Grid(cols: metric_cols, gap: 0, style: Style.new().w_full().mt(64).border_t(1, c_line()).border_b(1, c_line())) {
-                        @metric_cell("2 CPUs", "Native code generation for x86-64 and ARM64", metric_val_fs, false, false)
-                        @metric_cell("3 OSes", "Linux ELF, macOS Mach-O and Windows PE executables", metric_val_fs, metric_cols >= 2, metric_cols == 1)
-                        @metric_cell("2 DBs", "An in-process SQLite subset and a PostgreSQL client", metric_val_fs, metric_cols == 4, metric_cols <= 2)
-                        @metric_cell("3 UIs", "GTK 4 on Linux, AppKit on macOS and the browser DOM", metric_val_fs, metric_cols >= 2, metric_cols <= 2)
+                        @metric_cell("4.5× / 2.8×", "Faster trees than Blood & faster 4 GB churn than Clang -O3 (16/16 wins vs Blood)", metric_val_fs, false, false)
+                        @metric_cell("8.0 KiB",     "Self-hosted native x86-64 ELF (25× smaller & 4.5× faster build than Blood)", metric_val_fs, metric_cols >= 2, metric_cols == 1)
+                        @metric_cell("11.5× DB",    "Faster SQLite & up to 1.49× faster PostgreSQL vs Rust", metric_val_fs, metric_cols == 4, metric_cols <= 2)
+                        @metric_cell("18/18 LLVM",  "Beats previous LLVM-23 Grace on every single runtime & stdlib benchmark", metric_val_fs, metric_cols >= 2, metric_cols <= 2)
                     }
                 }
 
-                // ── 01: STANDARD LIBRARY ───────────────────────────────
+                // ── 01: BENCHMARKS — Measured. ────────────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "01", "STANDARD LIBRARY", "Built in",
+                        vw, "01", "BENCHMARKS", "Measured",
+                        "Grace 0.3.0 self-hosted native x86-64 vs Blood 0.0.26 (LLVM), Clang 23 -O3, and Rust databases. Every number below is reproduced from ABBA-interleaved medians with verified checksums.",
+                        "8/8 core & 8/8 stdlib wins vs blood · beats clang -O3 on 5/7 · beats old llvm grace 18/18 · 14/14 db wins vs rust",
+                        false
+                    )
+                    HStack(gap: 24, style: Style.new().w_full().pb(24).mb(28).border_b(1, c_line()).justify("between").items("center").wrap()) {
+                        HStack(gap: if mobile { 16 } else { 28 }, style: Style.new().wrap()) {
+                            @underline_tab("bench-0", "VS BLOOD · CORE", bt == 0, 14.0, || { bench_tab.set(0) })
+                            @underline_tab("bench-1", "VS BLOOD · RSS",  bt == 1, 14.0, || { bench_tab.set(1) })
+                            @underline_tab("bench-2", "VS BLOOD · STD",  bt == 2, 14.0, || { bench_tab.set(2) })
+                            @underline_tab("bench-3", "VS RUST · DB",    bt == 3, 14.0, || { bench_tab.set(3) })
+                        }
+                        Text(style: Style.new().mono().font_size(13).color(c_ink3())) {
+                            if bt == 3 {
+                                "ryzen 7 9700x · 6-round median · rusqlite & tokio-postgres"
+                            } else {
+                                "ryzen 7 9700x · abba median · wait4() peak rss"
+                            }
+                        }
+                    }
+
+                    if bench_mobile {
+                        HStack(gap: 10, style: Style.new().w_full().pb(10).border_b(1, Color.hex(0x2a2a2a)).justify("between").items("center")) {
+                            Text(style: Style.new().mono().font_size(11.5).semibold().color(c_ink3())) { "WORKLOAD" }
+                            Text(style: Style.new().mono().font_size(11.5).semibold().color(if bt == 1 { c_ok() } else { c_accent() })) {
+                                if bt == 3 { "GAIN · GRACE · RUST" } else { "GAIN · GRACE · BLOOD" }
+                            }
+                        }
+                    } else {
+                        HStack(gap: 16, style: Style.new().w_full().pb(12).border_b(1, Color.hex(0x2a2a2a)).items("center")) {
+                            Text(style: Style.new().w(164).shrink(0).mono().font_size(13).semibold().color(c_ink3())) { "WORKLOAD" }
+                            HStack(style: Style.new().flex(1).justify("between").items("center")) {
+                                Text(style: Style.new().mono().font_size(13).semibold().color(if bt == 1 { c_ok() } else { c_accent() })) { "GRACE 0.3.0" }
+                                Text(style: Style.new().mono().font_size(13).semibold().color(c_ink3())) {
+                                    if bt == 3 { "RUST (100%)" } else { "BLOOD 0.0.26 (100%)" }
+                                }
+                            }
+                            Text(style: Style.new().w(104).shrink(0).mono().font_size(13).semibold().color(c_ink3()).text_align("right")) { "RATIO" }
+                            Text(style: Style.new().w(118).shrink(0).mono().font_size(13).semibold().color(c_ink()).text_align("right")) { "GRACE" }
+                            Text(style: Style.new().w(118).shrink(0).mono().font_size(13).semibold().color(c_ink3()).text_align("right")) {
+                                if bt == 3 { "RUST" } else { "BLOOD" }
+                            }
+                        }
+                    }
+
+                    VStack(gap: 0, style: Style.new().w_full()) {
+                        if bt == 0 {
+                            @bench_row("race (1k)",   10.0,   "1464×", "0.26 ms",  "384 ms",   1, bench_mobile)
+                            @bench_row("elf size",    40.0,   "25.3×", "8.0 KiB",  "202 KiB",  1, bench_mobile)
+                            @bench_row("cold build",  221.0,  "4.5×",  "24.6 ms",  "111 ms",   1, bench_mobile)
+                            @bench_row("trees",       222.0,  "4.5×",  "99.8 ms",  "450 ms",   1, bench_mobile)
+                            @bench_row("vecsum",      283.0,  "3.5×",  "26.5 ms",  "93.6 ms",  1, bench_mobile)
+                            @bench_row("churn (4GB)", 291.0,  "3.4×",  "92.6 ms",  "319 ms",   1, bench_mobile)
+                            @bench_row("tail_lcg",    611.0,  "1.6×",  "2.9 ms",   "4.8 ms",   1, bench_mobile)
+                            @bench_row("collatz",     637.0,  "1.6×",  "75.5 ms",  "119 ms",   1, bench_mobile)
+                            @bench_row("sieve (50M)", 873.0,  "1.15×", "112 ms",   "128 ms",   1, bench_mobile)
+                            @bench_row("qsort (2M)",  959.0,  "1.04×", "109 ms",   "114 ms",   1, bench_mobile)
+                        } else if bt == 1 {
+                            @bench_row("race (1k)",   14.0,   "-99.6%", "1.4 MiB",  "374.1 MiB", 2, bench_mobile)
+                            @bench_row("hashmap",     596.0,  "-40%",   "18.5 MiB", "31.0 MiB",  2, bench_mobile)
+                            @bench_row("trees",       679.0,  "-32%",   "12.1 MiB", "17.8 MiB",  2, bench_mobile)
+                            @bench_row("heap (1M)",   792.0,  "-21%",   "7.6 MiB",  "9.6 MiB",   2, bench_mobile)
+                            @bench_row("churn (4GB)", 796.0,  "-20%",   "7.6 MiB",  "9.6 MiB",   2, bench_mobile)
+                            @bench_row("json (7.8M)", 798.0,  "-20%",   "17.4 MiB", "21.8 MiB",  2, bench_mobile)
+                            @bench_row("collatz",     807.0,  "-19%",   "1.4 MiB",  "1.8 MiB",   2, bench_mobile)
+                            @bench_row("qsort (2M)",  886.0,  "-11%",   "15.2 MiB", "17.2 MiB",  2, bench_mobile)
+                            @bench_row("sort (2M)",   894.0,  "-11%",   "15.4 MiB", "17.2 MiB",  2, bench_mobile)
+                            @bench_row("sieve (50M)", 960.0,  "-4.0%",  "47.6 MiB", "49.6 MiB",  2, bench_mobile)
+                        } else if bt == 2 {
+                            @bench_row("churn (4GB)", 273.0,  "3.7×",  "87.0 ms",  "319 ms",   1, bench_mobile)
+                            @bench_row("crc32c",      312.0,  "3.2×",  "12.2 ms",  "39.0 ms",  1, bench_mobile)
+                            @bench_row("base64",      407.0,  "2.5×",  "8.6 ms",   "21.2 ms",  1, bench_mobile)
+                            @bench_row("sort (2M)",   422.0,  "2.4×",  "8.9 ms",   "21.1 ms",  1, bench_mobile)
+                            @bench_row("hashmap",     511.0,  "2.0×",  "12.3 ms",  "24.1 ms",  1, bench_mobile)
+                            @bench_row("heap (1M)",   640.0,  "1.6×",  "41.3 ms",  "64.5 ms",  1, bench_mobile)
+                            @bench_row("json (7.8M)", 693.0,  "1.4×",  "4.9 ms",   "7.0 ms",   1, bench_mobile)
+                            @bench_row("sha256",      725.0,  "1.4×",  "27.5 ms",  "38.0 ms",  1, bench_mobile)
+                        } else {
+                            @bench_row("sqlite sparse", 87.0,  "11.5×", "2.6 ms",   "29.3 ms",  1, bench_mobile)
+                            @bench_row("sqlite pk",     111.0, "9.0×",  "3.4 ms",   "30.3 ms",  1, bench_mobile)
+                            @bench_row("sqlite agg",    158.0, "6.3×",  "52.6 ms",  "333.0 ms", 1, bench_mobile)
+                            @bench_row("sqlite idx",    185.0, "5.4×",  "10.7 ms",  "57.6 ms",  1, bench_mobile)
+                            @bench_row("sqlite insert", 511.0, "2.0×",  "23.2 ms",  "45.5 ms",  1, bench_mobile)
+                            @bench_row("pg json",       671.0, "1.49×", "7.9 ms",   "11.7 ms",  1, bench_mobile)
+                            @bench_row("sqlite file",   705.0, "1.42×", "85.9 ms",  "121.9 ms", 1, bench_mobile)
+                            @bench_row("pg pipeline",   728.0, "1.37×", "50.1 ms",  "68.9 ms",  1, bench_mobile)
+                        }
+                    }
+
+                    HStack(gap: 16, style: Style.new().w_full().mt(24).justify("between").items("center").wrap()) {
+                        Text(style: Style.new().mono().font_size(13).color(c_ink3())) {
+                            if bt == 3 {
+                                "pure-grace sqlite & postgres vs rust 1.100 · exact checksums & integrity_check"
+                            } else {
+                                "self-hosted native --release · blood 0.0.26 llvm · python3 bench/run.py"
+                            }
+                        }
+                        HStack(gap: 24, style: Style.new().wrap()) {
+                            @foot_link("core poster ↗",   "/bench-blood.png",  true,  true)
+                            @foot_link("stdlib poster ↗", "/bench-stdlib.png", true,  true)
+                            @foot_link("db results ↗",    "https://github.com/egoist/grace/blob/master/bench/db/results.md", true, true)
+                            @foot_link("vs ichor →",      "/vs-ichor",         false, false)
+                            @foot_link("vs kampfer →",    "/vs-kampfer",       false, false)
+                        }
+                    }
+                }
+
+                // ── 02: STANDARD LIBRARY ───────────────────────────────
+                VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
+                    @band_head(
+                        vw, "02", "STANDARD LIBRARY", "Built in",
                         "Run SQL in memory, connect to a PostgreSQL server or start a native worker. Each example computes the same sum.",
                         "save a sample as main.grace · run it with grace run main.grace",
                         false
@@ -203,10 +316,10 @@ pub fn build_home_view(
                     }
                 }
 
-                // ── 02: STATIC VERIFICATION — Proved. ─────────────────────
+                // ── 03: STATIC VERIFICATION — Proved. ─────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "02", "STATIC VERIFICATION", "Proved",
+                        vw, "03", "STATIC VERIFICATION", "Proved",
                         "Grace tracks relationships between integers to check array bounds and nonzero divisors before code generation.",
                         "adjust the index, buffer length and divisor to see which conditions hold",
                         false
@@ -319,10 +432,10 @@ pub fn build_home_view(
                     }
                 }
 
-                // ── 03: MEMORY MODEL — Zero trace. ────────────────────────
+                // ── 04: MEMORY MODEL — Zero trace. ────────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "03", "MEMORY MODEL", "Zero trace",
+                        vw, "04", "MEMORY MODEL", "Zero trace",
                         "Use a scoped arena for temporary values that can all be released together.",
                         "allocate a few blocks, then exit the scope to reclaim them together",
                         false
@@ -360,10 +473,10 @@ pub fn build_home_view(
                     )
                 }
 
-                // ── 04: ALGEBRAIC EFFECTS — Contained. ────────────────────
+                // ── 05: ALGEBRAIC EFFECTS — Contained. ────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "04", "ALGEBRAIC EFFECTS", "Contained",
+                        vw, "05", "ALGEBRAIC EFFECTS", "Contained",
                         "Declare the capabilities a function needs in its with clause. Grace checks calls against those declarations.",
                         "swap real clocks for task.deterministic(42) to replay concurrency races natively",
                         false
@@ -386,10 +499,10 @@ pub fn build_home_view(
                     )
                 }
 
-                // ── 05: SUPERCOMPILATION — 142 B. ─────────────────────────
+                // ── 06: SUPERCOMPILATION — 142 B. ─────────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "05", "SUPERCOMPILATION", "142 B",
+                        vw, "06", "SUPERCOMPILATION", "142 B",
                         "On Linux x86-64, --supercompile can run a closed program at build time and emit an ELF that replays its output and exit code.",
                         "142 bytes before the payload for 1–127 bytes of output and exit status zero",
                         false
@@ -473,10 +586,10 @@ pub fn build_home_view(
                     }
                 }
 
-                // ── 06: NATIVE & WEB UI — Everywhere. ─────────────────────
+                // ── 07: NATIVE & WEB UI — Everywhere. ─────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "06", "NATIVE & WEB UI", "Everywhere",
+                        vw, "07", "NATIVE & WEB UI", "Everywhere",
                         "Build windows, reactive views and canvas drawings with std.ui on Linux, macOS and the web.",
                         "this site uses webassembly and a javascript host · windows desktop ui is deferred",
                         false
@@ -524,10 +637,10 @@ pub fn build_home_view(
                     }
                 }
 
-                // ── 07: SELF-HOSTED — Built in Grace. ─────────────────────
+                // ── 08: SELF-HOSTED — Built in Grace. ─────────────────────
                 VStack(gap: 0, style: Style.new().w_full().pb_clamp(76.0, 8.8, 136.0).border_b(1, c_line())) {
                     @band_head(
-                        vw, "07", "SELF-HOSTED", "Built in Grace",
+                        vw, "08", "SELF-HOSTED", "Built in Grace",
                         "Grace checks your source, lowers it to MIR and writes machine code directly. The compiler, runtime and standard library are written in Grace.",
                         "sh bootstrap/build.sh --verify compares successive compiler binaries byte for byte",
                         false

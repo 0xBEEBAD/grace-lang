@@ -67,6 +67,7 @@ pub fn platform_module(target: i64, key: str) -> str {
         if str.eq(key, "std.rt_ui_ssr") { return "std.rt_ui_browser" }
     }
     if str.eq(key, "std.rt_arch") {
+        if target == NATIVE_WEB { return "std.rt_arch_wasm" }
         if target == NATIVE_MAC_ARM64 || target == NATIVE_WINDOWS_ARM64 || target == NATIVE_LINUX_ARM64 { return "std.rt_arch_arm64" }
         return "std.rt_arch_x64"
     }

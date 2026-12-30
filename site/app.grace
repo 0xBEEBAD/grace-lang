@@ -78,6 +78,7 @@ pub fn main() -> i64 {
     let cmd_tab       = Signal.new(0)
     let cmd_hover     = Signal.from_bool(false)
     let copied_sig    = Signal.from_bool(false)
+    let bench_tab     = Signal.new(0)
     let library_tab   = Signal.new(0)
     let dbm_i         = Signal.new(5)
     let dbm_n         = Signal.new(11)
@@ -265,7 +266,7 @@ pub fn main() -> i64 {
                 .description("Grace is a self-hosted language for systems and web applications with static verification, algebraic effects, native x86-64 and ARM64 code generation, and WebAssembly.")
                 .view(|_| {
                     home.build_home_view(
-                        win.width() as f64, backend_name, cmd_tab, cmd_hover, copied_sig, library_tab,
+                        win.width() as f64, backend_name, cmd_tab, cmd_hover, copied_sig, bench_tab, library_tab,
                         dbm_i, dbm_n, dbm_d, dbm_preset,
                         arena_count, arena_step, arena_auto, arena_cleared,
                         cap_mask, tour_tab, tour_copied, cta_hover,

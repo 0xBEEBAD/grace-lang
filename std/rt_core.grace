@@ -1836,6 +1836,85 @@ pub fn grace_thread_join(thread: i64) -> i64 {
 
 const FIBER_STRUCT_SZ:   i64 = 104
 const FIBER_STACK_BYTES: i64 = 65536 // 64 KiB
+const FIBER_INIT_ZERO:   i64 = 160   // Covers x64 (64B) and ARM64 (160B) os_fiber_init frames
+
+// Thread-safe 4-slot guarded fiber-stack recycling pool.
+// Guard pages remain intact across reuses; deeper nesting spills to os_map/os_unmap.
+static mut g_fiber_pool_lock: i64 = 0
+static mut g_fiber_pool_len:  i64 = 0
+static mut g_fiber_pool_0:    i64 = 0
+static mut g_fiber_pool_1:    i64 = 0
+static mut g_fiber_pool_2:    i64 = 0
+static mut g_fiber_pool_3:    i64 = 0
+
+@inline
+fn rt_fiber_pool_lock() {
+    let p = __mem.addr_of(g_fiber_pool_lock)
+    while __atomic.xchg(p, 1) != 0 {
+        __atomic.pause()
+    }
+}
+
+@inline
+fn rt_fiber_pool_unlock() {
+    __atomic.store(__mem.addr_of(g_fiber_pool_lock), 0)
+}
+
+fn rt_fiber_take_stack() -> i64 {
+    rt_fiber_pool_lock()
+    let n = g_fiber_pool_len
+    var stack: i64 = 0
+    if n > 0 {
+        let idx = n - 1
+        g_fiber_pool_len = idx
+        if idx == 3 {
+            stack = g_fiber_pool_3
+            g_fiber_pool_3 = 0
+        } else if idx == 2 {
+            stack = g_fiber_pool_2
+            g_fiber_pool_2 = 0
+        } else if idx == 1 {
+            stack = g_fiber_pool_1
+            g_fiber_pool_1 = 0
+        } else {
+            stack = g_fiber_pool_0
+            g_fiber_pool_0 = 0
+        }
+    }
+    rt_fiber_pool_unlock()
+    if stack != 0 { return stack }
+    let fresh = os_map(FIBER_STACK_BYTES + OS_PAGE_SIZE)
+    if fresh == 0 || os_guard_page(fresh) != 0 {
+        if fresh != 0 { let _ = os_unmap(fresh, FIBER_STACK_BYTES + OS_PAGE_SIZE) }
+        grace_trap(__mem.ptr_of("oom"), __mem.ptr_of("failed to map fiber stack"))
+    }
+    fresh
+}
+
+fn rt_fiber_put_stack(stack: i64) {
+    if stack == 0 { return }
+    rt_fiber_pool_lock()
+    let n = g_fiber_pool_len
+    if n < 4 {
+        if n == 0 { g_fiber_pool_0 = stack }
+        else if n == 1 { g_fiber_pool_1 = stack }
+        else if n == 2 { g_fiber_pool_2 = stack }
+        else { g_fiber_pool_3 = stack }
+        g_fiber_pool_len = n + 1
+        rt_fiber_pool_unlock()
+        return
+    }
+    rt_fiber_pool_unlock()
+    let _ = os_unmap(stack, FIBER_STACK_BYTES + OS_PAGE_SIZE)
+}
+
+@inline
+fn rt_copy32(dst: i64, src: i64) {
+    __mem.store_i64(dst, 0, __mem.load_i64(src, 0))
+    __mem.store_i64(dst, 8, __mem.load_i64(src, 8))
+    __mem.store_i64(dst, 16, __mem.load_i64(src, 16))
+    __mem.store_i64(dst, 24, __mem.load_i64(src, 24))
+}
 
 pub fn grace_sim_enter(seed: i64) {
     let _ = seed
@@ -1889,12 +1968,10 @@ fn rt_fiber_trampoline() {
     __cpu.fiber_swap(f, sched_sp)
 }
 
-fn rt_fiber_init(f: i64, sched_sp_ptr: i64, closure: i64) {
-    let stack = os_map(FIBER_STACK_BYTES + OS_PAGE_SIZE)
-    if stack == 0 || os_guard_page(stack) != 0 {
-        grace_trap(__mem.ptr_of("oom"), __mem.ptr_of("failed to map fiber stack"))
-    }
+fn rt_fiber_init(f: i64, sched_sp_ptr: i64, closure: i64, now_ns: i64) {
+    let stack = rt_fiber_take_stack()
     let top = stack + OS_PAGE_SIZE + FIBER_STACK_BYTES
+    __mem.memset(top - FIBER_INIT_ZERO, 0, FIBER_INIT_ZERO)
     let sp_init = os_fiber_init(top, __mem.addr_of(rt_fiber_trampoline))
 
     __mem.store_i64(f, 0, sp_init)
@@ -1902,12 +1979,19 @@ fn rt_fiber_init(f: i64, sched_sp_ptr: i64, closure: i64) {
     if closure != 0 {
         __mem.store_i64(f, 16, __mem.load_i64(closure, 0))
         __mem.store_i64(f, 24, __mem.load_i64(closure, 8))
+    } else {
+        __mem.store_i64(f, 16, 0)
+        __mem.store_i64(f, 24, 0)
     }
-    __mem.store_i64(f, 32, __mem.load_i64(__cpu.thread_ptr(), RT_SIM_NOW))
+    __mem.store_i64(f, 32, now_ns)
     __mem.store_i64(f, 40, 0)
     __mem.store_i64(f, 48, 0)
     __mem.store_i64(f, 56, 0)
     __mem.store_i64(f, 64, stack)
+    __mem.store_i64(f, 72, 0)
+    __mem.store_i64(f, 80, 0)
+    __mem.store_i64(f, 88, 0)
+    __mem.store_i64(f, 96, 0)
 }
 
 /// Deterministically races two closures `fn0` and `fn1` in virtual time,
@@ -1916,13 +2000,14 @@ pub fn grace_sim_race2(fn0: i64, fn1: i64) -> i64 {
     var sched_sp: i64 = 0
     let sched_sp_ptr = __mem.addr_of(sched_sp)
     let tls = __cpu.thread_ptr()
-    let fibers = grace_calloc(1, 2 * FIBER_STRUCT_SZ + 32)
+    let fibers = __mem.stack_alloc(2 * FIBER_STRUCT_SZ + 32)
     let caller = fibers + 2 * FIBER_STRUCT_SZ
-    __mem.memcpy(caller, tls + RT_ARENA_CUR, 32)
+    rt_copy32(caller, tls + RT_ARENA_CUR)
+    let now_ns = __mem.load_i64(tls, RT_SIM_NOW)
     let f0 = fibers
     let f1 = fibers + FIBER_STRUCT_SZ
-    rt_fiber_init(f0, sched_sp_ptr, fn0)
-    rt_fiber_init(f1, sched_sp_ptr, fn1)
+    rt_fiber_init(f0, sched_sp_ptr, fn0, now_ns)
+    rt_fiber_init(f1, sched_sp_ptr, fn1, now_ns)
 
     let prev_fiber = __mem.load_i64(tls, RT_CUR_FIBER)
     var winner_val: i64 = 0
@@ -1935,9 +2020,9 @@ pub fn grace_sim_race2(fn0: i64, fn1: i64) -> i64 {
             let fi = fibers + i * FIBER_STRUCT_SZ
             if __mem.load_i64(fi, 48) == 0 && __mem.load_i64(fi, 56) == 0 {
                 __mem.store_i64(tls, RT_CUR_FIBER, fi)
-                __mem.memcpy(tls + RT_ARENA_CUR, fi + 72, 32)
+                rt_copy32(tls + RT_ARENA_CUR, fi + 72)
                 __cpu.fiber_swap(sched_sp_ptr, __mem.load_i64(fi, 0))
-                __mem.memcpy(fi + 72, tls + RT_ARENA_CUR, 32)
+                rt_copy32(fi + 72, tls + RT_ARENA_CUR)
                 stepped = 1
                 if __mem.load_i64(fi, 48) != 0 {
                     winner_val = __mem.load_i64(fi, 40)
@@ -1958,10 +2043,9 @@ pub fn grace_sim_race2(fn0: i64, fn1: i64) -> i64 {
     }
 
     __mem.store_i64(tls, RT_CUR_FIBER, prev_fiber)
-    __mem.memcpy(tls + RT_ARENA_CUR, caller, 32)
+    rt_copy32(tls + RT_ARENA_CUR, caller)
     rt_fiber_drop(f0)
     rt_fiber_drop(f1)
-    grace_free(fibers)
     winner_val
 }
 
@@ -1973,6 +2057,5 @@ fn rt_fiber_drop(f: i64) {
         grace_arena_free(a)
         a = next
     }
-    let stack = __mem.load_i64(f, 64)
-    let _ = os_unmap(stack, FIBER_STACK_BYTES + OS_PAGE_SIZE)
+    rt_fiber_put_stack(__mem.load_i64(f, 64))
 }

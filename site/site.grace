@@ -27,6 +27,7 @@ pub fn main() -> i64 with fs.Read + fs.Write {
 
     // Benchmark posters & 404 fallback
     assert fs.write_text(fs.path_join(out_dir, "404.html"), build_404_html())
+    let _ = fs.copy_file("bench/grace_vs_blood.png", fs.path_join(out_dir, "bench-blood.png"))
     let _ = fs.copy_file("bench/grace_vs_blood_stdlib.png", fs.path_join(out_dir, "bench-stdlib.png"))
     let _ = fs.copy_file("bench/grace_vs_ichor.png", fs.path_join(out_dir, "bench-ichor.png"))
 

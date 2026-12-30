@@ -98,6 +98,10 @@ impl u8x16 {
     pub fn dot_i8(self, other: u8x16) -> i64
     /// Concatenates `self` (low 16 bytes) and `hi` (high 16 bytes) into a `u8x32` (`vinserti128`).
     pub fn concat(self, hi: u8x16) -> u8x32
+    /// Permutes bytes of `self` according to lane indices in `idx` (`vpshufb` / NEON `tbl` / Wasm `swizzle`).
+    pub fn shuffle(self, idx: u8x16) -> u8x16
+    /// Reinterprets raw 128-bit pattern as `i32x4` (zero-cost bitcast).
+    pub fn as_i32x4(self) -> i32x4
 }
 
 impl u8x32 {
@@ -159,6 +163,10 @@ impl u8x32 {
     pub fn dot_i8_vec16(self, other: u8x32) -> i32x16
     /// Zero-hsum unsigned×signed 32-lane pairwise dot product returning 16 `i32` partial sums (`i32x16` -> single AVX-512 `vpmaddwd zmm`).
     pub fn dot_u8_i8_vec16(self, other: u8x32) -> i32x16
+    /// Permutes bytes in each 128-bit half according to lane indices in `idx` (`vpshufb`).
+    pub fn shuffle(self, idx: u8x32) -> u8x32
+    /// Reinterprets raw 256-bit pattern as `i32x8` (zero-cost bitcast).
+    pub fn as_i32x8(self) -> i32x8
 }
 
 impl m8x32 {
@@ -225,6 +233,8 @@ impl i32x4 {
     pub fn reduce_max(self) -> i64
     pub fn lane(self, idx: i64) -> i64
     pub fn with_lane(self, idx: i64, val: i64) -> i32x4
+    /// Reinterprets raw 128-bit pattern as `u8x16` (zero-cost bitcast).
+    pub fn as_u8x16(self) -> u8x16
 }
 
 impl i32x8 {
@@ -257,6 +267,8 @@ impl i32x8 {
     pub fn reduce_max(self) -> i64
     pub fn lane(self, idx: i64) -> i64
     pub fn with_lane(self, idx: i64, val: i64) -> i32x8
+    /// Reinterprets raw 256-bit pattern as `u8x32` (zero-cost bitcast).
+    pub fn as_u8x32(self) -> u8x32
 }
 
 impl i32x16 {

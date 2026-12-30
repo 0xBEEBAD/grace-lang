@@ -351,7 +351,9 @@ pub fn linux_memchr(buf: i64, needle: i64, len: i64) -> i64 { rt_common.rt_memch
 // ARM64 Linux kernels can use 4, 16 or 64 KiB pages. Read the kernel's
 // auxiliary vector before any stack or allocator mapping is requested.
 pub static mut OS_PAGE_SIZE: i64 = 4096
+pub static mut OS_ARM64_HWCAP: i64 = 0
 const AT_PAGESZ: i64 = 6
+const AT_HWCAP: i64 = 16
 
 pub fn os_init_args(argc: i64, argv: i64, envp: i64) {
     if LINUX_ARM64 != 0 && envp != 0 {
@@ -359,14 +361,20 @@ pub fn os_init_args(argc: i64, argv: i64, envp: i64) {
         while __mem.load_i64(aux) != 0 { aux += 8 }
         aux += 8
         while __mem.load_i64(aux) != 0 {
-            if __mem.load_i64(aux) == AT_PAGESZ {
+            let tag = __mem.load_i64(aux)
+            if tag == AT_PAGESZ {
                 OS_PAGE_SIZE = __mem.load_i64(aux, 8)
-                break
+            } else if tag == AT_HWCAP {
+                OS_ARM64_HWCAP = __mem.load_i64(aux, 8)
             }
             aux += 16
         }
     }
     grace_rt_set_args(argc, argv, envp)
+}
+
+pub fn os_has_arm64_sha2() -> bool {
+    LINUX_ARM64 != 0 && ((OS_ARM64_HWCAP & 64) != 0)
 }
 
 pub fn os_set_thread_ptr(base: i64) -> i64 { linux_set_thread_ptr(base) }

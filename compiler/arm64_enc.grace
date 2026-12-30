@@ -88,8 +88,67 @@ pub fn a64_vmov(mut a: Arm64Asm, rd: i64, rn: i64) {
     if rd != rn { a64_rrr(mut a, 0x4EA01C00, rd, rn, rn) }
 }
 
-// Choose MOVZ or MOVN by counting non-default halfwords. The 32-bit MOVN
-// variant zeroes the upper half and handles common 0xffffxxxx masks in one op.
+// Returns the N:immr:imms fields of a repeating bitmask immediate or -1.
+// The element is a rotation of one nonempty run of ones and a run of zeros.
+pub fn a64_logical_imm(x: i64) -> i64 {
+    if x == 0 || x == -1 { return -1 }
+    var bits = 64
+    while bits > 2 {
+        let half = bits >> 1
+        let mask = (1 << half) - 1
+        if (x & mask) != ((x >> half) & mask) { break }
+        bits = half
+    }
+    var prev = (x >> (bits - 1)) & 1
+    var start = -1
+    var len = 0
+    var i = 0
+    while i < bits {
+        let cur = (x >> i) & 1
+        if cur != 0 {
+            if prev == 0 {
+                if start >= 0 { return -1 }
+                start = i
+            }
+            len += 1
+        }
+        prev = cur
+        i += 1
+    }
+    if start < 0 { return -1 }
+    let n = if bits == 64 { 1 << 22 } else { 0 }
+    let r = (bits - start) & (bits - 1)
+    let s = ((-2 * bits) | (len - 1)) & 63
+    n | (r << 16) | (s << 10)
+}
+
+pub fn a64_cmp_imm_fits(imm: i64) -> bool {
+    if imm <= -16777216 || imm >= 16777216 { return false }
+    let mag = if imm < 0 { -imm } else { imm }
+    mag < 4096 || (mag & 4095) == 0
+}
+
+pub fn a64_imm_cost(value: i64) -> i64 {
+    if value >= 0 && value <= 65535 { return 1 }
+    if value < 0 && value >= -65536 { return 1 }
+    if (value >> 16) == 65535 { return 1 }
+    var zeros = 0
+    var ones = 0
+    var i = 0
+    while i < 64 {
+        let w = (value >> i) & 65535
+        if w == 0 { zeros += 1 }
+        if w == 65535 { ones += 1 }
+        i += 16
+    }
+    let best = if ones > zeros { 4 - ones } else { 4 - zeros }
+    if best <= 1 { return 1 }
+    if a64_logical_imm(value) >= 0 { return 1 }
+    best
+}
+
+// Choose MOVZ, MOVN, or single-instruction ORR bitmask immediate. The 32-bit
+// MOVN variant zeroes the upper half and handles common 0xffffxxxx masks in one op.
 pub fn a64_mov_imm(mut a: Arm64Asm, rd: i64, value: i64) {
     if value >= 0 && value <= 65535 {
         a64_emit(mut a, 0xD2800000 | (value << 5) | rd)
@@ -103,16 +162,25 @@ pub fn a64_mov_imm(mut a: Arm64Asm, rd: i64, value: i64) {
         a64_emit(mut a, 0x12800000 | (((~value) & 65535) << 5) | rd)
         return
     }
-    var balance = 0
+    var zeros = 0
+    var ones = 0
     var i = 0
     while i < 64 {
         let w = (value >> i) & 65535
-        if w == 0 { balance += 1 }
-        if w == 65535 { balance -= 1 }
+        if w == 0 { zeros += 1 }
+        if w == 65535 { ones += 1 }
         i += 16
     }
-    let skip = if balance < 0 { 65535 } else { 0 }
-    var op = if balance < 0 { 0x92800000 } else { 0xD2800000 }
+    let best = if ones > zeros { 4 - ones } else { 4 - zeros }
+    if best > 1 {
+        let enc = a64_logical_imm(value)
+        if enc >= 0 {
+            a64_rr(mut a, 0xB2000000 | enc, rd, 31)
+            return
+        }
+    }
+    let skip = if ones > zeros { 65535 } else { 0 }
+    var op = if ones > zeros { 0x92800000 } else { 0xD2800000 }
     i = 0
     while i < 64 {
         let w = (value >> i) & 65535
@@ -123,6 +191,63 @@ pub fn a64_mov_imm(mut a: Arm64Asm, rd: i64, value: i64) {
         }
         i += 16
     }
+}
+
+pub fn a64_tbz_word(nz: bool, rt: i64, bit: i64) -> i64 {
+    let b5 = (bit >> 5) & 1
+    let b40 = bit & 31
+    (b5 << 31) | (if nz { 0x37000000 } else { 0x36000000 }) | (b40 << 19) | rt
+}
+
+pub fn a64_neon_movi_fits(size: i64, imm: i64) -> bool {
+    if size == 0 { return true }
+    if size == 2 {
+        let u = imm & 0xFFFFFFFF
+        return u == 0 || u == 0xFFFFFFFF ||
+               (u & 0xFFFFFF00) == 0 || (u & 0xFFFF00FF) == 0 ||
+               (u & 0xFF00FFFF) == 0 || (u & 0x00FFFFFF) == 0
+    }
+    imm == 0 || imm == -1
+}
+
+pub fn a64_neon_movi(mut a: Arm64Asm, size: i64, rd: i64, imm: i64) -> bool {
+    if size == 0 {
+        let val = imm & 255
+        a64_emit(mut a, 0x4F00E400 | (((val >> 5) & 7) << 16) | ((val & 31) << 5) | rd)
+        return true
+    }
+    if size == 2 {
+        let u = imm & 0xFFFFFFFF
+        if u == 0 { a64_emit(mut a, 0x4F00E400 | rd); return true }
+        if u == 0xFFFFFFFF { a64_emit(mut a, 0x4F07E7E0 | rd); return true }
+        var cmode = -1
+        var val = 0
+        if (u & 0xFFFFFF00) == 0 { cmode = 0; val = u }
+        else if (u & 0xFFFF00FF) == 0 { cmode = 2; val = (u >> 8) & 255 }
+        else if (u & 0xFF00FFFF) == 0 { cmode = 4; val = (u >> 16) & 255 }
+        else if (u & 0x00FFFFFF) == 0 { cmode = 6; val = (u >> 24) & 255 }
+        if cmode < 0 { return false }
+        a64_emit(mut a, 0x4F000400 | (cmode << 12) | (((val >> 5) & 7) << 16) | ((val & 31) << 5) | rd)
+        return true
+    }
+    if imm == 0 { a64_emit(mut a, 0x4F00E400 | rd); return true }
+    if imm == -1 { a64_emit(mut a, 0x4F07E7E0 | rd); return true }
+    false
+}
+
+pub fn a64_neon_shl_imm(mut a: Arm64Asm, size: i64, rd: i64, rn: i64, k: i64) {
+    let bits = 8 << size
+    let shift = k & (bits - 1)
+    if shift == 0 { a64_vmov(mut a, rd, rn); return }
+    a64_rr(mut a, 0x4F005400 | ((bits + shift) << 16), rd, rn)
+}
+
+pub fn a64_neon_shr_imm(mut a: Arm64Asm, size: i64, signed: bool, rd: i64, rn: i64, k: i64) {
+    let bits = 8 << size
+    let shift = k & (bits - 1)
+    if shift == 0 { a64_vmov(mut a, rd, rn); return }
+    let base = if signed { 0x4F000400 } else { 0x6F000400 }
+    a64_rr(mut a, base | ((2 * bits - shift) << 16), rd, rn)
 }
 
 // Base + displacement. x31 denotes SP, including for frame adjustment.
@@ -202,7 +327,7 @@ pub fn a64_bind(mut a: Arm64Asm, label: i64) {
     a.labels[label] = a.code.len()
 }
 
-// word is an unpatched B, BL, B.cond, CBZ or CBNZ.
+// word is an unpatched B, BL, B.cond, CBZ, CBNZ, TBZ or TBNZ.
 pub fn a64_branch(mut a: Arm64Asm, word: i64, label: i64) {
     a.sites.push(a.code.len())
     a.targets.push(label)
@@ -226,6 +351,12 @@ pub fn a64_fix_labels(mut a: Arm64Asm) -> bool {
                 return false
             }
             a.code.write_u32_le(pos, word | (imm & 0x3FFFFFF))
+        } else if (word & 0x7E000000) == 0x36000000 {
+            if imm < -8192 || imm >= 8192 {
+                a.error = "AArch64 test-bit branch exceeds 32 KiB"
+                return false
+            }
+            a.code.write_u32_le(pos, word | ((imm & 0x3FFF) << 5))
         } else {
             if imm < -262144 || imm >= 262144 {
                 a.error = "AArch64 conditional branch exceeds 1 MiB"

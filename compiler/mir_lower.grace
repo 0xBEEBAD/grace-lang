@@ -1878,6 +1878,10 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
             if ml_loc_find(p) < 0 {
                 if str.eq(p, "__mem") {
                     if str.eq(mth, "load_f64") || str.eq(mth, "load_f32") || str.eq(mth, "foreign_f64") { return LK_FLOAT }
+                    if str.eq(mth, "load_u8x16") { return LK_U8X16 }
+                    if str.eq(mth, "load_u8x32") { return LK_U8X32 }
+                    if str.eq(mth, "load_i32x4") { return LK_I32X4 }
+                    if str.eq(mth, "load_i32x8") { return LK_I32X8 }
                     if str.eq(mth, "str_from_ptr") { return LK_STR }
                     return LK_SCALAR
                 }
@@ -1891,9 +1895,20 @@ pub fn ml_infer_expr_kind(e: i64) -> i64 {
                     }
                     if str.eq(mth, "aesenc") || str.eq(mth, "aesenclast") || str.eq(mth, "aeskeygen") ||
                         str.eq(mth, "pclmul") || str.eq(mth, "sha256rnds2") || str.eq(mth, "sha256msg1") ||
-                        str.eq(mth, "sha256msg2")
+                        str.eq(mth, "sha256msg2") || str.eq(mth, "x64_lo128") || str.eq(mth, "x64_hi128")
                     {
                         return LK_U8X16
+                    }
+                    if str.eq(mth, "arm64_sha256h") || str.eq(mth, "arm64_sha256h2") ||
+                        str.eq(mth, "arm64_sha256su0") || str.eq(mth, "arm64_sha256su1") ||
+                        str.eq(mth, "x64_pshufd") || str.eq(mth, "x64_palignr")
+                    {
+                        return LK_I32X4
+                    }
+                    if str.eq(mth, "x64_mulhuw") || str.eq(mth, "x64_mullw") ||
+                        str.eq(mth, "x64_maddubsw") || str.eq(mth, "x64_maddwd")
+                    {
+                        return LK_U8X32
                     }
                     return LK_SCALAR
                 }
@@ -2869,6 +2884,43 @@ fn ml_emit_mem_intrinsic(mut m: MirMod, mth: str, call_e: i64) -> i64 {
         return ml_const_i64(mut m, 0)
     }
 
+    // SIMD raw-pointer loads: `__mem.load_u8x16/u8x32/i32x4/i32x8(addr [, off])`
+    if (str.eq(mth, "load_u8x16") || str.eq(mth, "load_u8x32") ||
+        str.eq(mth, "load_i32x4") || str.eq(mth, "load_i32x8")) && nargs >= 1
+    {
+        var vty: i64 = MT_V128
+        var vsub: i64 = VSUB_U8X16
+        if str.eq(mth, "load_u8x32") { vty = MT_V256; vsub = VSUB_U8X32 }
+        else if str.eq(mth, "load_i32x4") { vty = MT_V128; vsub = VSUB_I32X4 }
+        else if str.eq(mth, "load_i32x8") { vty = MT_V256; vsub = VSUB_I32X8 }
+        var disp_box = Vec[i64].zeroed(1)
+        let off_e = if nargs >= 2 { g_n_i0[ast_child(call_e, 1)] } else { -1 }
+        let ptr = ml_mem_addr_disp(mut m, g_n_i0[ast_child(call_e, 0)], off_e, mut disp_box)
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, vty, vsub) }
+        let dst = mir_new_vreg(mut m, vty)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VLOAD, vty, vsub, dst, ptr, -1, -1, disp_box[0])
+        return dst
+    }
+
+    // SIMD raw-pointer stores: `__mem.store_u8x16/u8x32/i32x4/i32x8(addr, [off,] val)`
+    if (str.eq(mth, "store_u8x16") || str.eq(mth, "store_u8x32") ||
+        str.eq(mth, "store_i32x4") || str.eq(mth, "store_i32x8")) && nargs >= 2
+    {
+        var vsub: i64 = VSUB_U8X16
+        if str.eq(mth, "store_u8x32") { vsub = VSUB_U8X32 }
+        else if str.eq(mth, "store_i32x4") { vsub = VSUB_I32X4 }
+        else if str.eq(mth, "store_i32x8") { vsub = VSUB_I32X8 }
+        var disp_box = Vec[i64].zeroed(1)
+        let off_e = if nargs >= 3 { g_n_i0[ast_child(call_e, 1)] } else { -1 }
+        let val_e = if nargs >= 3 { g_n_i0[ast_child(call_e, 2)] } else { g_n_i0[ast_child(call_e, 1)] }
+        let ptr = ml_mem_addr_disp(mut m, g_n_i0[ast_child(call_e, 0)], off_e, mut disp_box)
+        if g_ml_terminated != 0 { return ml_const_i64(mut m, 0) }
+        let val = ml_emit_expr(mut m, val_e)
+        if g_ml_terminated != 0 { return ml_const_i64(mut m, 0) }
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VSTORE, MT_VOID, vsub, -1, ptr, val, -1, disp_box[0])
+        return ml_const_i64(mut m, 0)
+    }
+
     // Loads: `__mem.load_u8/i8/u16/i16/u32/i32/i64/u64/ptr/f32/f64(addr [, off])`
     if str.starts_with(mth, "load_") && nargs >= 1 {
         var mw: i64 = MW_I64
@@ -3079,6 +3131,72 @@ fn ml_emit_cpu_intrinsic(mut m: MirMod, mth: str, call_e: i64) -> i64 {
         }
         let dst = mir_new_vreg(mut m, MT_V128)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_SHA256RNDS2, MT_V128, 0, dst, s0, s1, wk, 0)
+        return dst
+    }
+    if str.eq(mth, "arm64_sha256su0") && nargs >= 2 {
+        let a = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_I32X4) }
+        let b = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 1)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_I32X4) }
+        let dst = mir_new_vreg(mut m, MT_V128)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_SHA256MSG1, MT_V128, VSUB_I32X4, dst, a, b, -1, 1)
+        return dst
+    }
+    if (str.eq(mth, "arm64_sha256h") || str.eq(mth, "arm64_sha256h2") || str.eq(mth, "arm64_sha256su1")) && nargs >= 3 {
+        let a = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_I32X4) }
+        let b = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 1)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_I32X4) }
+        let c = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 2)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_I32X4) }
+        let mode = if str.eq(mth, "arm64_sha256h") { 1 } else if str.eq(mth, "arm64_sha256h2") { 2 } else { 3 }
+        let dst = mir_new_vreg(mut m, MT_V128)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_SHA256RNDS2, MT_V128, VSUB_I32X4, dst, a, b, c, mode)
+        return dst
+    }
+    if str.eq(mth, "x64_pshufd") && nargs >= 2 {
+        let a = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_I32X4) }
+        let imm = ml_eval_const_i64(g_n_i0[ast_child(call_e, 1)])
+        let dst = mir_new_vreg(mut m, MT_V128)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VSHUF, MT_V128, VSUB_I32X4, dst, a, -1, -1, imm)
+        return dst
+    }
+    if str.eq(mth, "x64_palignr") && nargs >= 3 {
+        let a = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_I32X4) }
+        let b = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 1)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_I32X4) }
+        let imm = ml_eval_const_i64(g_n_i0[ast_child(call_e, 2)])
+        let dst = mir_new_vreg(mut m, MT_V128)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VSHUF, MT_V128, VSUB_I64X2, dst, a, b, -1, imm)
+        return dst
+    }
+    if (str.eq(mth, "x64_mulhuw") || str.eq(mth, "x64_mullw") ||
+        str.eq(mth, "x64_maddubsw") || str.eq(mth, "x64_maddwd")) && nargs >= 2
+    {
+        let a = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V256, VSUB_U8X32) }
+        let b = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 1)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V256, VSUB_U8X32) }
+        let dst = mir_new_vreg(mut m, MT_V256)
+        if str.eq(mth, "x64_mulhuw") {
+            let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VMUL, MT_V256, VSUB_U8X32, dst, a, b, -1, 2)
+        } else if str.eq(mth, "x64_mullw") {
+            let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VMUL, MT_V256, VSUB_U8X32, dst, a, b, -1, 1)
+        } else if str.eq(mth, "x64_maddubsw") {
+            let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VMADDUBSW, MT_V256, VSUB_U8X32, dst, a, b, -1, 1)
+        } else {
+            let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VMADDWD, MT_V256, VSUB_U8X32, dst, a, b, -1, 1)
+        }
+        return dst
+    }
+    if (str.eq(mth, "x64_lo128") || str.eq(mth, "x64_hi128")) && nargs >= 1 {
+        let a = ml_emit_expr(mut m, g_n_i0[ast_child(call_e, 0)])
+        if g_ml_terminated != 0 { return ml_zero_val(mut m, MT_V128, VSUB_U8X16) }
+        let lane = if str.eq(mth, "x64_hi128") { 1 } else { 0 }
+        let dst = mir_new_vreg(mut m, MT_V128)
+        let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VSHUF, MT_V128, VSUB_I64X4, dst, a, -1, -1, lane)
         return dst
     }
 
@@ -3682,15 +3800,22 @@ fn ml_emit_simd_instance(mut m: MirMod, rk: i64, rv: i64, mth: str, av: Vec[i64]
         return r
     }
     if str.eq(mth, "shuffle") && av.len() >= 1 {
-        let mask_imm = if ast_clen(call_e) >= 2 {
-            ml_eval_const_i64(g_n_i0[ast_child(call_e, 1)])
+        var mask_imm: i64 = 0
+        var b: i64 = -1
+        if av.len() >= 2 {
+            b = av[0]
+            mask_imm = ml_eval_const_i64(g_n_i0[ast_child(call_e, 1)])
+        } else if ak.len() > 0 && lk_is_simd_vec(ak[0]) {
+            b = av[0]
         } else {
-            ml_eval_const_i64(g_n_i0[ast_child(call_e, 0)])
+            mask_imm = ml_eval_const_i64(g_n_i0[ast_child(call_e, 0)])
         }
-        let b = if av.len() >= 2 { av[0] } else { -1 }
         let r = mir_new_vreg(mut m, vty)
         let _ = mir_emit(mut m, g_ml_cur_bb, MOP_VSHUF, vty, vsub, r, rv, b, -1, mask_imm)
         return r
+    }
+    if str.eq(mth, "as_i32x4") || str.eq(mth, "as_u8x16") || str.eq(mth, "as_i32x8") || str.eq(mth, "as_u8x32") {
+        return rv
     }
     if str.eq(mth, "to_i32x8") || str.eq(mth, "to_f32x8") || str.eq(mth, "to_i32x4") || str.eq(mth, "to_f32x4") {
         let target = ml_lk_to_vsub(simd_method_ret_kind(rk, mth, LK_SCALAR))
@@ -6085,23 +6210,412 @@ pub fn mir_lower_module(mod_node: i64, checked_arith: bool, is_test_runner: bool
     m
 }
 
+// Non-lexical last-use scan for early RAII drops of pure memory containers
+// (e.g. drops 32 MiB `Bytes` buffer right after Base64 encode, before decode)
+// plus safe last-use ownership transfer of owned `str` locals into `json.parse`.
+
+fn ml_nll_can_early_drop(dk: i64) -> bool {
+    dk == LK_OWNED_STR || dk == LK_VEC || dk == LK_STACK_VEC ||
+        dk == LK_FLAT_VEC || dk == LK_STACK_FLAT_VEC ||
+        dk == LK_BYTES || dk == LK_STACK_BYTES ||
+        dk == LK_HASHMAP || dk == LK_HASHSET || dk == LK_STRMAP ||
+        dk == LK_BITSET || dk == LK_DEQUE || dk == LK_HEAP ||
+        dk == LK_SB || dk == LK_STRVEC || dk == LK_DICT ||
+        dk == LK_JSON || dk == LK_JSON_BUILDER || dk == LK_REGEX
+}
+
+fn ml_is_json_parse_call(e: i64) -> bool {
+    if e < 0 || g_n_kind[e] != NK_METHOD_CALL || ast_clen(e) != 1 { return false }
+    if !str.eq(g_n_s0.get(e), "parse") { return false }
+    let target = native_std_symbol("grace_json___parse_owned")
+    if str.len(target) == 0 || !g_ml_defined_fns.contains(target) { return false }
+    let r = g_n_i0[e]
+    if r < 0 { return false }
+    if g_n_kind[r] == NK_PATH {
+        let name = g_n_s0.get(r)
+        if ml_loc_find(name) >= 0 { return false }
+        let mid = mod_resolve_alias(g_ml_cur_mod, name)
+        if mid >= 0 {
+            let mk = g_mod_key.get(mid)
+            return str.eq(mk, "std.json") || str.eq(mk, "std.json_pure")
+        }
+        let nid = mod_resolve_local(g_ml_cur_mod, name)
+        if nid >= 0 && g_n_kind[nid] == NK_STRUCT {
+            let mk = g_mod_key.get(g_res_mod)
+            return (str.eq(mk, "std.json") && str.eq(g_res_name, "JsonDoc")) ||
+                (str.eq(mk, "std.json_pure") && str.eq(g_res_name, "PureJsonDoc"))
+        }
+        return str.eq(name, "JsonDoc")
+    }
+    if g_n_kind[r] == NK_FIELD_ACCESS && g_n_kind[g_n_i0[r]] == NK_PATH {
+        let mid = mod_resolve_alias(g_ml_cur_mod, g_n_s0.get(g_n_i0[r]))
+        if mid >= 0 {
+            let mk = g_mod_key.get(mid)
+            let fld = g_n_s0.get(r)
+            return (str.eq(mk, "std.json") && str.eq(fld, "JsonDoc")) ||
+                (str.eq(mk, "std.json_pure") && str.eq(fld, "PureJsonDoc"))
+        }
+    }
+    false
+}
+
+fn ml_nll_pin_returned_paths(e: i64, mut pinned: StrMap) {
+    if e < 0 { return }
+    let k: i64 = g_n_kind[e]
+    if k == NK_PATH {
+        pinned.insert(g_n_s0.get(e), 1)
+    } else if k == NK_FIELD_ACCESS || k == NK_INDEX {
+        ml_nll_pin_returned_paths(g_n_i0[e], mut pinned)
+    } else if k == NK_BLOCK {
+        ml_nll_pin_returned_paths(g_n_i0[e], mut pinned)
+    } else if k == NK_IF {
+        ml_nll_pin_returned_paths(g_n_i1[e], mut pinned)
+        ml_nll_pin_returned_paths(g_n_i2[e], mut pinned)
+    } else if k == NK_MATCH {
+        var ai: i64 = 0
+        while ai < ast_clen(e) {
+            ml_nll_pin_returned_paths(g_n_i2[ast_child(e, ai)], mut pinned)
+            ai += 1
+        }
+    } else if k == NK_BINARY && g_n_i0[e] == BOP_COALESCE {
+        ml_nll_pin_returned_paths(g_n_i1[e], mut pinned)
+        ml_nll_pin_returned_paths(g_n_i2[e], mut pinned)
+    }
+}
+
+fn ml_nll_safe_mod_call(r: i64) -> bool {
+    if r < 0 || g_n_kind[r] != NK_PATH { return false }
+    let nm = g_n_s0.get(r)
+    if ml_loc_find(nm) >= 0 { return false }
+    let mid = mod_resolve_alias(g_ml_cur_mod, nm)
+    if mid < 0 { return false }
+    let mk = g_mod_key.get(mid)
+    str.eq(mk, "std.enc") || str.eq(mk, "std.crypto") || str.eq(mk, "std.crypto_pure") ||
+        str.eq(mk, "std.hash") || str.eq(mk, "std.fs") || str.eq(mk, "std.str") ||
+        str.eq(mk, "std.json") || str.eq(mk, "std.json_pure") || str.eq(mk, "std.bits") ||
+        str.eq(mk, "std.io") || str.eq(mk, "std.sort")
+}
+
+fn ml_nll_scan_node(id: i64, stmt_idx: i64, mut last_use: StrMap, mut pinned: StrMap) {
+    if id < 0 { return }
+    let k: i64 = g_n_kind[id]
+    if k == NK_PATH {
+        let nm = g_n_s0.get(id)
+        if stmt_idx < 0 { pinned.insert(nm, 1) }
+        else { last_use.insert(nm, stmt_idx) }
+        return
+    }
+    if k == NK_UNARY {
+        let op: i64 = g_n_i0[id]
+        if op == UOP_TAKE || op == UOP_MUT {
+            ml_nll_pin_returned_paths(g_n_i1[id], mut pinned)
+        }
+        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_BINARY {
+        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i2[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_ASSIGN {
+        let t: i64 = g_n_i1[id]
+        let v: i64 = g_n_i2[id]
+        if t >= 0 && g_n_kind[t] == NK_PATH { pinned.insert(g_n_s0.get(t), 1) }
+        if v >= 0 && g_n_kind[v] == NK_PATH { pinned.insert(g_n_s0.get(v), 1) }
+        ml_nll_pin_returned_paths(v, mut pinned)
+        ml_nll_scan_node(t, stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(v, stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_INDEX || k == NK_RANGE || k == NK_CATCH {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS || k == NK_TRY ||
+        k == NK_BECOME || k == NK_COMPTIME
+    {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_RETURN || k == NK_THROW || k == NK_BREAK {
+        ml_nll_pin_returned_paths(g_n_i0[id], mut pinned)
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_HANDLE || k == NK_WITH {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            ml_nll_scan_node(ast_child(id, i), -1, mut last_use, mut pinned)
+            i += 1
+        }
+        return
+    }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[id]
+        // Any arbitrary user function call may stash a shallow container header
+        // into a `mut` parameter, a global, or its returned struct. Only known
+        // non-aliasing print builtins leave arguments unpinned.
+        var non_aliasing = false
+        if cal >= 0 && g_n_kind[cal] == NK_PATH {
+            let cn = g_n_s0.get(cal)
+            if str.eq(cn, "println") || str.eq(cn, "print") || str.eq(cn, "eprintln") ||
+                str.eq(cn, "eprint") || str.eq(cn, "assert")
+            {
+                non_aliasing = true
+            }
+        }
+        ml_nll_scan_node(cal, stmt_idx, mut last_use, mut pinned)
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            let ch = ast_child(id, i)
+            let av: i64 = g_n_i0[ch]
+            if !non_aliasing || g_n_i1[ch] != 0 {
+                ml_nll_scan_node(av, -1, mut last_use, mut pinned)
+            } else {
+                ml_nll_scan_node(av, stmt_idx, mut last_use, mut pinned)
+            }
+            i += 1
+        }
+        return
+    }
+    if k == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[id]
+        let mth = g_n_s0.get(id)
+        let is_raw_mem = r >= 0 && g_n_kind[r] == NK_PATH &&
+            (str.eq(g_n_s0.get(r), "__mem") || str.eq(g_n_s0.get(r), "__sys") || str.eq(g_n_s0.get(r), "__atomic"))
+        let is_json_p = ml_is_json_parse_call(id)
+        let is_safe_mod = ml_nll_safe_mod_call(r)
+        var has_mut_arg = false
+        var ai: i64 = 0
+        while ai < ast_clen(id) {
+            let ch = ast_child(id, ai)
+            if g_n_i1[ch] != 0 { has_mut_arg = true; break }
+            ai += 1
+        }
+        let is_borrow_arg = is_raw_mem || has_mut_arg || !is_safe_mod ||
+            (!is_json_p && str.eq(mth, "parse"))
+        let is_borrow_recv = str.eq(mth, "json") || str.eq(mth, "data_ptr") ||
+            str.eq(mth, "as_ptr") || str.eq(mth, "ptr") || str.eq(mth, "raw_ptr") ||
+            str.eq(mth, "as_bytes") || str.eq(mth, "as_str") || str.eq(mth, "view") ||
+            str.eq(mth, "iter")
+        if is_borrow_recv {
+            ml_nll_scan_node(r, -1, mut last_use, mut pinned)
+        } else {
+            ml_nll_scan_node(r, stmt_idx, mut last_use, mut pinned)
+        }
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            let ch = ast_child(id, i)
+            let av: i64 = g_n_i0[ch]
+            if is_borrow_arg || g_n_i1[ch] != 0 {
+                ml_nll_scan_node(av, -1, mut last_use, mut pinned)
+            } else {
+                ml_nll_scan_node(av, stmt_idx, mut last_use, mut pinned)
+            }
+            i += 1
+        }
+        return
+    }
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        while i < ast_clen(id) { ml_nll_scan_node(ast_child(id, i), stmt_idx, mut last_use, mut pinned); i += 1 }
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR {
+        let by_ref = g_n_i2[id] != 0 || (g_n_i0[id] >= 0 && g_n_kind[g_n_i0[id]] == NK_TY_REF)
+        if by_ref {
+            ml_nll_scan_node(g_n_i1[id], -1, mut last_use, mut pinned)
+        } else {
+            ml_nll_pin_returned_paths(g_n_i1[id], mut pinned)
+            ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        }
+        return
+    }
+    if k == NK_STMT_EXPR {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_STMT_ASSERT || k == NK_STMT_CHECK {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_STMT_DEFER {
+        // Pin all locals referenced inside `defer`/`errdefer` until block exit!
+        ml_nll_scan_node(g_n_i0[id], -1, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_IF {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i2[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_WHILE || k == NK_FOR {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        ml_nll_scan_node(g_n_i1[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_LOOP {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_MATCH {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            let arm = ast_child(id, i)
+            ml_nll_scan_node(g_n_i1[arm], stmt_idx, mut last_use, mut pinned)
+            ml_nll_scan_node(g_n_i2[arm], stmt_idx, mut last_use, mut pinned)
+            i += 1
+        }
+        return
+    }
+    if k == NK_VNODE_ELEM || k == NK_VNODE_IF || k == NK_VNODE_FOR {
+        if k == NK_VNODE_IF || k == NK_VNODE_FOR {
+            ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        }
+        var j: i64 = 0
+        while j < ast_clen(id) { ml_nll_scan_node(ast_child(id, j), stmt_idx, mut last_use, mut pinned); j += 1 }
+        return
+    }
+    if k == NK_VATTR || k == NK_VNODE_TEXT || k == NK_VNODE_RAW || k == NK_VNODE_COMP || k == NK_VNODE_CODE || k == NK_VNODE_STMT {
+        ml_nll_scan_node(g_n_i0[id], stmt_idx, mut last_use, mut pinned)
+        return
+    }
+    if k == NK_INTERP_STR || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_STRUCT_LIT || k == NK_VIEW {
+        let pin_elems = k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE
+        var i: i64 = 0
+        while i < ast_clen(id) {
+            let ch = ast_child(id, i)
+            let ev = if g_n_kind[ch] == NK_ARG { g_n_i0[ch] } else { ch }
+            if pin_elems { ml_nll_pin_returned_paths(ev, mut pinned) }
+            ml_nll_scan_node(ev, stmt_idx, mut last_use, mut pinned)
+            i += 1
+        }
+        return
+    }
+    if k == NK_CLOSURE || k == NK_HANDLER || k == NK_FN {
+        if k == NK_CLOSURE {
+            ml_nll_scan_node(g_n_i0[id], -1, mut last_use, mut pinned)
+        } else if k == NK_FN {
+            ml_nll_scan_node(g_n_i2[id], -1, mut last_use, mut pinned)
+        } else {
+            var i: i64 = 0
+            while i < ast_clen(id) { ml_nll_scan_node(ast_child(id, i), -1, mut last_use, mut pinned); i += 1 }
+        }
+        return
+    }
+}
+
+// Safely transfers ownership of a last-use, non-pinned local `LK_OWNED_STR`
+// (which this block was already scheduled to `grace_str_free`) directly into
+// `PureJsonDoc.__parse_owned`, eliminating a full input copy and halving peak RSS.
+fn ml_try_emit_json_parse_owned(
+    mut m: MirMod, e: i64, dm: i64, stmt_idx: i64, is_tail: bool,
+    last_use: StrMap, pinned: StrMap,
+) -> i64 {
+    if !ml_is_json_parse_call(e) { return -1 }
+    let arg = g_n_i0[ast_child(e, 0)]
+    if arg < 0 || g_n_kind[arg] != NK_PATH { return -1 }
+    let aname = g_n_s0.get(arg)
+    if pinned.contains(aname) || g_ml_ret_vars.contains(aname) { return -1 }
+    if !is_tail && last_use.get_or(aname, -1) != stmt_idx { return -1 }
+    var di: i64 = g_ml_drop_kind.len() - 1
+    while di >= dm {
+        if g_ml_drop_kind[di] == LK_OWNED_STR && str.eq(g_ml_drop_name.get(di), aname) {
+            let v = ml_emit_expr(mut m, arg)
+            if g_ml_terminated != 0 { return -1 }
+            ml_store_slot(mut m, g_ml_drop_slot[di], MT_PTR, 0, ml_zero_val(mut m, MT_PTR, 0))
+            g_ml_drop_kind[di] = 0
+            var args = Vec[i64].with_capacity(1)
+            args.push(v)
+            return ml_emit_rt_call(mut m, "grace_json___parse_owned", MT_PTR, args)
+        }
+        di -= 1
+    }
+    -1
+}
+
 // Lexical scopes own their local slots, deferred expressions and drop lists.
 // Exit edges run the appropriate cleanups before transferring control.
 fn ml_emit_block(mut m: MirMod, blk: i64, want_ref: bool) -> i64 {
     let lm = g_ml_loc_kind.len()
     let dm = g_ml_drop_kind.len()
     let df = g_ml_defer_expr.len()
-    var i = 0
-    while i < ast_clen(blk) && g_ml_terminated == 0 {
-        ml_emit_stmt(mut m, ast_child(blk, i))
+    let n = ast_clen(blk)
+
+    var last_use = StrMap.with_capacity(16)
+    var pinned = StrMap.with_capacity(8)
+    var declared = StrMap.with_capacity(16)
+    var i: i64 = 0
+    while i < n {
+        let st = ast_child(blk, i)
+        let sk: i64 = g_n_kind[st]
+        if sk == NK_STMT_LET || sk == NK_STMT_VAR {
+            let bn = g_n_s0.get(st)
+            if str.len(bn) > 0 {
+                if declared.contains(bn) { pinned.insert(bn, 1) }
+                else { declared.insert(bn, 1) }
+            }
+            let by_ref = g_n_i2[st] != 0 || (g_n_i0[st] >= 0 && g_n_kind[g_n_i0[st]] == NK_TY_REF)
+            if by_ref { ml_nll_scan_node(g_n_i1[st], -1, mut last_use, mut pinned) }
+            else { ml_nll_pin_returned_paths(g_n_i1[st], mut pinned) }
+        }
+        ml_nll_scan_node(st, i, mut last_use, mut pinned)
         i += 1
     }
     let tail = g_n_i0[blk]
+    let tail_json_owned = !want_ref && tail >= 0 && ml_is_json_parse_call(tail)
+    if tail >= 0 {
+        if tail_json_owned {
+            let jarg = g_n_i0[ast_child(tail, 0)]
+            if jarg >= 0 && g_n_kind[jarg] == NK_PATH {
+                last_use.insert(g_n_s0.get(jarg), n)
+            } else {
+                ml_nll_scan_node(tail, -1, mut last_use, mut pinned)
+            }
+        } else {
+            ml_nll_scan_node(tail, -1, mut last_use, mut pinned)
+        }
+    }
+
+    i = 0
+    while i < n && g_ml_terminated == 0 {
+        ml_emit_stmt_nll(mut m, ast_child(blk, i), dm, i, last_use, pinned)
+        if g_ml_terminated == 0 {
+            // Early non-lexical drop of any pure container owned by this block whose last use was `i`!
+            var di: i64 = g_ml_drop_kind.len() - 1
+            while di >= dm {
+                let dk: i64 = g_ml_drop_kind[di]
+                if dk != 0 && ml_nll_can_early_drop(dk) {
+                    let dnm = g_ml_drop_name.get(di)
+                    if !pinned.contains(dnm) && last_use.get_or(dnm, -1) == i {
+                        ml_emit_drop_one(mut m, dk, g_ml_drop_slot[di], g_ml_drop_sfn.get(di))
+                        g_ml_drop_kind[di] = 0
+                    }
+                }
+                di -= 1
+            }
+        }
+        i += 1
+    }
     var v = -1
     if g_ml_terminated == 0 {
         if want_ref && tail >= 0 {
             v = ml_emit_ref_expr(mut m, tail)
-        } else { v = ml_emit_expr(mut m, tail) }
+        } else {
+            if tail_json_owned {
+                v = ml_try_emit_json_parse_owned(mut m, tail, dm, n, true, last_use, pinned)
+            }
+            if v < 0 && g_ml_terminated == 0 {
+                v = ml_emit_expr(mut m, tail)
+            }
+        }
     }
     if g_ml_terminated == 0 {
         let skip = if tail >= 0 && g_n_kind[tail] == NK_PATH { g_n_s0.get(tail) } else { "" }
@@ -6114,7 +6628,7 @@ fn ml_emit_block(mut m: MirMod, blk: i64, want_ref: bool) -> i64 {
     v
 }
 
-fn ml_emit_stmt(mut m: MirMod, s: i64) {
+fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, last_use: StrMap, pinned: StrMap) {
     if s < 0 || g_ml_terminated != 0 { return }
     let k = g_n_kind[s]
     let a = g_n_i0[s]
@@ -6170,7 +6684,17 @@ fn ml_emit_stmt(mut m: MirMod, s: i64) {
     if str.len(st) == 0 { st = ml_infer_expr_stype(b) }
     if str.len(ve) > 0 && lk_is_vec(kind) { kind = LK_FLAT_VEC }
     if (k == NK_STMT_VAR || by_ref) && kind == LK_OWNED_STR { kind = LK_STR }
-    let v = if by_ref { ml_emit_ref_expr(mut m, b) } else { ml_emit_expr(mut m, b) }
+    var v = -1
+    if by_ref {
+        v = ml_emit_ref_expr(mut m, b)
+    } else {
+        if stmt_idx >= 0 {
+            v = ml_try_emit_json_parse_owned(mut m, b, dm, stmt_idx, false, last_use, pinned)
+        }
+        if v < 0 && g_ml_terminated == 0 {
+            v = ml_emit_expr(mut m, b)
+        }
+    }
     if g_ml_terminated != 0 { return }
     var mt = ml_lk_to_mty(kind)
     if by_ref || str.len(st) > 0 { mt = MT_PTR }
@@ -6183,6 +6707,11 @@ fn ml_emit_stmt(mut m: MirMod, s: i64) {
         if str.len(drop) > 0 { ml_drop_push_sfn(name, LK_STRUCT_DROP, slot, drop) }
         else if str.len(ml_drop_sym(kind)) > 0 { ml_drop_push(name, kind, slot) }
     }
+}
+
+fn ml_emit_stmt(mut m: MirMod, s: i64) {
+    let empty = StrMap.new()
+    ml_emit_stmt_nll(mut m, s, 0, -1, empty, empty)
 }
 
 fn ml_emit_if(mut m: MirMod, e: i64, want_ref: bool) -> i64 {

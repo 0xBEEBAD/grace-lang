@@ -26,6 +26,8 @@
 use std.bits
 use std.str
 use std.crypto
+use std.rt_arch.{ARCH_X64, ARCH_ARM64, rt_sha256_has_hw, rt_sha256_compress_blocks_hw}
+use std.rt_os.{os_has_arm64_sha2}
 
 // ===========================================================================
 // 0. OS Entropy Hook, Constant-Time Comparison & Internal Codec Helpers
@@ -334,6 +336,8 @@ pub fn sha1_str(s: str) -> str {
 
 static mut g_sha256_ready: i64 = 0
 static mut g_sha256_k: Vec[i64] = 0
+static mut g_sha256_k32: Bytes = 0
+static mut g_sha256_shuf: Bytes = 0
 
 fn ensure_sha256_k() {
     if g_sha256_ready != 0 { return }
@@ -354,7 +358,116 @@ fn ensure_sha256_k() {
     g_sha256_k[52] = 0x391c0cb3; g_sha256_k[53] = 0x4ed8aa4a; g_sha256_k[54] = 0x5b9cca4f; g_sha256_k[55] = 0x682e6ff3
     g_sha256_k[56] = 0x748f82ee; g_sha256_k[57] = 0x78a5636f; g_sha256_k[58] = 0x84c87814; g_sha256_k[59] = 0x8cc70208
     g_sha256_k[60] = 0x90befffa; g_sha256_k[61] = 0xa4506ceb; g_sha256_k[62] = 0xbef9a3f7; g_sha256_k[63] = 0xc67178f2
+
+    g_sha256_k32 = Bytes.zeroed(256)
+    let k32p = __mem.load_i64(__mem.ptr_of(g_sha256_k32), 0)
+    var ki: i64 = 0
+    while ki < 64 {
+        __mem.store_u32(k32p, ki << 2, g_sha256_k[ki])
+        ki += 1
+    }
+
+    g_sha256_shuf = Bytes.zeroed(64)
+    // +0: bswap32
+    g_sha256_shuf[0] = 3;  g_sha256_shuf[1] = 2;  g_sha256_shuf[2] = 1;  g_sha256_shuf[3] = 0
+    g_sha256_shuf[4] = 7;  g_sha256_shuf[5] = 6;  g_sha256_shuf[6] = 5;  g_sha256_shuf[7] = 4
+    g_sha256_shuf[8] = 11; g_sha256_shuf[9] = 10; g_sha256_shuf[10] = 9; g_sha256_shuf[11] = 8
+    g_sha256_shuf[12] = 15; g_sha256_shuf[13] = 14; g_sha256_shuf[14] = 13; g_sha256_shuf[15] = 12
+    // +16: hi64 -> lo64
+    g_sha256_shuf[16] = 8;  g_sha256_shuf[17] = 9;  g_sha256_shuf[18] = 10; g_sha256_shuf[19] = 11
+    g_sha256_shuf[20] = 12; g_sha256_shuf[21] = 13; g_sha256_shuf[22] = 14; g_sha256_shuf[23] = 15
+    var sj: i64 = 24
+    while sj < 32 { g_sha256_shuf[sj] = 0x80; sj += 1 }
+    // +32: palignr4 lo (lanes 1,2,3 -> 0,1,2)
+    sj = 0
+    while sj < 12 { g_sha256_shuf[32 + sj] = sj + 4; sj += 1 }
+    while sj < 16 { g_sha256_shuf[32 + sj] = 0x80; sj += 1 }
+    // +48: palignr4 hi (lane 0 -> lane 3)
+    sj = 0
+    while sj < 12 { g_sha256_shuf[48 + sj] = 0x80; sj += 1 }
+    g_sha256_shuf[60] = 0; g_sha256_shuf[61] = 1; g_sha256_shuf[62] = 2; g_sha256_shuf[63] = 3
+
     g_sha256_ready = 1
+}
+
+@hot
+fn sha256_compress_blocks_scalar(st_ptr: i64, data_ptr: i64, nblocks: i64, k32_ptr: i64, w_ptr: i64) {
+    var h0 = __mem.load_u32(st_ptr, 0)
+    var h1 = __mem.load_u32(st_ptr, 4)
+    var h2 = __mem.load_u32(st_ptr, 8)
+    var h3 = __mem.load_u32(st_ptr, 12)
+    var h4 = __mem.load_u32(st_ptr, 16)
+    var h5 = __mem.load_u32(st_ptr, 20)
+    var h6 = __mem.load_u32(st_ptr, 24)
+    var h7 = __mem.load_u32(st_ptr, 28)
+
+    var p = data_ptr
+    let end_p = data_ptr + (nblocks << 6)
+    while p < end_p {
+        var i: i64 = 0
+        while i < 16 {
+            __mem.store_u32(w_ptr, i << 2, __cpu.bswap32(__mem.load_u32(p, i << 2)) & 0xffffffff)
+            i += 1
+        }
+        while i < 64 {
+            let w15 = __mem.load_u32(w_ptr, (i - 15) << 2)
+            let w2 = __mem.load_u32(w_ptr, (i - 2) << 2)
+            let s0 = bits.rotr32(w15, 7) ^ bits.rotr32(w15, 18) ^ (w15 >> 3)
+            let s1 = bits.rotr32(w2, 17) ^ bits.rotr32(w2, 19) ^ (w2 >> 10)
+            let wi = (__mem.load_u32(w_ptr, (i - 16) << 2) + s0 + __mem.load_u32(w_ptr, (i - 7) << 2) + s1) & 0xffffffff
+            __mem.store_u32(w_ptr, i << 2, wi)
+            i += 1
+        }
+
+        var a = h0; var b = h1; var c = h2; var d = h3
+        var e = h4; var f = h5; var g = h6; var h = h7
+        i = 0
+        while i < 64 {
+            let s1 = bits.rotr32(e, 6) ^ bits.rotr32(e, 11) ^ bits.rotr32(e, 25)
+            let ch = (e & f) ^ ((e ^ 0xffffffff) & g)
+            let t1 = (h + s1 + ch + __mem.load_u32(k32_ptr, i << 2) + __mem.load_u32(w_ptr, i << 2)) & 0xffffffff
+            let s0 = bits.rotr32(a, 2) ^ bits.rotr32(a, 13) ^ bits.rotr32(a, 22)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = (s0 + maj) & 0xffffffff
+            h = g; g = f; f = e; e = (d + t1) & 0xffffffff
+            d = c; c = b; b = a; a = (t1 + t2) & 0xffffffff
+            i += 1
+        }
+
+        h0 = (h0 + a) & 0xffffffff; h1 = (h1 + b) & 0xffffffff
+        h2 = (h2 + c) & 0xffffffff; h3 = (h3 + d) & 0xffffffff
+        h4 = (h4 + e) & 0xffffffff; h5 = (h5 + f) & 0xffffffff
+        h6 = (h6 + g) & 0xffffffff; h7 = (h7 + h) & 0xffffffff
+        p += 64
+    }
+
+    __mem.store_u32(st_ptr, 0, h0);  __mem.store_u32(st_ptr, 4, h1)
+    __mem.store_u32(st_ptr, 8, h2);  __mem.store_u32(st_ptr, 12, h3)
+    __mem.store_u32(st_ptr, 16, h4); __mem.store_u32(st_ptr, 20, h5)
+    __mem.store_u32(st_ptr, 24, h6); __mem.store_u32(st_ptr, 28, h7)
+}
+
+static mut g_sha256_hw_state: i64 = 0 // 0=unchecked, 1=sw, 2=hw
+
+fn sha256_compress_blocks(st_ptr: i64, data_ptr: i64, nblocks: i64) {
+    if nblocks <= 0 { return }
+    let k32p = __mem.load_i64(__mem.ptr_of(g_sha256_k32), 0)
+    var scratch = Bytes.zeroed(256)
+    let sp = __mem.load_i64(__mem.ptr_of(scratch), 0)
+    var hw_st = g_sha256_hw_state
+    if hw_st == 0 {
+        let has_hw = if ARCH_X64 != 0 { rt_sha256_has_hw(sp) }
+                     else if ARCH_ARM64 != 0 { os_has_arm64_sha2() }
+                     else { false }
+        hw_st = if has_hw { 2 } else { 1 }
+        g_sha256_hw_state = hw_st
+    }
+    if hw_st == 2 {
+        let shufp = __mem.load_i64(__mem.ptr_of(g_sha256_shuf), 0)
+        rt_sha256_compress_blocks_hw(st_ptr, data_ptr, nblocks, k32p, shufp, sp)
+    } else {
+        sha256_compress_blocks_scalar(st_ptr, data_ptr, nblocks, k32p, sp)
+    }
 }
 
 @hot
@@ -486,36 +599,45 @@ impl Sha256 {
         self.total_len += len
         var pos = off
         let end = off + len
-        var w = Vec[i64].zeroed(64)
+
+        var st_buf = Bytes.zeroed(32)
+        let stp = __mem.load_i64(__mem.ptr_of(st_buf), 0)
+        __mem.store_u32(stp, 0, self.h0);  __mem.store_u32(stp, 4, self.h1)
+        __mem.store_u32(stp, 8, self.h2);  __mem.store_u32(stp, 12, self.h3)
+        __mem.store_u32(stp, 16, self.h4); __mem.store_u32(stp, 20, self.h5)
+        __mem.store_u32(stp, 24, self.h6); __mem.store_u32(stp, 28, self.h7)
+        let dp = __mem.load_i64(__mem.ptr_of(data), 0)
+        let bufp = __mem.load_i64(__mem.ptr_of(self.buf), 0)
 
         if self.buf_len > 0 {
             let need = 64 - self.buf_len
             let avail = end - pos
             let ncopy = if avail < need { avail } else { need }
-            var i: i64 = 0
-            while i < ncopy {
-                self.buf[self.buf_len + i] = data[pos + i]
-                i += 1
-            }
+            __mem.memcpy(bufp + self.buf_len, dp + pos, ncopy)
             self.buf_len += ncopy
             pos += ncopy
             if self.buf_len == 64 {
-                let blk = self.buf.slice_copy(0, 64)
-                self.compress_block(blk, 0, mut w)
+                sha256_compress_blocks(stp, bufp, 1)
                 self.buf_len = 0
             }
         }
 
-        while pos + 64 <= end {
-            self.compress_block(data, pos, mut w)
-            pos += 64
+        let nblocks = (end - pos) >> 6
+        if nblocks > 0 {
+            sha256_compress_blocks(stp, dp + pos, nblocks)
+            pos += nblocks << 6
         }
 
-        while pos < end {
-            self.buf[self.buf_len] = data[pos]
-            self.buf_len += 1
-            pos += 1
+        if pos < end {
+            let tail = end - pos
+            __mem.memcpy(bufp + self.buf_len, dp + pos, tail)
+            self.buf_len += tail
         }
+
+        self.h0 = __mem.load_u32(stp, 0);  self.h1 = __mem.load_u32(stp, 4)
+        self.h2 = __mem.load_u32(stp, 8);  self.h3 = __mem.load_u32(stp, 12)
+        self.h4 = __mem.load_u32(stp, 16); self.h5 = __mem.load_u32(stp, 20)
+        self.h6 = __mem.load_u32(stp, 24); self.h7 = __mem.load_u32(stp, 28)
     }
 
     /// Feeds all bytes of `data` into the SHA-256 state.
@@ -568,40 +690,40 @@ impl Sha256 {
     }
 }
 
-/// Computes the 32-byte raw SHA-256 digest of `b` (FIPS 180-4).
+/// Computes the 32-byte raw SHA-256 digest of `b` (FIPS 180-4) using hardware
+/// SHA-NI when available on x86-64, with raw-pointer scalar fallback.
 pub fn sha256_raw(b: Bytes) -> Bytes {
     ensure_sha256_k()
-    var st = Vec[i64].zeroed(8)
-    st[0] = 0x6a09e667; st[1] = 0xbb67ae85; st[2] = 0x3c6ef372; st[3] = 0xa54ff53a
-    st[4] = 0x510e527f; st[5] = 0x9b05688c; st[6] = 0x1f83d9ab; st[7] = 0x5be0cd19
-    var w = Vec[i64].zeroed(64)
+    var st_buf = Bytes.zeroed(32)
+    let stp = __mem.load_i64(__mem.ptr_of(st_buf), 0)
+    __mem.store_u32(stp, 0, 0x6a09e667);  __mem.store_u32(stp, 4, 0xbb67ae85)
+    __mem.store_u32(stp, 8, 0x3c6ef372);  __mem.store_u32(stp, 12, 0xa54ff53a)
+    __mem.store_u32(stp, 16, 0x510e527f); __mem.store_u32(stp, 20, 0x9b05688c)
+    __mem.store_u32(stp, 24, 0x1f83d9ab); __mem.store_u32(stp, 28, 0x5be0cd19)
 
     let n = b.len()
-    var off: i64 = 0
-    while off + 64 <= n {
-        sha256_compress_vec(mut st, b, off, mut w)
-        off += 64
+    let dp = __mem.load_i64(__mem.ptr_of(b), 0)
+    let nblocks = n >> 6
+    if nblocks > 0 {
+        sha256_compress_blocks(stp, dp, nblocks)
     }
 
+    let off = nblocks << 6
     let rem = n - off
     let pad_len = if rem < 56 { 64 } else { 128 }
     var pad = Bytes.zeroed(pad_len)
-    var i: i64 = 0
-    while i < rem {
-        pad[i] = b[off + i]
-        i += 1
+    let padp = __mem.load_i64(__mem.ptr_of(pad), 0)
+    if rem > 0 {
+        __mem.memcpy(padp, dp + off, rem)
     }
-    pad[rem] = 0x80
+    __mem.store_u8(padp, rem, 0x80)
     pad.write_u64_be(pad_len - 8, n << 3)
-    sha256_compress_vec(mut st, pad, 0, mut w)
-    if pad_len == 128 {
-        sha256_compress_vec(mut st, pad, 64, mut w)
-    }
+    sha256_compress_blocks(stp, padp, pad_len >> 6)
 
     var out = Bytes.with_capacity(32)
-    i = 0
+    var i: i64 = 0
     while i < 8 {
-        out.push_u32_be(st[i])
+        out.push_u32_be(__mem.load_u32(stp, i << 2))
         i += 1
     }
     out

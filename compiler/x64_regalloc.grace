@@ -28,6 +28,7 @@
 //     frame-scratch requirement automatically set `omit_fp = true` (zero
 //     prologue/epilogue overhead!).
 
+use std.bits
 use compiler.mir.*
 use compiler.x64_enc.*
 
@@ -54,6 +55,7 @@ pub const PC_MEM_RSP_XMM64:  i64 = 9   // 64-bit mem [rsp + disp] for XMM
 pub const PC_MEM_RSP_XMM128: i64 = 10  // 128-bit mem [rsp + disp]
 pub const PC_MEM_RSP_YMM256: i64 = 11  // 256-bit mem [rsp + disp]
 pub const PC_IMM64:          i64 = 12  // 64-bit integer immediate (source only)
+pub const PC_LEA_RBP:        i64 = 13  // [rbp + disp] address via LEA (source only)
 
 // Callee-saved GPR mask bits (RBX, R12, R13, R14, R15)
 pub const CALLEE_SAVED_MASK: i64 = (1 << RBX) | (1 << R12) | (1 << R13) | (1 << R14) | (1 << R15)
@@ -160,17 +162,50 @@ pub fn x64_imm_operand(m: MirMod, op: i64, va: i64, vb: i64) -> i64 {
         return if x64_const_inst(m, vb) >= 0 { 2 } else { 0 }
     }
     if (op >= MOP_ADD && op <= MOP_MUL) || (op >= MOP_AND && op <= MOP_XOR) ||
+       (op >= MOP_SADD_SAT && op <= MOP_SMUL_OVF) ||
        op == MOP_ICMP || op == MOP_BR_ICMP {
         if x64_signed_imm32(m, vb) { return 2 }
-        if op != MOP_SUB && x64_signed_imm32(m, va) { return 1 }
+        if op != MOP_SUB && op != MOP_SSUB_SAT && op != MOP_SSUB_OVF && x64_signed_imm32(m, va) { return 1 }
     }
     0
+}
+
+fn x64_vsplat_const_shift(m: MirMod, iid: i64) -> bool {
+    let op = m.in_op[iid]
+    if op != MOP_VSHL && op != MOP_VSHR { return false }
+    let vb = m.in_b[iid]
+    if vb < 0 { return false }
+    let db = m.vreg_def[vb]
+    if db < 0 || m.in_dead[db] != 0 || m.in_op[db] != MOP_VSPLAT { return false }
+    x64_const_inst(m, m.in_a[db]) >= 0
+}
+
+fn is_x64_call_op(m: MirMod, iid: i64) -> bool {
+    let op = m.in_op[iid]
+    if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_FIBER_SWAP {
+        return true
+    }
+    if op == MOP_TAILCALL || op == MOP_TAILCALL_IND {
+        let st = m.in_aux_start[iid]
+        let ln = m.in_aux_len[iid]
+        var ic: i64 = 0
+        var fc: i64 = 0
+        var k: i64 = 0
+        while k < ln {
+            let av = m.aux_a[st + k]
+            if av >= 0 && x64_ty_is_xmm(m.vreg_ty[av]) { fc += 1 } else { ic += 1 }
+            k += 1
+        }
+        return ic > 6 || fc > 8
+    }
+    false
 }
 
 fn x64_operand_mask(m: MirMod, iid: i64) -> i64 {
     let op = m.in_op[iid]
     let mask = mir_op_vreg_mask(op)
     if mask != 3 { return mask }
+    if x64_vsplat_const_shift(m, iid) { return 1 }
     mask ^ x64_imm_operand(m, op, m.in_a[iid], m.in_b[iid])
 }
 
@@ -196,6 +231,9 @@ pub struct RegAllocResult {
     // these once per function made module code generation quadratic.
     pub vreg_to_lv: Vec[i64],
     pub inst_pos: Vec[i64],
+    pub div_save_mask: Vec[i64],   // bit 0 = save RAX, bit 1 = save RDX across div/mulhi
+    pub vreg_remat_kind: Vec[i64], // 0 = normal/spill, 1 = const_i64 imm, 2 = alloca rbp off
+    pub vreg_remat_val: Vec[i64],  // immediate or negative RBP offset for remat
 }
 
 impl RegAllocResult {
@@ -207,6 +245,9 @@ impl RegAllocResult {
         let _rpo = mir_take_vec(take self.rpo)
         let _vreg_to_lv = mir_take_vec(take self.vreg_to_lv)
         let _inst_pos = mir_take_vec(take self.inst_pos)
+        let _div_save_mask = mir_take_vec(take self.div_save_mask)
+        let _vreg_remat_kind = mir_take_vec(take self.vreg_remat_kind)
+        let _vreg_remat_val = mir_take_vec(take self.vreg_remat_val)
     }
 }
 
@@ -355,14 +396,17 @@ fn spill_score(weight: i64, st: i64, en: i64) -> i64 {
 fn run_linear_scan_class(
     is_flt_cls: i64,
     reserve_r15: bool,
+    avoid_xmm0: bool,
     order: Vec[i64],
     iv_start: Vec[i64],
     iv_end: Vec[i64],
     iv_weight: Vec[i64],
     iv_cross_call: Vec[i64],
     iv_cross_sys: Vec[i64],
+    iv_cross_div: Vec[i64],
     iv_hint: Vec[i64],
     iv_partner: Vec[i64],
+    iv_reuse_phi: Vec[i64],
     mut lv_reg: Vec[i64],
 ) {
     let n = order.len()
@@ -370,10 +414,16 @@ fn run_linear_scan_class(
 
     var active = Vec[i64].with_capacity(16)
     var reg_owner = Vec[i64].zeroed(16)
+    var iv_pin_until = Vec[i64].zeroed(lv_reg.len())
     var r: i64 = 0
     while r < 16 {
         reg_owner[r] = -1
         r += 1
+    }
+    var pi_init: i64 = 0
+    while pi_init < iv_pin_until.len() {
+        iv_pin_until[pi_init] = -1
+        pi_init += 1
     }
     // A permanent owner outside the active set blocks both hints and the
     // normal preference lists. It can never expire or be evicted for a spill.
@@ -412,6 +462,30 @@ fn run_linear_scan_class(
             continue
         }
 
+        // 2b. Zero-copy PHI back-edge coalescing: if `cur` provably does not
+        //     interfere with its loop-header PHI `rp`, reuse `rp`'s physical reg!
+        //     Pin `rp` against eviction for the duration of `cur` so no later
+        //     interval can steal `rpreg` while `cur` is live.
+        let rp = iv_reuse_phi[cur]
+        if rp >= 0 {
+            let rpreg = lv_reg[rp]
+            if rpreg >= 0 && reg_owner[rpreg] == rp {
+                let ok_rp = if is_flt_cls == 0 {
+                    gpr_reg_allowed(rpreg, must_callee_gpr)
+                } else {
+                    xmm_reg_allowed(rpreg, false)
+                }
+                if ok_rp {
+                    lv_reg[cur] = rpreg
+                    if cur_en > iv_pin_until[rp] {
+                        iv_pin_until[rp] = cur_en
+                    }
+                    oi += 1
+                    continue
+                }
+            }
+        }
+
         // 3. Try preferred ABI / coalescing hint register first
         var chosen: i64 = -1
         var pref = iv_hint[cur]
@@ -423,9 +497,11 @@ fn run_linear_scan_class(
         }
         if pref >= 0 {
             let ok = if is_flt_cls == 0 {
-                gpr_reg_allowed(pref, must_callee_gpr)
+                gpr_reg_allowed(pref, must_callee_gpr) &&
+                !(iv_cross_div[cur] != 0 && (pref == RAX || pref == RDX))
             } else {
-                xmm_reg_allowed(pref, false)
+                xmm_reg_allowed(pref, false) &&
+                !(avoid_xmm0 && pref == XMM0 && iv_hint[cur] != XMM0)
             }
             if ok && reg_owner[pref] < 0 {
                 chosen = pref
@@ -446,24 +522,41 @@ fn run_linear_scan_class(
                         ci += 1
                     }
                 } else {
-                    var pi: i64 = 0
-                    while pi < 13 {
-                        let cand = gpr_pref_non_call(pi)
-                        if reg_owner[cand] < 0 {
-                            chosen = cand
-                            break
+                    if iv_cross_div[cur] != 0 {
+                        // Prefer registers other than RAX/RDX when interval crosses DIV/MULHI
+                        var pi: i64 = 0
+                        while pi < 13 {
+                            let cand = gpr_pref_non_call(pi)
+                            if cand != RAX && cand != RDX && reg_owner[cand] < 0 {
+                                chosen = cand
+                                break
+                            }
+                            pi += 1
                         }
-                        pi += 1
+                    }
+                    if chosen < 0 {
+                        var pi: i64 = 0
+                        while pi < 13 {
+                            let cand = gpr_pref_non_call(pi)
+                            if reg_owner[cand] < 0 {
+                                chosen = cand
+                                break
+                            }
+                            pi += 1
+                        }
                     }
                 }
             } else {
-                var xi: i64 = 0
+                var xi: i64 = if avoid_xmm0 { 1 } else { 0 }
                 while xi < SCRATCH_XMM2 {
                     if reg_owner[xi] < 0 {
                         chosen = xi
                         break
                     }
                     xi += 1
+                }
+                if chosen < 0 && avoid_xmm0 && reg_owner[0] < 0 {
+                    chosen = 0
                 }
             }
         }
@@ -488,11 +581,11 @@ fn run_linear_scan_class(
         while ai < active.len() {
             let act = active[ai]
             let act_reg = lv_reg[act]
-            let in_pool = if is_flt_cls == 0 {
+            let in_pool = iv_pin_until[act] < cur_st && (if is_flt_cls == 0 {
                 gpr_reg_allowed(act_reg, must_callee_gpr)
             } else {
                 xmm_reg_allowed(act_reg, false)
-            }
+            })
             if in_pool {
                 let s = spill_score(iv_weight[act], iv_start[act], iv_end[act])
                 let e = iv_end[act]
@@ -562,6 +655,9 @@ pub fn x64_regalloc_new(m: MirMod) -> RegAllocResult {
         rpo: Vec[i64].new(),
         vreg_to_lv: Vec[i64].zeroed(total_vregs),
         inst_pos: Vec[i64].zeroed(total_insts),
+        div_save_mask: Vec[i64].zeroed(total_insts),
+        vreg_remat_kind: Vec[i64].zeroed(total_vregs),
+        vreg_remat_val: Vec[i64].zeroed(total_vregs),
     }
     var vi: i64 = 0
     while vi < total_vregs {
@@ -608,11 +704,14 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
     var bb_end = Vec[i64].zeroed(n_rpo)
 
     var alloca_iids = Vec[i64].with_capacity(16)
-    var call_positions = Vec[i64].with_capacity(16)
-    var syscall_positions = Vec[i64].with_capacity(8)
+    var rpo_has_call = Vec[i64].zeroed(n_rpo)
+    var rpo_has_sys = Vec[i64].zeroed(n_rpo)
+    var rpo_has_div = Vec[i64].zeroed(n_rpo)
+    var div_iids = Vec[i64].with_capacity(8)
 
     var needs_frame_scratch = false
     var has_any_call = false
+    var has_sha256 = false
     var uses_ymm = false
     var pos: i64 = 0
 
@@ -705,27 +804,18 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                 res.inst_pos[iid] = bb_start[r]
             } else {
                 res.inst_pos[iid] = pos
-                if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_FIBER_SWAP {
-                    call_positions.push(pos)
+                if op == MOP_SDIV || op == MOP_SREM || op == MOP_UDIV || op == MOP_UREM || op == MOP_MULHI_U {
+                    div_iids.push(iid)
+                    rpo_has_div[r] = 1
+                }
+                if op == MOP_SHA256RNDS2 {
+                    has_sha256 = true
+                }
+                if is_x64_call_op(m, iid) {
+                    rpo_has_call[r] = 1
                     has_any_call = true
                 } else if op == MOP_SYSCALL {
-                    syscall_positions.push(pos)
-                } else if op == MOP_TAILCALL || op == MOP_TAILCALL_IND {
-                    // Check if tailcall overflows ABI arg regs (falls back to call + ret)
-                    let st = m.in_aux_start[iid]
-                    let ln = m.in_aux_len[iid]
-                    var ic: i64 = 0
-                    var fc: i64 = 0
-                    var k: i64 = 0
-                    while k < ln {
-                        let av = m.aux_a[st + k]
-                        if av >= 0 && x64_ty_is_xmm(m.vreg_ty[av]) { fc += 1 } else { ic += 1 }
-                        k += 1
-                    }
-                    if ic > 6 || fc > 8 {
-                        call_positions.push(pos)
-                        has_any_call = true
-                    }
+                    rpo_has_sys[r] = 1
                 }
                 pos += 2
             }
@@ -780,7 +870,7 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                 while k < ln {
                     let pbb = m.aux_a[st + k]
                     let iv = m.aux_b[st + k]
-                    if pbb >= 0 && iv >= 0 {
+                    if pbb >= 0 && iv >= 0 && x64_const_inst(m, iv) < 0 {
                         let pr = cfg.bb_to_rpo.get_or(pbb, -1)
                         let ilv = res.vreg_to_lv[iv]
                         if pr >= 0 && ilv >= 0 {
@@ -810,12 +900,15 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                     }
                 }
                 if (mask & 8) != 0 {
+                    let is_call_like =
+                        op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT ||
+                        op == MOP_TAILCALL || op == MOP_TAILCALL_IND
                     let st = m.in_aux_start[iid]
                     let ln = m.in_aux_len[iid]
                     var k: i64 = 0
                     while k < ln {
                         let av = m.aux_a[st + k]
-                        if av >= 0 {
+                        if av >= 0 && !(is_call_like && x64_const_inst(m, av) >= 0) {
                             let lv = res.vreg_to_lv[av]
                             if lv >= 0 && !bs_get(def_set, r, words, lv) {
                                 bs_set(mut use_set, r, words, lv)
@@ -873,6 +966,7 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
     var iv_partner = Vec[i64].zeroed(n_lv)
     var iv_cross_call = Vec[i64].zeroed(n_lv)
     var iv_cross_sys = Vec[i64].zeroed(n_lv)
+    var iv_cross_div = Vec[i64].zeroed(n_lv)
 
     var lv: i64 = 0
     while lv < n_lv {
@@ -1016,6 +1110,9 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                     }
                 }
                 if (mask & 8) != 0 {
+                    let is_call_like =
+                        op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT ||
+                        op == MOP_TAILCALL || op == MOP_TAILCALL_IND
                     let st = m.in_aux_start[iid]
                     let ln = m.in_aux_len[iid]
                     var c_int: i64 = 0
@@ -1026,19 +1123,19 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                         if av >= 0 {
                             let alv = res.vreg_to_lv[av]
                             if alv >= 0 {
-                                extend_iv(mut iv_start, mut iv_end, alv, p, p)
-                                iv_weight[alv] = iv_weight[alv] + lw
+                                if !(is_call_like && x64_const_inst(m, av) >= 0) {
+                                    extend_iv(mut iv_start, mut iv_end, alv, p, p)
+                                    iv_weight[alv] = iv_weight[alv] + lw
+                                }
                                 // Call-arg ABI hints
-                                if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT ||
-                                   op == MOP_TAILCALL || op == MOP_TAILCALL_IND
-                                {
+                                if is_call_like {
                                     if lv_is_flt[alv] != 0 {
                                         if c_flt < 8 && iv_hint[alv] < 0 {
                                             iv_hint[alv] = x64_sysv_flt_reg(c_flt)
                                         }
                                         c_flt += 1
                                     } else {
-                                        if c_int < 6 && iv_hint[alv] < 0 {
+                                        if c_int < 6 && iv_hint[alv] < 0 && x64_const_inst(m, av) < 0 {
                                             iv_hint[alv] = x64_sysv_int_reg(c_int)
                                         }
                                         c_int += 1
@@ -1056,13 +1153,17 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                         extend_iv(mut iv_start, mut iv_end, dlv, p + 1, p + 1)
                         iv_weight[dlv] = iv_weight[dlv] + lw
 
-                        // Call / Syscall return register hints
+                        // Call / Syscall / Div / MulHi return register hints
                         if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_SYSCALL {
                             if lv_is_flt[dlv] != 0 {
                                 iv_hint[dlv] = XMM0
                             } else {
                                 iv_hint[dlv] = RAX
                             }
+                        } else if op == MOP_MULHI_U || op == MOP_SREM || op == MOP_UREM {
+                            iv_hint[dlv] = RDX
+                        } else if op == MOP_SDIV || op == MOP_UDIV {
+                            iv_hint[dlv] = RAX
                         } else if op == MOP_COPY && m.in_a[iid] >= 0 {
                             let slv = res.vreg_to_lv[m.in_a[iid]]
                             if slv >= 0 && lv_is_flt[slv] == lv_is_flt[dlv] {
@@ -1070,7 +1171,10 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                             }
                         } else if (op == MOP_ADD || op == MOP_SUB || op == MOP_MUL ||
                                    op == MOP_AND || op == MOP_OR || op == MOP_XOR ||
-                                   op == MOP_FADD || op == MOP_FSUB || op == MOP_FMUL || op == MOP_FDIV) &&
+                                   op == MOP_FADD || op == MOP_FSUB || op == MOP_FMUL || op == MOP_FDIV ||
+                                   op == MOP_SHA256RNDS2 || op == MOP_SHA256MSG1 || op == MOP_SHA256MSG2 ||
+                                   op == MOP_AESENC || op == MOP_AESENCLAST || op == MOP_PCLMUL ||
+                                   (op == MOP_VSHUF && (m.in_sub[iid] == VSUB_I32X4 || (m.in_sub[iid] == VSUB_I64X4 && m.in_imm[iid] == 0)))) &&
                                   m.in_a[iid] >= 0
                         {
                             // 2-address x86_64 coalescing: prefer `dst == a`
@@ -1079,6 +1183,14 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                                 iv_partner[dlv] = alv
                             }
                         }
+                    }
+                }
+
+                // SHA256RNDS2 implicitly reads its round-key argument from XMM0.
+                if op == MOP_SHA256RNDS2 && m.in_c[iid] >= 0 {
+                    let clv = res.vreg_to_lv[m.in_c[iid]]
+                    if clv >= 0 && iv_hint[clv] < 0 {
+                        iv_hint[clv] = XMM0
                     }
                 }
 
@@ -1095,28 +1207,243 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
         r += 1
     }
 
-    // 4. Mark call-crossing and syscall-crossing intervals, and split by register class
+    // 4. Mark call-crossing and syscall-crossing intervals, detect zero-copy
+    //    PHI back-edge reuse pairs, and split by register class
+    var iv_reuse_phi = Vec[i64].zeroed(n_lv)
+    lv = 0
+    while lv < n_lv {
+        iv_reuse_phi[lv] = -1
+        lv += 1
+    }
+
+    // Identify single-successor blocks ending in `MOP_JMP phi_bb` where a local
+    // definition `cur` feeds a single PHI `partner` and neither interferes after `cur`.
+    r = 0
+    while r < n_rpo {
+        let bb = cfg.rpo[r]
+        let term = m.bb_last[bb]
+        if term >= 0 && m.in_op[term] == MOP_JMP {
+            let succ_bb = m.in_imm[term]
+            let sr = cfg.bb_to_rpo.get_or(succ_bb, -1)
+            if sr >= 0 && m.bb_first[succ_bb] >= 0 && m.in_op[m.bb_first[succ_bb]] == MOP_PHI {
+                var piid = m.bb_first[succ_bb]
+                while piid >= 0 && m.in_op[piid] == MOP_PHI {
+                    let pdst = m.in_dst[piid]
+                    if pdst >= 0 {
+                        let plv = res.vreg_to_lv[pdst]
+                        if plv >= 0 {
+                            let st = m.in_aux_start[piid]
+                            let ln = m.in_aux_len[piid]
+                            var k: i64 = 0
+                            while k < ln {
+                                if m.aux_a[st + k] == bb {
+                                    let iv = m.aux_b[st + k]
+                                    if iv >= 0 && iv != pdst {
+                                        let clv = res.vreg_to_lv[iv]
+                                        let cdef = m.vreg_def[iv]
+                                        if clv >= 0 && cdef >= 0 && m.in_bb[cdef] == bb &&
+                                           m.in_op[cdef] != MOP_CONST_I64 &&
+                                           lv_is_flt[clv] == lv_is_flt[plv] &&
+                                           !bs_get(live_out, r, words, plv) &&
+                                           !(m.in_op[cdef] == MOP_PHI && bs_get(live_in, r, words, plv)) &&
+                                           !bs_get(live_in, sr, words, clv) &&
+                                           iv_reuse_phi[clv] < 0
+                                        {
+                                            // Ensure `plv` is not read in `bb` strictly after `cdef`
+                                            // (or anywhere in `bb` if `cdef` is a PHI), and `clv` is
+                                            // not also an incoming value of a different PHI from `bb`.
+                                            var ok_reuse = true
+                                            var scan = if m.in_op[cdef] == MOP_PHI { m.bb_first[bb] } else { m.in_next[cdef] }
+                                            while scan >= 0 {
+                                                if m.in_op[scan] != MOP_PHI {
+                                                    let smask = x64_operand_mask(m, scan)
+                                                    if ((smask & 1) != 0 && m.in_a[scan] == pdst) ||
+                                                       ((smask & 2) != 0 && m.in_b[scan] == pdst) ||
+                                                       ((smask & 4) != 0 && m.in_c[scan] == pdst)
+                                                    {
+                                                        ok_reuse = false
+                                                        break
+                                                    }
+                                                    if (smask & 8) != 0 {
+                                                        let ast = m.in_aux_start[scan]
+                                                        let aln = m.in_aux_len[scan]
+                                                        var ak: i64 = 0
+                                                        while ak < aln {
+                                                            if m.aux_a[ast + ak] == pdst {
+                                                                ok_reuse = false
+                                                                break
+                                                            }
+                                                            ak += 1
+                                                        }
+                                                        if !ok_reuse { break }
+                                                    }
+                                                }
+                                                scan = m.in_next[scan]
+                                            }
+                                            if ok_reuse {
+                                                // Verify no other PHI in `succ_bb` takes `iv` or `pdst` from `bb`
+                                                var opi = m.bb_first[succ_bb]
+                                                while opi >= 0 && m.in_op[opi] == MOP_PHI {
+                                                    if opi != piid {
+                                                        let ost = m.in_aux_start[opi]
+                                                        let oln = m.in_aux_len[opi]
+                                                        var okk: i64 = 0
+                                                        while okk < oln {
+                                                            if m.aux_a[ost + okk] == bb &&
+                                                               (m.aux_b[ost + okk] == iv || m.aux_b[ost + okk] == pdst)
+                                                            {
+                                                                ok_reuse = false
+                                                                break
+                                                            }
+                                                            okk += 1
+                                                        }
+                                                        if !ok_reuse { break }
+                                                    }
+                                                    opi = m.in_next[opi]
+                                                }
+                                            }
+                                            if ok_reuse && iv_start[plv] < iv_start[clv] {
+                                                iv_reuse_phi[clv] = plv
+                                                if iv_end[clv] > iv_end[plv] {
+                                                    iv_end[plv] = iv_end[clv]
+                                                }
+                                            }
+                                        }
+                                    }
+                                    break
+                                }
+                                k += 1
+                            }
+                        }
+                    }
+                    piid = m.in_next[piid]
+                }
+            }
+        }
+        r += 1
+    }
+
+    // 4a. Exact per-block backward liveness across calls, syscalls, and divs.
+    //     Avoids falsely marking fast-path loop variables as call-crossing just
+    //     because a cold slow-path block (e.g. Vec grow) sits inside their linear range.
+    var cur_live = Vec[i64].zeroed(words)
+    var blk_iids = Vec[i64].with_capacity(32)
+    r = 0
+    while r < n_rpo {
+        if rpo_has_call[r] != 0 || rpo_has_sys[r] != 0 || rpo_has_div[r] != 0 {
+            let row_base = r * words
+            var w: i64 = 0
+            while w < words {
+                cur_live[w] = live_out[row_base + w]
+                w += 1
+            }
+            blk_iids.clear()
+            let bb = cfg.rpo[r]
+            var biid = m.bb_first[bb]
+            while biid >= 0 {
+                if m.in_op[biid] != MOP_PHI {
+                    blk_iids.push(biid)
+                }
+                biid = m.in_next[biid]
+            }
+            var bi = blk_iids.len() - 1
+            while bi >= 0 {
+                let iid = blk_iids[bi]
+                let op = m.in_op[iid]
+                let dst = m.in_dst[iid]
+                if dst >= 0 {
+                    let dlv = res.vreg_to_lv[dst]
+                    if dlv >= 0 {
+                        let wi = dlv >> 6
+                        cur_live[wi] = cur_live[wi] & ((1 << (dlv & 63)) ^ -1)
+                    }
+                }
+                let is_call = is_x64_call_op(m, iid)
+                let is_sys = op == MOP_SYSCALL
+                let is_div = op == MOP_SDIV || op == MOP_SREM || op == MOP_UDIV || op == MOP_UREM || op == MOP_MULHI_U
+                if is_call || is_sys || is_div {
+                    w = 0
+                    while w < words {
+                        var bword = cur_live[w]
+                        while bword != 0 {
+                            let bit = bits.ctz(bword)
+                            let clv = (w << 6) + bit
+                            if clv < n_lv {
+                                if is_call { iv_cross_call[clv] = 1 }
+                                if is_sys { iv_cross_sys[clv] = 1 }
+                                if is_div { iv_cross_div[clv] = 1 }
+                            }
+                            bword = bword & (bword - 1)
+                        }
+                        w += 1
+                    }
+                }
+                let mask = x64_operand_mask(m, iid)
+                if (mask & 1) != 0 && m.in_a[iid] >= 0 {
+                    let alv = res.vreg_to_lv[m.in_a[iid]]
+                    if alv >= 0 { cur_live[alv >> 6] = cur_live[alv >> 6] | (1 << (alv & 63)) }
+                }
+                if (mask & 2) != 0 && m.in_b[iid] >= 0 {
+                    let blv = res.vreg_to_lv[m.in_b[iid]]
+                    if blv >= 0 { cur_live[blv >> 6] = cur_live[blv >> 6] | (1 << (blv & 63)) }
+                }
+                if (mask & 4) != 0 && m.in_c[iid] >= 0 {
+                    let clv = res.vreg_to_lv[m.in_c[iid]]
+                    if clv >= 0 { cur_live[clv >> 6] = cur_live[clv >> 6] | (1 << (clv & 63)) }
+                }
+                if (mask & 8) != 0 {
+                    let is_call_like =
+                        op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT ||
+                        op == MOP_TAILCALL || op == MOP_TAILCALL_IND
+                    let st = m.in_aux_start[iid]
+                    let ln = m.in_aux_len[iid]
+                    var k: i64 = 0
+                    while k < ln {
+                        let av = m.aux_a[st + k]
+                        if av >= 0 && !(is_call_like && x64_const_inst(m, av) >= 0) {
+                            let alv = res.vreg_to_lv[av]
+                            if alv >= 0 { cur_live[alv >> 6] = cur_live[alv >> 6] | (1 << (alv & 63)) }
+                        }
+                        k += 1
+                    }
+                }
+                bi -= 1
+            }
+        }
+        r += 1
+    }
+
     var gpr_order = Vec[i64].with_capacity(n_lv)
     var xmm_order = Vec[i64].with_capacity(n_lv)
     lv = 0
     while lv < n_lv {
-        // An integer constant whose uses all folded into instruction immediates
-        // has only its definition point left. It needs no register or spill.
-        let di = m.vreg_def[lv_to_vreg[lv]]
-        if di >= 0 && m.in_op[di] == MOP_CONST_I64 && iv_end[lv] == res.inst_pos[di] + 1 {
+        let vreg = lv_to_vreg[lv]
+        let di = m.vreg_def[vreg]
+        let is_const = di >= 0 && m.in_op[di] == MOP_CONST_I64
+        let is_alloca_remat = di >= 0 && m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16
+        let is_vsplat = di >= 0 && m.in_op[di] == MOP_VSPLAT
+        // An integer constant or shift-count splat whose uses all folded into
+        // instruction immediates has only its definition point left.
+        if (is_const || is_alloca_remat || is_vsplat) && iv_end[lv] == res.inst_pos[di] + 1 {
             iv_end[lv] = -1
         }
         if iv_end[lv] >= iv_start[lv] {
-            if interval_crosses_any(call_positions, iv_start[lv], iv_end[lv]) {
-                iv_cross_call[lv] = 1
-            }
-            if interval_crosses_any(syscall_positions, iv_start[lv], iv_end[lv]) {
-                iv_cross_sys[lv] = 1
-            }
-            if lv_is_flt[lv] != 0 {
-                xmm_order.push(lv)
+            // Rematerializable constants & <=16B allocas should NEVER steal
+            // registers from real loop variables (especially across calls!).
+            let cheap_const = is_const && m.in_imm[di] >= -2147483648 && m.in_imm[di] <= 2147483647
+            if (cheap_const || is_alloca_remat) && (iv_cross_call[lv] != 0 || iv_cross_sys[lv] != 0) {
+                iv_end[lv] = -1
             } else {
-                gpr_order.push(lv)
+                if cheap_const || is_alloca_remat {
+                    iv_weight[lv] = 1
+                } else if is_const {
+                    iv_weight[lv] = 2
+                }
+                if lv_is_flt[lv] != 0 {
+                    xmm_order.push(lv)
+                } else {
+                    gpr_order.push(lv)
+                }
             }
         }
         lv += 1
@@ -1134,15 +1461,38 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
     }
 
     run_linear_scan_class(
-        0, darwin, gpr_order, iv_start, iv_end, iv_weight,
-        iv_cross_call, iv_cross_sys, iv_hint, iv_partner, mut lv_reg,
+        0, darwin, false, gpr_order, iv_start, iv_end, iv_weight,
+        iv_cross_call, iv_cross_sys, iv_cross_div, iv_hint, iv_partner, iv_reuse_phi, mut lv_reg,
     )
     run_linear_scan_class(
-        1, false, xmm_order, iv_start, iv_end, iv_weight,
-        iv_cross_call, iv_cross_sys, iv_hint, iv_partner, mut lv_reg,
+        1, false, has_sha256, xmm_order, iv_start, iv_end, iv_weight,
+        iv_cross_call, iv_cross_sys, iv_cross_div, iv_hint, iv_partner, iv_reuse_phi, mut lv_reg,
     )
 
-    // 6. Compute Callee-Saved Mask & Spill Count
+    // 5b. Compute exact RAX/RDX liveness mask at every DIV/REM/MULHI instruction
+    var di_idx: i64 = 0
+    while di_idx < div_iids.len() {
+        let diid = div_iids[di_idx]
+        let dp = res.inst_pos[diid]
+        let ddst = m.in_dst[diid]
+        var smask: i64 = 0
+        var gi: i64 = 0
+        while gi < gpr_order.len() {
+            let glv = gpr_order[gi]
+            let greg = lv_reg[glv]
+            if (greg == RAX || greg == RDX) && lv_to_vreg[glv] != ddst {
+                if iv_start[glv] <= dp && iv_end[glv] > dp {
+                    if greg == RAX { smask = smask | 1 }
+                    else { smask = smask | 2 }
+                }
+            }
+            gi += 1
+        }
+        res.div_save_mask[diid] = smask
+        di_idx += 1
+    }
+
+    // 6. Compute Callee-Saved Mask & Spill Count (excluding rematerializable consts/allocas)
     var used_callee: i64 = 0
     var num_spills: i64 = 0
     lv = 0
@@ -1154,7 +1504,12 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
                     used_callee = used_callee | (1 << preg)
                 }
             } else {
-                num_spills += 1
+                let di = m.vreg_def[lv_to_vreg[lv]]
+                let remat = di >= 0 && m.in_dead[di] == 0 &&
+                    (m.in_op[di] == MOP_CONST_I64 || (m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16))
+                if !remat {
+                    num_spills += 1
+                }
             }
         }
         lv += 1
@@ -1216,17 +1571,43 @@ pub fn x64_regalloc_target_into(m: MirMod, cfg: MirCfg, darwin: bool, mut res: R
     while lv < n_lv {
         let vreg = lv_to_vreg[lv]
         res.vreg_to_lv[vreg] = -1
+        res.vreg_remat_kind[vreg] = 0
+        res.vreg_remat_val[vreg] = 0
+        let di0 = m.vreg_def[vreg]
+        if di0 >= 0 && m.in_dead[di0] == 0 && m.in_op[di0] == MOP_CONST_I64 {
+            res.vreg_remat_kind[vreg] = 1
+            res.vreg_remat_val[vreg] = m.in_imm[di0]
+        }
         if iv_end[lv] >= iv_start[lv] {
             let preg = lv_reg[lv]
             if preg >= 0 {
                 res.vreg_loc[vreg] = preg
                 res.vreg_spill_off[vreg] = 0
             } else {
-                let ssz = x64_ty_spill_size(lv_ty[lv])
-                cur_off = align_up(cur_off + ssz, ssz)
-                res.vreg_loc[vreg] = -spill_slot - 1
-                res.vreg_spill_off[vreg] = -cur_off
-                spill_slot += 1
+                let di = m.vreg_def[vreg]
+                if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_CONST_I64 {
+                    res.vreg_loc[vreg] = -1
+                    res.vreg_spill_off[vreg] = 0
+                } else if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16 {
+                    res.vreg_loc[vreg] = -1
+                    res.vreg_spill_off[vreg] = 0
+                    res.vreg_remat_kind[vreg] = 2
+                    res.vreg_remat_val[vreg] = res.alloca_off[di]
+                } else {
+                    let ssz = x64_ty_spill_size(lv_ty[lv])
+                    cur_off = align_up(cur_off + ssz, ssz)
+                    res.vreg_loc[vreg] = -spill_slot - 1
+                    res.vreg_spill_off[vreg] = -cur_off
+                    spill_slot += 1
+                }
+            }
+        } else {
+            res.vreg_loc[vreg] = -1
+            res.vreg_spill_off[vreg] = 0
+            let di = m.vreg_def[vreg]
+            if di >= 0 && m.in_dead[di] == 0 && m.in_op[di] == MOP_ALLOCA && m.in_sub[di] <= 16 {
+                res.vreg_remat_kind[vreg] = 2
+                res.vreg_remat_val[vreg] = res.alloca_off[di]
             }
         }
         lv += 1
@@ -1290,6 +1671,8 @@ pub fn pc_add(mut pc: ParallelCopy, dk: i64, dv: i64, sk: i64, sv: i64) {
 
 /// Returns the parallel-copy kind for vreg `v` given `ra` and `m`.
 pub fn pc_vreg_kind(m: MirMod, ra: RegAllocResult, v: i64) -> i64 {
+    let rk = ra.vreg_remat_kind[v]
+    if rk == 1 { return PC_IMM64 }
     let ty = m.vreg_ty[v]
     let loc = ra.vreg_loc[v]
     if loc >= 0 {
@@ -1301,13 +1684,16 @@ pub fn pc_vreg_kind(m: MirMod, ra: RegAllocResult, v: i64) -> i64 {
     if ty == MT_V256 { return PC_MEM_RBP_YMM256 }
     if ty == MT_V128 { return PC_MEM_RBP_XMM128 }
     if ty == MT_F64 || ty == MT_F32 { return PC_MEM_RBP_XMM64 }
+    if rk == 2 { return PC_LEA_RBP }
     PC_MEM_RBP_GPR
 }
 
-/// Returns the parallel-copy value (reg index or RBP offset) for vreg `v`.
+/// Returns the parallel-copy value (reg index, RBP offset, or remat immediate/alloca off) for vreg `v`.
 pub fn pc_vreg_val(ra: RegAllocResult, v: i64) -> i64 {
+    if ra.vreg_remat_kind[v] == 1 { return ra.vreg_remat_val[v] }
     let loc = ra.vreg_loc[v]
     if loc >= 0 { return loc }
+    if ra.vreg_remat_kind[v] != 0 { return ra.vreg_remat_val[v] }
     ra.vreg_spill_off[v]
 }
 
@@ -1324,11 +1710,11 @@ fn pc_is_rsp_mem(k: i64) -> bool {
 }
 
 fn pc_is_gpr_class(k: i64) -> bool {
-    k == PC_GPR || k == PC_MEM_RBP_GPR || k == PC_MEM_RSP_GPR || k == PC_IMM64
+    k == PC_GPR || k == PC_MEM_RBP_GPR || k == PC_MEM_RSP_GPR || k == PC_IMM64 || k == PC_LEA_RBP
 }
 
 fn pc_same_loc(k1: i64, v1: i64, k2: i64, v2: i64) -> bool {
-    if k1 == PC_IMM64 || k2 == PC_IMM64 { return false }
+    if k1 == PC_IMM64 || k2 == PC_IMM64 || k1 == PC_LEA_RBP || k2 == PC_LEA_RBP { return false }
     if k1 == PC_GPR && k2 == PC_GPR { return v1 == v2 }
     if pc_is_xmm_reg(k1) && pc_is_xmm_reg(k2) { return v1 == v2 }
     if pc_is_rbp_mem(k1) && pc_is_rbp_mem(k2) { return v1 == v2 }
@@ -1354,6 +1740,8 @@ fn emit_one_copy(mut a: X64Asm, dk: i64, dv: i64, sk: i64, sv: i64, r11_busy: bo
             mov_rm(mut a, dv, RSP, sv)
         } else if sk == PC_IMM64 {
             mov_ri64(mut a, dv, sv)
+        } else if sk == PC_LEA_RBP {
+            lea_rm(mut a, dv, RBP, sv)
         }
         return
     }
@@ -1375,6 +1763,9 @@ fn emit_one_copy(mut a: X64Asm, dk: i64, dv: i64, sk: i64, sv: i64, r11_busy: bo
             }
         } else if sk == PC_IMM64 {
             mov_ri64(mut a, SCRATCH_GPR, sv)
+            mov_mr(mut a, dbase, dv, SCRATCH_GPR)
+        } else if sk == PC_LEA_RBP {
+            lea_rm(mut a, SCRATCH_GPR, RBP, sv)
             mov_mr(mut a, dbase, dv, SCRATCH_GPR)
         }
         return

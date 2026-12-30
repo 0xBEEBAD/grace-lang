@@ -1,5 +1,10 @@
 // AArch64 register allocation for the Linux and Darwin native selectors.
 use compiler.mir.*
+use compiler.arm64_enc.{a64_logical_imm, a64_cmp_imm_fits, a64_imm_cost, a64_neon_movi_fits}
+
+pub const A64_VF_NONE: i64 = 0
+pub const A64_VF_DEAD_VSPLAT: i64 = 1
+pub const A64_VF_REMAT_VSPLAT: i64 = 2
 
 /// Locations are indexed by module-wide MIR vreg ID. A negative register
 /// denotes a spill or a rematerializable definition. Offsets are relative to
@@ -7,6 +12,7 @@ use compiler.mir.*
 pub struct Arm64Alloc {
     pub reg: Vec[i64],
     pub offset: Vec[i64],
+    pub vreg_flags: Vec[i64],
     pub frame_size: i64,
     pub saved_mask: i64,
 }
@@ -15,6 +21,7 @@ impl Arm64Alloc {
     pub fn __drop(mut self) {
         let _reg = mir_take_vec(take self.reg)
         let _offset = mir_take_vec(take self.offset)
+        let _flags = mir_take_vec(take self.vreg_flags)
     }
 }
 
@@ -24,6 +31,7 @@ pub fn arm64_regalloc_new(m: MirMod) -> Arm64Alloc {
     var ra = Arm64Alloc {
         reg: Vec[i64].zeroed(n),
         offset: Vec[i64].zeroed(n),
+        vreg_flags: Vec[i64].zeroed(n),
         frame_size: 0,
         saved_mask: 0,
     }
@@ -33,6 +41,132 @@ pub fn arm64_regalloc_new(m: MirMod) -> Arm64Alloc {
         i += 1
     }
     ra
+}
+
+pub fn arm64_const_inst(m: MirMod, v: i64) -> i64 {
+    if v < 0 { return -1 }
+    let di = m.vreg_def[v]
+    if di < 0 || m.in_dead[di] != 0 || m.in_op[di] != MOP_CONST_I64 { return -1 }
+    di
+}
+
+fn vsplat_int_size(sub: i64) -> i64 {
+    if sub <= VSUB_U8X32 { return 0 }
+    if sub <= VSUB_I32X8 { return 2 }
+    3
+}
+
+pub fn arm64_vsplat_const_inst(m: MirMod, v: i64) -> i64 {
+    if v < 0 { return -1 }
+    let dv = m.vreg_def[v]
+    if dv < 0 || m.in_dead[dv] != 0 || m.in_op[dv] != MOP_VSPLAT { return -1 }
+    let sub = m.in_sub[dv]
+    if sub < VSUB_U8X16 || sub > VSUB_I64X4 { return -1 }
+    arm64_const_inst(m, m.in_a[dv])
+}
+
+pub fn arm64_vsplat_is_zero(m: MirMod, v: i64) -> bool {
+    let ds = arm64_vsplat_const_inst(m, v)
+    ds >= 0 && m.in_imm[ds] == 0
+}
+
+pub fn arm64_vsplat_const_shift(m: MirMod, iid: i64) -> bool {
+    let op = m.in_op[iid]
+    if op != MOP_VSHL && op != MOP_VSHR { return false }
+    let sub = m.in_sub[iid]
+    if sub < VSUB_U8X16 || sub > VSUB_I64X4 { return false }
+    arm64_vsplat_const_inst(m, m.in_b[iid]) >= 0
+}
+
+pub fn arm64_vsplat_movi_fits(m: MirMod, iid: i64) -> bool {
+    if iid < 0 || m.in_dead[iid] != 0 || m.in_op[iid] != MOP_VSPLAT { return false }
+    let sub = m.in_sub[iid]
+    if sub < VSUB_U8X16 || sub > VSUB_I64X4 { return false }
+    let ds = arm64_const_inst(m, m.in_a[iid])
+    if ds < 0 { return false }
+    a64_neon_movi_fits(vsplat_int_size(sub), m.in_imm[ds])
+}
+
+/// Return the operand bit (1 or 2) that folds directly as a 1-instruction
+/// AArch64 immediate, or 0 if both operands need registers.
+pub fn arm64_imm_operand(m: MirMod, op: i64, va: i64, vb: i64) -> i64 {
+    if op == MOP_SHL || op == MOP_LSHR || op == MOP_ASHR || op == MOP_ROTR || op == MOP_ROTL {
+        return if arm64_const_inst(m, vb) >= 0 { 2 } else { 0 }
+    }
+    if op == MOP_ADD || op == MOP_SUB {
+        let db = arm64_const_inst(m, vb)
+        if db >= 0 && a64_cmp_imm_fits(m.in_imm[db]) { return 2 }
+        if op == MOP_ADD {
+            let da = arm64_const_inst(m, va)
+            if da >= 0 && a64_cmp_imm_fits(m.in_imm[da]) { return 1 }
+        }
+        return 0
+    }
+    if op == MOP_AND || op == MOP_OR || op == MOP_XOR {
+        let db = arm64_const_inst(m, vb)
+        if db >= 0 && a64_logical_imm(m.in_imm[db]) >= 0 { return 2 }
+        let da = arm64_const_inst(m, va)
+        if da >= 0 && a64_logical_imm(m.in_imm[da]) >= 0 { return 1 }
+        return 0
+    }
+    if op == MOP_ICMP || op == MOP_BR_ICMP {
+        let db = arm64_const_inst(m, vb)
+        if db >= 0 && a64_cmp_imm_fits(m.in_imm[db]) { return 2 }
+        let da = arm64_const_inst(m, va)
+        if da >= 0 && a64_cmp_imm_fits(m.in_imm[da]) { return 1 }
+        return 0
+    }
+    0
+}
+
+pub fn arm64_operand_mask(m: MirMod, iid: i64) -> i64 {
+    let op = m.in_op[iid]
+    let mask = mir_op_vreg_mask(op)
+    if op == MOP_STORE {
+        let db = arm64_const_inst(m, m.in_b[iid])
+        if db >= 0 && m.in_imm[db] == 0 { return mask & ~2 }
+        return mask
+    }
+    if op == MOP_STORE_IDX {
+        let dc = arm64_const_inst(m, m.in_c[iid])
+        if dc >= 0 && m.in_imm[dc] == 0 { return mask & ~4 }
+        return mask
+    }
+    if op == MOP_SELECT {
+        let ty = m.in_ty[iid]
+        if !mir_ty_is_float(ty) && !mir_ty_is_vec(ty) {
+            var res = mask
+            let db = arm64_const_inst(m, m.in_b[iid])
+            if db >= 0 && m.in_imm[db] == 0 { res = res & ~2 }
+            let dc = arm64_const_inst(m, m.in_c[iid])
+            if dc >= 0 && m.in_imm[dc] == 0 { res = res & ~4 }
+            return res
+        }
+        return mask
+    }
+    if op == MOP_VSPLAT {
+        if arm64_vsplat_movi_fits(m, iid) { return 0 }
+        return mask
+    }
+    if arm64_vsplat_const_shift(m, iid) { return 1 }
+    if op == MOP_VBLEND {
+        if arm64_vsplat_is_zero(m, m.in_c[iid]) { return mask & ~4 }
+        if arm64_vsplat_is_zero(m, m.in_b[iid]) { return mask & ~2 }
+        return mask
+    }
+    if op == MOP_VCMP {
+        let sub = m.in_sub[iid]
+        let cc = m.in_imm[iid]
+        if sub >= VSUB_U8X16 && sub <= VSUB_I64X4 && (cc == CC_EQ || cc == CC_NE) {
+            if arm64_vsplat_is_zero(m, m.in_b[iid]) { return mask & ~2 }
+            if arm64_vsplat_is_zero(m, m.in_a[iid]) { return mask & ~1 }
+        }
+        return mask
+    }
+    if mask == 3 {
+        return mask ^ arm64_imm_operand(m, op, m.in_a[iid], m.in_b[iid])
+    }
+    mask
 }
 
 fn align_up(size: i64, alignment: i64) -> i64 {
@@ -68,6 +202,10 @@ struct LiveRanges {
     cost: Vec[i64],
     crosses_call: Vec[i64],
     phi_hint: Vec[i64],
+    unfolded_uses: Vec[i64],
+    loop_use: Vec[i64],
+    skip: Vec[i64],
+    reuse_phi: Vec[i64],
     // For each interval, link the blocks in which it is used before any
     // local definition. Only these uses seed backward propagation.
     head: Vec[i64],
@@ -85,6 +223,10 @@ impl LiveRanges {
         let _cost = mir_take_vec(take self.cost)
         let _cross = mir_take_vec(take self.crosses_call)
         let _hint = mir_take_vec(take self.phi_hint)
+        let _uses = mir_take_vec(take self.unfolded_uses)
+        let _loop = mir_take_vec(take self.loop_use)
+        let _skip = mir_take_vec(take self.skip)
+        let _reuse = mir_take_vec(take self.reuse_phi)
         let _head = mir_take_vec(take self.head)
         let _block = mir_take_vec(take self.use_block)
         let _next = mir_take_vec(take self.use_next)
@@ -101,6 +243,10 @@ fn new_ranges(n: i64, blocks: i64) -> LiveRanges {
         cost: Vec[i64].with_capacity(n),
         crosses_call: Vec[i64].with_capacity(n),
         phi_hint: Vec[i64].with_capacity(n),
+        unfolded_uses: Vec[i64].with_capacity(n),
+        loop_use: Vec[i64].with_capacity(n),
+        skip: Vec[i64].with_capacity(n),
+        reuse_phi: Vec[i64].with_capacity(n),
         head: Vec[i64].with_capacity(n),
         use_block: Vec[i64].new(),
         use_next: Vec[i64].new(),
@@ -111,12 +257,17 @@ fn new_ranges(n: i64, blocks: i64) -> LiveRanges {
 
 fn add_interval(mut iv: LiveRanges, mut ra: Arm64Alloc, v: i64, pos: i64) {
     ra.reg[v] = iv.vreg.len()
+    ra.vreg_flags[v] = A64_VF_NONE
     iv.vreg.push(v)
     iv.first.push(pos)
     iv.last.push(pos)
     iv.cost.push(1)
     iv.crosses_call.push(0)
     iv.phi_hint.push(-1)
+    iv.unfolded_uses.push(0)
+    iv.loop_use.push(0)
+    iv.skip.push(0)
+    iv.reuse_phi.push(-1)
     iv.head.push(-1)
 }
 
@@ -145,10 +296,11 @@ fn number_defs(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc, mut iv: LiveRanges) {
             if clobbers_registers(op) { iv.last_call[r] = pos }
             let v = m.in_dst[iid]
             if v >= 0 && op != MOP_ARG {
+                ra.vreg_flags[v] = A64_VF_NONE
                 if op == MOP_ALLOCA {
                     ra.reg[v] = -1
                     place_alloca(mut ra, m, iid)
-                } else if op >= MOP_CONST_I64 && op <= MOP_CONST_FN {
+                } else if op >= MOP_CONST_F64 && op <= MOP_CONST_FN {
                     ra.reg[v] = -1
                 } else {
                     add_interval(mut iv, mut ra, v, pos)
@@ -172,12 +324,14 @@ fn defined_before_block(iv: LiveRanges, idx: i64, r: i64) -> bool {
 }
 
 fn note_use(mut iv: LiveRanges, ra: Arm64Alloc, v: i64, r: i64,
-            pos: i64, preceding_call: i64, weight: i64) {
+            pos: i64, preceding_call: i64, weight: i64, depth: i64) {
     if v < 0 { return }
     let idx = ra.reg[v]
     if idx < 0 { return } // rematerialized
     live_to(mut iv, idx, pos, preceding_call)
     iv.cost[idx] += weight
+    iv.unfolded_uses[idx] += 1
+    if depth > 0 { iv.loop_use[idx] = 1 }
     if !defined_before_block(iv, idx, r) { return }
     let prev = iv.head[idx]
     if prev >= 0 && iv.use_block[prev] == r { return }
@@ -207,22 +361,35 @@ fn collect_uses(m: MirMod, cfg: MirCfg, ra: Arm64Alloc, mut iv: LiveRanges) {
                     let pred = cfg.bb_to_rpo.get_or(m.aux_a[k], -1)
                     if pred >= 0 {
                         let v = m.aux_b[k]
-                        let end = iv.block_end[pred]
-                        let prev_call = iv.last_call[pred]
-                        note_use(mut iv, ra, v, pred, end, prev_call, weight)
-                        if iv.phi_hint[dst] < 0 { iv.phi_hint[dst] = ra.reg[v] }
+                        if arm64_const_inst(m, v) < 0 {
+                            let end = iv.block_end[pred]
+                            let prev_call = iv.last_call[pred]
+                            note_use(mut iv, ra, v, pred, end, prev_call, weight, cfg.loop_depth[pred])
+                            if iv.phi_hint[dst] < 0 { iv.phi_hint[dst] = ra.reg[v] }
+                        }
                     }
                     k += 1
                 }
             } else {
                 pos += 1
-                let mask = mir_op_vreg_mask(op)
-                if (mask & 1) != 0 { note_use(mut iv, ra, m.in_a[iid], r, pos, call, weight) }
-                if (mask & 2) != 0 { note_use(mut iv, ra, m.in_b[iid], r, pos, call, weight) }
-                if (mask & 4) != 0 { note_use(mut iv, ra, m.in_c[iid], r, pos, call, weight) }
+                let is_call_like =
+                    op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT ||
+                    op == MOP_TAILCALL || op == MOP_TAILCALL_IND || op == MOP_SYSCALL
+                let mask = arm64_operand_mask(m, iid)
+                if (mask & 1) != 0 {
+                    let va = m.in_a[iid]
+                    if !((op == MOP_RET || op == MOP_SYSCALL) && arm64_const_inst(m, va) >= 0) {
+                        note_use(mut iv, ra, va, r, pos, call, weight, depth)
+                    }
+                }
+                if (mask & 2) != 0 { note_use(mut iv, ra, m.in_b[iid], r, pos, call, weight, depth) }
+                if (mask & 4) != 0 { note_use(mut iv, ra, m.in_c[iid], r, pos, call, weight, depth) }
                 if (mask & 8) != 0 {
                     while k < stop {
-                        note_use(mut iv, ra, m.aux_a[k], r, pos, call, weight)
+                        let av = m.aux_a[k]
+                        if !(is_call_like && arm64_const_inst(m, av) >= 0) {
+                            note_use(mut iv, ra, av, r, pos, call, weight, depth)
+                        }
                         k += 1
                     }
                 }
@@ -236,6 +403,147 @@ fn collect_uses(m: MirMod, cfg: MirCfg, ra: Arm64Alloc, mut iv: LiveRanges) {
     }
 }
 
+fn is_fp_or_vec(ty: i64) -> bool {
+    mir_ty_is_float(ty) || mir_ty_is_vec(ty)
+}
+
+fn arm64_op_allows_dst_eq_src(m: MirMod, iid: i64) -> bool {
+    let op = m.in_op[iid]
+    let ty = m.in_ty[iid]
+    if op == MOP_COPY || op == MOP_BLACK_BOX || op == MOP_ICMP || op == MOP_LEA ||
+       op == MOP_LOAD || op == MOP_LOAD_IDX || op == MOP_VLOAD { return true }
+    if op >= MOP_ADD && op <= MOP_BSWAP { return true }
+    if op == MOP_SELECT { return ty != MT_V128 && ty != MT_V256 }
+    if op >= MOP_FADD && op <= MOP_F32_TO_F16 { return true }
+    if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_SYSCALL { return true }
+    if op == MOP_VADD || op == MOP_VSUB || op == MOP_VAND || op == MOP_VOR || op == MOP_VXOR { return true }
+    false
+}
+
+fn inst_reads_vreg(m: MirMod, iid: i64, v: i64) -> bool {
+    let op = m.in_op[iid]
+    let mask = mir_op_vreg_mask(op)
+    if (mask & 1) != 0 && m.in_a[iid] == v { return true }
+    if (mask & 2) != 0 && m.in_b[iid] == v { return true }
+    if (mask & 4) != 0 && m.in_c[iid] == v { return true }
+    if (mask & 8) != 0 {
+        var k = m.in_aux_start[iid]
+        let stop = k + m.in_aux_len[iid]
+        while k < stop {
+            let av = if op == MOP_PHI { m.aux_b[k] } else { m.aux_a[k] }
+            if av == v { return true }
+            k += 1
+        }
+    }
+    false
+}
+
+fn prepare_const_and_phi_reuse(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc, mut iv: LiveRanges) {
+    // 1. Decide which rematerializable constants / dead vsplats skip allocation
+    //    and adjust rematerializable priorities so they never evict real values.
+    var idx = 0
+    while idx < iv.vreg.len() {
+        let v = iv.vreg[idx]
+        let di = m.vreg_def[v]
+        if di >= 0 && m.in_dead[di] == 0 {
+            let op = m.in_op[di]
+            if op == MOP_CONST_I64 {
+                if iv.unfolded_uses[idx] == 0 || iv.loop_use[idx] == 0 {
+                    iv.skip[idx] = 1
+                } else if iv.crosses_call[idx] != 0 && a64_imm_cost(m.in_imm[di]) < 2 {
+                    iv.skip[idx] = 1
+                }
+            } else if op == MOP_VSPLAT && arm64_const_inst(m, m.in_a[di]) >= 0 &&
+                      m.in_sub[di] >= VSUB_U8X16 && m.in_sub[di] <= VSUB_I64X4
+            {
+                if iv.unfolded_uses[idx] == 0 {
+                    iv.skip[idx] = 1
+                    ra.vreg_flags[v] = A64_VF_DEAD_VSPLAT
+                }
+            }
+        }
+        idx += 1
+    }
+
+    // 2. Detect zero-copy PHI back-edge coalescing pairs on `MOP_JMP header`
+    //    edges so tight loops write directly into the PHI's physical register.
+    var r = 0
+    while r < cfg.n_rpo {
+        let bb = cfg.rpo[r]
+        let term = m.bb_last[bb]
+        if term >= 0 && m.in_op[term] == MOP_JMP {
+            let succ_bb = m.in_imm[term]
+            let sr = cfg.bb_to_rpo.get_or(succ_bb, -1)
+            if sr >= 0 && sr <= r && m.bb_first[succ_bb] >= 0 && m.in_op[m.bb_first[succ_bb]] == MOP_PHI {
+                var piid = m.bb_first[succ_bb]
+                while piid >= 0 && m.in_op[piid] == MOP_PHI {
+                    let pdst = m.in_dst[piid]
+                    let plv = if pdst >= 0 { ra.reg[pdst] } else { -1 }
+                    if plv >= 0 && iv.skip[plv] == 0 {
+                        var k = m.in_aux_start[piid]
+                        let stop = k + m.in_aux_len[piid]
+                        var val = -1
+                        while k < stop {
+                            if m.aux_a[k] == bb { val = m.aux_b[k]; break }
+                            k += 1
+                        }
+                        if val >= 0 && val != pdst {
+                            let clv = ra.reg[val]
+                            let cdef = m.vreg_def[val]
+                            if clv >= 0 && iv.skip[clv] == 0 && cdef >= 0 && m.in_bb[cdef] == bb &&
+                               m.in_op[cdef] != MOP_PHI && m.in_op[cdef] != MOP_CONST_I64 &&
+                               m.in_op[cdef] != MOP_ALLOCA &&
+                               is_fp_or_vec(m.vreg_ty[val]) == is_fp_or_vec(m.vreg_ty[pdst]) &&
+                               (m.vreg_ty[val] == MT_V256) == (m.vreg_ty[pdst] == MT_V256) &&
+                               iv.first[plv] < iv.first[clv] &&
+                               iv.reuse_phi[clv] < 0 &&
+                               iv.head[clv] < 0
+                            {
+                                var ok = true
+                                if inst_reads_vreg(m, cdef, pdst) && !arm64_op_allows_dst_eq_src(m, cdef) {
+                                    ok = false
+                                }
+                                var scan = m.in_next[cdef]
+                                while ok && scan >= 0 {
+                                    if inst_reads_vreg(m, scan, pdst) { ok = false }
+                                    scan = m.in_next[scan]
+                                }
+                                var opi = m.bb_first[succ_bb]
+                                while ok && opi >= 0 && m.in_op[opi] == MOP_PHI {
+                                    if opi != piid {
+                                        var okk = m.in_aux_start[opi]
+                                        let ostop = okk + m.in_aux_len[opi]
+                                        while okk < ostop {
+                                            if m.aux_a[okk] == bb &&
+                                               (m.aux_b[okk] == val || m.aux_b[okk] == pdst)
+                                            {
+                                                ok = false
+                                                break
+                                            }
+                                            okk += 1
+                                        }
+                                    }
+                                    opi = m.in_next[opi]
+                                }
+                                if ok && (!is_fp_or_vec(m.vreg_ty[val]) || iv.crosses_call[clv] == 0) {
+                                    if !is_fp_or_vec(m.vreg_ty[val]) && iv.crosses_call[clv] != 0 {
+                                        iv.crosses_call[plv] = 1
+                                    }
+                                    iv.reuse_phi[clv] = plv
+                                    if iv.last[clv] > iv.last[plv] { iv.last[plv] = iv.last[clv] }
+                                    iv.cost[plv] += iv.cost[clv]
+                                }
+                            }
+                        }
+                    }
+                    piid = m.in_next[piid]
+                }
+            }
+        }
+        r += 1
+    }
+}
+
 // Follow live-in values to their definitions over predecessor edges. The
 // worklist handles arbitrary backedges without a dense blocks × vregs table.
 // Only calls on live paths constrain allocation, even when a disjoint block
@@ -243,6 +551,8 @@ fn collect_uses(m: MirMod, cfg: MirCfg, ra: Arm64Alloc, mut iv: LiveRanges) {
 fn propagate(cfg: MirCfg, mut iv: LiveRanges) {
     var seen = Vec[i64].zeroed(cfg.n_rpo)
     var work = Vec[i64].with_capacity(cfg.n_rpo)
+    // Note: normalize spill density AFTER PHI reuse merges live ranges,
+    // so outer-loop PHIs never inherit inflated short-temp densities.
     var idx = 0
     while idx < iv.vreg.len() {
         let stamp = idx + 1
@@ -271,9 +581,28 @@ fn propagate(cfg: MirCfg, mut iv: LiveRanges) {
                 j += 1
             }
         }
-        // Prefer keeping frequently used values with short ranges in registers.
-        if iv.cost[idx] > 1 {
-            iv.cost[idx] = 1 + (iv.cost[idx] * 1024) / (iv.last[idx] - iv.first[idx] + 1)
+        idx += 1
+    }
+}
+
+fn normalize_costs(m: MirMod, mut iv: LiveRanges) {
+    var idx = 0
+    while idx < iv.vreg.len() {
+        if iv.skip[idx] == 0 {
+            if iv.cost[idx] > 1 {
+                iv.cost[idx] = 1 + (iv.cost[idx] * 1024) / (iv.last[idx] - iv.first[idx] + 1)
+            }
+            let v = iv.vreg[idx]
+            let di = m.vreg_def[v]
+            if di >= 0 && m.in_dead[di] == 0 {
+                let op = m.in_op[di]
+                if op == MOP_CONST_I64 {
+                    if a64_imm_cost(m.in_imm[di]) == 1 { iv.cost[idx] = 1 }
+                    else { iv.cost[idx] = 1 + iv.cost[idx] / 8 }
+                } else if op == MOP_VSPLAT && arm64_vsplat_movi_fits(m, di) {
+                    iv.cost[idx] = 1 + iv.cost[idx] / 8
+                }
+            }
         }
         idx += 1
     }
@@ -301,19 +630,46 @@ fn evict(mut owner: Vec[i64], mut ra: Arm64Alloc, m: MirMod, iv: LiveRanges,
 
 fn linear_scan(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
     var owner = Vec[i64].zeroed(64)
+    var pin_until = Vec[i64].zeroed(iv.vreg.len())
+    var pi = 0
+    while pi < pin_until.len() {
+        pin_until[pi] = -1
+        pi += 1
+    }
     var i = 0
     while i < iv.vreg.len() {
         let v = iv.vreg[i]
+        ra.reg[v] = -1
+        if iv.skip[i] != 0 {
+            i += 1
+            continue
+        }
         let ty = m.vreg_ty[v]
         let fp = mir_ty_is_float(ty) || mir_ty_is_vec(ty)
         let across = iv.crosses_call[i] != 0
-        ra.reg[v] = -1
         if !fp || !across {
             let bank = if fp { 32 } else { 0 }
             let lo = if fp { 16 } else if across { 19 } else { 9 }
             let hi = if fp { 31 } else { 27 }
             let step = if ty == MT_V256 { 2 } else { 1 }
             let pos = iv.first[i]
+
+            // Zero-copy PHI back-edge coalescing: reuse the loop-header PHI's
+            // physical register directly and pin it against eviction until dead.
+            let rp = iv.reuse_phi[i]
+            if rp >= 0 {
+                let rpreg = ra.reg[iv.vreg[rp]]
+                if rpreg >= lo && rpreg <= hi && rpreg % step == 0 &&
+                   owner[bank + rpreg] == rp + 1 &&
+                   (step == 1 || owner[bank + rpreg + 1] == rp + 1)
+                {
+                    ra.reg[v] = rpreg
+                    if iv.last[i] > pin_until[rp] { pin_until[rp] = iv.last[i] }
+                    i += 1
+                    continue
+                }
+            }
+
             var best = -1
             var cost = iv.cost[i]
             let hint = iv.phi_hint[i]
@@ -332,12 +688,14 @@ fn linear_scan(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
             var reg = lo
             while reg <= hi && cost > 0 {
                 let a = occupant(owner, iv, bank + reg, pos)
+                var pinned = a >= 0 && pin_until[a] >= pos
                 var price = if a >= 0 { iv.cost[a] } else { 0 }
                 if step == 2 {
                     let b = occupant(owner, iv, bank + reg + 1, pos)
+                    if b >= 0 && pin_until[b] >= pos { pinned = true }
                     if b >= 0 && b != a { price += iv.cost[b] }
                 }
-                if price < cost {
+                if !pinned && price < cost {
                     best = reg
                     cost = price
                 }
@@ -361,6 +719,11 @@ fn linear_scan(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
     }
 }
 
+fn is_zero_spill_remat(m: MirMod, ra: Arm64Alloc, v: i64) -> bool {
+    if arm64_const_inst(m, v) >= 0 { return true }
+    ra.vreg_flags[v] != A64_VF_NONE
+}
+
 // Intervals are closed at both ends, so release a slot only when the next
 // definition is strictly later than its last use. Each spill moves once from
 // its expiration bucket to a free list indexed by slot width in words.
@@ -373,7 +736,7 @@ fn place_spills(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
     var i = 0
     while i < iv.vreg.len() {
         let v = iv.vreg[i]
-        if ra.reg[v] < 0 {
+        if ra.reg[v] < 0 && !is_zero_spill_remat(m, ra, v) {
             while pos < iv.first[i] {
                 var j = expires[pos] - 1
                 while j >= 0 {
@@ -405,7 +768,8 @@ fn place_spills(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
 
 fn finish_frame(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
     // Determine saves after evictions so unused callee-saved registers never
-    // contribute to the frame.
+    // contribute to the frame. Rematerializable constants and MOVI splats
+    // never consume stack spill slots.
     var has_spills = false
     var i = 0
     while i < iv.vreg.len() {
@@ -413,7 +777,13 @@ fn finish_frame(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
         let reg = ra.reg[v]
         let ty = m.vreg_ty[v]
         if reg < 0 {
-            has_spills = true
+            if arm64_const_inst(m, v) >= 0 || ra.vreg_flags[v] == A64_VF_DEAD_VSPLAT {
+                // Zero-spill rematerialization or folded-away vsplat
+            } else if m.vreg_def[v] >= 0 && arm64_vsplat_movi_fits(m, m.vreg_def[v]) {
+                ra.vreg_flags[v] = A64_VF_REMAT_VSPLAT
+            } else {
+                has_spills = true
+            }
         } else if reg >= 19 && !mir_ty_is_float(ty) && !mir_ty_is_vec(ty) {
             ra.saved_mask = ra.saved_mask | (1 << reg)
         }
@@ -431,6 +801,8 @@ pub fn arm64_regalloc_into(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc) {
     number_defs(m, cfg, mut ra, mut iv)
     collect_uses(m, cfg, ra, mut iv)
     propagate(cfg, mut iv)
+    prepare_const_and_phi_reuse(m, cfg, mut ra, mut iv)
+    normalize_costs(m, mut iv)
     linear_scan(m, iv, mut ra)
     finish_frame(m, iv, mut ra)
 }

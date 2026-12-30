@@ -120,6 +120,8 @@ pub fn os_getrandom(ptr: i64, len: i64) -> i64 {
     off
 }
 
+pub fn os_has_arm64_sha2() -> bool { false }
+
 pub fn os_exit(code: i64) {
     ExitProcess(win_u32(code))
 }

@@ -370,9 +370,29 @@ pub fn fs_read_regular_text(path: str, limit: i64, private_file: bool) -> str {
 }
 
 /// Reads entire UTF-8 file at `path` into an owned `str` (returns `""` on error).
+/// Fast path reads regular files directly into a single NUL-terminated buffer (zero extra copy!).
 pub fn grace_fs_read_text(path: str) -> str {
     let fd = sys_openat_str(path, O_RDONLY | O_CLOEXEC, 0)
     if fd < 0 { return dup_str("") }
+    let st = __mem.stack_alloc(STAT_SIZE)
+    var r = __sys.call2(SYS_FSTAT, fd, st)
+    while r == -EINTR { r = __sys.call2(SYS_FSTAT, fd, st) }
+    if r == 0 {
+        let mode = __mem.load_u32(st, STAT_OFF_MODE)
+        let sz = __mem.load_i64(st, STAT_OFF_SIZE)
+        if (mode & S_IFMT) == S_IFREG && sz > 0 {
+            let ptr = grace_alloc(sz + 1)
+            var off: i64 = 0
+            while off < sz {
+                let n = linux_read_retry(fd, ptr + off, sz - off)
+                if n <= 0 { break }
+                off += n
+            }
+            let _ = sys_close(fd)
+            __mem.store_u8(ptr, off, 0)
+            return __mem.str_from_ptr(ptr)
+        }
+    }
     let data = read_fd_all_bytes(fd)
     let _ = sys_close(fd)
     data.to_str()

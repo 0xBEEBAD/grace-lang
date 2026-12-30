@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Head-to-Head Standard Library Benchmark Suite: Grace v0.1.0 std vs Blood v0.0.25 std.
+"""Head-to-Head Standard Library Benchmark Suite: Grace std (self-hosted) vs Blood std.
 
 Measures BOTH Runtime Speed (ABBA interleaved median ms) AND True Peak Memory
 (Linux vfork() + execvp() + wait4() ru_maxrss with ZERO parent RSS floor),
@@ -8,16 +8,14 @@ verifying bit-for-bit identical checksums across every single workload.
 
 import json
 import os
+import shutil
 import statistics
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GRACE = str(ROOT / "build/grace")
-BLOOD = os.environ.get(
-    "BLOOD_BIN",
-    "/home/egoist/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/5b2ac84d-49d3-4ac8-bda3-7d564021fa70/scratch/blood-bin/blood",
-)
+BLOOD = os.environ.get("BLOOD_BIN") or shutil.which("blood") or "blood"
 OUT_DIR = Path("/tmp/grace_std_bench")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 MEASURE_BIN = OUT_DIR / "measure"
@@ -152,7 +150,7 @@ def main():
         "workloads": {},
     }
 
-    print("\n=== GRACE std v0.1.0 vs BLOOD std v0.0.25 (ABBA Interleaved, Exact Checksums) ===")
+    print(f"\n=== {g_ver.split('(')[0].strip().upper()} std vs {b_ver.split('(')[0].strip().upper()} std (ABBA Interleaved, Exact Checksums) ===")
     for name, label, warmups, runs in workloads:
         cands = [
             ("grace", [str(bins[f"grace_{name}"])], None),

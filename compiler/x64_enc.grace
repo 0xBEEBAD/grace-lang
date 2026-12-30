@@ -483,6 +483,17 @@ pub fn mov_ri64(mut a: X64Asm, dst: i64, imm: i64) {
     }
 }
 
+// Same as `mov_ri64` except `imm == 0` uses `mov r32, 0` to preserve RFLAGS (for `cmov`).
+pub fn mov_ri64_noflags(mut a: X64Asm, dst: i64, imm: i64) {
+    if imm >= 0 && imm <= 0xFFFFFFFF {
+        emit_rex_opt(mut a, 0, 0, 0, dst, false)
+        a.code.push(0xB8 | (dst & 7))
+        emit_u32(mut a, imm)
+    } else {
+        mov_ri64(mut a, dst, imm)
+    }
+}
+
 // 64-bit absolute relocation loads (`movabs r64, imm64`)
 pub fn mov_ri64_fn(mut a: X64Asm, dst: i64, fn_id: i64, addend: i64) {
     emit_rex(mut a, 1, 0, 0, dst)
@@ -597,6 +608,21 @@ pub fn mov_m32_r(mut a: X64Asm, base: i64, disp: i64, src: i64) {
     emit_modrm_mem(mut a, src, base, disp)
 }
 
+// Immediate Stores ([base + disp])
+pub fn mov_m8_i(mut a: X64Asm, base: i64, disp: i64, imm: i64) {
+    emit_rex_opt(mut a, 0, 0, 0, base, false)
+    a.code.push(0xC6)
+    emit_modrm_mem(mut a, 0, base, disp)
+    a.code.push(imm & 0xFF)
+}
+
+pub fn mov_m64_i(mut a: X64Asm, base: i64, disp: i64, imm: i64) {
+    emit_rex(mut a, 1, 0, 0, base)
+    a.code.push(0xC7)
+    emit_modrm_mem(mut a, 0, base, disp)
+    emit_u32(mut a, imm)
+}
+
 // Sub-64-bit SIB Loads ([base + idx*scale + disp])
 pub fn movzx_r64_m8_sib(mut a: X64Asm, dst: i64, base: i64, idx: i64, scale: i64, disp: i64) {
     let xb = if idx >= 0 { idx } else { 0 }
@@ -670,6 +696,45 @@ pub fn mov_m32_r_sib(mut a: X64Asm, base: i64, idx: i64, scale: i64, disp: i64, 
     emit_rex_opt(mut a, 0, src, xb, bb, false)
     a.code.push(0x89)
     emit_modrm_sib(mut a, src, base, idx, scale, disp)
+}
+
+// Immediate SIB Stores ([base + idx*scale + disp], imm)
+pub fn mov_m8_i_sib(mut a: X64Asm, base: i64, idx: i64, scale: i64, disp: i64, imm: i64) {
+    let xb = if idx >= 0 { idx } else { 0 }
+    let bb = if base >= 0 { base } else { 0 }
+    emit_rex_opt(mut a, 0, 0, xb, bb, false)
+    a.code.push(0xC6)
+    emit_modrm_sib(mut a, 0, base, idx, scale, disp)
+    a.code.push(imm & 0xFF)
+}
+
+pub fn mov_m16_i_sib(mut a: X64Asm, base: i64, idx: i64, scale: i64, disp: i64, imm: i64) {
+    let xb = if idx >= 0 { idx } else { 0 }
+    let bb = if base >= 0 { base } else { 0 }
+    a.code.push(0x66)
+    emit_rex_opt(mut a, 0, 0, xb, bb, false)
+    a.code.push(0xC7)
+    emit_modrm_sib(mut a, 0, base, idx, scale, disp)
+    a.code.push(imm & 0xFF)
+    a.code.push((imm >> 8) & 0xFF)
+}
+
+pub fn mov_m32_i_sib(mut a: X64Asm, base: i64, idx: i64, scale: i64, disp: i64, imm: i64) {
+    let xb = if idx >= 0 { idx } else { 0 }
+    let bb = if base >= 0 { base } else { 0 }
+    emit_rex_opt(mut a, 0, 0, xb, bb, false)
+    a.code.push(0xC7)
+    emit_modrm_sib(mut a, 0, base, idx, scale, disp)
+    emit_u32(mut a, imm)
+}
+
+pub fn mov_m64_i_sib(mut a: X64Asm, base: i64, idx: i64, scale: i64, disp: i64, imm: i64) {
+    let xb = if idx >= 0 { idx } else { 0 }
+    let bb = if base >= 0 { base } else { 0 }
+    emit_rex(mut a, 1, 0, xb, bb)
+    a.code.push(0xC7)
+    emit_modrm_sib(mut a, 0, base, idx, scale, disp)
+    emit_u32(mut a, imm)
 }
 
 // Register-to-Register Sign/Zero Extensions
@@ -1447,9 +1512,36 @@ pub fn vpmullw(mut a: X64Asm, wide: bool, dst: i64, x: i64, y: i64) {
     emit_vex_rr(mut a, 1, 1, if wide { 1 } else { 0 }, 0, dst, x, y, 0xD5)
 }
 
+pub fn vpmulhuw(mut a: X64Asm, wide: bool, dst: i64, x: i64, y: i64) {
+    emit_vex_rr(mut a, 1, 1, if wide { 1 } else { 0 }, 0, dst, x, y, 0xE4)
+}
+
+pub fn vpshufd_128(mut a: X64Asm, dst: i64, src: i64, imm: i64) {
+    emit_vex_rr(mut a, 1, 1, 0, 0, dst, 0, src, 0x70)
+    a.code.push(imm & 0xFF)
+}
+
+pub fn vpalignr_128(mut a: X64Asm, dst: i64, hi: i64, lo: i64, imm: i64) {
+    emit_vex_rr(mut a, 3, 1, 0, 0, dst, hi, lo, 0x0F)
+    a.code.push(imm & 0xFF)
+}
+
 pub fn vpshiftw(mut a: X64Asm, wide: bool, left: bool, dst: i64, x: i64, bits: i64) {
     // The immediate-shift group encodes the destination in VEX.vvvv.
     emit_vex_rr(mut a, 1, 1, if wide { 1 } else { 0 }, 0, if left { 6 } else { 2 }, dst, x, 0x71)
+    a.code.push(bits & 255)
+}
+
+// Immediate packed shifts: VPSLLD/VPSRLD/VPSRAD (0x72) and VPSLLQ/VPSRLQ (0x73).
+pub fn vpshiftd_imm(mut a: X64Asm, wide: bool, left: bool, arith: bool, dst: i64, x: i64, bits: i64) {
+    let ext = if left { 6 } else if arith { 4 } else { 2 }
+    emit_vex_rr(mut a, 1, 1, if wide { 1 } else { 0 }, 0, ext, dst, x, 0x72)
+    a.code.push(bits & 255)
+}
+
+pub fn vpshiftq_imm(mut a: X64Asm, wide: bool, left: bool, dst: i64, x: i64, bits: i64) {
+    let ext = if left { 6 } else { 2 }
+    emit_vex_rr(mut a, 1, 1, if wide { 1 } else { 0 }, 0, ext, dst, x, 0x73)
     a.code.push(bits & 255)
 }
 
@@ -1565,6 +1657,11 @@ pub fn vcvtps2ph(mut a: X64Asm, dst_xmm: i64, src_ymm: i64, imm_round: i64) {
 pub fn vextracti128(mut a: X64Asm, dst_xmm: i64, src_ymm: i64, lane: i64) {
     // MR encoding: ModRM.reg = src_ymm, ModRM.rm = dst_xmm
     emit_vex_rr(mut a, 3, 1, 1, 0, src_ymm, 0, dst_xmm, 0x39)
+    a.code.push(lane & 1)
+}
+
+pub fn vextracti128_m(mut a: X64Asm, base: i64, disp: i64, src_ymm: i64, lane: i64) {
+    emit_vex_rm(mut a, 3, 1, 1, 0, src_ymm, 0, base, disp, 0x39)
     a.code.push(lane & 1)
 }
 
