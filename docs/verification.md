@@ -113,10 +113,9 @@ A proof depends on the values and collection lengths used to establish it. The v
 1. **Length-shrinking mutations:** Calling `v.clear()`, `v.pop()`, or a `mut self` method immediately invalidates any prior `i < v.len()` fact.
 2. **Variable & compound mutations:** Writing `d = 0` or `d -= 5` inside `if d != 0 { ... }` immediately invalidates `d != 0`.
 3. **Mutable aliases (`var &r = mut d`):** Mutating `r = 0` invalidates DBM facts on the aliased variable `d`.
-4. **Branch joins (`if` / `else`):** Facts after an `if` are the **intersection** of both branches — a fact invalidated inside an `if` is never resurrected after the join.
-5. **Loop back-edges (`for` / `while` / `loop`):** Before checking a loop body, Grace pre-scans mutations inside the body so `v.clear()` after `v[i]` in a loop never produces a stale bounds proof on the next iteration.
-
-If the verifier cannot reestablish the condition, Grace retains the runtime trap (`index_oob` or `div_by_zero`).
+4. **Branch joins (`if` / `else` / `match` / `catch`):** Facts and constant values after branches are the **intersection** of all paths — a fact invalidated or assigned conflicting constants across branches is never resurrected after the join.
+5. **Loop back-edges (`for` / `while` / `loop`):** Before checking a loop body, Grace pre-scans mutations inside the body so `v.clear()` after `v[i]` in a loop never produces a stale bounds proof on the next iteration, and only preserves non-negative index facts across small bounded increments (`i += k` inside a length-bounded loop).
+6. **Integer width, signedness & cast soundness:** Preconditions (`requires`), postconditions (`ensures`), and refinement predicates respect each integer type’s bit width and signedness (`i8`–`i64`, `u8`–`u64`), apply explicit `as` cast truncation/extension, and refuse to fold overflowing arithmetic or narrow/sign-changing value assumptions. Whenever a condition cannot be proved soundly, the verifier falls back to unknown and retains the runtime trap (`precondition_failed`, `refinement_failed`, `index_oob`, or `div_by_zero`).
 
 ## 5. Checked Integer Arithmetic (`--checked-arith`)
 

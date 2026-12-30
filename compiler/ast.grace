@@ -563,6 +563,7 @@ pub static mut g_req_unproved_fns: HashSet = 0
 pub static mut g_req_called_fns: HashSet   = 0
 pub static mut g_ens_unproved_fns: HashSet = 0
 pub static mut g_refine_unproved: HashSet  = 0
+pub static mut g_refine_checked: HashSet   = 0
 pub static mut g_chk_f64_vecs: HashSet     = 0
 pub static mut g_chk_ran: i64              = 0
 
@@ -1375,6 +1376,7 @@ pub fn ast_init() {
         g_req_called_fns.clear()
         g_ens_unproved_fns.clear()
         g_refine_unproved.clear()
+        g_refine_checked.clear()
         g_chk_f64_vecs.clear()
         g_chk_ran = 0
         if g_ast_has_derive != 0 {
@@ -1498,6 +1500,7 @@ pub fn ast_init() {
     g_req_called_fns   = HashSet.with_capacity(8)
     g_ens_unproved_fns = HashSet.with_capacity(8)
     g_refine_unproved  = HashSet.with_capacity(8)
+    g_refine_checked   = HashSet.with_capacity(8)
     g_chk_f64_vecs     = HashSet.with_capacity(8)
     g_chk_ran          = 0
     g_ast_has_derive       = 0

@@ -2064,7 +2064,7 @@ fn ml_emit_arena_pops(mut m: MirMod, count: i64) {
 
 fn ml_emit_refined_check(mut m: MirMod, ty: i64, val: i64, kind: i64, mt: i64, sub: i64, st: i64, tk: i64, ve: i64, ft: i64, is_ref: i64) {
     if ty < 0 || g_n_kind[ty] != NK_TY_REFINED || g_ml_terminated != 0 { return }
-    if g_chk_ran != 0 && !g_refine_unproved.contains(ty) { return }
+    if g_chk_ran != 0 && g_refine_checked.contains(ty) && !g_refine_unproved.contains(ty) { return }
     let base_ty: i64 = g_n_i0[ty]
     if base_ty >= 0 && g_n_kind[base_ty] == NK_TY_REFINED {
         ml_emit_refined_check(mut m, base_ty, val, kind, mt, sub, st, tk, ve, ft, is_ref)
@@ -2112,7 +2112,7 @@ fn ml_emit_ret_ok(mut m: MirMod, val: i64) {
     if g_ml_fn_has_ens != 0 && g_ml_in_ens == 0 && g_ml_fn_ast >= 0 {
         g_ml_in_ens = 1
         let f = g_ml_fn_ast
-        let rty: i64 = g_n_i1[f]
+        let rty: i64 = ml_unwrap_type_alias(g_n_i1[f])
         let rst = g_ml_fn_ret_stype.get_or(g_ml_fn_sym, 0)
         let rtk = g_ml_fn_ret_tkinds.get_or(g_ml_fn_sym, 0)
         let rve = g_ml_fn_ret_velem.get_or(g_ml_fn_sym, 0)
@@ -2482,11 +2482,41 @@ fn ml_ftag_size(ft: i64) -> i64 {
     8
 }
 
+fn ml_unwrap_type_alias(ty: i64) -> i64 {
+    if ty < 0 || g_n_kind[ty] != NK_TY_PATH { return ty }
+    var cur = ty
+    var depth: i64 = 0
+    while cur >= 0 && depth < 8 && g_n_kind[cur] == NK_TY_PATH {
+        let last_sym: i64 = g_n_sym1[cur]
+        if (sym_flags(last_sym) & (SYMF_PRIM_ANY | SYMF_SIMD)) != 0 { return cur }
+        let full_sym: i64 = g_n_sym0[cur]
+        let tmod: i64 = g_n_mod[cur]
+        var nid: i64 = -1
+        if full_sym != last_sym {
+            let dot = sym_find_dot(full_sym)
+            if dot > 0 {
+                let target = mod_resolve_alias_sym(tmod, sym_prefix_sym(full_sym, dot))
+                if target >= 0 { nid = mod_resolve_member_sym(target, last_sym) }
+            }
+        } else {
+            nid = mod_resolve_local_sym(tmod, last_sym)
+        }
+        if nid >= 0 && g_n_kind[nid] == NK_TYPE_ALIAS && g_n_i0[nid] >= 0 {
+            cur = g_n_i0[nid]
+            depth += 1
+        } else {
+            break
+        }
+    }
+    cur
+}
+
 fn ml_ftag_from_type_node(ty: i64) -> i64 {
     if ty < 0 { return FT_I64 }
-    let k: i64 = g_n_kind[ty]
-    if k == NK_TY_REFINED { return ml_ftag_from_type_node(g_n_i0[ty]) }
-    if k == NK_TY_PATH { return ml_ftag_from_sym(g_n_sym1[ty]) }
+    let t = ml_unwrap_type_alias(ty)
+    let k: i64 = g_n_kind[t]
+    if k == NK_TY_REFINED { return ml_ftag_from_type_node(g_n_i0[t]) }
+    if k == NK_TY_PATH { return ml_ftag_from_sym(g_n_sym1[t]) }
     FT_I64
 }
 
@@ -7846,9 +7876,10 @@ pub fn ml_emit_closure_val(mut m: MirMod, expr: i64, hint_p0: i64, hint_p1: i64,
         } else if pft == FT_F32 {
             g_ml_loc_ftag[g_ml_loc_ftag.len() - 1] = FT_F32
         }
-        if pty >= 0 && g_n_kind[pty] == NK_TY_REFINED {
-            g_ml_loc_ref_ty[g_ml_loc_ref_ty.len() - 1] = pty
-            ml_emit_refined_check(mut m, pty, pv, pkind, pmty, pvsub, pstype, ptk, 0, pft, 0)
+        let pty_u = ml_unwrap_type_alias(pty)
+        if pty_u >= 0 && g_n_kind[pty_u] == NK_TY_REFINED {
+            g_ml_loc_ref_ty[g_ml_loc_ref_ty.len() - 1] = pty_u
+            ml_emit_refined_check(mut m, pty_u, pv, pkind, pmty, pvsub, pstype, ptk, 0, pft, 0)
         }
         i += 1
     }
@@ -9215,7 +9246,7 @@ fn ml_lower_body(mut m: MirMod, fid: i64, f: i64, root: i64) {
     }
     var has_ens: i64 = 0
     if !test_body {
-        let rty: i64 = g_n_i1[f]
+        let rty: i64 = ml_unwrap_type_alias(g_n_i1[f])
         if rty >= 0 && g_n_kind[rty] == NK_TY_REFINED && g_n_i1[rty] >= 0 { has_ens = 1 }
     }
     var has_ref_param: i64 = 0
@@ -9251,8 +9282,9 @@ fn ml_lower_body(mut m: MirMod, fid: i64, f: i64, root: i64) {
             } else if pft == FT_F32 {
                 g_ml_loc_ftag[g_ml_loc_ftag.len() - 1] = FT_F32
             }
-            if ty >= 0 && g_n_kind[ty] == NK_TY_REFINED {
-                g_ml_loc_ref_ty[g_ml_loc_ref_ty.len() - 1] = ty
+            let ty_u = ml_unwrap_type_alias(ty)
+            if ty_u >= 0 && g_n_kind[ty_u] == NK_TY_REFINED {
+                g_ml_loc_ref_ty[g_ml_loc_ref_ty.len() - 1] = ty_u
                 has_ref_param = 1
             }
             if is_take_p && !ml_ret_var_has(psym) {
@@ -10179,9 +10211,10 @@ fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, nll_base: i64
     } else if mt == MT_F32 {
         loc_ft = FT_F32
     }
-    if a >= 0 && g_n_kind[a] == NK_TY_REFINED && g_ml_terminated == 0 {
+    let a_u = ml_unwrap_type_alias(a)
+    if a_u >= 0 && g_n_kind[a_u] == NK_TY_REFINED && g_ml_terminated == 0 {
         let cv = ml_ensure_ty(mut m, v, mt)
-        ml_emit_refined_check(mut m, a, cv, kind, mt, sub, st, tk, ve, loc_ft, if use_ref_slot { 1 } else { 0 })
+        ml_emit_refined_check(mut m, a_u, cv, kind, mt, sub, st, tk, ve, loc_ft, if use_ref_slot { 1 } else { 0 })
         if g_ml_terminated != 0 { return }
     }
     let slot = ml_value_slot(mut m, mt, sub)
@@ -10191,8 +10224,8 @@ fn ml_emit_stmt_nll(mut m: MirMod, s: i64, dm: i64, stmt_idx: i64, nll_base: i64
         g_ml_loc_ftag[g_ml_loc_ftag.len() - 1] = loc_ft
         if ml_ftag_is_int(loc_ft) { g_ml_fn_has_non_i64_loc = 1 }
     }
-    if a >= 0 && g_n_kind[a] == NK_TY_REFINED {
-        g_ml_loc_ref_ty[g_ml_loc_ref_ty.len() - 1] = a
+    if a_u >= 0 && g_n_kind[a_u] == NK_TY_REFINED {
+        g_ml_loc_ref_ty[g_ml_loc_ref_ty.len() - 1] = a_u
     }
     if !by_ref && owned != 0 && !ml_ret_var_has(nsym) {
         let drop_fn = ml_struct_drop_sym_id(st)

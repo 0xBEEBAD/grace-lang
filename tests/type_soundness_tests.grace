@@ -190,6 +190,31 @@ fn check_stdout_contains(grace_bin: str, tag: str, src: str, needle: str) -> boo
     rc == 0 && str.contains(out, needle)
 }
 
+fn build_run_must_trap_ts(grace_bin: str, tag: str, src: str, opt: str, expected_trap: str) -> bool with fs.Read + fs.Write {
+    let fpath = fs.path_join(sys.temp_dir(), str.concat("grace_ts_run_", str.concat(tag, ".grace")))
+    let opath = fs.path_join(sys.temp_dir(), str.concat("grace_ts_run_", tag))
+    let _ = fs.write_text(fpath, src)
+    var bargs = StrVec.with_capacity(6)
+    bargs.push(grace_bin)
+    bargs.push("build")
+    bargs.push(fpath)
+    bargs.push(opt)
+    bargs.push("-o")
+    bargs.push(opath)
+    let brc = sys.exec_capture(bargs)
+    let _ = fs.remove(fpath)
+    if brc != 0 {
+        let _ = fs.remove(opath)
+        return false
+    }
+    var rargs = StrVec.with_capacity(1)
+    rargs.push(opath)
+    let rrc = sys.exec_capture(rargs)
+    let err = sys.last_stderr()
+    let _ = fs.remove(opath)
+    rrc == 101 && str.contains(err, expected_trap)
+}
+
 test "positive nominal structs, enums, tuples, exhaustive match, narrow boundaries, refined types, ensures" {
     let a = Alpha.make(10)
     let a2 = a.clone_self()
@@ -653,4 +678,141 @@ test "soundness: DBM verifier invalidation on match, check, Evil.len, short-circ
     // 7. `while` condition mutating x -> must NOT prove 100 / x safe
     let dbm_while_cond = "fn f(mut x: i64) -> i64 { if x <= 0 { return 0 }; var k = 0; while ({ x = 0; k < 1 }) { k += 1; return 100 / x }; 0 }\npub fn main() -> i64 { 0 }\n"
     assert check_stdout_contains(gbin, "dbm_while_cond", dbm_while_cond, "0 div0")
+}
+
+test "soundness: u64 signedness, cast truncation, refinement/ensures, and private vs pub differential" {
+    let gbin = resolve_test_bin()
+    assert str.len(gbin) > 0
+
+    // 1. u64::MAX < 100 must be VIOLATED (never proved via signed -1 < 100), both private and pub
+    assert check_must_fail(gbin, "u64_max_lt100_priv",
+        "fn f(x: u64) -> u64 requires x < 100 { x }\npub fn main() -> i64 { let _ = f(18446744073709551615); 0 }\n",
+        "precondition_violated")
+    assert check_must_fail(gbin, "u64_max_lt100_pub",
+        "pub fn f(x: u64) -> u64 requires x < 100 { x }\npub fn main() -> i64 { let _ = f(18446744073709551615); 0 }\n",
+        "precondition_violated")
+    assert check_must_fail(gbin, "u64_max_lt100_local",
+        "fn f(x: u64) -> u64 requires x < 100 { x }\npub fn main() -> i64 { let v: u64 = 18446744073709551615; let _ = f(v); 0 }\n",
+        "precondition_violated")
+    assert check_must_fail(gbin, "u64_max_lt100_cast",
+        "fn f(x: u64) -> u64 requires x < 100 { x }\npub fn main() -> i64 { let _ = f(-1 as u64); 0 }\n",
+        "precondition_violated")
+    assert check_must_fail(gbin, "u64_max_lt100_ref",
+        "fn f(x: { v: u64 | v < 100 }) -> u64 { x }\npub fn main() -> i64 { let _ = f(18446744073709551615); 0 }\n",
+        "refinement_violated")
+    assert check_must_fail(gbin, "u64_max_lt100_ens",
+        "fn f() -> u64 ensures result < 100 { 18446744073709551615 }\npub fn main() -> i64 { let _ = f(); 0 }\n",
+        "postcondition_violated")
+
+    // 2. 2^63 (9223372036854775808) > 0 on u64 must be PROVED (never rejected as signed i64::MIN <= 0)
+    assert check_stdout_contains(gbin, "u64_hi_gt0_req",
+        "fn f(x: u64) -> u64 requires x > 0 { x }\npub fn main() -> i64 { let _ = f(9223372036854775808); 0 }\n",
+        "1 preconditions")
+    assert check_stdout_contains(gbin, "u64_hi_gt0_local",
+        "fn f(x: u64) -> u64 requires x > 0 { x }\npub fn main() -> i64 { let v: u64 = 9223372036854775808; let _ = f(v); 0 }\n",
+        "1 preconditions")
+    assert check_stdout_contains(gbin, "u64_hi_gt0_ref",
+        "fn f(x: { v: u64 | v > 0 }) -> u64 { x }\npub fn main() -> i64 { let _ = f(9223372036854775808); 0 }\n",
+        "1 refinements")
+    assert check_must_pass(gbin, "u64_hi_gt0_ens",
+        "fn f() -> u64 ensures result > 0 { 9223372036854775808 }\npub fn main() -> i64 { let _ = f(); 0 }\n")
+    assert check_stdout_contains(gbin, "u64_hi_add_gt0",
+        "fn f(x: u64) -> u64 requires x > 0 { x }\npub fn main() -> i64 { let _ = f(9223372036854775807u64 + 1u64); 0 }\n",
+        "1 preconditions")
+
+    // 3. Explicit cast truncation: (256 as u8) == 0, (128 as i8) == -128
+    assert check_must_fail(gbin, "cast_u8_zero_priv",
+        "fn div42(d: u8) -> u8 requires d != 0 { 42 / d }\npub fn main() -> i64 { let _ = div42(256 as u8); 0 }\n",
+        "precondition_violated")
+    assert check_must_fail(gbin, "cast_u8_zero_pub",
+        "pub fn div42(d: u8) -> u8 requires d != 0 { 42 / d }\npub fn main() -> i64 { let _ = div42(256 as u8); 0 }\n",
+        "precondition_violated")
+    assert check_must_fail(gbin, "cast_u8_zero_ref",
+        "fn div42(d: { v: u8 | v != 0 }) -> u8 { 42 / d }\npub fn main() -> i64 { let _ = div42(256 as u8); 0 }\n",
+        "refinement_violated")
+    assert check_must_fail(gbin, "cast_u8_zero_ens",
+        "fn f() -> u8 ensures result != 0 { 256 as u8 }\npub fn main() -> i64 { let _ = f(); 0 }\n",
+        "postcondition_violated")
+    assert check_must_fail(gbin, "cast_i8_neg",
+        "fn f(x: i8) -> i8 requires x > 0 { x }\npub fn main() -> i64 { let _ = f(128 as i8); 0 }\n",
+        "precondition_violated")
+    assert check_must_fail(gbin, "cast_u64_to_i64_neg",
+        "fn f(x: i64) -> i64 requires x > 0 { x }\npub fn main() -> i64 { let u: u64 = 9223372036854775808; let _ = f(u as i64); 0 }\n",
+        "precondition_violated")
+    assert check_stdout_contains(gbin, "cast_u8_eq0_ok",
+        "fn f(x: u8) -> u8 requires x == 0 { x }\npub fn main() -> i64 { let _ = f(256 as u8); 0 }\n",
+        "1 preconditions")
+
+    // 4. Runtime differential tests: private `fn` vs `pub fn` must trap identically (never SIGFPE!)
+    let id_hdr = "@noinline fn id(x: i64) -> i64 { x }\n@noinline fn id_u64(x: u64) -> u64 { x }\n@noinline fn id_b(b: bool) -> bool { b }\n"
+
+    // 4a. Non-constant narrowing cast `x as u8` from `x > 0`
+    let cast_priv = id_hdr + "fn div42(d: u8) -> u8 requires d != 0 { 42 / d }\nfn caller(x: i64) -> u8 requires x > 0 { div42(x as u8) }\npub fn main() -> i64 { println(caller(id(256)) as i64); 0 }\n"
+    let cast_pub = id_hdr + "pub fn div42(d: u8) -> u8 requires d != 0 { 42 / d }\nfn caller(x: i64) -> u8 requires x > 0 { div42(x as u8) }\npub fn main() -> i64 { println(caller(id(256)) as i64); 0 }\n"
+    assert build_run_must_trap_ts(gbin, "diff_cast_priv_o0", cast_priv, "-O0", "precondition_failed")
+    assert build_run_must_trap_ts(gbin, "diff_cast_priv_o2", cast_priv, "-O2", "precondition_failed")
+    assert build_run_must_trap_ts(gbin, "diff_cast_pub_o2", cast_pub, "-O2", "precondition_failed")
+
+    // 4b. Implicit narrowing `i64 -> u8` on parameter passing from `x > 0`
+    let impl_narrow_priv = id_hdr + "fn div42(d: u8) -> u8 requires d != 0 { 42 / d }\nfn caller(x: i64) -> u8 requires x > 0 { div42(x) }\npub fn main() -> i64 { println(caller(id(256)) as i64); 0 }\n"
+    let impl_narrow_pub = id_hdr + "pub fn div42(d: u8) -> u8 requires d != 0 { 42 / d }\nfn caller(x: i64) -> u8 requires x > 0 { div42(x) }\npub fn main() -> i64 { println(caller(id(256)) as i64); 0 }\n"
+    assert build_run_must_trap_ts(gbin, "diff_narrow_priv_o2", impl_narrow_priv, "-O2", "precondition_failed")
+    assert build_run_must_trap_ts(gbin, "diff_narrow_pub_o2", impl_narrow_pub, "-O2", "precondition_failed")
+
+    // 4c. Sign-flipping cast `u64 -> i64` from `y > 0`
+    let sign_flip = id_hdr + "fn pos_i64(x: i64) -> i64 requires x > 0 { x }\nfn caller(y: u64) -> i64 requires y > 0 { pos_i64(y as i64) }\npub fn main() -> i64 { println(caller(id_u64(9223372036854775808))); 0 }\n"
+    assert build_run_must_trap_ts(gbin, "diff_sign_flip_o2", sign_flip, "-O2", "precondition_failed")
+
+    // 4d. Reflexive `a == b` across mismatched param types (`u8` vs `i64`)
+    let refl_mism = id_hdr + "fn bad_eq(a: u8, b: i64) -> i64 requires a == b { a as i64 }\npub fn main() -> i64 { let x = id(256); println(bad_eq(x, x)); 0 }\n"
+    assert build_run_must_trap_ts(gbin, "diff_refl_mism_o2", refl_mism, "-O2", "precondition_failed")
+
+    // 4e. Branch join with conflicting `g_loc_const` (`var x = 0; if cond { x = 2 }; div42(x)`)
+    let cjoin_if = id_hdr + "fn div42(d: i64) -> i64 requires d != 0 { 42 / d }\npub fn main() -> i64 { var x: i64 = 0; if id_b(false) { x = 2 }; println(div42(x)); 0 }\n"
+    let cjoin_ifelse = id_hdr + "fn div42(d: i64) -> i64 requires d != 0 { 42 / d }\npub fn main() -> i64 { var x: i64 = 1; if id_b(true) { x = 0 } else { x = 2 }; println(div42(x)); 0 }\n"
+    assert build_run_must_trap_ts(gbin, "cjoin_if_o2", cjoin_if, "-O2", "precondition_failed")
+    assert build_run_must_trap_ts(gbin, "cjoin_ifelse_o2", cjoin_ifelse, "-O2", "precondition_failed")
+
+    // 4f. Wrapping narrow arithmetic (`200u8 + 56u8 == 0u8`) passed to `requires d != 0`
+    let wrap_u8_add = "fn div42(d: u8) -> u8 requires d != 0 { 42 / d }\npub fn main() -> i64 { println(div42(200u8 + 56u8) as i64); 0 }\n"
+    assert build_run_must_trap_ts(gbin, "wrap_u8_add_o2", wrap_u8_add, "-O2", "precondition_failed")
+
+    // 4g. Type-aliased refinement type (compile-time violation & runtime trap, both private and pub)
+    assert check_must_fail(gbin, "alias_ref_ct",
+        "type Pos = { v: i64 | v > 0 }\nfn f(x: Pos) -> i64 { 42 / x }\npub fn main() -> i64 { let _ = f(0); 0 }\n",
+        "refinement_violated")
+    let alias_ref_rt = id_hdr + "type Pos = { v: i64 | v > 0 }\nfn f(x: Pos) -> i64 { 42 / x }\npub fn main() -> i64 { println(f(id(0))); 0 }\n"
+    assert build_run_must_trap_ts(gbin, "alias_ref_rt_o2", alias_ref_rt, "-O2", "refinement_failed")
+
+    // 4h. Closure parameter refinement must not be elided
+    let clos_ref_rt = id_hdr + "pub fn main() -> i64 { let cl = |d: { v: u8 | v != 0 }| -> u8 { 42 / d }; println(cl(id(256) as u8) as i64); 0 }\n"
+    assert build_run_must_trap_ts(gbin, "clos_ref_rt_o2", clos_ref_rt, "-O2", "refinement_failed")
+}
+
+test "soundness: DBM u64 index OOB, span addition overflow, compound-add wrap, and preserved hot-loop proofs" {
+    let gbin = resolve_test_bin()
+    assert str.len(gbin) > 0
+
+    // 1. u64 index `i >= 0 && i < v.len()` must NOT elide bounds check (traps index_oob)
+    let oob_u64 = "pub fn oob(v: Vec[i64], i: u64) -> i64 { if i >= 0 && i < v.len() { return v[i] }; -999 }\npub fn main() -> i64 { var v = Vec[i64].new(); v.push(111); v.push(222); println(oob(v, 18446744073709551615)); 0 }\n"
+    assert check_stdout_contains(gbin, "oob_u64_chk", oob_u64, "0 bounds")
+    assert build_run_must_trap_ts(gbin, "oob_u64_run_o2", oob_u64, "-O2", "index_oob")
+
+    // 2. Unbounded param `i >= 0 && i + 4 <= v.len()` wraps at i64::MAX - 1 -> must NOT elide bounds check
+    let oob_span = "pub fn oob(v: Vec[i64], i: i64) -> i64 { if i >= 0 && i + 4 <= v.len() { return v[i] }; -999 }\npub fn main() -> i64 { var v = Vec[i64].new(); v.push(1); v.push(2); v.push(3); v.push(4); println(oob(v, 0x7FFFFFFFFFFFFFFE)); 0 }\n"
+    assert check_stdout_contains(gbin, "oob_span_chk", oob_span, "0 bounds")
+    assert build_run_must_trap_ts(gbin, "oob_span_run_o2", oob_span, "-O2", "index_oob")
+
+    // 3. Compound addition wrap `i = 0x7FFFFFFFFFFFFFF0; i += 32` -> must NOT keep LF_NONNEG
+    let oob_add = "pub fn main() -> i64 { var v = Vec[i64].new(); v.push(1); v.push(2); var i: i64 = 0x7FFFFFFFFFFFFFF0; i += 32; if i < v.len() { println(v[i]) }; 0 }\n"
+    assert check_stdout_contains(gbin, "oob_add_chk", oob_add, "0 bounds")
+    assert build_run_must_trap_ts(gbin, "oob_add_run_o2", oob_add, "-O2", "index_oob")
+
+    // 4. Positive: legitimate hot loops STILL prove bounds & u64 div0 (no optimization regression)
+    let hot_span = "pub fn sum8(v: Vec[i64]) -> i64 { var i: i64 = 0; var acc: i64 = 0; while i + 8 <= v.len() { acc += v[i]; i += 8 }; acc }\npub fn main() -> i64 { 0 }\n"
+    assert check_stdout_contains(gbin, "hot_span_ok", hot_span, "1 bounds")
+    let hot_for = "pub fn sum_for(v: Vec[i64]) -> i64 { var acc: i64 = 0; for i in 0..v.len() { acc += v[i] }; acc }\npub fn main() -> i64 { 0 }\n"
+    assert check_stdout_contains(gbin, "hot_for_ok", hot_for, "1 bounds")
+    let hot_u64_div = "fn div_u64(d: u64) -> u64 requires d > 0 { 42u64 / d }\npub fn main() -> i64 { let x: u64 = 7; if x > 0 { let _ = div_u64(x) }; 0 }\n"
+    assert check_stdout_contains(gbin, "hot_u64_div_ok", hot_u64_div, "1 div0, 1 preconditions")
 }
