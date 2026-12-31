@@ -458,14 +458,74 @@ pub fn os_net_read_file(path: str) -> Bytes {
 }
 
 pub fn os_net_hosts() -> Bytes {
-    os_net_read_file("/etc/hosts")
+    let b = os_net_read_file("/etc/hosts")
+    if b.len() > 0 || LINUX_ANDROID == 0 { return b }
+    os_net_read_file("/system/etc/hosts")
 }
 
 pub fn os_net_resolvers() -> Bytes {
     os_net_read_file("/etc/resolv.conf")
 }
 
+pub fn os_net_dns_fallback(host: str, ipv6: i64) -> Bytes {
+    linux_dns_fallback(host, ipv6)
+}
+
+fn net_read_ca_dir(dir_path: str) -> str {
+    let dir_fd = __sys.call4(SYS_OPENAT, AT_FDCWD, __mem.ptr_of(dir_path), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
+    if dir_fd < 0 { return "" }
+    var out = Bytes.with_capacity(65536)
+    var dbuf = Bytes.zeroed(8192)
+    let dptr = __mem.load_i64(__mem.ptr_of(dbuf))
+    while out.len() < 4194304 {
+        let nread = __sys.call3(SYS_GETDENTS64, dir_fd, dptr, 8192)
+        if nread == 0 - EINTR { continue }
+        if nread <= 0 { break }
+        var pos: i64 = 0
+        while pos + 19 <= nread && out.len() < 4194304 {
+            let reclen = __mem.load_u16(dptr, pos + 16)
+            if reclen < 20 || pos + reclen > nread { break }
+            let name_ptr = dptr + pos + 19
+            let c0 = __mem.load_u8(name_ptr, 0)
+            let c1 = __mem.load_u8(name_ptr, 1)
+            let c2 = __mem.load_u8(name_ptr, 2)
+            let is_dot = c0 == 46 && (c1 == 0 || (c1 == 46 && c2 == 0))
+            if !is_dot && c0 != 0 {
+                let fd = __sys.call4(SYS_OPENAT, dir_fd, name_ptr, O_RDONLY | O_CLOEXEC, 0)
+                if fd >= 0 {
+                    var file_read: i64 = 0
+                    while file_read < 65536 && out.len() < 4194304 {
+                        out.reserve(4096)
+                        let old_len = out.len()
+                        let dp = __mem.load_i64(__mem.ptr_of(out))
+                        let nr = linux_read_retry(fd, dp + old_len, 4096)
+                        if nr > 0 {
+                            out.set_len(old_len + nr)
+                            file_read += nr
+                        } else {
+                            break
+                        }
+                    }
+                    let _ = __sys.call1(SYS_CLOSE, fd)
+                    if file_read > 0 && out[out.len() - 1] != 10 { out.push(10) }
+                }
+            }
+            pos += reclen
+        }
+    }
+    let _ = __sys.call1(SYS_CLOSE, dir_fd)
+    if out.len() == 0 { return "" }
+    out.to_str()
+}
+
 pub fn os_net_system_ca() -> str {
+    if LINUX_ANDROID != 0 {
+        // Android 14+ stores system CAs in Conscrypt APEX; older releases use /system/etc/security/cacerts.
+        let apex = net_read_ca_dir("/apex/com.android.conscrypt/cacerts")
+        if str.len(apex) > 0 { return apex }
+        let sys_ca = net_read_ca_dir("/system/etc/security/cacerts")
+        if str.len(sys_ca) > 0 { return sys_ca }
+    }
     var paths = StrVec.with_capacity(7)
     paths.push("/etc/ssl/certs/ca-certificates.crt")
     paths.push("/etc/pki/tls/certs/ca-bundle.crt")
@@ -807,7 +867,8 @@ pub fn os_evloop_create(backend: str, worker: i64) -> i64 {
     __mem.store_i64(el, EL_RING_FD, -1)
     __mem.store_i64(el, EL_EP_FD, -1)
     __mem.store_i64(el, EL_WAKE_FD, -1)
-    let want_epoll = str.eq(backend, "epoll")
+    // Android's seccomp policy blocks io_uring_setup (SIGSYS); always use epoll on Android.
+    let want_epoll = LINUX_ANDROID != 0 || str.eq(backend, "epoll")
     if !want_epoll && uring_try_init_flags(el, worker) == 0 {
         return el
     }

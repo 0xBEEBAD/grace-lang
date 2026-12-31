@@ -10,8 +10,10 @@ pub const A64_REL_FN: i64 = 2
 pub const A64_REL_RO: i64 = 3
 pub const A64_REL_GLOB: i64 = 4
 pub const A64_REL_EXT: i64 = 5
-// A linker-provided external for traps even in modules without a runtime.
+// Linker-provided externals for traps even in modules without a runtime.
 pub const A64_PE_EXIT: i64 = -1
+pub const A64_IOS_EXIT: i64 = -2
+pub const A64_IOS_WRITE: i64 = -3
 
 pub struct Arm64Asm {
     pub code: Bytes,
@@ -24,6 +26,8 @@ pub struct Arm64Asm {
     pub dynamic_tls: bool, // executable TLS slot above the Linux libc TCB
     pub windows: bool,
     pub darwin: bool,
+    pub ios: bool,
+    pub android: bool,
     labels: Vec[i64],
     sites: Vec[i64],
     targets: Vec[i64],
@@ -58,6 +62,8 @@ pub fn arm64_new() -> Arm64Asm {
         dynamic_tls: false,
         windows: false,
         darwin: false,
+        ios: false,
+        android: false,
         labels: Vec[i64].with_capacity(64),
         sites: Vec[i64].with_capacity(64),
         targets: Vec[i64].with_capacity(64),
@@ -418,6 +424,8 @@ pub fn a64_exit(mut a: Arm64Asm, status: i64) {
     a64_mov_imm(mut a, 0, status)
     if a.windows {
         a64_call(mut a, A64_PE_EXIT, true, false)
+    } else if a.ios {
+        a64_call(mut a, A64_IOS_EXIT, true, false)
     } else if a.darwin {
         a64_mov_imm(mut a, 16, 1)
         a64_emit(mut a, 0xD4001001) // svc #0x80

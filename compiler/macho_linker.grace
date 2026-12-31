@@ -14,6 +14,16 @@ use compiler.x64_isel.{x64_codegen_to_asm_darwin}
 
 const MACH_BASE: i64 = 0x100000000
 const MACH_START: i64 = 2048 // room for mach_header_64 and load commands
+const MACH_IOS_START: i64 = 16384 // page-aligned __text start for LC_ENCRYPTION_INFO_64
+
+pub const MACH_PLATFORM_MACOS: i64 = 1
+pub const MACH_PLATFORM_IOS: i64 = 2
+pub const MACH_PLATFORM_IOSSIMULATOR: i64 = 7
+
+fn mach_text_start(platform: i64) -> i64 {
+    if platform == MACH_PLATFORM_IOS { return MACH_IOS_START }
+    MACH_START
+}
 
 // Both assemblers own their code and relocation tables. Borrow them for the
 // duration of the link so a module can be linked again without copying it.
@@ -232,6 +242,7 @@ fn mach_x64_site(code: Bytes, p: i64, kind: i64) -> bool {
 fn mach_code(
     mut image: Bytes, part: MachCode, m: MirMod, a: MachCode, body: i64,
     ro: i64, globals: Vec[i64], stubs: i64, slots: Vec[i64],
+    ios_exit_slot: i64, ios_write_slot: i64,
 ) -> str {
     let off = image.len()
     image.push_bytes(part.code)
@@ -255,7 +266,10 @@ fn mach_code(
             target = globals[id]
         } else if kind == A64_REL_EXT {
             // External IDs were checked when collecting imports.
-            target = stubs + mach_stub_size(a.x64) * (slots[id] - 1)
+            let slot = if id == A64_IOS_EXIT { ios_exit_slot }
+                else if id == A64_IOS_WRITE { ios_write_slot }
+                else { slots[id] }
+            target = stubs + mach_stub_size(a.x64) * (slot - 1)
         } else {
             return "unsupported Mach-O relocation kind " + str.from_i64(part.rel_kind[i])
         }
@@ -302,7 +316,7 @@ fn mach_bind(mut image: Bytes, imports: StrVec, flat_lookup: bool) {
 
 // Include the local entry symbol plus undefined imports. Both __stubs and
 // __got refer to these nlist_64 records through the indirect symbol table.
-fn mach_symbols(mut hdr: Bytes, mut image: Bytes, imports: StrVec, flat_lookup: bool) {
+fn mach_symbols(mut hdr: Bytes, mut image: Bytes, imports: StrVec, flat_lookup: bool, text_start: i64) {
     let n = imports.len()
     let symoff = image.len()
     var strings = Bytes.new()
@@ -311,7 +325,7 @@ fn mach_symbols(mut hdr: Bytes, mut image: Bytes, imports: StrVec, flat_lookup: 
     strings.push(0)
     image.push_u32_le(1)
     image.push_u32_le(0x010e) // N_SECT, section 1
-    image.push_u64_le(MACH_BASE + MACH_START)
+    image.push_u64_le(MACH_BASE + text_start)
     let undef_desc = if flat_lookup { 0x00000001 } else { 0x01000001 }
     var i = 0
     while i < n {
@@ -368,21 +382,30 @@ fn mach_emit_dylib(mut hdr: Bytes, dylib: str) {
     mach_pad(mut hdr, mach_align(hdr.len() + 1, 8))
 }
 
-fn mach_loader(mut hdr: Bytes, link_libs: StrVec) -> i64 {
+fn mach_loader(mut hdr: Bytes, link_libs: StrVec, platform: i64, text_start: i64, text_size: i64) -> i64 {
     mach_cmd(mut hdr, 0x0e, 32) // LC_LOAD_DYLINKER
     hdr.push_u32_le(12)
     hdr.push_str("/usr/lib/dyld")
     mach_pad(mut hdr, mach_align(hdr.len() + 1, 8))
 
     mach_cmd(mut hdr, 0x80000028, 24) // LC_MAIN
-    hdr.push_u64_le(MACH_START)
-    hdr.push_u64_le(16777216) // 16 MiB main stack
+    hdr.push_u64_le(text_start)
+    hdr.push_u64_le(if platform == MACH_PLATFORM_MACOS { 16777216 } else { 0 })
 
+    let minos = if platform == MACH_PLATFORM_MACOS { 0x000b0000 } else { 0x000f0000 }
     mach_cmd(mut hdr, 0x32, 24) // LC_BUILD_VERSION
-    hdr.push_u32_le(1) // PLATFORM_MACOS
-    hdr.push_u32_le(0x000b0000) // minimum macOS 11.0
-    hdr.push_u32_le(0x000b0000)
+    hdr.push_u32_le(platform)
+    hdr.push_u32_le(minos) // macOS 11.0 or iOS / iOS Simulator 15.0
+    hdr.push_u32_le(minos)
     hdr.push_u32_le(0)
+
+    if platform == MACH_PLATFORM_IOS {
+        mach_cmd(mut hdr, 0x2c, 24) // LC_ENCRYPTION_INFO_64
+        hdr.push_u32_le(text_start)
+        hdr.push_u32_le(text_size - text_start)
+        hdr.push_u32_le(0) // cryptid = 0 (unencrypted)
+        hdr.push_u32_le(0) // pad
+    }
 
     mach_cmd(mut hdr, 0x1b, 24) // LC_UUID
     let uuid = hdr.len()
@@ -452,7 +475,7 @@ fn mach_sign(mut image: Bytes, uuid: i64, text_size: i64, page_shift: i64) {
 
 fn mach_linkedit(
     mut hdr: Bytes, mut image: Bytes, imports: StrVec, link_libs: StrVec, rebases: Bytes,
-    vmaddr: i64, text_size: i64, page_shift: i64,
+    vmaddr: i64, text_size: i64, page_shift: i64, platform: i64, text_start: i64,
 ) -> str {
     let flat_lookup = link_libs.len() > 0
     let page_size = 1 << page_shift
@@ -468,8 +491,8 @@ fn mach_linkedit(
     hdr.push_u32_le(if imports.len() == 0 { 0 } else { bind })
     hdr.push_u32_le(image.len() - bind)
     mach_pad(mut hdr, hdr.len() + 24) // no weak binds, lazy binds or exports
-    mach_symbols(mut hdr, mut image, imports, flat_lookup)
-    let uuid = mach_loader(mut hdr, link_libs)
+    mach_symbols(mut hdr, mut image, imports, flat_lookup, text_start)
+    let uuid = mach_loader(mut hdr, link_libs, platform, text_start, text_size)
     let limit = image.len()
     let sig_size = 128 + 32 * (mach_align(limit, page_size) / page_size)
     if limit + sig_size > 0xffffffff { return "Mach-O image exceeds 32-bit file offsets" }
@@ -481,7 +504,7 @@ fn mach_linkedit(
     hdr.write_u64_le(segment + 32, mach_align(size, page_size))
     hdr.write_u64_le(segment + 48, size)
     hdr.write_u32_le(20, hdr.len() - 32)
-    if hdr.len() > MACH_START { return "load commands overlap entry point" }
+    if hdr.len() > text_start { return "load commands overlap entry point" }
     image.copy_from(0, hdr, 0, hdr.len())
     mach_sign(mut image, uuid, text_size, page_shift)
     if image.len() != limit + sig_size { return "incorrect code signature size" }
@@ -493,10 +516,21 @@ fn mach_error(mut a: MachCode, msg: str) -> Bytes {
     Bytes.new()
 }
 
-fn mach_link(m: MirMod, mut a: MachCode, start: MachCode, entry_fn: i64, init_fn: i64) -> Bytes {
+fn mach_intern_import(mut imports: StrVec, sym: str) -> i64 {
+    var i = 0
+    while i < imports.len() {
+        if str.eq(imports.get(i), sym) { return i + 1 }
+        i += 1
+    }
+    imports.push(sym)
+    imports.len()
+}
+
+fn mach_link(m: MirMod, mut a: MachCode, start: MachCode, entry_fn: i64, init_fn: i64, platform: i64) -> Bytes {
     let page_shift = if a.x64 { 12 } else { 14 }
     let page_size = 1 << page_shift
     let stub_size = mach_stub_size(a.x64)
+    let text_start = mach_text_start(platform)
     if a.code.len() == 0 || (!a.x64 && (a.code.len() & 3) != 0) { return mach_error(mut a, "empty or unaligned code") }
     if !mach_valid_fn(a, entry_fn) || entry_fn >= m.fn_ret_ty.len() {
         return mach_error(mut a, "missing or invalid entry function")
@@ -512,22 +546,32 @@ fn mach_link(m: MirMod, mut a: MachCode, start: MachCode, entry_fn: i64, init_fn
     // Each live symbol gets exactly one stub and one pointer, in use order.
     var slots = Vec[i64].zeroed(m.ext_syms.len())
     var imports = StrVec.new()
+    var need_ios_exit = false
+    var need_ios_write = false
     var i = 0
     while i < nrel {
         if mach_kind(a, i) == A64_REL_EXT {
             let id = a.rel_sym[i]
-            if id < 0 || id >= slots.len() { return mach_error(mut a, "invalid external symbol ID") }
-            if slots[id] == 0 {
-                let name = m.ext_syms.get(id)
-                if str.len(name) == 0 { return mach_error(mut a, "empty external symbol name") }
-                imports.push(mach_import(name, a.x64))
-                slots[id] = imports.len()
+            if id == A64_IOS_EXIT {
+                need_ios_exit = true
+            } else if id == A64_IOS_WRITE {
+                need_ios_write = true
+            } else {
+                if id < 0 || id >= slots.len() { return mach_error(mut a, "invalid external symbol ID") }
+                if slots[id] == 0 {
+                    let name = m.ext_syms.get(id)
+                    if str.len(name) == 0 { return mach_error(mut a, "empty external symbol name") }
+                    imports.push(mach_import(name, a.x64))
+                    slots[id] = imports.len()
+                }
             }
         }
         i += 1
     }
+    let ios_write_slot = if need_ios_write { mach_intern_import(mut imports, "_write") } else { 0 }
+    let ios_exit_slot = if need_ios_exit { mach_intern_import(mut imports, "__exit") } else { 0 }
     let n = imports.len()
-    let body = MACH_START + start.code.len()
+    let body = text_start + start.code.len()
     let stubs = body + a.code.len()
     let got = mach_align(stubs + stub_size * n, page_size)
     let ro = mach_align(got + n * 8, 32)
@@ -573,12 +617,12 @@ fn mach_link(m: MirMod, mut a: MachCode, start: MachCode, entry_fn: i64, init_fn
     let file_end = mach_align(data + data_size, page_size)
     let vm_end = mach_align(end, page_size)
     var image = Bytes.with_capacity(file_end + page_size)
-    mach_pad(mut image, MACH_START)
+    mach_pad(mut image, text_start)
     var startup_globals = Vec[i64].new()
     startup_globals.push(tls)
-    let start_err = mach_code(mut image, start, m, a, body, ro, startup_globals, stubs, slots)
+    let start_err = mach_code(mut image, start, m, a, body, ro, startup_globals, stubs, slots, ios_exit_slot, ios_write_slot)
     if str.len(start_err) > 0 { return mach_error(mut a, start_err) }
-    let code_err = mach_code(mut image, a, m, a, body, ro, globals, stubs, slots)
+    let code_err = mach_code(mut image, a, m, a, body, ro, globals, stubs, slots, ios_exit_slot, ios_write_slot)
     if str.len(code_err) > 0 { return mach_error(mut a, code_err) }
     if !mach_stubs(mut image, got, n, a.x64) { return mach_error(mut a, "GOT out of range") }
     mach_pad(mut image, ro)
@@ -615,7 +659,7 @@ fn mach_link(m: MirMod, mut a: MachCode, start: MachCode, entry_fn: i64, init_fn
     hdr.push_u32_le(0)
     mach_segment(mut hdr, "__PAGEZERO", 0, MACH_BASE, 0, 0, 0, 0, 0)
     mach_segment(mut hdr, "__TEXT", MACH_BASE, got, 0, got, 5, if n > 0 { 2 } else { 1 }, 0)
-    mach_section(mut hdr, "__TEXT", "__text", MACH_START, stubs - MACH_START, 4, 0x80000400, 0, 0)
+    mach_section(mut hdr, "__TEXT", "__text", text_start, stubs - text_start, 4, 0x80000400, 0, 0)
     if n > 0 {
         mach_section(mut hdr, "__TEXT", "__stubs", stubs, n * stub_size, if a.x64 { 0 } else { 2 }, 0x80000408, 0, stub_size)
     }
@@ -630,22 +674,28 @@ fn mach_link(m: MirMod, mut a: MachCode, start: MachCode, entry_fn: i64, init_fn
     mach_segment(mut hdr, "__DATA", MACH_BASE + data, vm_end - data, data, file_end - data, 3, sections, 0)
     if data_size > 0 { mach_section(mut hdr, "__DATA", "__data", data, data_size, 4, 0, 0, 0) }
     mach_section(mut hdr, "__DATA", "__bss", tls, end - tls, 6, 1, 0, 0)
-    let err = mach_linkedit(mut hdr, mut image, imports, m.link_libs, rebases, MACH_BASE + vm_end, got, page_shift)
+    let err = mach_linkedit(mut hdr, mut image, imports, m.link_libs, rebases, MACH_BASE + vm_end, got, page_shift, platform, text_start)
     if str.len(err) > 0 { return mach_error(mut a, err) }
     image
 }
 
-/// Resolve local labels and link a copy of the selected code. Returns an empty
-/// buffer with a diagnostic in a.error on failure. An init_fn of -1 omits
-/// the runtime initialization call.
-pub fn macho_link_bytes(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_fn: i64) -> Bytes {
+/// Resolve local labels and link a copy of the selected code for `platform`.
+/// Returns an empty buffer with a diagnostic in a.error on failure.
+pub fn macho_link_bytes_for(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_fn: i64, platform: i64) -> Bytes {
     if !a64_fix_labels(mut a) { return Bytes.new() }
     let returns_void = entry_fn >= 0 && entry_fn < m.fn_ret_ty.len() && m.fn_ret_ty[entry_fn] == MT_VOID
     let start = mach_arm64_start(entry_fn, init_fn, returns_void)
     var code = mach_arm64(a)
-    let image = mach_link(m, mut code, mach_arm64(start), entry_fn, init_fn)
+    let image = mach_link(m, mut code, mach_arm64(start), entry_fn, init_fn, platform)
     a.error = code.error
     image
+}
+
+/// Resolve local labels and link a copy of the selected code for macOS. Returns an empty
+/// buffer with a diagnostic in a.error on failure. An init_fn of -1 omits
+/// the runtime initialization call.
+pub fn macho_link_bytes(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_fn: i64) -> Bytes {
+    macho_link_bytes_for(m, mut a, entry_fn, init_fn, MACH_PLATFORM_MACOS)
 }
 
 /// Link x64 code with the same PIE, dyld and signing machinery as ARM64.
@@ -659,12 +709,38 @@ pub fn macho_x64_link_bytes(m: MirMod, mut a: X64Asm, entry_fn: i64, init_fn: i6
     let returns_void = entry_fn >= 0 && entry_fn < m.fn_ret_ty.len() && m.fn_ret_ty[entry_fn] == MT_VOID
     let start = mach_x64_start(entry_fn, init_fn, returns_void)
     var code = mach_x64(a)
-    let image = mach_link(m, mut code, mach_x64(start), entry_fn, init_fn)
+    let image = mach_link(m, mut code, mach_x64(start), entry_fn, init_fn, MACH_PLATFORM_MACOS)
     a.error = code.error
     image
 }
 
-/// Select Darwin ARM64 instructions from sharded MIR in parallel, link, sign, and write an executable.
+/// Select Darwin ARM64 instructions from sharded MIR in parallel for `platform`, link, sign, and write an executable.
+pub fn macho_codegen_shards_module_for(
+    m: MirMod,
+    shards: Vec[MirMod],
+    fids: Vec[i64],
+    starts: Vec[i64],
+    lens: Vec[i64],
+    entry_fn: i64,
+    init_fn: i64,
+    out_path: str,
+    platform: i64,
+) -> i64 with fs.Write {
+    var a = arm64_new()
+    a.ios = platform != MACH_PLATFORM_MACOS
+    if !arm64_codegen_from_shards(mut a, shards, fids, starts, lens, m.fn_entry_bb.len(), true, false) {
+        io.eprintln("error: Darwin ARM64 code generation failed: " + a.error)
+        return 0
+    }
+    let image = macho_link_bytes_for(m, mut a, entry_fn, init_fn, platform)
+    if image.len() == 0 {
+        io.eprintln("error: ARM64 Mach-O: " + a.error)
+        return 0
+    }
+    mach_write(image, out_path)
+}
+
+/// Select Darwin ARM64 instructions from sharded MIR in parallel, link, sign, and write a macOS executable.
 pub fn macho_codegen_shards_module(
     m: MirMod,
     shards: Vec[MirMod],
@@ -675,12 +751,19 @@ pub fn macho_codegen_shards_module(
     init_fn: i64,
     out_path: str
 ) -> i64 with fs.Write {
+    macho_codegen_shards_module_for(m, shards, fids, starts, lens, entry_fn, init_fn, out_path, MACH_PLATFORM_MACOS)
+}
+
+/// Select Darwin ARM64 instructions for `platform`, link, sign, and write an executable.
+/// Returns the file size in bytes on success, or zero after a diagnostic.
+pub fn macho_codegen_module_for(m: MirMod, entry_fn: i64, init_fn: i64, out_path: str, platform: i64) -> i64 with fs.Write {
     var a = arm64_new()
-    if !arm64_codegen_from_shards(mut a, shards, fids, starts, lens, m.fn_entry_bb.len(), true, false) {
+    a.ios = platform != MACH_PLATFORM_MACOS
+    if !arm64_codegen(mut a, m, true) {
         io.eprintln("error: Darwin ARM64 code generation failed: " + a.error)
         return 0
     }
-    let image = macho_link_bytes(m, mut a, entry_fn, init_fn)
+    let image = macho_link_bytes_for(m, mut a, entry_fn, init_fn, platform)
     if image.len() == 0 {
         io.eprintln("error: ARM64 Mach-O: " + a.error)
         return 0
@@ -688,20 +771,10 @@ pub fn macho_codegen_shards_module(
     mach_write(image, out_path)
 }
 
-/// Select Darwin ARM64 instructions, link, sign, and write an executable.
+/// Select Darwin ARM64 instructions, link, sign, and write a macOS executable.
 /// Returns the file size in bytes on success, or zero after a diagnostic.
 pub fn macho_codegen_module(m: MirMod, entry_fn: i64, init_fn: i64, out_path: str) -> i64 with fs.Write {
-    var a = arm64_new()
-    if !arm64_codegen(mut a, m, true) {
-        io.eprintln("error: Darwin ARM64 code generation failed: " + a.error)
-        return 0
-    }
-    let image = macho_link_bytes(m, mut a, entry_fn, init_fn)
-    if image.len() == 0 {
-        io.eprintln("error: ARM64 Mach-O: " + a.error)
-        return 0
-    }
-    mach_write(image, out_path)
+    macho_codegen_module_for(m, entry_fn, init_fn, out_path, MACH_PLATFORM_MACOS)
 }
 
 /// Select Darwin x64 instructions, link, sign, and write an executable.

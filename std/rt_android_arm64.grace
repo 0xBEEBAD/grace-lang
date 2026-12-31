@@ -1,0 +1,134 @@
+//! Android arm64 (AArch64) system call numbers, open flags and stat layout.
+
+pub const LINUX_ARM64: i64 = 1
+pub const LINUX_ANDROID: i64 = 1
+pub const O_DIRECTORY: i64 = 0x4000
+pub const O_NOFOLLOW: i64 = 0x8000
+pub const STAT_SIZE: i64 = 128
+pub const STAT_OFF_MODE: i64 = 16
+pub const STAT_OFF_UID: i64 = 24
+pub const STAT_OFF_SIZE: i64 = 48
+pub const STAT_OFF_MTIME: i64 = 88
+
+pub const SYS_READ: i64 = 63
+pub const SYS_WRITE: i64 = 64
+pub const SYS_CLOSE: i64 = 57
+pub const SYS_FSTAT: i64 = 80
+pub const SYS_LSEEK: i64 = 62
+pub const SYS_MMAP: i64 = 222
+pub const SYS_MPROTECT: i64 = 226
+pub const SYS_MUNMAP: i64 = 215
+pub const SYS_RT_SIGACTION: i64 = 134
+pub const SYS_IOCTL: i64 = 29
+pub const SYS_SCHED_YIELD: i64 = 124
+pub const SYS_MREMAP: i64 = 216
+pub const SYS_MADVISE: i64 = 233
+pub const SYS_NANOSLEEP: i64 = 101
+pub const SYS_GETPID: i64 = 172
+pub const SYS_GETEUID: i64 = 175
+pub const SYS_SENDFILE: i64 = 71
+pub const SYS_SOCKET: i64 = 198
+pub const SYS_CONNECT: i64 = 203
+pub const SYS_ACCEPT: i64 = 202
+pub const SYS_SENDTO: i64 = 206
+pub const SYS_RECVFROM: i64 = 207
+pub const SYS_SHUTDOWN: i64 = 210
+pub const SYS_BIND: i64 = 200
+pub const SYS_LISTEN: i64 = 201
+pub const SYS_GETSOCKNAME: i64 = 204
+pub const SYS_GETPEERNAME: i64 = 205
+pub const SYS_SETSOCKOPT: i64 = 208
+pub const SYS_GETSOCKOPT: i64 = 209
+pub const SYS_CLONE: i64 = 220
+pub const SYS_EXECVE: i64 = 221
+pub const SYS_EXIT: i64 = 93
+pub const SYS_WAIT4: i64 = 260
+pub const SYS_KILL: i64 = 129
+pub const SYS_FCNTL: i64 = 25
+pub const SYS_FLOCK: i64 = 32
+pub const SYS_FDATASYNC: i64 = 83
+pub const SYS_FSYNC: i64 = 82
+pub const SYS_FTRUNCATE: i64 = 46
+pub const SYS_GETCWD: i64 = 17
+pub const SYS_CHDIR: i64 = 49
+pub const SYS_GETTID: i64 = 178
+pub const SYS_FUTEX: i64 = 98
+pub const SYS_SCHED_GETAFFINITY: i64 = 123
+pub const SYS_GETDENTS64: i64 = 61
+pub const SYS_CLOCK_GETTIME: i64 = 113
+pub const SYS_EXIT_GROUP: i64 = 94
+pub const SYS_EPOLL_CTL: i64 = 21
+pub const SYS_INOTIFY_ADD_WATCH: i64 = 27
+pub const SYS_INOTIFY_RM_WATCH: i64 = 28
+pub const SYS_OPENAT: i64 = 56
+pub const SYS_NEWFSTATAT: i64 = 79
+pub const SYS_EPOLL_PWAIT: i64 = 22
+pub const SYS_ACCEPT4: i64 = 242
+pub const SYS_EVENTFD2: i64 = 19
+pub const SYS_EPOLL_CREATE1: i64 = 20
+pub const SYS_PIPE2: i64 = 59
+pub const SYS_INOTIFY_INIT1: i64 = 26
+pub const SYS_GETRANDOM: i64 = 278
+pub const SYS_IO_URING_SETUP: i64 = 425
+pub const SYS_IO_URING_ENTER: i64 = 426
+pub const SYS_IO_URING_REGISTER: i64 = 427
+pub const SYS_PPOLL: i64 = 73
+pub const SYS_FACCESSAT: i64 = 48
+pub const SYS_DUP3: i64 = 24
+pub const SYS_RENAMEAT: i64 = 38
+pub const SYS_MKDIRAT: i64 = 34
+pub const SYS_LINKAT: i64 = 37
+pub const SYS_UNLINKAT: i64 = 35
+pub const SYS_SYMLINKAT: i64 = 36
+pub const SYS_READLINKAT: i64 = 78
+pub const SYS_FCHMODAT: i64 = 53
+
+extern "C" {
+    fn getaddrinfo(node: i64, service: i64, hints: i64, res: i64) -> i64
+    fn freeaddrinfo(res: i64)
+}
+
+pub fn linux_set_thread_ptr(base: i64) -> i64 {
+    __cpu.set_thread_ptr(base)
+    0
+}
+
+// Android has no `/etc/resolv.conf`; delegate hostname lookup to Bionic's
+// netd-backed getaddrinfo (struct addrinfo LP64: flags=0, family=4, socktype=8,
+// protocol=12, addrlen=16, canonname=24, addr=32, next=40).
+pub fn linux_dns_fallback(host: str, ipv6: i64) -> Bytes {
+    let hp = __mem.ptr_of(host)
+    if hp == 0 || __mem.load_u8(hp, 0) == 0 { return Bytes.new() }
+    let hints = __mem.stack_alloc(48)
+    __mem.memset(hints, 0, 48)
+    let fam = if ipv6 != 0 { 10 } else { 2 } // AF_INET6=10, AF_INET=2
+    __mem.store_u32(hints, 4, fam)
+    __mem.store_u32(hints, 8, 1) // SOCK_STREAM
+    let res_ptr = __mem.stack_alloc(8)
+    __mem.store_i64(res_ptr, 0, 0)
+    let rc = (getaddrinfo(hp, 0, hints, res_ptr) << 32) >> 32
+    if rc != 0 { return Bytes.new() }
+    let head = __mem.load_i64(res_ptr, 0)
+    if head == 0 { return Bytes.new() }
+    var out = Bytes.with_capacity(if ipv6 != 0 { 32 } else { 16 })
+    var cur = head
+    var guard = 0
+    while cur != 0 && guard < 64 {
+        let cfam = __mem.load_i32(cur, 4)
+        let alen = __mem.load_u32(cur, 16)
+        let addr = __mem.load_i64(cur, 32)
+        if addr != 0 {
+            if ipv6 == 0 && cfam == 2 && alen >= 16 {
+                var i = 0
+                while i < 4 { out.push(__mem.load_u8(addr, 4 + i)); i += 1 }
+            } else if ipv6 != 0 && cfam == 10 && alen >= 28 {
+                var i = 0
+                while i < 16 { out.push(__mem.load_u8(addr, 8 + i)); i += 1 }
+            }
+        }
+        cur = __mem.load_i64(cur, 40)
+        guard += 1
+    }
+    freeaddrinfo(head)
+    out
+}

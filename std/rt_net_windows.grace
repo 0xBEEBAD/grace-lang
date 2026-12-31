@@ -830,6 +830,12 @@ pub fn os_net_resolvers() -> Bytes {
     lines
 }
 
+pub fn os_net_dns_fallback(host: str, ipv6: i64) -> Bytes {
+    let _ = host
+    let _ = ipv6
+    Bytes.new()
+}
+
 fn append_certificate(mut pem: Bytes, ctx: i64) {
     let encoded = __mem.load_i64(ctx, 8)
     let len = __mem.load_u32(ctx, 16)

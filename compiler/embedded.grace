@@ -79,6 +79,9 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "rt_common")       { return include_str("std/rt_common.grace") }
     if str.eq(name, "rt_darwin")       { return include_str("std/rt_darwin.grace") }
     if str.eq(name, "rt_darwin_fs")    { return include_str("std/rt_darwin_fs.grace") }
+    if str.eq(name, "rt_darwin_abi")   { return include_str("std/rt_darwin_abi.grace") }
+    if str.eq(name, "rt_darwin_ios")   { return include_str("std/rt_darwin_ios.grace") }
+    if str.eq(name, "rt_android_arm64") { return include_str("std/rt_android_arm64.grace") }
     if str.eq(name, "rt_linux_arm64")  { return include_str("std/rt_linux_arm64.grace") }
     if str.eq(name, "rt_linux_x64")    { return include_str("std/rt_linux_x64.grace") }
     if str.eq(name, "rt_net_darwin")   { return include_str("std/rt_net_darwin.grace") }

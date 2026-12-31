@@ -1,6 +1,7 @@
 //! Linux arm64 system call numbers, open flags and stat layout.
 
 pub const LINUX_ARM64: i64 = 1
+pub const LINUX_ANDROID: i64 = 0
 // The x86 values here would request O_DIRECT and O_LARGEFILE on arm64.
 pub const O_DIRECTORY: i64 = 0x4000
 pub const O_NOFOLLOW: i64 = 0x8000
@@ -86,4 +87,10 @@ pub const SYS_FCHMODAT: i64 = 53
 pub fn linux_set_thread_ptr(base: i64) -> i64 {
     __cpu.set_thread_ptr(base)
     0
+}
+
+pub fn linux_dns_fallback(host: str, ipv6: i64) -> Bytes {
+    let _ = host
+    let _ = ipv6
+    Bytes.new()
 }

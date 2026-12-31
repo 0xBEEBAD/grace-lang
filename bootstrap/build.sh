@@ -94,7 +94,9 @@ for f in examples/*.grace std/*.grace; do
     # Resolve virtual OS imports in platform sources against their own ABI.
     case "$f" in
         std/rt_windows*|std/rt_net_windows*) target=windows-x64 ;;
+        std/rt_android_arm64*) target=android-arm64 ;;
         std/rt_linux*|std/rt_net_linux*|std/rt_ui_gtk*|std/rt_fs_sys_time*) target=linux-x64 ;;
+        std/rt_darwin_ios*) target=ios-arm64 ;;
         std/rt_darwin*|std/rt_net_darwin*|std/rt_ui_appkit*) target=macos-arm64 ;;
         std/rt_web*|std/rt_ui_browser*|std/rt_ui_web*) target=web ;;
         std/rt_ui_*) target=linux-x64 ;;

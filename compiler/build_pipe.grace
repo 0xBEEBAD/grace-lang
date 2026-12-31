@@ -23,6 +23,12 @@ pub fn bp_host_triple() -> str {
         if str.eq(arch, "aarch64") { return "aarch64-pc-windows-gnu" }
         return "x86_64-pc-windows-gnu"
     }
+    if str.eq(os, "ios") {
+        return "aarch64-apple-ios"
+    }
+    if str.eq(os, "android") {
+        return "aarch64-linux-android"
+    }
     str.concat(arch, str.concat("-unknown-", os))
 }
 
@@ -83,8 +89,42 @@ pub fn bp_normalize_target(raw: str) -> str {
     if str.eq(t, "windows-arm64-msvc") || str.eq(t, "aarch64-windows-msvc") || str.eq(t, "aarch64-pc-windows-msvc") {
         return "aarch64-pc-windows-msvc"
     }
+    if str.eq(t, "ios-arm64") || str.eq(t, "ios-aarch64") || str.eq(t, "ios") ||
+        str.eq(t, "arm64-apple-ios") || str.eq(t, "aarch64-apple-ios") ||
+        str.eq(t, "arm64-ios") || str.eq(t, "aarch64-ios")
+    {
+        return "aarch64-apple-ios"
+    }
+    if str.eq(t, "ios-sim") || str.eq(t, "ios-simulator") ||
+        str.eq(t, "ios-sim-arm64") || str.eq(t, "ios-sim-aarch64") ||
+        str.eq(t, "ios-simulator-arm64") || str.eq(t, "ios-simulator-aarch64") ||
+        str.eq(t, "arm64-apple-ios-simulator") || str.eq(t, "aarch64-apple-ios-simulator") ||
+        str.eq(t, "arm64-apple-ios-sim") || str.eq(t, "aarch64-apple-ios-sim")
+    {
+        return "aarch64-apple-ios-simulator"
+    }
+    if str.eq(t, "android-arm64") || str.eq(t, "android-aarch64") || str.eq(t, "android") ||
+        str.eq(t, "aarch64-linux-android") || str.eq(t, "arm64-linux-android") ||
+        str.eq(t, "aarch64-unknown-linux-android") || str.eq(t, "aarch64-android") || str.eq(t, "arm64-android")
+    {
+        return "aarch64-linux-android"
+    }
 
     ""
+}
+
+pub fn bp_target_is_ios(triple: str) -> bool {
+    if str.eq(triple, "native") || str.len(triple) == 0 {
+        return str.eq(sys.os(), "ios")
+    }
+    str.contains(triple, "-ios")
+}
+
+pub fn bp_target_is_android(triple: str) -> bool {
+    if str.eq(triple, "native") || str.len(triple) == 0 {
+        return str.eq(sys.os(), "android")
+    }
+    str.contains(triple, "android")
 }
 
 pub fn bp_target_is_windows(triple: str) -> bool {

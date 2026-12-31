@@ -1184,8 +1184,12 @@ fn emit_terminator(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, cfg:
             a64_mov_imm(mut a, 0, 2)
             a64_symbol(mut a, 1, A64_REL_RO, ro, 0)
             a64_mov_imm(mut a, 2, m.ro_lens[ro])
-            a64_mov_imm(mut a, if a.darwin { 16 } else { 8 }, if a.darwin { 4 } else { 64 })
-            a64_emit(mut a, if a.darwin { 0xD4001001 } else { 0xD4000001 })
+            if a.ios {
+                a64_call(mut a, A64_IOS_WRITE, true, false)
+            } else {
+                a64_mov_imm(mut a, if a.darwin { 16 } else { 8 }, if a.darwin { 4 } else { 64 })
+                a64_emit(mut a, if a.darwin { 0xD4001001 } else { 0xD4000001 })
+            }
         }
         a64_exit(mut a, 101)
         return
@@ -1487,13 +1491,17 @@ fn emit_instruction(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid
             a.error = "unsupported Windows ARM64 syscall in " + m.fn_names.get(m.bb_fn[m.in_bb[iid]])
             return
         }
+        if a.ios {
+            a.error = "unsupported iOS ARM64 raw syscall in " + m.fn_names.get(m.bb_fn[m.in_bb[iid]])
+            return
+        }
         emit_syscall(mut a, m, ra, f, iid)
     } else if op >= MOP_ATOMIC_LOAD && op <= MOP_PAUSE {
         emit_atomic(mut a, m, ra, f, iid)
     } else if op == MOP_FIBER_SWAP {
         emit_fiber(mut a, m, ra, f, iid)
     } else if op == MOP_THREAD_PTR {
-        if a.windows || a.darwin { a64_mov(mut a, d, 28) }
+        if a.windows || a.darwin || a.android { a64_mov(mut a, d, 28) }
         else {
             a64_emit(mut a, 0xD53BD040 | d) // mrs xD, tpidr_el0
             if a.dynamic_tls { a64_mem(mut a, false, MW_I64, d, d, 16) }
@@ -1501,7 +1509,7 @@ fn emit_instruction(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid
         commit_reg(mut a, m, ra, f, dst, d)
     } else if op == MOP_SET_THREAD_PTR {
         let x = source(mut a, m, ra, f, m.in_a[iid], 4)
-        if a.windows || a.darwin { a64_mov(mut a, 28, x) }
+        if a.windows || a.darwin || a.android { a64_mov(mut a, 28, x) }
         else if a.dynamic_tls {
             a64_emit(mut a, 0xD53BD051) // mrs x17, tpidr_el0
             a64_mem(mut a, true, MW_I64, x, 17, 16)
@@ -2406,12 +2414,18 @@ pub fn arm64_codegen_from_shards(
         oi0 += 1
     }
 
+    let ios = a.ios
+    let android = a.android
+    let windows = a.windows
     var shard_asms = Vec[Arm64Asm].with_capacity(nw)
     var w: i64 = 0
     while w < nw {
         shard_asms.push(arm64_new())
         shard_asms[w].darwin = darwin
         shard_asms[w].dynamic_tls = dynamic_tls
+        shard_asms[w].ios = ios
+        shard_asms[w].android = android
+        shard_asms[w].windows = windows
         w += 1
     }
 

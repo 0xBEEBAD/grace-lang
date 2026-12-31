@@ -5,6 +5,7 @@
 use std.str
 use std.rt_core
 use std.rt_arch.{ARCH_ARM64}
+use std.rt_darwin_abi.{DARWIN_IS_IOS}
 use std.rt_alloc.{g_rt_argc, g_rt_argv, g_rt_envp, grace_rt_set_args, grace_alloc, grace_free}
 use std.rt_os.{os_write_all, os_exit, os_monotonic_ns, os_sleep_ns}
 use std.rt_common.{RT_I64_MAX}
@@ -774,7 +775,10 @@ pub fn grace_sys_arch() -> str {
     if ARCH_ARM64 == 0 { return dup_str("x86_64") }
     dup_str("aarch64")
 }
-pub fn grace_sys_os() -> str { dup_str("macos") }
+pub fn grace_sys_os() -> str {
+    if DARWIN_IS_IOS != 0 { return dup_str("ios") }
+    dup_str("macos")
+}
 
 pub fn grace_sys_cpu_count() -> i64 {
     let count = sysconf(SC_NPROCESSORS_ONLN)

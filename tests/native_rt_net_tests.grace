@@ -21,7 +21,7 @@ test "TCP loopback, empty accept queue, readiness, sliced send and half close" {
     var buf = Bytes.from_str("prefix")
     assert grace_net_fd_read_into(peer, mut buf, 10) == NET_WOULD_BLOCK
 
-    let backend = if sys.os() == "windows" { "wsapoll" } else if sys.os() == "macos" { "kqueue" } else { "epoll" }
+    let backend = if sys.os() == "windows" { "wsapoll" } else if sys.os() == "macos" || sys.os() == "ios" { "kqueue" } else { "epoll" }
     let el = grace_evloop_with_backend(backend)
     assert str.eq(grace_evloop_backend(el), backend)
     var tokens = Vec[i64].new()

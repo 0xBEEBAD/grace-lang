@@ -750,12 +750,55 @@ fn dns_next_txid() -> i64 {
     (__mem.load_u8(buf, 0) << 8) | __mem.load_u8(buf, 1)
 }
 
+fn dns_query_fallback(host: str, qtype: i64, mut out_records: StrVec) -> i64 {
+    if qtype != DNS_QTYPE_A && qtype != DNS_QTYPE_AAAA { return 0 }
+    let ipv6 = if qtype == DNS_QTYPE_AAAA { 1 } else { 0 }
+    let raw = os_net_dns_fallback(host, ipv6)
+    let stride = if ipv6 != 0 { 16 } else { 4 }
+    let n = raw.len() / stride
+    if n <= 0 {
+        if qtype == DNS_QTYPE_A { return -1 }
+        return 0
+    }
+    var first_ip: i64 = -1
+    var i: i64 = 0
+    while i < n {
+        let off = i * stride
+        if ipv6 == 0 {
+            let ip_net = raw[off] | (raw[off + 1] << 8) |
+                (raw[off + 2] << 16) | (raw[off + 3] << 24)
+            out_records.push(net_format_ipv4(ip_net))
+            if first_ip < 0 { first_ip = ip_net }
+        } else {
+            var sb = StringBuilder.with_capacity(40)
+            var gi: i64 = 0
+            while gi < 8 {
+                if gi > 0 { sb.push_byte(58) }
+                dns_format_hex_u16(mut sb, net_u16_be(raw, off + gi * 2))
+                gi += 1
+            }
+            out_records.push(sb.finish())
+        }
+        i += 1
+    }
+    if qtype == DNS_QTYPE_A { return first_ip }
+    n
+}
+
 fn dns_query_udp(host: str, qtype: i64, mut out_records: StrVec) -> i64 {
     os_net_init()
     let txid = dns_next_txid()
-    if txid < 0 { return -1 }
+    if txid < 0 { return dns_query_fallback(host, qtype, mut out_records) }
     let query = net_dns_build_query(host, qtype, txid)
-    if query.len() == 0 { return -1 }
+    if query.len() == 0 { return if qtype == DNS_QTYPE_A { -1 } else { 0 } }
+
+    let raw_conf = os_net_resolvers()
+    if raw_conf.len() == 0 {
+        let fb = dns_query_fallback(host, qtype, mut out_records)
+        if (qtype == DNS_QTYPE_A && fb >= 0) || (qtype != DNS_QTYPE_A && fb > 0) {
+            return fb
+        }
+    }
 
     let servers = dns_read_nameservers()
     let q_len = query.len()
@@ -798,8 +841,7 @@ fn dns_query_udp(host: str, qtype: i64, mut out_records: StrVec) -> i64 {
         grace_net_fd_close(fd)
     }
 
-    if qtype == DNS_QTYPE_A { return -1 }
-    0
+    dns_query_fallback(host, qtype, mut out_records)
 }
 
 /// Resolves `host` to a packed network-order IPv4 `u32` (returns `-1` on failure).

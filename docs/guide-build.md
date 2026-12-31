@@ -76,12 +76,18 @@ The default target is `native`. Use `--target` to select a different architectur
 | `linux-x64`, `linux-arm64` | ELF. Programs with live external calls use the GNU dynamic loader. |
 | `linux-x64-musl`, `linux-arm64-musl` | ELF. Programs with live external calls require the matching musl loader. |
 | `macos-x64`, `macos-arm64` | Mach-O for Intel or Apple Silicon, using macOS system libraries. |
+| `ios-arm64` | ARM64 Mach-O (`PLATFORM_IOS`, iOS 15.0+, `LC_ENCRYPTION_INFO_64`, ad-hoc signed 16 KiB pages, zero raw `svc` syscalls). Native UI is not supported yet. |
+| `ios-sim`, `ios-simulator` | ARM64 Mach-O (`PLATFORM_IOSSIMULATOR`, iOS 15.0+, runnable via `xcrun simctl spawn`). Native UI is not supported yet. |
+| `android-arm64` | ARM64 PIE ELF (`ET_DYN`, 64 KiB segment alignment for 4 KiB and 16 KiB page kernels). Syscall-only builds emit a self-relocating static PIE; live external calls or `-l` link eagerly via `/system/bin/linker64` and Bionic `libc.so`. Native UI is not supported yet. |
 | `windows-x64`, `windows-arm64` | PE executables. Grace appends `.exe` when needed. Windows desktop UI is deferred. |
 
 ```sh
 grace check main.grace --target linux-arm64-musl
 grace build main.grace --release --target linux-arm64-musl -o build/app-linux
 grace build main.grace --release --target macos-arm64 -o build/app-mac
+grace build main.grace --release --target ios-arm64 -o build/app-ios
+grace build main.grace --release --target ios-sim -o build/app-ios-sim
+grace build main.grace --release --target android-arm64 -o build/app-android
 grace build main.grace --release --target windows-x64 -o build/app.exe
 ```
 

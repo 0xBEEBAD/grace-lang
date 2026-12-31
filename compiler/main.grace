@@ -58,7 +58,8 @@ fn print_help() {
     println("    --supercompile           Effect-verified pure-program residualizer (142 B+ zero-libc ELF)")
     println("    --target <target>        Target: web, linux-x64, linux-arm64, linux-x64-musl,")
     println("                             linux-arm64-musl, macos-arm64, macos-x64, windows-x64,")
-    println("                             windows-arm64, wasm32, or a matching target triple")
+    println("                             windows-arm64, ios-arm64, ios-sim, android-arm64,")
+    println("                             wasm32, or a matching target triple")
     println("    --checked-arith          Enable signed integer overflow traps")
     println("    -l, --link-lib <lib>     Link a native shared library (adds DT_NEEDED / LC_LOAD_DYLIB)")
     println("    --no-ssr                 Skip static HTML SSR prerendering for `--target web`")
@@ -217,7 +218,7 @@ fn web_ssr_prerender(entry_path: str, out_dir: str, js_url: str, wasm_url: str) 
 // The compiler keeps its front-end state in globals, so a concurrent build
 // runs in a child compiler: `/proc/self/exe` survives an atomic self-update.
 fn web_self_exe() -> str with fs.Read {
-    if sys.os() == "linux" && fs.is_file("/proc/self/exe") { return "/proc/self/exe" }
+    if (sys.os() == "linux" || sys.os() == "android") && fs.is_file("/proc/self/exe") { return "/proc/self/exe" }
     if sys.os() == "windows" { return "" }
     let resolved = sys.find_in_path(sys.arg(0))
     if str.len(resolved) == 0 { return "" }
@@ -525,7 +526,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
 
     let norm_target = bp_normalize_target(raw_target)
     if str.len(norm_target) == 0 {
-        io.eprintln(str.concat("error: unknown target `", str.concat(raw_target, "`\n  supported: web, linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, macos-arm64, macos-x64, windows-x64, windows-arm64, or wasm32")))
+        io.eprintln(str.concat("error: unknown target `", str.concat(raw_target, "`\n  supported: web, linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, macos-arm64, macos-x64, windows-x64, windows-arm64, ios-arm64, ios-sim, android-arm64, or wasm32")))
         return 1
     }
 

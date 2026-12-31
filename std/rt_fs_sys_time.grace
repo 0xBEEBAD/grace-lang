@@ -2022,8 +2022,9 @@ pub fn grace_sys_arch() -> str {
     dup_str("x86_64")
 }
 
-/// Returns host operating system (`"linux"`).
+/// Returns host operating system (`"linux"` or `"android"`).
 pub fn grace_sys_os() -> str {
+    if LINUX_ANDROID != 0 { return dup_str("android") }
     dup_str("linux")
 }
 
@@ -2042,10 +2043,11 @@ pub fn grace_sys_chdir(dir: str) -> i64 {
     0
 }
 
-/// Returns temporary directory (`$TMPDIR` or `"/tmp"`).
+/// Returns temporary directory (`$TMPDIR`, `"/data/local/tmp"` on Android, or `"/tmp"`).
 pub fn grace_sys_temp_dir() -> str {
     let t = grace_sys_env("TMPDIR")
     if str.len(t) > 0 { return t }
+    if LINUX_ANDROID != 0 { return dup_str("/data/local/tmp") }
     dup_str("/tmp")
 }
 

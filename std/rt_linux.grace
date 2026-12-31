@@ -452,10 +452,30 @@ pub fn os_futex_wake(ptr: i64, count: i64) -> i64 {
 static mut g_linux_pthread_create: i64 = 0
 static mut g_linux_pthread_join: i64 = 0
 
+// On Android, dynamic PIEs keep Grace TLS in x28 so Bionic's tpidr_el0 is untouched.
+// Preserve Bionic's callee-saved x28 across the thread entry.
+fn android_pthread_start(h: i64) -> i64 {
+    let saved = __cpu.thread_ptr()
+    let result = __mem.call_fn_ptr1(__mem.load_i64(h, rt_common.RT_THREAD_OS_1), h)
+    let _ = linux_set_thread_ptr(saved)
+    result
+}
+
 // Thread records belong to rt_core. Linux uses words +24/+32 for the
 // stack mapping or +24 for pthread_t when libc manages the stack.
 pub fn os_thread_spawn(h: i64, entry: i64) -> i64 {
     if g_linux_pthread_create != 0 {
+        if LINUX_ANDROID != 0 {
+            __mem.store_i64(h, rt_common.RT_THREAD_OS_1, entry)
+            let rc = __mem.call_fn_ptr4(
+                g_linux_pthread_create,
+                h + rt_common.RT_THREAD_OS_0,
+                0,
+                __mem.addr_of(android_pthread_start),
+                h
+            )
+            return if (rc & 0xFFFFFFFF) == 0 { 1 } else { 0 }
+        }
         let rc = __mem.call_fn_ptr4(g_linux_pthread_create, h + rt_common.RT_THREAD_OS_0, 0, entry, h)
         return if (rc & 0xFFFFFFFF) == 0 { 1 } else { 0 }
     }
@@ -501,7 +521,9 @@ pub fn os_thread_join(h: i64) {
 pub fn os_fiber_init(top: i64, entry: i64) -> i64 {
     if LINUX_ARM64 != 0 {
         // x19..x30, then d8..d15. x30 is the first return PC.
+        // On Android, x28 holds Grace's TLS pointer (saved at slot offset 72).
         let sp = top - 160
+        if LINUX_ANDROID != 0 { __mem.store_i64(sp, 72, __cpu.thread_ptr()) }
         __mem.store_i64(sp, 88, entry)
         return sp
     }

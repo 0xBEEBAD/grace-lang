@@ -19,7 +19,9 @@ test "std.net TCP methods and automatic event backend" {
     let backend = grace_evloop_backend(el)
     if sys.os() == "linux" {
         assert str.eq(backend, "io_uring") || str.eq(backend, "epoll")
-    } else if sys.os() == "macos" {
+    } else if sys.os() == "android" {
+        assert backend == "epoll"
+    } else if sys.os() == "macos" || sys.os() == "ios" {
         assert backend == "kqueue"
     } else {
         assert sys.os() == "windows" && backend == "wsapoll"

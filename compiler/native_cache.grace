@@ -114,7 +114,7 @@ fn bg_identity_worker() -> i64 with fs.Read {
 pub fn native_cache_prefetch_identity() with fs.Read {
     if str.len(compiler_digest) > 0 || g_bg_id_started != 0 { return }
     if sys.cpu_count() <= 1 { return }
-    let linux = sys.os() == "linux"
+    let linux = sys.os() == "linux" || sys.os() == "android"
     let exe = if linux { "/proc/self/exe" } else { launcher_path() }
     if str.len(exe) == 0 { return }
     let size = fs.file_size(exe)
@@ -148,7 +148,7 @@ fn compiler_identity() -> str with fs.Read {
     if g_bg_id_started != 0 { native_cache_await_identity() }
     if str.len(compiler_digest) > 0 { return compiler_digest }
     // /proc identifies the running image even after an atomic self-update.
-    let linux = sys.os() == "linux"
+    let linux = sys.os() == "linux" || sys.os() == "android"
     let exe = if linux { "/proc/self/exe" } else { launcher_path() }
     if str.len(exe) == 0 { return "" }
     let size = fs.file_size(exe)

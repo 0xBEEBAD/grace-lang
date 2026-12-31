@@ -43,7 +43,7 @@ pub fn arch() -> str {
     __rt.sys_arch()
 }
 
-/// Returns the host operating system (`"linux"`, `"macos"`, or `"windows"`).
+/// Returns the host operating system (`"linux"`, `"macos"`, `"ios"`, `"android"`, `"windows"`, or `"web"`).
 pub fn os() -> str {
     __rt.sys_os()
 }

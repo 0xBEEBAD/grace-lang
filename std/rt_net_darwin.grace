@@ -3,6 +3,7 @@
 //! can be consumed directly as 64-bit words.
 
 use std.str
+use std.rt_darwin_abi.{darwin_dns_fallback}
 use std.rt_os.*
 use std.rt_common.*
 use std.rt_alloc.*
@@ -586,6 +587,10 @@ pub fn os_net_hosts() -> Bytes {
 
 pub fn os_net_resolvers() -> Bytes {
     os_net_read_file("/etc/resolv.conf")
+}
+
+pub fn os_net_dns_fallback(host: str, ipv6: i64) -> Bytes {
+    darwin_dns_fallback(host, ipv6)
 }
 
 // kqueue keeps a separate knote for each (fd, filter). Keep sockets level

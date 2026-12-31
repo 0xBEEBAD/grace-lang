@@ -170,8 +170,14 @@ pub fn native_compile(
     // .gmeta interfaces omit bodies, so they cannot be used for MIR lowering.
     let root = parse_program_for_target(path, src, false, "mir", target)
     let t_parse1 = if prof { time.now_ns() } else { 0 }
-    if g_mod_by_key.contains("std.ui") && target_windows(target) {
-        io.eprintln("error: Windows desktop UI is not supported")
+    if g_mod_by_key.contains("std.ui") && target_ui_unsupported(target) {
+        if target_windows(target) {
+            io.eprintln("error: Windows desktop UI is not supported")
+        } else if target_ios(target) {
+            io.eprintln("error: iOS native UI is not supported")
+        } else {
+            io.eprintln("error: Android native UI is not supported")
+        }
         return false
     }
     let srv_fns = native_count_server_fns(root)
@@ -210,7 +216,9 @@ pub fn native_compile(
     var slens = Vec[i64].new()
     var sowner = Vec[i64].new()
     var lowered_sharded = false
-    let supports_sharded = target == NATIVE_LINUX_X64 || target == NATIVE_MAC_ARM64 || target == NATIVE_LINUX_ARM64
+    let supports_sharded = target == NATIVE_LINUX_X64 || target == NATIVE_MAC_ARM64 ||
+        target == NATIVE_LINUX_ARM64 || target == NATIVE_IOS_ARM64 ||
+        target == NATIVE_IOS_SIM || target == NATIVE_ANDROID_ARM64
     if !emit_mir && supports_sharded {
         lowered_sharded = mir_lower_module_sharded(root, checked, tests, mut m, mut shards, mut sowner)
         if lowered_sharded {
@@ -224,7 +232,7 @@ pub fn native_compile(
         mir_add_link_lib(mut m, extra_libs.get(lli))
         lli += 1
     }
-    let mir_arch = if target == NATIVE_MAC_ARM64 || target == NATIVE_LINUX_ARM64 || target == NATIVE_WINDOWS_ARM64 {
+    let mir_arch = if target_arm64(target) {
         MIR_ARCH_ARM64
     } else if target == NATIVE_WEB {
         MIR_ARCH_WASM
@@ -313,6 +321,12 @@ pub fn native_compile(
                 ) > 0
             } else if target == NATIVE_MAC_ARM64 {
                 ok = macho_codegen_shards_module(m, shards, sfids, sstarts, slens, entry, init, tmp) > 0
+            } else if target == NATIVE_IOS_ARM64 {
+                ok = macho_codegen_shards_module_for(m, shards, sfids, sstarts, slens, entry, init, tmp, MACH_PLATFORM_IOS) > 0
+            } else if target == NATIVE_IOS_SIM {
+                ok = macho_codegen_shards_module_for(m, shards, sfids, sstarts, slens, entry, init, tmp, MACH_PLATFORM_IOSSIMULATOR) > 0
+            } else if target == NATIVE_ANDROID_ARM64 {
+                ok = arm64_elf_codegen_shards_module_android(m, shards, sfids, sstarts, slens, entry, init, tmp) > 0
             } else {
                 ok = arm64_elf_codegen_shards_module_ex(m, shards, sfids, sstarts, slens, entry, init, tmp, str.ends_with(triple, "-musl")) > 0
             }
@@ -337,6 +351,12 @@ pub fn native_compile(
             ok = macho_x64_codegen_module(m, entry, init, tmp) > 0
         } else if target == NATIVE_MAC_ARM64 {
             ok = macho_codegen_module(m, entry, init, tmp) > 0
+        } else if target == NATIVE_IOS_ARM64 {
+            ok = macho_codegen_module_for(m, entry, init, tmp, MACH_PLATFORM_IOS) > 0
+        } else if target == NATIVE_IOS_SIM {
+            ok = macho_codegen_module_for(m, entry, init, tmp, MACH_PLATFORM_IOSSIMULATOR) > 0
+        } else if target == NATIVE_ANDROID_ARM64 {
+            ok = arm64_elf_codegen_module_android(m, entry, init, tmp) > 0
         } else if target == NATIVE_LINUX_ARM64 {
             ok = arm64_elf_codegen_module_ex(m, entry, init, tmp, str.ends_with(triple, "-musl")) > 0
         } else if target == NATIVE_LINUX_X64 {

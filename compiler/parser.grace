@@ -5048,7 +5048,7 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
         }
         if str.eq(mode_key, "mir") {
             let _ = discover_module_dfs("std.rt_core", entry_dir, mut dm)
-            if g_mod_by_key.contains("std.ui") && !target_windows(target) {
+            if g_mod_by_key.contains("std.ui") && !target_ui_unsupported(target) {
                 let _ = discover_module_dfs("std.rt_ui_core", entry_dir, mut dm)
                 let _ = discover_module_dfs("std.rt_ui_reactive", entry_dir, mut dm)
                 let _ = discover_module_dfs("std.rt_ui_router", entry_dir, mut dm)
@@ -5119,7 +5119,7 @@ pub fn parse_program_for_target(entry_path: str, entry_src: str, allow_gmeta: bo
 
     if str.eq(mode_key, "mir") {
         let _ = ensure_module_loaded("std.rt_core", entry_dir)
-        if g_mod_by_key.contains("std.ui") && !target_windows(target) {
+        if g_mod_by_key.contains("std.ui") && !target_ui_unsupported(target) {
             let _ = ensure_module_loaded("std.rt_ui_core", entry_dir)
             let _ = ensure_module_loaded("std.rt_ui_reactive", entry_dir)
             let _ = ensure_module_loaded("std.rt_ui_router", entry_dir)
