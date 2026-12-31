@@ -233,32 +233,53 @@ test "SQLite CLI round trip preserves schema constraints, overflow values and he
 }
 
 // The shell exposes SQLITE_FCNTL_RESERVE_BYTES on recent SQLite builds.
+// Note: sqlite3 exits 0 even on "Error: unknown file-control: reserve_bytes",
+// so check both empty stderr and the echoed reservation count.
 fn has_reserve_bytes() -> bool {
     let cli = sys.find_in_path("sqlite3")
     if str.len(cli) == 0 { return false }
     var argv = StrVec.new()
     argv.push(cli)
     argv.push(":memory:")
-    argv.push(".filectrl reserve_bytes")
-    sys.exec_capture(argv) == 0
+    argv.push(".filectrl reserve_bytes 12")
+    sys.exec_capture(argv) == 0 && str.len(str.trim(sys.last_stderr())) == 0 && str.trim(sys.last_stdout()) == "12"
 }
 
 fn reserved_fixture(size: i64, reserved: i64) -> str with fs.Read {
     let path = temp_db()
-    var argv = StrVec.new()
-    argv.push(sys.find_in_path("sqlite3"))
-    argv.push(path)
-    argv.push("PRAGMA page_size=" + str.from_i64(size))
-    argv.push(".filectrl reserve_bytes " + str.from_i64(reserved))
-    argv.push("CREATE TABLE t(id INTEGER PRIMARY KEY, body BLOB);
+    // 1. Populate the database with the requested page size and auto_vacuum disabled.
+    var argv1 = StrVec.new()
+    argv1.push(sys.find_in_path("sqlite3"))
+    argv1.push(path)
+    argv1.push("PRAGMA auto_vacuum=NONE; PRAGMA page_size=" + str.from_i64(size) + ";
+        CREATE TABLE t(id INTEGER PRIMARY KEY, body BLOB);
         CREATE INDEX by_body ON t(body);
         WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<24)
         INSERT INTO t SELECT i,randomblob(5000+i) FROM seq;
-        CREATE TABLE keep(v TEXT UNIQUE); INSERT INTO keep VALUES('untouched');
+        CREATE TABLE keep(v TEXT UNIQUE); INSERT INTO keep VALUES('untouched');")
+    assert(sys.exec_capture(argv1) == 0, "reserve fixture init: " + sys.last_stderr())
+    // 2. Apply SQLITE_FCNTL_RESERVE_BYTES via VACUUM (required by SQLite <3.45),
+    //    then allocate and drop a spare table so the database carries a non-empty freelist.
+    var argv2 = StrVec.new()
+    argv2.push(sys.find_in_path("sqlite3"))
+    argv2.push("-cmd")
+    argv2.push(".filectrl reserve_bytes " + str.from_i64(reserved))
+    argv2.push(path)
+    argv2.push("VACUUM;
         CREATE TABLE spare(v); INSERT INTO spare VALUES(zeroblob(12000)); DROP TABLE spare;")
-    assert(sys.exec_capture(argv) == 0, "reserve fixture: " + sys.last_stderr())
+    assert(sys.exec_capture(argv2) == 0, "reserve fixture vacuum: " + sys.last_stderr())
     let image = fs.read_bytes(path)
-    assert(image.read_u16_be(16) == size && image[20] == reserved && image.read_u32_be(36) > 0, "page layout")
+    let got_size = image.read_u16_be(16)
+    let got_res = image[20]
+    let got_free = image.read_u32_be(36)
+    if got_size != size || got_res != reserved || got_free <= 0 {
+        println("reserve_fixture mismatch: size=" + str.from_i64(got_size) +
+            " reserved=" + str.from_i64(got_res) +
+            " freelist=" + str.from_i64(got_free) +
+            " stdout=" + sys.last_stdout() +
+            " stderr=" + sys.last_stderr())
+    }
+    assert(got_size == size && got_res == reserved && got_free > 0, "page layout")
     path
 }
 
