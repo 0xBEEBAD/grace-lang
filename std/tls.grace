@@ -152,22 +152,37 @@ const TLS_CERT_FILE_LIMIT: i64 = 1048576
 const TLS_KEY_FILE_LIMIT: i64  = 65536
 
 /// Decodes all PEM blocks matching `label`, returning `-1` if any matching block is truncated or has invalid base64.
+fn pem_find_header(buf: Bytes, hdr: str, hlen: i64, start: i64) -> i64 {
+    let n = buf.len()
+    var pos = start
+    while pos + hlen <= n {
+        let hit = buf.find_byte(45, pos) // '-' via SIMD/SWAR memchr
+        if hit < 0 || hit + hlen > n { return -1 }
+        if buf.slice_eq_str(hit, hlen, hdr) { return hit }
+        pos = hit + 1
+    }
+    -1
+}
+
 fn pem_extract_blocks_strict(pem: str, label: str, mut der_out: Bytes, mut offs: Vec, mut lens: Vec) -> i64 {
     let begin_hdr = str.concat("-----BEGIN ", str.concat(label, "-----"))
     let end_hdr = str.concat("-----END ", str.concat(label, "-----"))
-    let plen = str.len(pem)
+    let blen = str.len(begin_hdr)
+    let elen = str.len(end_hdr)
+    let pem_bytes = Bytes.from_str(pem)
+    let plen = pem_bytes.len()
     var pos: i64 = 0
     var count: i64 = 0
     while pos < plen {
-        let bidx = str.find_from(pem, begin_hdr, pos)
+        let bidx = pem_find_header(pem_bytes, begin_hdr, blen, pos)
         if bidx < 0 { break }
-        let body_start = bidx + str.len(begin_hdr)
-        let eidx = str.find_from(pem, end_hdr, body_start)
+        let body_start = bidx + blen
+        let eidx = pem_find_header(pem_bytes, end_hdr, elen, body_start)
         if eidx < 0 { return -1 }
         var b64_sb = StringBuilder.with_capacity(eidx - body_start)
         var i = body_start
         while i < eidx {
-            let ch = str.byte_at(pem, i)
+            let ch = pem_bytes[i]
             if ch != 10 && ch != 13 && ch != 32 && ch != 9 {
                 b64_sb.push_byte(ch)
             }
@@ -181,7 +196,7 @@ fn pem_extract_blocks_strict(pem: str, label: str, mut der_out: Bytes, mut offs:
         lens.push(dec.len())
         der_out.push_bytes(dec)
         count += 1
-        pos = eidx + str.len(end_hdr)
+        pos = eidx + elen
     }
     count
 }
@@ -190,20 +205,23 @@ fn pem_extract_blocks_strict(pem: str, label: str, mut der_out: Bytes, mut offs:
 fn pem_extract_blocks(pem: str, label: str, mut der_out: Bytes, mut offs: Vec, mut lens: Vec) -> i64 {
     let begin_hdr = str.concat("-----BEGIN ", str.concat(label, "-----"))
     let end_hdr = str.concat("-----END ", str.concat(label, "-----"))
-    let plen = str.len(pem)
+    let blen = str.len(begin_hdr)
+    let elen = str.len(end_hdr)
+    let pem_bytes = Bytes.from_str(pem)
+    let plen = pem_bytes.len()
     var pos: i64 = 0
     var count: i64 = 0
     while pos < plen {
-        let bidx = str.find_from(pem, begin_hdr, pos)
+        let bidx = pem_find_header(pem_bytes, begin_hdr, blen, pos)
         if bidx < 0 { break }
-        let body_start = bidx + str.len(begin_hdr)
-        let eidx = str.find_from(pem, end_hdr, body_start)
+        let body_start = bidx + blen
+        let eidx = pem_find_header(pem_bytes, end_hdr, elen, body_start)
         if eidx < 0 { break }
         // Strip ASCII whitespace (\r, \n, ' ', '\t') from base64 payload
         var b64_sb = StringBuilder.with_capacity(eidx - body_start)
         var i = body_start
         while i < eidx {
-            let ch = str.byte_at(pem, i)
+            let ch = pem_bytes[i]
             if ch != 10 && ch != 13 && ch != 32 && ch != 9 {
                 b64_sb.push_byte(ch)
             }
@@ -216,7 +234,7 @@ fn pem_extract_blocks(pem: str, label: str, mut der_out: Bytes, mut offs: Vec, m
             der_out.push_bytes(dec)
             count += 1
         }
-        pos = eidx + str.len(end_hdr)
+        pos = eidx + elen
     }
     count
 }

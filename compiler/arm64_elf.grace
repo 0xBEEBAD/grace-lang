@@ -12,6 +12,7 @@ const BASE: i64 = 0x400000
 const PAGE: i64 = 65536
 const PLT_HEADER: i64 = 32
 const PLT_ENTRY: i64 = 16
+const PLT_ENTRY_ANDROID: i64 = 12
 
 fn align_up(n: i64, alignment: i64) -> i64 {
     (n + alignment - 1) & -alignment
@@ -178,6 +179,24 @@ fn emit_plt(mut elf: Bytes, base: i64, got_vaddr: i64, count: i64) -> bool {
     true
 }
 
+// Android Bionic always binds eagerly (DF_BIND_NOW), so omit dead PLT0 and
+// emit direct 3-instruction 12-byte GOT stubs matching Mach-O __stubs.
+fn emit_plt_android(mut elf: Bytes, base: i64, got_vaddr: i64, count: i64) -> bool {
+    var i = 0
+    while i < count {
+        let slot_vaddr = got_vaddr + 24 + i * 8
+        let pc_vaddr = base + elf.len()
+        let pages = (slot_vaddr >> 12) - (pc_vaddr >> 12)
+        if pages < 0 || pages >= 1048576 { return false }
+        let lo = slot_vaddr & 4095
+        elf.push_u32_le(0x90000010 | ((pages & 3) << 29) | ((pages >> 2) << 5)) // adrp x16
+        elf.push_u32_le(0xF9400210 | ((lo >> 3) << 10)) // ldr x16, [x16, #lo]
+        elf.push_u32_le(0xD61F0200)                     // br x16
+        i += 1
+    }
+    true
+}
+
 fn dyn_entry(mut buf: Bytes, tag: i64, value: i64) {
     buf.push_u64_le(tag)
     buf.push_u64_le(value)
@@ -193,13 +212,14 @@ fn dyn_string(mut buf: Bytes, name: str) -> i64 {
 // Raw clone would share the caller's libc thread pointer. Supply the Linux
 // runtime with callable PLT addresses only if it uses threads and the image
 // already needs a loader. Static images keep the zero-valued hooks.
-fn bind_thread_hook(m: MirMod, mut imports: StrVec, mut values: Vec[i64], name: str, base: i64, plt: i64) -> i64 {
+fn bind_thread_hook(m: MirMod, mut imports: StrVec, mut values: Vec[i64], name: str, base: i64,
+                    plt: i64, plt_hdr: i64, plt_ent: i64) -> i64 {
     let id = m.glob_name_map.get_or("gm_std_rt_ulinux__g_linux_" + name, -1)
     if id < 0 { return -1 }
     var i = 0
     while i < imports.len() && !str.eq(imports.get(i), name) { i += 1 }
     if i == imports.len() { imports.push(name) }
-    values[id] = base + plt + PLT_HEADER + i * PLT_ENTRY
+    values[id] = base + plt + plt_hdr + i * plt_ent
     id
 }
 
@@ -416,7 +436,7 @@ fn valid_ro(m: MirMod, id: i64) -> bool {
 // Append one code buffer and patch its copy in the ELF. The input buffers
 // remain reusable. Both _start and the selected functions use MIR symbol IDs.
 fn append_code(mut elf: Bytes, part: Arm64Asm, m: MirMod, a: Arm64Asm, base: i64,
-               text: i64, ro: i64, globals: Vec[i64], plt: i64, slots: Vec[i64]) -> str {
+               text: i64, ro: i64, globals: Vec[i64], plt: i64, plt_hdr: i64, plt_ent: i64, slots: Vec[i64]) -> str {
     let count = part.rel_pos.len()
     let off = elf.len()
     elf.push_bytes(part.code)
@@ -441,7 +461,7 @@ fn append_code(mut elf: Bytes, part: Arm64Asm, m: MirMod, a: Arm64Asm, base: i64
             if sym < 0 || sym >= globals.len() { return "invalid global ID " + str.from_i64(sym) }
             target = globals[sym]
         } else if kind == A64_REL_EXT {
-            target = plt + PLT_HEADER + (slots[sym] - 1) * PLT_ENTRY
+            target = plt + plt_hdr + (slots[sym] - 1) * plt_ent
         } else {
             return "unknown relocation kind " + str.from_i64(kind)
         }
@@ -541,14 +561,16 @@ fn arm64_elf_link_bytes_inner(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_fn
     var values = Vec[i64].with_capacity(n)
     i = 0
     while i < n { values.push(m.glob_init_i64[i]); i += 1 }
+    let plt_hdr = if android { 0 } else { PLT_HEADER }
+    let plt_ent = if android { PLT_ENTRY_ANDROID } else { PLT_ENTRY }
     var gid_pc = -1
     var gid_pj = -1
     if dynamic {
-        gid_pc = bind_thread_hook(m, mut imports, mut values, "pthread_create", base, plt)
-        gid_pj = bind_thread_hook(m, mut imports, mut values, "pthread_join", base, plt)
+        gid_pc = bind_thread_hook(m, mut imports, mut values, "pthread_create", base, plt, plt_hdr, plt_ent)
+        gid_pj = bind_thread_hook(m, mut imports, mut values, "pthread_join", base, plt, plt_hdr, plt_ent)
     }
     let has_plt = dynamic && imports.len() > 0
-    let rx_end = if has_plt { plt + PLT_HEADER + PLT_ENTRY * imports.len() } else { text_end }
+    let rx_end = if has_plt { plt + plt_hdr + plt_ent * imports.len() } else { text_end }
     let has_ro = m.rodata.len() > 0 || dynamic || static_rel_count > 0
     let rx_last_vpage = (base + rx_end - 1) & -PAGE
     let ro_off = if has_ro { align_up(rx_end, 16) } else { rx_end }
@@ -645,7 +667,7 @@ fn arm64_elf_link_bytes_inner(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_fn
     elf.push_u64_le(16)
 
     pad_to(mut elf, start_off)
-    let start_err = append_code(mut elf, start, m, a, base, base + text_off, ro_vaddr, globals, base + plt, slots)
+    let start_err = append_code(mut elf, start, m, a, base, base + text_off, ro_vaddr, globals, base + plt, plt_hdr, plt_ent, slots)
     if str.len(start_err) != 0 { return link_error(mut a, start_err) }
     if static_rel_count > 0 {
         let bsite = start_off + bias_pos
@@ -658,11 +680,16 @@ fn arm64_elf_link_bytes_inner(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_fn
         }
     }
     pad_to(mut elf, text_off)
-    let text_err = append_code(mut elf, a, m, a, base, base + text_off, ro_vaddr, globals, base + plt, slots)
+    let text_err = append_code(mut elf, a, m, a, base, base + text_off, ro_vaddr, globals, base + plt, plt_hdr, plt_ent, slots)
     if str.len(text_err) != 0 { return link_error(mut a, text_err) }
     if has_plt {
         pad_to(mut elf, plt)
-        if !emit_plt(mut elf, base, got_vaddr, imports.len()) { return link_error(mut a, "GOT exceeds ADRP range") }
+        let plt_ok = if android {
+            emit_plt_android(mut elf, base, got_vaddr, imports.len())
+        } else {
+            emit_plt(mut elf, base, got_vaddr, imports.len())
+        }
+        if !plt_ok { return link_error(mut a, "GOT exceeds ADRP range") }
     }
     if ro_end > ro_off {
         pad_to(mut elf, ro_off)

@@ -272,6 +272,7 @@ test "Android ARM64 dynamic PIE emits linker64, libc.so/libdl.so, BIND_NOW/PIE f
     var interp_sz = 0
     var dyn_off = -1
     var dyn_sz = 0
+    var rx_filesz = 0
     var ro_off = -1
     var ro_vaddr = -1
     var i = 0
@@ -285,6 +286,8 @@ test "Android ARM64 dynamic PIE emits linker64, libc.so/libdl.so, BIND_NOW/PIE f
         } else if ptype == 2 {
             dyn_off = elf.read_u64_le(ph + 8)
             dyn_sz = elf.read_u64_le(ph + 32)
+        } else if ptype == 1 && elf.read_u32_le(ph + 4) == 5 {
+            rx_filesz = elf.read_u64_le(ph + 32)
         } else if ptype == 1 && elf.read_u32_le(ph + 4) == 4 {
             ro_off = elf.read_u64_le(ph + 8)
             ro_vaddr = elf.read_u64_le(ph + 16)
@@ -294,6 +297,13 @@ test "Android ARM64 dynamic PIE emits linker64, libc.so/libdl.so, BIND_NOW/PIE f
     assert interp_off > 0 && interp_sz == 21
     assert elf.slice_eq_str(interp_off, 20, "/system/bin/linker64")
     assert dyn_off > 0 && dyn_sz > 0
+    // Verify 3 direct 12-byte GOT stubs (no dead 32-byte PLT0): adrp x16; ldr x16, [x16, #lo]; br x16.
+    let plt_start = rx_filesz - 3 * 12
+    assert((elf.read_u32_le(plt_start) & 0x9F00001F) == 0x90000010)
+    assert((elf.read_u32_le(plt_start + 4) & 0xFFC003FF) == 0xF9400210)
+    assert elf.read_u32_le(plt_start + 8) == 0xD61F0200
+    assert elf.read_u32_le(plt_start + 20) == 0xD61F0200
+    assert elf.read_u32_le(plt_start + 32) == 0xD61F0200
 
     var flags_val = 0
     var flags1_val = 0

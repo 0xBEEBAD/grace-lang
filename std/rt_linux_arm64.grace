@@ -94,3 +94,5 @@ pub fn linux_dns_fallback(host: str, ipv6: i64) -> Bytes {
     let _ = ipv6
     Bytes.new()
 }
+
+pub fn linux_system_ca() -> str { "" }

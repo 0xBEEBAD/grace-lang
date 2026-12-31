@@ -3,7 +3,7 @@
 //! can be consumed directly as 64-bit words.
 
 use std.str
-use std.rt_darwin_abi.{darwin_dns_fallback}
+use std.rt_darwin_abi.{DARWIN_IS_IOS, darwin_dns_fallback}
 use std.rt_os.*
 use std.rt_common.*
 use std.rt_alloc.*
@@ -39,6 +39,7 @@ extern "C" {
 }
 
 pub const OS_NET_REUSEPORT: i64 = 1
+pub const OS_NET_HAS_DNS_FALLBACK: i64 = DARWIN_IS_IOS
 
 const READABLE: i64 = 1
 const WRITABLE: i64 = 2

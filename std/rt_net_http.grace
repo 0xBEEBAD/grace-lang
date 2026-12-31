@@ -528,9 +528,8 @@ fn dns_lookup_hosts(host: str, mut out: StrVec) -> i64 {
     dns_lookup_hosts_type(host, DNS_QTYPE_A, mut out)
 }
 
-fn dns_read_nameservers() -> StrVec {
+fn dns_parse_nameservers(raw: Bytes) -> StrVec {
     var servers = StrVec.with_capacity(4)
-    let raw = os_net_resolvers()
     if raw.len() > 0 {
         let lines = str.lines(raw.to_str())
         var i: i64 = 0
@@ -785,22 +784,7 @@ fn dns_query_fallback(host: str, qtype: i64, mut out_records: StrVec) -> i64 {
     n
 }
 
-fn dns_query_udp(host: str, qtype: i64, mut out_records: StrVec) -> i64 {
-    os_net_init()
-    let txid = dns_next_txid()
-    if txid < 0 { return dns_query_fallback(host, qtype, mut out_records) }
-    let query = net_dns_build_query(host, qtype, txid)
-    if query.len() == 0 { return if qtype == DNS_QTYPE_A { -1 } else { 0 } }
-
-    let raw_conf = os_net_resolvers()
-    if raw_conf.len() == 0 {
-        let fb = dns_query_fallback(host, qtype, mut out_records)
-        if (qtype == DNS_QTYPE_A && fb >= 0) || (qtype != DNS_QTYPE_A && fb > 0) {
-            return fb
-        }
-    }
-
-    let servers = dns_read_nameservers()
+fn dns_query_servers(query: Bytes, txid: i64, qtype: i64, servers: StrVec, mut out_records: StrVec) -> i64 {
     let q_len = query.len()
     var rx = Bytes.zeroed(1500)
     let sa6 = __mem.stack_alloc(28)
@@ -841,7 +825,33 @@ fn dns_query_udp(host: str, qtype: i64, mut out_records: StrVec) -> i64 {
         grace_net_fd_close(fd)
     }
 
-    dns_query_fallback(host, qtype, mut out_records)
+    if qtype == DNS_QTYPE_A { return -1 }
+    0
+}
+
+fn dns_query_udp(host: str, qtype: i64, mut out_records: StrVec) -> i64 {
+    os_net_init()
+    if OS_NET_HAS_DNS_FALLBACK != 0 {
+        let raw_conf = os_net_resolvers()
+        if raw_conf.len() == 0 {
+            let fb = dns_query_fallback(host, qtype, mut out_records)
+            if (qtype == DNS_QTYPE_A && fb >= 0) || (qtype != DNS_QTYPE_A && fb > 0) {
+                return fb
+            }
+        }
+        let txid = dns_next_txid()
+        if txid < 0 { return dns_query_fallback(host, qtype, mut out_records) }
+        let query = net_dns_build_query(host, qtype, txid)
+        if query.len() == 0 { return if qtype == DNS_QTYPE_A { -1 } else { 0 } }
+        let res = dns_query_servers(query, txid, qtype, dns_parse_nameservers(raw_conf), mut out_records)
+        if (qtype == DNS_QTYPE_A && res >= 0) || (qtype != DNS_QTYPE_A && res > 0) { return res }
+        return dns_query_fallback(host, qtype, mut out_records)
+    }
+    let txid = dns_next_txid()
+    if txid < 0 { return if qtype == DNS_QTYPE_A { -1 } else { 0 } }
+    let query = net_dns_build_query(host, qtype, txid)
+    if query.len() == 0 { return if qtype == DNS_QTYPE_A { -1 } else { 0 } }
+    dns_query_servers(query, txid, qtype, dns_parse_nameservers(os_net_resolvers()), mut out_records)
 }
 
 /// Resolves `host` to a packed network-order IPv4 `u32` (returns `-1` on failure).

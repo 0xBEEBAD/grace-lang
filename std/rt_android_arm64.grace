@@ -132,3 +132,145 @@ pub fn linux_dns_fallback(host: str, ipv6: i64) -> Bytes {
     freeaddrinfo(head)
     out
 }
+
+const ANDROID_AT_FDCWD: i64 = -100
+const ANDROID_O_CLOEXEC: i64 = 0x80000
+const ANDROID_EINTR: i64 = 4
+
+fn android_read_retry(fd: i64, buf: i64, len: i64) -> i64 {
+    while true {
+        let n = __sys.call3(SYS_READ, fd, buf, len)
+        if n == 0 - ANDROID_EINTR { continue }
+        return n
+    }
+    0
+}
+
+@inline
+fn android_memeq(a: i64, b: i64, len: i64) -> bool {
+    var i: i64 = 0
+    while i < len {
+        if __mem.load_u8(a, i) != __mem.load_u8(b, i) { return false }
+        i += 1
+    }
+    true
+}
+
+fn android_find_marker(buf: i64, len: i64, start: i64, pat: i64, plen: i64) -> i64 {
+    let limit = len - plen
+    var i = start
+    // Scan 8 bytes at a time for '-' (0x2D) using SWAR zero-byte detection.
+    let mask_dash: i64 = 0x2D2D2D2D2D2D2D2D
+    let lo_ones: i64   = 0x0101010101010101
+    let hi_bits: i64   = 0x8080808080808080
+    while i + 8 <= limit + 1 {
+        let w = __mem.load_i64(buf, i) ^ mask_dash
+        let hit = (w - lo_ones) & (~w) & hi_bits
+        if hit == 0 {
+            i += 8
+            continue
+        }
+        let p = i + (__cpu.ctz(hit) >> 3)
+        if p <= limit && __mem.load_u8(buf, p + 4) == 45 && android_memeq(buf + p, pat, plen) {
+            return p
+        }
+        i = p + 1
+    }
+    while i <= limit {
+        if __mem.load_u8(buf, i) == 45 && __mem.load_u8(buf, i + 4) == 45 &&
+            android_memeq(buf + i, pat, plen)
+        {
+            return i
+        }
+        i += 1
+    }
+    -1
+}
+
+// Android CA files include verbose OpenSSL text dumps alongside each PEM block.
+// Copy only the PEM certificate blocks so TLS root loading scans ~3.5x less data.
+fn android_append_pem(mut out: Bytes, buf: i64, n: i64) {
+    let bpat = __mem.ptr_of("-----BEGIN CERTIFICATE-----")
+    let epat = __mem.ptr_of("-----END CERTIFICATE-----")
+    var pos: i64 = 0
+    while pos + 52 <= n {
+        let b = android_find_marker(buf, n, pos, bpat, 27)
+        if b < 0 { return }
+        let e = android_find_marker(buf, n, b + 27, epat, 25)
+        if e < 0 { return }
+        let end = e + 25
+        let chunk = end - b
+        if out.len() + chunk + 1 > 4194304 { return }
+        out.reserve(chunk + 1)
+        let old_len = out.len()
+        let dp = __mem.load_i64(__mem.ptr_of(out))
+        __mem.memcpy(dp + old_len, buf + b, chunk)
+        __mem.store_u8(dp, old_len + chunk, 10)
+        out.set_len(old_len + chunk + 1)
+        pos = end
+    }
+}
+
+fn android_read_ca_dir(dir_path: str) -> Bytes {
+    let dir_fd = __sys.call4(
+        SYS_OPENAT, ANDROID_AT_FDCWD, __mem.ptr_of(dir_path), O_DIRECTORY | ANDROID_O_CLOEXEC, 0
+    )
+    if dir_fd < 0 { return Bytes.new() }
+    var out = Bytes.with_capacity(262144)
+    let dbuf = Bytes.with_capacity(8192)
+    var fbuf = Bytes.with_capacity(16384)
+    var fcap: i64 = 16384
+    let dptr = __mem.load_i64(__mem.ptr_of(dbuf))
+    var fptr = __mem.load_i64(__mem.ptr_of(fbuf))
+    if dptr != 0 && fptr != 0 {
+        while out.len() < 4194304 {
+            let nread = __sys.call3(SYS_GETDENTS64, dir_fd, dptr, 8192)
+            if nread == 0 - ANDROID_EINTR { continue }
+            if nread <= 0 { break }
+            var pos: i64 = 0
+            while pos + 19 <= nread && out.len() < 4194304 {
+                let reclen = __mem.load_u16(dptr, pos + 16)
+                if reclen < 20 || pos + reclen > nread { break }
+                let name_ptr = dptr + pos + 19
+                let c0 = __mem.load_u8(name_ptr, 0)
+                let c1 = __mem.load_u8(name_ptr, 1)
+                let c2 = __mem.load_u8(name_ptr, 2)
+                let is_dot = c0 == 46 && (c1 == 0 || (c1 == 46 && c2 == 0))
+                if !is_dot && c0 != 0 {
+                    let fd = __sys.call4(SYS_OPENAT, dir_fd, name_ptr, ANDROID_O_CLOEXEC, 0)
+                    if fd >= 0 {
+                        var file_read: i64 = 0
+                        while file_read < 65536 {
+                            if file_read == fcap {
+                                fbuf.set_len(file_read)
+                                fbuf.reserve(16384)
+                                fcap += 16384
+                                fptr = __mem.load_i64(__mem.ptr_of(fbuf))
+                            }
+                            let nr = android_read_retry(fd, fptr + file_read, fcap - file_read)
+                            if nr > 0 { file_read += nr } else { break }
+                        }
+                        let _ = __sys.call1(SYS_CLOSE, fd)
+                        if file_read >= 52 {
+                            android_append_pem(mut out, fptr, file_read)
+                        }
+                    }
+                }
+                pos += reclen
+            }
+        }
+    }
+    let _ = __sys.call1(SYS_CLOSE, dir_fd)
+    let _ = dbuf.len()
+    let _ = fbuf.len()
+    out
+}
+
+pub fn linux_system_ca() -> str {
+    // Android 14+ stores system CAs in Conscrypt APEX; older releases use /system/etc/security/cacerts.
+    let apex = android_read_ca_dir("/apex/com.android.conscrypt/cacerts")
+    if apex.len() > 0 { return apex.to_str() }
+    let sys_ca = android_read_ca_dir("/system/etc/security/cacerts")
+    if sys_ca.len() > 0 { return sys_ca.to_str() }
+    ""
+}

@@ -9,6 +9,7 @@ use std.rt_alloc.{grace_calloc, grace_free, grace_realloc}
 
 pub const OS_NET_REUSEPORT: i64 = 1
 pub const OS_NET_INET6_HEADER: i64 = AF_INET6
+pub const OS_NET_HAS_DNS_FALLBACK: i64 = LINUX_ANDROID
 const IPPROTO_IPV6: i64 = 41
 const IPV6_V6ONLY: i64 = 26
 const SIOCGIFINDEX: i64 = 0x8933
@@ -459,7 +460,7 @@ pub fn os_net_read_file(path: str) -> Bytes {
 
 pub fn os_net_hosts() -> Bytes {
     let b = os_net_read_file("/etc/hosts")
-    if b.len() > 0 || LINUX_ANDROID == 0 { return b }
+    if LINUX_ANDROID == 0 || b.len() > 0 { return b }
     os_net_read_file("/system/etc/hosts")
 }
 
@@ -471,60 +472,10 @@ pub fn os_net_dns_fallback(host: str, ipv6: i64) -> Bytes {
     linux_dns_fallback(host, ipv6)
 }
 
-fn net_read_ca_dir(dir_path: str) -> str {
-    let dir_fd = __sys.call4(SYS_OPENAT, AT_FDCWD, __mem.ptr_of(dir_path), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
-    if dir_fd < 0 { return "" }
-    var out = Bytes.with_capacity(65536)
-    var dbuf = Bytes.zeroed(8192)
-    let dptr = __mem.load_i64(__mem.ptr_of(dbuf))
-    while out.len() < 4194304 {
-        let nread = __sys.call3(SYS_GETDENTS64, dir_fd, dptr, 8192)
-        if nread == 0 - EINTR { continue }
-        if nread <= 0 { break }
-        var pos: i64 = 0
-        while pos + 19 <= nread && out.len() < 4194304 {
-            let reclen = __mem.load_u16(dptr, pos + 16)
-            if reclen < 20 || pos + reclen > nread { break }
-            let name_ptr = dptr + pos + 19
-            let c0 = __mem.load_u8(name_ptr, 0)
-            let c1 = __mem.load_u8(name_ptr, 1)
-            let c2 = __mem.load_u8(name_ptr, 2)
-            let is_dot = c0 == 46 && (c1 == 0 || (c1 == 46 && c2 == 0))
-            if !is_dot && c0 != 0 {
-                let fd = __sys.call4(SYS_OPENAT, dir_fd, name_ptr, O_RDONLY | O_CLOEXEC, 0)
-                if fd >= 0 {
-                    var file_read: i64 = 0
-                    while file_read < 65536 && out.len() < 4194304 {
-                        out.reserve(4096)
-                        let old_len = out.len()
-                        let dp = __mem.load_i64(__mem.ptr_of(out))
-                        let nr = linux_read_retry(fd, dp + old_len, 4096)
-                        if nr > 0 {
-                            out.set_len(old_len + nr)
-                            file_read += nr
-                        } else {
-                            break
-                        }
-                    }
-                    let _ = __sys.call1(SYS_CLOSE, fd)
-                    if file_read > 0 && out[out.len() - 1] != 10 { out.push(10) }
-                }
-            }
-            pos += reclen
-        }
-    }
-    let _ = __sys.call1(SYS_CLOSE, dir_fd)
-    if out.len() == 0 { return "" }
-    out.to_str()
-}
-
 pub fn os_net_system_ca() -> str {
     if LINUX_ANDROID != 0 {
-        // Android 14+ stores system CAs in Conscrypt APEX; older releases use /system/etc/security/cacerts.
-        let apex = net_read_ca_dir("/apex/com.android.conscrypt/cacerts")
-        if str.len(apex) > 0 { return apex }
-        let sys_ca = net_read_ca_dir("/system/etc/security/cacerts")
-        if str.len(sys_ca) > 0 { return sys_ca }
+        let ca = linux_system_ca()
+        if str.len(ca) > 0 { return ca }
     }
     var paths = StrVec.with_capacity(7)
     paths.push("/etc/ssl/certs/ca-certificates.crt")
@@ -829,7 +780,7 @@ fn uring_try_init_flags(el: i64, defer_worker_enable: i64) -> i64 {
 
 pub fn os_evloop_enable(el: i64) {
     if el == 0 { return }
-    if __mem.load_i64(el, EL_BACKEND) == 1 && __mem.load_i64(el, EL_URING_DISABLED) != 0 {
+    if LINUX_ANDROID == 0 && __mem.load_i64(el, EL_BACKEND) == 1 && __mem.load_i64(el, EL_URING_DISABLED) != 0 {
         let rfd = __mem.load_i64(el, EL_RING_FD)
         let _ = __sys.call4(SYS_IO_URING_REGISTER, rfd, IORING_REGISTER_ENABLE_RINGS, 0, 0)
         __mem.store_i64(el, EL_URING_DISABLED, 0)
@@ -868,8 +819,7 @@ pub fn os_evloop_create(backend: str, worker: i64) -> i64 {
     __mem.store_i64(el, EL_EP_FD, -1)
     __mem.store_i64(el, EL_WAKE_FD, -1)
     // Android's seccomp policy blocks io_uring_setup (SIGSYS); always use epoll on Android.
-    let want_epoll = LINUX_ANDROID != 0 || str.eq(backend, "epoll")
-    if !want_epoll && uring_try_init_flags(el, worker) == 0 {
+    if LINUX_ANDROID == 0 && !str.eq(backend, "epoll") && uring_try_init_flags(el, worker) == 0 {
         return el
     }
     if epoll_init(el) == 0 {
@@ -883,7 +833,7 @@ pub fn os_evloop_create(backend: str, worker: i64) -> i64 {
 pub fn os_evloop_backend(el: i64) -> str {
     if el == 0 { return str.concat("none", "") }
     let bk = __mem.load_i64(el, EL_BACKEND)
-    if bk == 1 { return str.concat("io_uring", "") }
+    if LINUX_ANDROID == 0 && bk == 1 { return str.concat("io_uring", "") }
     if bk == 2 { return str.concat("epoll", "") }
     str.concat("unknown", "")
 }
@@ -891,7 +841,7 @@ pub fn os_evloop_backend(el: i64) -> str {
 /// Registers `fd` for `events` (`NET_READABLE | NET_WRITABLE`) associated with `token`. Returns `1` on success.
 pub fn os_evloop_add(el: i64, fd: i64, events: i64, token: i64) -> i64 {
     if el == 0 || fd < 0 { return 0 }
-    if __mem.load_i64(el, EL_BACKEND) == 1 {
+    if LINUX_ANDROID == 0 && __mem.load_i64(el, EL_BACKEND) == 1 {
         uring_ensure_fd(el, fd)
         if fd >= __mem.load_i64(el, EL_FD_CAP) { return 0 }
         let e = __mem.load_i64(el, EL_FD_TAB) + fd * EL_FDTAB_STRIDE
@@ -929,7 +879,7 @@ fn epoll_update(el: i64, op: i64, fd: i64, events: i64, token: i64) -> i64 {
 /// Modifies registered interest mask and `token` for `fd`. Returns `1` on success.
 pub fn os_evloop_mod(el: i64, fd: i64, events: i64, token: i64) -> i64 {
     if el == 0 || fd < 0 { return 0 }
-    if __mem.load_i64(el, EL_BACKEND) == 1 {
+    if LINUX_ANDROID == 0 && __mem.load_i64(el, EL_BACKEND) == 1 {
         return os_evloop_add(el, fd, events, token)
     }
     epoll_update(el, EPOLL_CTL_MOD, fd, events, token)
@@ -938,7 +888,7 @@ pub fn os_evloop_mod(el: i64, fd: i64, events: i64, token: i64) -> i64 {
 /// Removes `fd` from the event loop. Returns `1` on success.
 pub fn os_evloop_del(el: i64, fd: i64) -> i64 {
     if el == 0 || fd < 0 { return 0 }
-    if __mem.load_i64(el, EL_BACKEND) == 1 {
+    if LINUX_ANDROID == 0 && __mem.load_i64(el, EL_BACKEND) == 1 {
         let cap = __mem.load_i64(el, EL_FD_CAP)
         if fd < cap {
             let e = __mem.load_i64(el, EL_FD_TAB) + fd * EL_FDTAB_STRIDE
@@ -986,7 +936,7 @@ pub fn os_evloop_poll(
     if el == 0 || max_events <= 0 || max_events > 0x7FFFFFFF / EPOLL_EVENT_SZ { return 0 }
 
     let bk = __mem.load_i64(el, EL_BACKEND)
-    if bk == 1 {
+    if LINUX_ANDROID == 0 && bk == 1 {
         // Re-arm any fds that fired during previous poll batch
         let rlen = __mem.load_i64(el, EL_REARM_LEN)
         let rarr = __mem.load_i64(el, EL_REARM_FDS)
@@ -1155,7 +1105,7 @@ pub fn os_evloop_free(el: i64) {
     let wfd = __mem.load_i64(el, EL_WAKE_FD)
     if wfd >= 0 { os_net_close(wfd) }
     let bk = __mem.load_i64(el, EL_BACKEND)
-    if bk == 1 {
+    if LINUX_ANDROID == 0 && bk == 1 {
         let sqes = __mem.load_i64(el, EL_SQES_PTR)
         if sqes != 0 { let _ = __sys.call2(SYS_MUNMAP, sqes, __mem.load_i64(el, EL_SQES_SZ)) }
         let cptr = __mem.load_i64(el, EL_CQ_RING_PTR)

@@ -31,6 +31,7 @@ extern "C" {
 
 // Winsock has no SO_REUSEPORT. HTTP workers poll the same nonblocking listener.
 pub const OS_NET_REUSEPORT: i64 = 0
+pub const OS_NET_HAS_DNS_FALLBACK: i64 = 0
 const AF_UNIX: i64 = 1
 const AF_INET: i64 = 2
 const AF_INET6: i64 = 23
