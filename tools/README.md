@@ -84,3 +84,10 @@ Compiles a Grace audit binary at both `-O0` and `--release` and runs 80 randomiz
 - `TRIPLE_DIVERGENCE` — Python oracle, `-O0`, and `--release` all disagree.
 - `CHECKED_ARITH_FALSE_TRAP` / `CHECKED_ARITH_DIVERGENCE` — Overflow-free program trapped or diverged under `--checked-arith`.
 - `COMPILE_FAIL_*` / `RUNTIME_CRASH_*` — Compiler error/ICE or runtime crash/signal (e.g., `SIGSEGV`) under a given build configuration.
+
+## Additional Verification Scripts
+
+- **`ci_check.sh`** — Runs `grace fmt --check`, `grace lint`, `grace audit --strict-ffi`, and `diff_fuzz.py` across compiler and stdlib sources.
+- **`verify_cross.sh`** — Cross-compiles the compiler across all native targets (Linux/macOS/iOS/Android/Windows x64 & ARM64), standalone `wasm32`, and full-stack `--target web`, verifying output formats with `file`.
+- **`verify_target_run.sh`** — Executes a probe binary on available real runtimes (`macos-arm64`, `macos-x64` via Rosetta 2, `linux-x64`/`linux-arm64`/`android-arm64` via Docker, and `ios-sim` via `xcrun simctl`).
+- **`lsp_smoke.py`** — End-to-end JSON-RPC 2.0 smoke test for `grace lsp` over stdio.

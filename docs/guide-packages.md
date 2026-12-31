@@ -125,7 +125,8 @@ Set `GRACE_CACHE_TRACE=1` to see hits on standard error. See [Builds and caching
 | `grace install` | Fetch & verify all dependencies from `package.grace` honoring pinned commits in `grace.lock` |
 | `grace remove <alias>` | Remove a dependency from `package.grace` and update `grace.lock` |
 | `grace pkg list` | Display all declared dependencies, sources, refs, and pinned commit SHAs |
-| `grace pkg lock` | Regenerate `grace.lock` with BLAKE3 content hashes |
+| `grace pkg lock` | Regenerate `grace.lock` with content hashes |
+| `grace pkg verify [dir]` | Verify every locked dependency's on-disk `.grace` source digest against `grace.lock` |
 | `grace pkg update` | Refresh dependencies and update `grace.lock` |
 | `grace pkg why <alias>` | Explain why a dependency is present in the manifest / workspace |
 

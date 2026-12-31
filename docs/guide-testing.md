@@ -23,11 +23,14 @@ test "clamp bounds values cleanly" {
 }
 ```
 
-Run all tests in a file:
+Run all tests in a file, or filter by substring (`-k` / `--filter`):
 
 ```bash
 grace test tests/my_tests.grace
+grace test tests/my_tests.grace --filter clamp
 ```
+
+Platform-specific test files can place a `// @platform(os)` or `// @platform(os-arch)` (or comma-separated `// @platform(macos, linux)`) directive in the file header; `grace test` skips incompatible hosts cleanly with exit code 0.
 
 ## Generating API Documentation (`grace doc`)
 
@@ -92,8 +95,8 @@ The entire [Grace Standard Library API Reference](../std/index.html) (26 modules
 | Command | Purpose |
 |---|---|
 | `grace fmt file.grace` | Canonical 4-space formatter (`--check` for CI verification) |
-| `grace lint file.grace` | Static semantic checks & style lints |
-| `grace audit file.grace` | Inventories every `effect`, capability-requiring function, and `extern` FFI block |
+| `grace lint [--fix] file.grace` | Static semantic checks, style lints & autofixes |
+| `grace audit [--strict-ffi] file.grace` | Inventories every `effect`, capability-requiring function, and `extern` FFI block (`--strict-ffi` rejects unannotated `extern` blocks) |
 | `grace check file.grace` | Fast parse + type/borrow/effect/DBM verification with exact source spans |
 | `grace repl` | Interactive native-compiled Grace REPL |
 | `grace lsp` | JSON-RPC 2.0 Language Server for editor diagnostics & navigation |

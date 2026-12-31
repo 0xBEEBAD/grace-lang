@@ -256,7 +256,8 @@ pub fn rt_return_kind(method: str) -> i64 {
         str.eq(method, "str_replace_all") || str.eq(method, "str_repeat") ||
         str.eq(method, "str_pad_left") || str.eq(method, "str_pad_right") ||
         str.eq(method, "str_strip_prefix") || str.eq(method, "str_strip_suffix") ||
-        str.eq(method, "fs_make_temp_dir") || str.eq(method, "fs_read_text") || str.eq(method, "fs_path_parent") ||
+        str.eq(method, "fs_make_temp_dir") || str.eq(method, "fs_read_text") || str.eq(method, "fs_dir_read_text") ||
+        str.eq(method, "fs_path_parent") ||
         str.eq(method, "fs_path_stem") || str.eq(method, "fs_path_ext") ||
         str.eq(method, "fs_path_join") || str.eq(method, "fs_abs_path") ||
         str.eq(method, "sys_arg") || str.eq(method, "sys_env") || str.eq(method, "sys_arch") ||
@@ -286,11 +287,11 @@ pub fn rt_return_kind(method: str) -> i64 {
         return LK_OWNED_STR
     }
     if str.eq(method, "str_split") || str.eq(method, "str_lines") ||
-        str.eq(method, "fs_list_dir") || str.eq(method, "fs_walk_dir") || str.eq(method, "fs_read_lines")
+        str.eq(method, "fs_list_dir") || str.eq(method, "fs_dir_list") || str.eq(method, "fs_walk_dir") || str.eq(method, "fs_read_lines")
     {
         return LK_STRVEC
     }
-    if str.eq(method, "fs_read_bytes") || str.eq(method, "crypto_sha256_raw") ||
+    if str.eq(method, "fs_read_bytes") || str.eq(method, "fs_dir_read_bytes") || str.eq(method, "crypto_sha256_raw") ||
         str.eq(method, "crypto_sha384_raw") || str.eq(method, "crypto_sha512_raw") ||
         str.eq(method, "crypto_sha1_raw") || str.eq(method, "crypto_hmac_sha256_raw") ||
         str.eq(method, "crypto_hmac_sha384_raw") || str.eq(method, "crypto_hmac_sha512_raw") ||

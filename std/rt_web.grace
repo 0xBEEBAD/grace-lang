@@ -251,3 +251,18 @@ pub fn pager_transact_ex(path: str, reserved: i64, before: Bytes, after: Bytes, 
 pub fn pager_transact_inplace(path: str, reserved: i64, after: Bytes, dirty_hint: Bytes, old_pgs: Vec[i64], old_data: Bytes, old_hdr: Bytes, ms: i64, sync_mode: i64, threshold: i64, mut mark: Bytes, mut wal_buf: Bytes) -> i64 { 14 }
 pub fn pager_commit_cached(path: str, reserved: i64, before: Bytes, after: Bytes, ms: i64, checkpoint: bool, mut mark: Bytes) -> i64 { 14 }
 pub fn pager_commit(path: str, reserved: i64, before: Bytes, after: Bytes, ms: i64, checkpoint: bool) -> i64 { 14 }
+
+pub fn grace_fs_open_lock(path: str, exclusive: bool) -> i64 { -1 }
+pub fn grace_fs_unlock_lock(fd: i64) {}
+pub fn grace_sys_kill(pid: i64, sig: i64) -> bool { false }
+
+// DirCap fd isolation is POSIX-only; Web falls back to lexical path checks.
+pub fn grace_fs_dir_open(root: str) -> i64 { -1 }
+pub fn grace_fs_dir_close(fd: i64) {}
+pub fn grace_fs_dir_read_text(fd: i64, rel: str) -> str { "" }
+pub fn grace_fs_dir_write_text(fd: i64, rel: str, content: str) -> i64 { 0 }
+pub fn grace_fs_dir_exists(fd: i64, rel: str) -> i64 { 0 }
+pub fn grace_fs_dir_remove(fd: i64, rel: str) -> i64 { 0 }
+pub fn grace_fs_dir_mkdir(fd: i64, rel: str) -> i64 { 0 }
+pub fn grace_fs_dir_list(fd: i64, rel: str) -> StrVec { StrVec.new() }
+pub fn grace_fs_dir_read_bytes(fd: i64, rel: str) -> Bytes { Bytes.new() }

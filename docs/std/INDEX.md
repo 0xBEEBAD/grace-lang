@@ -17,7 +17,7 @@
 | [`std.effects_rt`](effects_rt.md) | 28 | Thread-Safe Scoped Algebraic Effect Runtime (`std.effects_rt`). |
 | [`std.enc`](enc.md) | 13 | Hexadecimal, Base64, Base64URL and Base32 codecs. |
 | [`std.ffi`](ffi.md) | 24 | Safe FFI ABI Primitives (`std.ffi`). |
-| [`std.fs`](fs.md) | 27 | Grace Capability-Gated Filesystem (`std.fs`). |
+| [`std.fs`](fs.md) | 40 | Grace Capability-Gated Filesystem (`std.fs`). |
 | [`std.gguf`](gguf.md) | 87 | Grace Pure-Grace GGUF v3 Parser & Quantized (Q4_0 / Q8_0 / F32) Qwen3.5 Inference Engine (`std.gguf`). |
 | [`std.h2`](h2.md) | 49 | Pure-Grace HTTP/2 (`std.h2`) — RFC 9113 Binary Framing + RFC 7541 HPACK & Huffman. |
 | [`std.hash`](hash.md) | 7 | Grace Non-Cryptographic & Keyed Hashing (`std.hash`). |
@@ -43,7 +43,7 @@
 | [`std.sse`](sse.md) | 31 | Pure-Grace WHATWG Server-Sent Events (`std.sse`) — Streaming Client & Server. |
 | [`std.str`](str.md) | 75 | Grace UTF-8 Strings & Zero-Copy Text Utilities (`std.str`). |
 | [`std.sync`](sync.md) | 132 | Grace Synchronization, Atomics & Shared Concurrency Primitives (`std.sync`). |
-| [`std.sys`](sys.md) | 26 | Grace OS, CLI Arguments, Environment, Process & Stdio (`std.sys`). |
+| [`std.sys`](sys.md) | 30 | Grace OS, CLI Arguments, Environment, Process & Stdio (`std.sys`). |
 | [`std.task`](task.md) | 13 | Grace Library-Level Structured Concurrency (`std.task`). |
 | [`std.test`](test.md) | 13 | Grace Testing & Assertion Utilities (`std.test`). |
 | [`std.thread`](thread.md) | 18 | Native threads and a bounded worker pool. |

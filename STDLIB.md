@@ -57,9 +57,9 @@ Save the example as `inventory.grace` and run `grace run inventory.grace`. It pr
 
 | Module | Main interfaces |
 | --- | --- |
-| `std.io`, `std.fs`, `std.memfs` | Standard streams, text and binary file I/O, directory traversal, path helpers, pure in-memory `MemFs`, and attenuated `with fs.scoped_dir(root, read_only)` sandboxing |
+| `std.io`, `std.fs`, `std.memfs` | Standard streams, text and binary file I/O, directory traversal, path helpers, kernel-enforced `fs.dir`/`DirCap` (`openat(..., O_NOFOLLOW)` on POSIX), advisory `fs.lock_file`/`unlock_file`, pure in-memory `MemFs`, and attenuated `with fs.scoped_dir(root, read_only)` sandboxing |
 | `std.ffi`, `std.wasm_sandbox` | Safe FFI ABI primitives (`NonNullPtr[T]`, `NonNullMut[T]`, `CStr`, linear `must PinnedBuf`) and pure-Grace in-process Wasm32 SFI bounds-checked sandbox VM (`WasmSandbox`) |
-| `std.sys`, `std.cli` | Arguments, environment (attenuable via `with env.allow_keys`), process execution (attenuable via `with proc.allow_bins`), captured output, CLI parsing, prompts and terminal styling |
+| `std.sys`, `std.cli` | Arguments, environment (attenuable via `with env.allow_keys`), process execution (attenuable via `with proc.allow_bins`), POSIX signals (`sys.kill`, `SIGINT`/`SIGKILL`/`SIGTERM`), captured output, CLI parsing, prompts and terminal styling |
 | `std.log`, `std.test` | Text and JSON logging with levels, assertion helpers for strings, bytes, numbers and approximate float comparisons |
 | `std.task` | Library-level structured concurrency (`task.scope`, `s.spawn -> must Task[T]`, `task.race`, `task.race_ok`, `task.all`, `task.timeout`, `task.sleep`, `with task.deterministic(seed)`, `with task.multi_thread()`) |
 | `std.thread` | `thread.scope` structured scoped threads (`Scope`), `thread.spawn`, `Thread.join`, thread IDs, yielding, sleeping and a bounded `ThreadPool` |

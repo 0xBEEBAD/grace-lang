@@ -141,7 +141,7 @@ pub fn cmd_lint(path: str, fix: bool) -> i64 with fs.Read + fs.Write {
 // ---------------------------------------------------------------------------
 // `grace audit` — Effect & Capability Security Audit
 // ---------------------------------------------------------------------------
-pub fn cmd_audit(path: str) -> i64 with fs.Read {
+pub fn cmd_audit(path: str, strict_ffi: bool) -> i64 with fs.Read {
     if !fs.is_file(path) {
         io.eprintln(str.concat("error: cannot read ", path))
         return 1
@@ -153,6 +153,7 @@ pub fn cmd_audit(path: str) -> i64 with fs.Read {
     var pure_fns: i64 = 0
     var eff_fns: i64 = 0
     var ext_blocks: i64 = 0
+    var unannotated: i64 = 0
 
     println(str.concat("Grace Capability Audit: ", path))
     let ws_root = pkg_find_workspace_root(path)
@@ -222,15 +223,16 @@ pub fn cmd_audit(path: str) -> i64 with fs.Read {
         } else if k == NK_EXTERN {
             ext_blocks += 1
             let tier: i64 = g_n_i0[it]
+            if tier == EXTERN_TIER_DEFAULT { unannotated += 1 }
             let tier_lbl = if tier == EXTERN_TIER_SANDBOX_WASM { "sandbox: wasm" }
                 else if tier == EXTERN_TIER_TRUSTED_NATIVE { "trusted: native" }
-                else { "C" }
+                else { "unannotated; implicitly trusted: native" }
             let lib_nm = if g_n_sym1[it] > 0 { str.concat(" [", str.concat(sym_str(g_n_sym1[it]), "]")) } else { "" }
             println(str.concat("  [FFI] extern (", str.concat(tier_lbl, str.concat(")", str.concat(lib_nm, " block")))))
         }
         i += 1
     }
-    var sum = StringBuilder.with_capacity(96)
+    var sum = StringBuilder.with_capacity(128)
     sum.push_str("summary: ")
     sum.push_i64(pure_fns)
     sum.push_str(" pure fn(s), ")
@@ -238,7 +240,16 @@ pub fn cmd_audit(path: str) -> i64 with fs.Read {
     sum.push_str(" effectful fn(s), ")
     sum.push_i64(ext_blocks)
     sum.push_str(" extern block(s)")
+    if unannotated > 0 {
+        sum.push_str(", ")
+        sum.push_i64(unannotated)
+        sum.push_str(" unannotated")
+    }
     println(sum.finish())
+    if strict_ffi && unannotated > 0 {
+        io.eprintln(str.concat("error: ", str.concat(str.from_i64(unannotated), " unannotated extern block(s); mark trusted native FFI with `extern (trusted: native)` or sandboxed FFI with `extern (sandbox: wasm)`")))
+        return 1
+    }
     0
 }
 

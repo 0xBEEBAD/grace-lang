@@ -999,9 +999,9 @@ grace new [--lib | --workspace] <NAME>
 grace add <SPEC> [--as ALIAS] [--tag T | --branch B | --rev SHA]
 grace install
 grace remove <ALIAS>
-grace pkg <add|install|remove|list|lock|update|why>
+grace pkg <add|install|remove|list|lock|verify|update|why>
 grace check [FILE] [--target TARGET]
-grace test <FILE> [-k SUBSTR] [--seed N] [--replay TOKEN] [--release | --dev | -O1..-O3] [--checked-arith] [-l LIB]
+grace test <FILE> [-k|--filter SUBSTR] [--seed N] [--replay TOKEN] [--release | --dev | -O1..-O3] [--checked-arith] [-l LIB]
 grace run [FILE] [--target web] [--port N] [--server] [--release|--dev] [--checked-arith] [-l LIB] [-- ARGS...]
 grace build [FILE] [--dev|--release|-O0..-O3] [--target TARGET] [--emit exe|wasm|component|mir|cdylib|staticlib]
                    [--emit-mir] [--test-runner] [--supercompile] [--checked-arith] [-l LIB] [--no-ssr] [--server] [-o PATH]
@@ -1011,7 +1011,7 @@ grace web <build|dev> [DIR] [-o OUT] [--port N] [--server]
 grace doc [PATH] [-o DIR] [--format html|md|json] [--title T] [--prefix P] [--repo URL] [--private] [--serve]
 grace fmt [--check] <FILE>
 grace lint [--fix] <FILE>
-grace audit <FILE>
+grace audit [--strict-ffi] <FILE>
 grace repl
 grace lsp
 ```

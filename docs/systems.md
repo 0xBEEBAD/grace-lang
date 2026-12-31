@@ -123,7 +123,7 @@ Run `grace audit app.grace` to list external declarations and effects. A user mo
 Grace supports two explicit FFI isolation tiers enforced by `package.grace`'s `ffi:` policy (`.Deny`, `.SandboxWasm`, `.TrustedNative([...])`, failing with `error[ffi_policy_denied]` on violation):
 
 - **`extern (sandbox: wasm) "plugin" { ... }`** — isolated sandbox tier backed by the pure-Grace bounds-checked Wasm32 SFI runtime in `std.wasm_sandbox` (`WasmSandbox.load`, `.call`, `.read_mem`, `.write_mem`, `.trapped()`, `.last_trap()`). Out-of-bounds linear memory accesses, division by zero, and `unreachable` instructions trap safely inside the sandbox without touching Grace's heap.
-- **`extern (trusted: native) "libc" { ... }`** (and `extern "C" { ... }`) — zero-overhead direct C ABI linking for audited OS/GPU libraries, flagged explicitly in `grace audit`.
+- **`extern (trusted: native) "libc" { ... }`** (and `extern "C" { ... }`) — zero-overhead direct C ABI linking for audited OS/GPU libraries, flagged explicitly in `grace audit` (use `grace audit --strict-ffi` in CI to require explicit trust-tier annotations on every `extern` block).
 - **`std.ffi`** provides null-checked `NonNullPtr[T]` / `NonNullMut[T]`, interior-NUL-checked `CStr` (`from_str` / `from_bytes`), and linear `must struct PinnedBuf` guards that guarantee buffers stay pinned until `.unpin()` is called.
 
 ## 5. Standalone WebAssembly (`--target wasm32`)

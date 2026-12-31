@@ -172,6 +172,45 @@ fn valid_backend(name: str) -> bool {
     false
 }
 
+// Reads an optional `// @platform(os[, os-arch, ...])` header directive in `path`.
+// Returns a non-empty skip reason if the current host does not satisfy it.
+fn test_platform_skip_reason(path: str) -> str with fs.Read {
+    let raw = fs.read_text(path)
+    let end = if str.len(raw) < 512 { str.len(raw) } else { 512 }
+    let head = str.slice(raw, 0, end)
+    let idx = str.find(head, "@platform(")
+    if idx < 0 { return "" }
+    let rest = str.slice(head, idx + 10, str.len(head))
+    let close = str.find(rest, ")")
+    if close < 0 { return "" }
+    let spec = str.trim(str.slice(rest, 0, close))
+    let host_os = sys.os()
+    let host_arch = sys.arch()
+    let specs = str.split(spec, ",")
+    var i: i64 = 0
+    while i < specs.len() {
+        let one = str.trim(specs.get(i))
+        let dash = str.find(one, "-")
+        var want_os = one
+        var want_arch: str = ""
+        if dash >= 0 {
+            want_os = str.slice(one, 0, dash)
+            want_arch = str.slice(one, dash + 1, str.len(one))
+        }
+        var arch_ok = true
+        if str.len(want_arch) > 0 {
+            arch_ok = str.eq(want_arch, host_arch) ||
+                (str.eq(want_arch, "arm64") && str.eq(host_arch, "aarch64")) ||
+                (str.eq(want_arch, "aarch64") && str.eq(host_arch, "arm64")) ||
+                (str.eq(want_arch, "x64") && str.eq(host_arch, "x86_64")) ||
+                (str.eq(want_arch, "x86_64") && str.eq(host_arch, "x64"))
+        }
+        if str.eq(want_os, host_os) && arch_ok { return "" }
+        i += 1
+    }
+    str.concat("requires ", str.concat(spec, str.concat("; host ", str.concat(host_os, str.concat("-", host_arch)))))
+}
+
 fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
     native_clear_link_libs()
     var path: str = ""
@@ -198,6 +237,8 @@ fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
             i += 1
             if i >= argc { io.eprintln("error: missing test filter substring"); return 1 }
             filter_k = sys.arg(i)
+        } else if str.starts_with(a, "--filter=") {
+            filter_k = str.slice(a, 9, str.len(a))
         } else if str.eq(a, "--seed") || str.eq(a, "--replay") {
             i += 1
             if i >= argc { io.eprintln("error: missing seed/replay token"); return 1 }
@@ -220,6 +261,11 @@ fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
     if !fs.is_file(path) {
         io.eprintln(str.concat("error: cannot read `", str.concat(path, "`")))
         return 1
+    }
+    let skip_reason = test_platform_skip_reason(path)
+    if str.len(skip_reason) > 0 {
+        println(str.concat("skipped: ", str.concat(path, str.concat(" (", str.concat(skip_reason, ")")))))
+        return 0
     }
     let had_nocache = sys.has_env("GRACE_NO_CACHE")
     if str.len(filter_k) > 0 {
@@ -1356,8 +1402,18 @@ fn main() -> i64 with fs.Read + fs.Write + net.Listen {
         return cmd_lint(lpath, fix)
     }
     if str.eq(cmd, "audit") {
-        if argc < 3 { io.eprintln("usage: grace audit <file>"); return 1 }
-        return cmd_audit(sys.arg(2))
+        var strict = false
+        var fpath: str = ""
+        var i: i64 = 2
+        while i < argc {
+            let a = sys.arg(i)
+            if str.eq(a, "--strict-ffi") { strict = true }
+            else if str.len(fpath) == 0 { fpath = a }
+            else { io.eprintln(str.concat("error: unexpected audit argument ", a)); return 1 }
+            i += 1
+        }
+        if str.len(fpath) == 0 { io.eprintln("usage: grace audit <file> [--strict-ffi]"); return 1 }
+        return cmd_audit(fpath, strict)
     }
     if str.eq(cmd, "repl") { return cmd_repl() }
     if str.eq(cmd, "lsp") { return cmd_lsp() }

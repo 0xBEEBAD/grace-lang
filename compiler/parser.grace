@@ -4270,8 +4270,9 @@ fn parse_item(mut p: ParseCtx) -> i64 {
         }
         var abi_sym: i64 = SYM_C_UPPER
         if p_at(p, TK_STR) {
-            let s_val = p_intern_str(mut p, p_text(p))
-            if ext_tier != EXTERN_TIER_DEFAULT && link_sym == 0 { link_sym = s_val }
+            let s_txt = p_text(p)
+            let s_val = p_intern_str(mut p, s_txt)
+            if ext_tier != EXTERN_TIER_DEFAULT && link_sym == 0 && !str.eq(s_txt, "C") { link_sym = s_val }
             else { abi_sym = s_val }
             p.pos += 1
         }

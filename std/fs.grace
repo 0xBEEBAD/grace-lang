@@ -3,6 +3,8 @@
 //! All host filesystem access is statically capability-gated (`with fs.Read`, `with fs.Write`)
 //! and seamlessly mockable in tests with `with fs.memory(...)`.
 
+use std.str
+
 /// Atomically creates a private directory under the system temporary directory.
 /// Returns the path, or an empty string if creation fails. The caller owns
 /// the directory and can release it with `remove_all`.
@@ -138,4 +140,110 @@ pub fn path_ext(path: str) -> str {
 /// Joins two path segments.
 pub fn path_join(a: str, b: str) -> str {
     __rt.fs_path_join(a, b)
+}
+
+/// Acquires a non-blocking advisory file lock, creating `path` if needed.
+/// Returns a descriptor `>= 0` on success or `-1` when the lock is held or
+/// unsupported (Windows/Web). Release with `unlock_file(fd)`.
+pub fn lock_file(path: str, exclusive: bool) -> i64 with fs.Read + fs.Write {
+    __rt.fs_open_lock(path, exclusive)
+}
+
+/// Releases a file lock and closes the descriptor returned by `lock_file`.
+pub fn unlock_file(fd: i64) with fs.Write {
+    __rt.fs_unlock_lock(fd)
+}
+
+/// A filesystem capability attenuated to a single directory subtree.
+///
+/// `DirCap` rejects absolute paths, Windows drive prefixes and `..` segments
+/// lexically, and on POSIX holds an open directory fd so every traversal uses
+/// `openat(..., O_NOFOLLOW)`. Symlinks inside the root cannot escape it. Call
+/// `close()` when done to release the descriptor. Windows/Web fall back to the
+/// lexical checks only.
+pub struct DirCap {
+    root: str,
+    dirfd: i64,
+}
+
+/// Returns a directory-scoped capability rooted at `root`.
+pub fn dir(root: str) -> DirCap with fs.Read {
+    var abs = abs_path(root)
+    while str.len(abs) > 1 && str.ends_with(abs, "/") {
+        abs = str.slice(abs, 0, str.len(abs) - 1)
+    }
+    DirCap { root: abs, dirfd: __rt.fs_dir_open(abs) }
+}
+
+impl DirCap {
+    /// Releases the underlying directory descriptor (no-op on Windows/Web).
+    pub fn close(self) with fs.Read {
+        if self.dirfd >= 0 { __rt.fs_dir_close(self.dirfd) }
+    }
+
+    /// Resolves `rel` inside this capability, or returns `""` if it escapes.
+    pub fn resolve(self, rel: str) -> str with fs.Read {
+        if str.len(self.root) == 0 || str.len(rel) == 0 { return "" }
+        if str.starts_with(rel, "/") || str.starts_with(rel, "\\") { return "" }
+        if str.len(rel) >= 2 && str.byte_at(rel, 1) == 58 { return "" }
+        let parts = str.split(rel, "/")
+        var i = 0
+        while i < parts.len() {
+            if str.eq(parts.get(i), "..") { return "" }
+            i += 1
+        }
+        let resolved = abs_path(path_join(self.root, rel))
+        let prefix = if str.eq(self.root, "/") { "/" } else { self.root + "/" }
+        if !str.starts_with(resolved, prefix) { return "" }
+        resolved
+    }
+
+    /// Reads a UTF-8 file relative to this capability root.
+    pub fn read_text(self, rel: str) -> str with fs.Read {
+        if str.len(self.resolve(rel)) == 0 { return "" }
+        if self.dirfd >= 0 { return __rt.fs_dir_read_text(self.dirfd, rel) }
+        read_text(self.resolve(rel))
+    }
+
+    /// Reads raw bytes relative to this capability root.
+    pub fn read_bytes(self, rel: str) -> Bytes with fs.Read {
+        if str.len(self.resolve(rel)) == 0 { return Bytes.new() }
+        if self.dirfd >= 0 { return __rt.fs_dir_read_bytes(self.dirfd, rel) }
+        read_bytes(self.resolve(rel))
+    }
+
+    /// Returns `true` if `rel` exists inside this capability root.
+    pub fn exists(self, rel: str) -> bool with fs.Read {
+        if str.len(self.resolve(rel)) == 0 { return false }
+        if self.dirfd >= 0 { return __rt.fs_dir_exists(self.dirfd, rel) != 0 }
+        exists(self.resolve(rel))
+    }
+
+    /// Writes UTF-8 `content` to `rel`; returns `false` if `rel` escapes.
+    pub fn write_text(self, rel: str, content: str) -> bool with fs.Read + fs.Write {
+        if str.len(self.resolve(rel)) == 0 { return false }
+        if self.dirfd >= 0 { return __rt.fs_dir_write_text(self.dirfd, rel, content) != 0 }
+        write_text(self.resolve(rel), content)
+    }
+
+    /// Creates a directory (and missing parents) relative to this capability root.
+    pub fn mkdir(self, rel: str) -> bool with fs.Read + fs.Write {
+        if str.len(self.resolve(rel)) == 0 { return false }
+        if self.dirfd >= 0 { return __rt.fs_dir_mkdir(self.dirfd, rel) != 0 }
+        mkdir_all(self.resolve(rel))
+    }
+
+    /// Lists a directory relative to this capability root.
+    pub fn list_dir(self, rel: str) -> StrVec with fs.Read {
+        if str.len(self.resolve(rel)) == 0 { return StrVec.new() }
+        if self.dirfd >= 0 { return __rt.fs_dir_list(self.dirfd, rel) }
+        list_dir(self.resolve(rel))
+    }
+
+    /// Removes a file relative to this capability root.
+    pub fn remove(self, rel: str) -> bool with fs.Read + fs.Write {
+        if str.len(self.resolve(rel)) == 0 { return false }
+        if self.dirfd >= 0 { return __rt.fs_dir_remove(self.dirfd, rel) != 0 }
+        remove(self.resolve(rel))
+    }
 }
