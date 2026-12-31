@@ -46,7 +46,7 @@ pub fn hex_decode(s: str) -> Bytes
 
 Decodes hexadecimal digits into owned bytes.
 
-### `base64_encode_bytes` · [L728](https://github.com/egoist/grace/blob/master/std/enc.grace#L728)
+### `base64_encode_bytes` · [L746](https://github.com/egoist/grace/blob/master/std/enc.grace#L746)
 
 ```grace
 pub fn base64_encode_bytes(b: Bytes) -> str
@@ -54,7 +54,7 @@ pub fn base64_encode_bytes(b: Bytes) -> str
 
 Encodes `b` with RFC 4648 standard Base64 (`+/` alphabet, `=` padded).
 
-### `base64_encode_str` · [L735](https://github.com/egoist/grace/blob/master/std/enc.grace#L735)
+### `base64_encode_str` · [L753](https://github.com/egoist/grace/blob/master/std/enc.grace#L753)
 
 ```grace
 pub fn base64_encode_str(s: str) -> str
@@ -62,7 +62,7 @@ pub fn base64_encode_str(s: str) -> str
 
 Encodes UTF-8 bytes of `s` with RFC 4648 standard Base64 (`+/` alphabet, `=` padded).
 
-### `base64_decode` · [L743](https://github.com/egoist/grace/blob/master/std/enc.grace#L743)
+### `base64_decode` · [L761](https://github.com/egoist/grace/blob/master/std/enc.grace#L761)
 
 ```grace
 pub fn base64_decode(s: str) -> Bytes
@@ -71,7 +71,7 @@ pub fn base64_decode(s: str) -> Bytes
 Decodes padded or unpadded Base64 with the standard or URL-safe alphabet.
 Returns empty `Bytes` on invalid input.
 
-### `base64url_encode_bytes` · [L748](https://github.com/egoist/grace/blob/master/std/enc.grace#L748)
+### `base64url_encode_bytes` · [L766](https://github.com/egoist/grace/blob/master/std/enc.grace#L766)
 
 ```grace
 pub fn base64url_encode_bytes(b: Bytes) -> str
@@ -79,7 +79,7 @@ pub fn base64url_encode_bytes(b: Bytes) -> str
 
 Encodes `b` with RFC 4648 Base64URL (`-_` alphabet, unpadded).
 
-### `base64url_encode_str` · [L755](https://github.com/egoist/grace/blob/master/std/enc.grace#L755)
+### `base64url_encode_str` · [L773](https://github.com/egoist/grace/blob/master/std/enc.grace#L773)
 
 ```grace
 pub fn base64url_encode_str(s: str) -> str
@@ -87,7 +87,7 @@ pub fn base64url_encode_str(s: str) -> str
 
 Encodes UTF-8 bytes of `s` with RFC 4648 Base64URL (`-_` alphabet, unpadded).
 
-### `base64url_decode` · [L763](https://github.com/egoist/grace/blob/master/std/enc.grace#L763)
+### `base64url_decode` · [L781](https://github.com/egoist/grace/blob/master/std/enc.grace#L781)
 
 ```grace
 pub fn base64url_decode(s: str) -> Bytes
@@ -96,7 +96,7 @@ pub fn base64url_decode(s: str) -> Bytes
 Decodes RFC 4648 Base64URL (`-_` alphabet, accepts both padded & unpadded).
 Returns empty `Bytes` on invalid input.
 
-### `base32_encode_bytes` · [L772](https://github.com/egoist/grace/blob/master/std/enc.grace#L772)
+### `base32_encode_bytes` · [L790](https://github.com/egoist/grace/blob/master/std/enc.grace#L790)
 
 ```grace
 pub fn base32_encode_bytes(b: Bytes) -> str
@@ -104,7 +104,7 @@ pub fn base32_encode_bytes(b: Bytes) -> str
 
 Encodes `b` with RFC 4648 standard Base32 (`A-Z`, `2-7`, `=` padded).
 
-### `base32_encode_str` · [L852](https://github.com/egoist/grace/blob/master/std/enc.grace#L852)
+### `base32_encode_str` · [L870](https://github.com/egoist/grace/blob/master/std/enc.grace#L870)
 
 ```grace
 pub fn base32_encode_str(s: str) -> str
@@ -112,7 +112,7 @@ pub fn base32_encode_str(s: str) -> str
 
 Encodes UTF-8 bytes as padded Base32.
 
-### `base32_decode` · [L858](https://github.com/egoist/grace/blob/master/std/enc.grace#L858)
+### `base32_decode` · [L876](https://github.com/egoist/grace/blob/master/std/enc.grace#L876)
 
 ```grace
 pub fn base32_decode(s: str) -> Bytes
