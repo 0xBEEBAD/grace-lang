@@ -3,22 +3,77 @@ use std.simd.{u8x16, u8x32, i32x4, i32x8}
 pub const ARCH_ARM64: i64 = 0
 pub const ARCH_X64: i64 = 1
 
-static mut g_x64_sha_ni: i64 = 0
+static mut g_x64_cpu_caps: i64 = 0
+
+// Bitmask cached in `g_x64_cpu_caps`:
+//   bit 0 (1):  initialized
+//   bit 1 (2):  SHA-NI
+//   bit 2 (4):  AVX-512F (with OSXSAVE + XCR0[1,2,5,6,7])
+//   bit 3 (8):  AVX-512F + VPCLMULQDQ
+//   bit 4 (16): AVX-512F + AVX-512BW + AVX-512VBMI
+//   bit 5 (32): PCLMULQDQ
+//   bit 6 (64): AES-NI + PCLMULQDQ + SSSE3
+@cold
+fn rt_x64_detect_caps(regs_ptr: i64) -> i64 {
+    var caps: i64 = 1
+    let max_leaf = __cpu.cpuid(0, 0, regs_ptr)
+    if max_leaf >= 1 {
+        let _ = __cpu.cpuid(1, 0, regs_ptr)
+        let ecx1 = __mem.load_u32(regs_ptr, 8)
+        let has_osxsave = ((ecx1 >> 27) & 1) != 0
+        if ((ecx1 >> 1) & 1) != 0 { caps = caps | 32 }
+        if (ecx1 & 0x02000202) == 0x02000202 { caps = caps | 64 }
+        if max_leaf >= 7 {
+            let _ = __cpu.cpuid(7, 0, regs_ptr)
+            let ebx7 = __mem.load_u32(regs_ptr, 4)
+            let ecx7 = __mem.load_u32(regs_ptr, 8)
+            if ((ebx7 >> 29) & 1) != 0 { caps = caps | 2 }
+            if has_osxsave {
+                let xcr0 = __cpu.x64_xgetbv(0)
+                // Require XMM(1), YMM(2), OPMASK(5), ZMM_Hi256(6), Hi16_ZMM(7) -> 0xE6
+                if (xcr0 & 0xE6) == 0xE6 && ((ebx7 >> 16) & 1) != 0 {
+                    caps = caps | 4
+                    if ((ecx7 >> 10) & 1) != 0 { caps = caps | 8 }
+                    if ((ebx7 >> 30) & 1) != 0 && ((ecx7 >> 1) & 1) != 0 { caps = caps | 16 }
+                }
+            }
+        }
+    }
+    g_x64_cpu_caps = caps
+    caps
+}
+
+@inline
+fn rt_x64_caps() -> i64 {
+    let c = g_x64_cpu_caps
+    if c != 0 { return c }
+    let regs = __mem.stack_alloc(16)
+    rt_x64_detect_caps(regs)
+}
 
 /// Returns `true` if this x86-64 CPU supports hardware SHA-NI (CPUID leaf 7 EBX bit 29).
 /// `regs_ptr` must point to a 16-byte writable scratch buffer.
 pub fn rt_sha256_has_hw(regs_ptr: i64) -> bool {
-    let st = g_x64_sha_ni
-    if st != 0 { return st == 2 }
-    let max_leaf = __cpu.cpuid(0, 0, regs_ptr)
-    var avail: i64 = 1
-    if max_leaf >= 7 {
-        let _ = __cpu.cpuid(7, 0, regs_ptr)
-        let ebx = __mem.load_u32(regs_ptr, 4)
-        if ((ebx >> 29) & 1) != 0 { avail = 2 }
-    }
-    g_x64_sha_ni = avail
-    avail == 2
+    let c = g_x64_cpu_caps
+    if c != 0 { return (c & 2) != 0 }
+    (rt_x64_detect_caps(regs_ptr) & 2) != 0
+}
+
+pub fn rt_crc32c_has_vpclmul() -> bool {
+    (rt_x64_caps() & 8) != 0
+}
+
+pub fn rt_x64_has_pclmul() -> bool {
+    (rt_x64_caps() & 32) != 0
+}
+
+pub fn rt_x64_has_aes_gcm() -> bool {
+    (rt_x64_caps() & 64) != 0
+}
+
+@hot
+pub fn rt_crc32c_vpclmul(crc: i64, ptr: i64, len: i64) -> i64 {
+    __cpu.x64_crc32c_vpclmul(crc, ptr, len)
 }
 
 /// Hardware x86-64 SHA-NI SHA-256 multi-block compression (`nblocks` x 64-byte blocks).
@@ -59,6 +114,7 @@ pub fn rt_sha256_compress_blocks_hw(
     var p = data_ptr
     let end_p = data_ptr + (nblocks << 6)
     while p < end_p {
+        __mem.prefetch(p + 512)
         let abef_save = state0
         let cdgh_save = state1
 
@@ -70,96 +126,110 @@ pub fn rt_sha256_compress_blocks_hw(
         // Rounds 0..3
         var msg = m0 + __mem.load_i32x4(k32_ptr, 0)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi0 = __cpu.x64_pshufd(msg, 0x0E)
         m0 = __cpu.sha256msg1(m0, m1).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi0).as_i32x4()
 
         // Rounds 4..7
         msg = m1 + __mem.load_i32x4(k32_ptr, 16)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi1 = __cpu.x64_pshufd(msg, 0x0E)
         m1 = __cpu.sha256msg1(m1, m2).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi1).as_i32x4()
 
         // Rounds 8..11
         msg = m2 + __mem.load_i32x4(k32_ptr, 32)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi2 = __cpu.x64_pshufd(msg, 0x0E)
         m0 = __cpu.sha256msg2(m0 + __cpu.x64_palignr(m3, m2, 4), m3).as_i32x4()
         m2 = __cpu.sha256msg1(m2, m3).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi2).as_i32x4()
 
         // Rounds 12..15
         msg = m3 + __mem.load_i32x4(k32_ptr, 48)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi3 = __cpu.x64_pshufd(msg, 0x0E)
         m1 = __cpu.sha256msg2(m1 + __cpu.x64_palignr(m0, m3, 4), m0).as_i32x4()
         m3 = __cpu.sha256msg1(m3, m0).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi3).as_i32x4()
 
         // Rounds 16..19
         msg = m0 + __mem.load_i32x4(k32_ptr, 64)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi4 = __cpu.x64_pshufd(msg, 0x0E)
         m2 = __cpu.sha256msg2(m2 + __cpu.x64_palignr(m1, m0, 4), m1).as_i32x4()
         m0 = __cpu.sha256msg1(m0, m1).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi4).as_i32x4()
 
         // Rounds 20..23
         msg = m1 + __mem.load_i32x4(k32_ptr, 80)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi5 = __cpu.x64_pshufd(msg, 0x0E)
         m3 = __cpu.sha256msg2(m3 + __cpu.x64_palignr(m2, m1, 4), m2).as_i32x4()
         m1 = __cpu.sha256msg1(m1, m2).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi5).as_i32x4()
 
         // Rounds 24..27
         msg = m2 + __mem.load_i32x4(k32_ptr, 96)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi6 = __cpu.x64_pshufd(msg, 0x0E)
         m0 = __cpu.sha256msg2(m0 + __cpu.x64_palignr(m3, m2, 4), m3).as_i32x4()
         m2 = __cpu.sha256msg1(m2, m3).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi6).as_i32x4()
 
         // Rounds 28..31
         msg = m3 + __mem.load_i32x4(k32_ptr, 112)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi7 = __cpu.x64_pshufd(msg, 0x0E)
         m1 = __cpu.sha256msg2(m1 + __cpu.x64_palignr(m0, m3, 4), m0).as_i32x4()
         m3 = __cpu.sha256msg1(m3, m0).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi7).as_i32x4()
 
         // Rounds 32..35
         msg = m0 + __mem.load_i32x4(k32_ptr, 128)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi8 = __cpu.x64_pshufd(msg, 0x0E)
         m2 = __cpu.sha256msg2(m2 + __cpu.x64_palignr(m1, m0, 4), m1).as_i32x4()
         m0 = __cpu.sha256msg1(m0, m1).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi8).as_i32x4()
 
         // Rounds 36..39
         msg = m1 + __mem.load_i32x4(k32_ptr, 144)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi9 = __cpu.x64_pshufd(msg, 0x0E)
         m3 = __cpu.sha256msg2(m3 + __cpu.x64_palignr(m2, m1, 4), m2).as_i32x4()
         m1 = __cpu.sha256msg1(m1, m2).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi9).as_i32x4()
 
         // Rounds 40..43
         msg = m2 + __mem.load_i32x4(k32_ptr, 160)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi10 = __cpu.x64_pshufd(msg, 0x0E)
         m0 = __cpu.sha256msg2(m0 + __cpu.x64_palignr(m3, m2, 4), m3).as_i32x4()
         m2 = __cpu.sha256msg1(m2, m3).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi10).as_i32x4()
 
         // Rounds 44..47
         msg = m3 + __mem.load_i32x4(k32_ptr, 176)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi11 = __cpu.x64_pshufd(msg, 0x0E)
         m1 = __cpu.sha256msg2(m1 + __cpu.x64_palignr(m0, m3, 4), m0).as_i32x4()
         m3 = __cpu.sha256msg1(m3, m0).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi11).as_i32x4()
 
         // Rounds 48..51
         msg = m0 + __mem.load_i32x4(k32_ptr, 192)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi12 = __cpu.x64_pshufd(msg, 0x0E)
         m2 = __cpu.sha256msg2(m2 + __cpu.x64_palignr(m1, m0, 4), m1).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi12).as_i32x4()
 
         // Rounds 52..55
         msg = m1 + __mem.load_i32x4(k32_ptr, 208)
         state1 = __cpu.sha256rnds2(state1, state0, msg).as_i32x4()
-        state0 = __cpu.sha256rnds2(state0, state1, __cpu.x64_pshufd(msg, 0x0E)).as_i32x4()
+        let msg_hi13 = __cpu.x64_pshufd(msg, 0x0E)
         m3 = __cpu.sha256msg2(m3 + __cpu.x64_palignr(m2, m1, 4), m2).as_i32x4()
+        state0 = __cpu.sha256rnds2(state0, state1, msg_hi13).as_i32x4()
 
         // Rounds 56..59
         msg = m2 + __mem.load_i32x4(k32_ptr, 224)
@@ -256,4 +326,37 @@ pub fn rt_b64_decode_avx2(src_ptr: i64, dst_ptr: i64, simd_end: i64, dtbl: i64, 
         o += 24
     }
     i
+}
+
+@hot
+pub fn rt_b64_encode_fast(src_ptr: i64, dst_ptr: i64, n: i64, stbl: i64, is_url: bool) -> i64 {
+    var i: i64 = 0
+    if n >= 64 && (rt_x64_caps() & 16) != 0 {
+        i = if is_url {
+            __cpu.x64_b64_encode_vbmi(src_ptr, dst_ptr, n, 1)
+        } else {
+            __cpu.x64_b64_encode_vbmi(src_ptr, dst_ptr, n, 0)
+        }
+    }
+    let rem = n - i
+    if rem >= 28 {
+        let o = (i / 3) * 4
+        i += rt_b64_encode_avx2(src_ptr + i, dst_ptr + o, rem - 28, stbl, is_url)
+    }
+    i
+}
+
+@hot
+pub fn rt_b64_decode_fast(src_ptr: i64, dst_ptr: i64, n: i64, dtbl: i64, is_url: bool) -> i64 {
+    if n >= 64 && (rt_x64_caps() & 16) != 0 {
+        return if is_url {
+            __cpu.x64_b64_decode_vbmi(src_ptr, dst_ptr, n, 1)
+        } else {
+            __cpu.x64_b64_decode_vbmi(src_ptr, dst_ptr, n, 0)
+        }
+    }
+    if n >= 36 {
+        return rt_b64_decode_avx2(src_ptr, dst_ptr, n - 36, dtbl, is_url)
+    }
+    0
 }

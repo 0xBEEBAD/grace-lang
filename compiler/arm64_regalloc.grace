@@ -5,6 +5,7 @@ use compiler.arm64_enc.{a64_logical_imm, a64_cmp_imm_fits, a64_imm_cost, a64_neo
 pub const A64_VF_NONE: i64 = 0
 pub const A64_VF_DEAD_VSPLAT: i64 = 1
 pub const A64_VF_REMAT_VSPLAT: i64 = 2
+pub const A64_VF_NIBBLE_MASK: i64 = 3
 
 /// Locations are indexed by module-wide MIR vreg ID. A negative register
 /// denotes a spill or a rematerializable definition. Offsets are relative to
@@ -26,8 +27,7 @@ impl Arm64Alloc {
 }
 
 /// Reuse the module-sized location tables for every function in the module.
-pub fn arm64_regalloc_new(m: MirMod) -> Arm64Alloc {
-    let n = m.vreg_ty.len()
+pub fn arm64_regalloc_new_sized(n: i64) -> Arm64Alloc {
     var ra = Arm64Alloc {
         reg: Vec[i64].zeroed(n),
         offset: Vec[i64].zeroed(n),
@@ -41,6 +41,10 @@ pub fn arm64_regalloc_new(m: MirMod) -> Arm64Alloc {
         i += 1
     }
     ra
+}
+
+pub fn arm64_regalloc_new(m: MirMod) -> Arm64Alloc {
+    arm64_regalloc_new_sized(m.vreg_ty.len())
 }
 
 pub fn arm64_const_inst(m: MirMod, v: i64) -> i64 {
@@ -81,6 +85,12 @@ pub fn arm64_vsplat_const_shift(m: MirMod, iid: i64) -> bool {
 pub fn arm64_vsplat_movi_fits(m: MirMod, iid: i64) -> bool {
     if iid < 0 || m.in_dead[iid] != 0 || m.in_op[iid] != MOP_VSPLAT { return false }
     let sub = m.in_sub[iid]
+    if sub >= VSUB_F32X4 && sub <= VSUB_F64X4 {
+        let va = m.in_a[iid]
+        if va < 0 { return false }
+        let da = m.vreg_def[va]
+        return da >= 0 && m.in_dead[da] == 0 && m.in_op[da] == MOP_CONST_F64 && m.in_imm[da] == 0
+    }
     if sub < VSUB_U8X16 || sub > VSUB_I64X4 { return false }
     let ds = arm64_const_inst(m, m.in_a[iid])
     if ds < 0 { return false }
@@ -271,8 +281,10 @@ fn add_interval(mut iv: LiveRanges, mut ra: Arm64Alloc, v: i64, pos: i64) {
     iv.head.push(-1)
 }
 
-fn clobbers_registers(op: i64) -> bool {
-    op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_FIBER_SWAP
+fn clobbers_registers(m: MirMod, iid: i64) -> bool {
+    let op = m.in_op[iid]
+    op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_FIBER_SWAP ||
+        (op == MOP_CPUID && m.in_sub[iid] >= 16)
 }
 
 fn number_defs(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc, mut iv: LiveRanges) {
@@ -293,7 +305,7 @@ fn number_defs(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc, mut iv: LiveRanges) {
         while iid >= 0 {
             let op = m.in_op[iid]
             if op != MOP_PHI { pos += 1 }
-            if clobbers_registers(op) { iv.last_call[r] = pos }
+            if clobbers_registers(m, iid) { iv.last_call[r] = pos }
             let v = m.in_dst[iid]
             if v >= 0 && op != MOP_ARG {
                 ra.vreg_flags[v] = A64_VF_NONE
@@ -395,7 +407,7 @@ fn collect_uses(m: MirMod, cfg: MirCfg, ra: Arm64Alloc, mut iv: LiveRanges) {
                 }
                 // An argument dying here and the newly defined return value
                 // both occupy this position. Neither is live through the call.
-                if clobbers_registers(op) { call = pos }
+                if clobbers_registers(m, iid) { call = pos }
             }
             iid = m.in_next[iid]
         }
@@ -416,7 +428,10 @@ fn arm64_op_allows_dst_eq_src(m: MirMod, iid: i64) -> bool {
     if op == MOP_SELECT { return ty != MT_V128 && ty != MT_V256 }
     if op >= MOP_FADD && op <= MOP_F32_TO_F16 { return true }
     if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_SYSCALL { return true }
-    if op == MOP_VADD || op == MOP_VSUB || op == MOP_VAND || op == MOP_VOR || op == MOP_VXOR { return true }
+    if op == MOP_VADD || op == MOP_VSUB || op == MOP_VAND || op == MOP_VOR || op == MOP_VXOR ||
+       op == MOP_VDIV || op == MOP_VSQRT || op == MOP_VABS { return true }
+    if op == MOP_VMUL && (m.in_sub[iid] >= VSUB_F32X4 || m.in_sub[iid] <= VSUB_I32X8) { return true }
+    if op == MOP_VFMA && m.in_sub[iid] >= VSUB_F32X4 { return true }
     false
 }
 
@@ -466,7 +481,10 @@ fn prepare_const_and_phi_reuse(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc, mut i
     }
 
     // 2. Detect zero-copy PHI back-edge coalescing pairs on `MOP_JMP header`
-    //    edges so tight loops write directly into the PHI's physical register.
+    //    edges so tight loops write directly into the PHI's physical register,
+    //    including loops with separate latch blocks (`body -> latch -> header`)
+    //    and chained back-edge updates (`zr_new` used by `zr2_new = zr_new*zr_new`).
+    var phi_claimed = Vec[i64].zeroed(iv.vreg.len())
     var r = 0
     while r < cfg.n_rpo {
         let bb = cfg.rpo[r]
@@ -479,7 +497,7 @@ fn prepare_const_and_phi_reuse(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc, mut i
                 while piid >= 0 && m.in_op[piid] == MOP_PHI {
                     let pdst = m.in_dst[piid]
                     let plv = if pdst >= 0 { ra.reg[pdst] } else { -1 }
-                    if plv >= 0 && iv.skip[plv] == 0 {
+                    if plv >= 0 && iv.skip[plv] == 0 && phi_claimed[plv] == 0 {
                         var k = m.in_aux_start[piid]
                         let stop = k + m.in_aux_len[piid]
                         var val = -1
@@ -490,23 +508,27 @@ fn prepare_const_and_phi_reuse(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc, mut i
                         if val >= 0 && val != pdst {
                             let clv = ra.reg[val]
                             let cdef = m.vreg_def[val]
-                            if clv >= 0 && iv.skip[clv] == 0 && cdef >= 0 && m.in_bb[cdef] == bb &&
+                            if clv >= 0 && iv.skip[clv] == 0 && cdef >= 0 &&
                                m.in_op[cdef] != MOP_PHI && m.in_op[cdef] != MOP_CONST_I64 &&
                                m.in_op[cdef] != MOP_ALLOCA &&
                                is_fp_or_vec(m.vreg_ty[val]) == is_fp_or_vec(m.vreg_ty[pdst]) &&
                                (m.vreg_ty[val] == MT_V256) == (m.vreg_ty[pdst] == MT_V256) &&
                                iv.first[plv] < iv.first[clv] &&
-                               iv.reuse_phi[clv] < 0 &&
-                               iv.head[clv] < 0
+                               iv.reuse_phi[clv] < 0
                             {
-                                var ok = true
-                                if inst_reads_vreg(m, cdef, pdst) && !arm64_op_allows_dst_eq_src(m, cdef) {
-                                    ok = false
-                                }
-                                var scan = m.in_next[cdef]
-                                while ok && scan >= 0 {
-                                    if inst_reads_vreg(m, scan, pdst) { ok = false }
-                                    scan = m.in_next[scan]
+                                let same_blk = m.in_bb[cdef] == bb && iv.head[clv] < 0
+                                let disjoint = iv.last[plv] < iv.first[clv] ||
+                                    (iv.last[plv] == iv.first[clv] && arm64_op_allows_dst_eq_src(m, cdef))
+                                var ok = same_blk || disjoint
+                                if ok && same_blk && !disjoint {
+                                    if inst_reads_vreg(m, cdef, pdst) && !arm64_op_allows_dst_eq_src(m, cdef) {
+                                        ok = false
+                                    }
+                                    var scan = m.in_next[cdef]
+                                    while ok && scan >= 0 {
+                                        if inst_reads_vreg(m, scan, pdst) { ok = false }
+                                        scan = m.in_next[scan]
+                                    }
                                 }
                                 var opi = m.bb_first[succ_bb]
                                 while ok && opi >= 0 && m.in_op[opi] == MOP_PHI {
@@ -529,6 +551,7 @@ fn prepare_const_and_phi_reuse(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc, mut i
                                     if !is_fp_or_vec(m.vreg_ty[val]) && iv.crosses_call[clv] != 0 {
                                         iv.crosses_call[plv] = 1
                                     }
+                                    phi_claimed[plv] = 1
                                     iv.reuse_phi[clv] = plv
                                     if iv.last[clv] > iv.last[plv] { iv.last[plv] = iv.last[clv] }
                                     iv.cost[plv] += iv.cost[clv]
@@ -600,7 +623,7 @@ fn normalize_costs(m: MirMod, mut iv: LiveRanges) {
                     if a64_imm_cost(m.in_imm[di]) == 1 { iv.cost[idx] = 1 }
                     else { iv.cost[idx] = 1 + iv.cost[idx] / 8 }
                 } else if op == MOP_VSPLAT && arm64_vsplat_movi_fits(m, di) {
-                    iv.cost[idx] = 1 + iv.cost[idx] / 8
+                    iv.cost[idx] = 1
                 }
             }
         }
@@ -628,7 +651,7 @@ fn evict(mut owner: Vec[i64], mut ra: Arm64Alloc, m: MirMod, iv: LiveRanges,
     ra.reg[v] = -1
 }
 
-fn linear_scan(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
+fn linear_scan(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc, fp_lo: i64) -> bool {
     var owner = Vec[i64].zeroed(64)
     var pin_until = Vec[i64].zeroed(iv.vreg.len())
     var pi = 0
@@ -636,6 +659,7 @@ fn linear_scan(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
         pin_until[pi] = -1
         pi += 1
     }
+    var fp_spilled = false
     var i = 0
     while i < iv.vreg.len() {
         let v = iv.vreg[i]
@@ -649,7 +673,7 @@ fn linear_scan(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
         let across = iv.crosses_call[i] != 0
         if !fp || !across {
             let bank = if fp { 32 } else { 0 }
-            let lo = if fp { 16 } else if across { 19 } else { 9 }
+            let lo = if fp { fp_lo } else if across { 19 } else { 9 }
             let hi = if fp { 31 } else { 27 }
             let step = if ty == MT_V256 { 2 } else { 1 }
             let pos = iv.first[i]
@@ -683,45 +707,88 @@ fn linear_scan(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
                 }
             }
 
-            // Prefer caller-saved registers. For a pair, price both occupants
-            // together and count an existing wide interval only once.
-            var reg = lo
-            while reg <= hi && cost > 0 {
-                let a = occupant(owner, iv, bank + reg, pos)
-                var pinned = a >= 0 && pin_until[a] >= pos
-                var price = if a >= 0 { iv.cost[a] } else { 0 }
-                if step == 2 {
-                    let b = occupant(owner, iv, bank + reg + 1, pos)
-                    if b >= 0 && pin_until[b] >= pos { pinned = true }
-                    if b >= 0 && b != a { price += iv.cost[b] }
+            // Prefer caller-saved registers (v16..v31 before callee-saved v8..v15).
+            // For a pair, price both occupants together and count an existing wide
+            // interval only once.
+            var pass = 0
+            let npass = if fp && fp_lo < 16 { 2 } else { 1 }
+            while pass < npass && cost > 0 {
+                var reg = if fp && fp_lo < 16 { if pass == 0 { 16 } else { fp_lo } } else { lo }
+                let stop = if fp && fp_lo < 16 { if pass == 0 { 31 } else { 15 } } else { hi }
+                while reg <= stop && cost > 0 {
+                    let a = occupant(owner, iv, bank + reg, pos)
+                    var pinned = a >= 0 && pin_until[a] >= pos
+                    var price = if a >= 0 { iv.cost[a] } else { 0 }
+                    if step == 2 {
+                        let b = occupant(owner, iv, bank + reg + 1, pos)
+                        if b >= 0 && pin_until[b] >= pos { pinned = true }
+                        if b >= 0 && b != a { price += iv.cost[b] }
+                    }
+                    if !pinned && price < cost {
+                        best = reg
+                        cost = price
+                    }
+                    reg += step
+                    if !fp && reg == 16 { reg = 19 }
                 }
-                if !pinned && price < cost {
-                    best = reg
-                    cost = price
-                }
-                reg += step
-                if !fp && reg == 16 { reg = 19 }
+                pass += 1
             }
             if best >= 0 {
                 let slot = bank + best
                 let a = occupant(owner, iv, slot, pos)
+                if fp && a >= 0 { fp_spilled = true }
                 evict(mut owner, mut ra, m, iv, bank, a)
                 if step == 2 {
                     let b = occupant(owner, iv, slot + 1, pos)
+                    if fp && b >= 0 { fp_spilled = true }
                     evict(mut owner, mut ra, m, iv, bank, b)
                     owner[slot + 1] = i + 1
                 }
                 owner[slot] = i + 1
                 ra.reg[v] = best
+            } else if fp {
+                fp_spilled = true
             }
         }
         i += 1
     }
+    fp_spilled
+}
+
+fn has_simd_fp_spill(m: MirMod, cfg: MirCfg, ra: Arm64Alloc) -> bool {
+    var r = 0
+    while r < cfg.n_rpo {
+        var iid = m.bb_first[cfg.rpo[r]]
+        while iid >= 0 {
+            let op = m.in_op[iid]
+            let is_simd_op = (op > MOP_VSPLAT && op <= MOP_VSHL) || (op >= MOP_AESENC && op <= MOP_SHA256MSG2)
+            if is_simd_op {
+                let dst = m.in_dst[iid]
+                let mask = arm64_operand_mask(m, iid)
+                if (mask & 1) != 0 {
+                    let v = m.in_a[iid]
+                    if v >= 0 && ra.reg[v] < 0 && (mir_ty_is_float(m.vreg_ty[v]) || mir_ty_is_vec(m.vreg_ty[v])) { return true }
+                }
+                if (mask & 2) != 0 {
+                    let v = m.in_b[iid]
+                    if v >= 0 && ra.reg[v] < 0 && (mir_ty_is_float(m.vreg_ty[v]) || mir_ty_is_vec(m.vreg_ty[v])) { return true }
+                }
+                if (mask & 4) != 0 {
+                    let v = m.in_c[iid]
+                    if v >= 0 && ra.reg[v] < 0 && (mir_ty_is_float(m.vreg_ty[v]) || mir_ty_is_vec(m.vreg_ty[v])) { return true }
+                }
+                if dst >= 0 && ra.reg[dst] < 0 && (mir_ty_is_float(m.vreg_ty[dst]) || mir_ty_is_vec(m.vreg_ty[dst])) { return true }
+            }
+            iid = m.in_next[iid]
+        }
+        r += 1
+    }
+    false
 }
 
 fn is_zero_spill_remat(m: MirMod, ra: Arm64Alloc, v: i64) -> bool {
     if arm64_const_inst(m, v) >= 0 { return true }
-    ra.vreg_flags[v] != A64_VF_NONE
+    ra.vreg_flags[v] == A64_VF_DEAD_VSPLAT || ra.vreg_flags[v] == A64_VF_REMAT_VSPLAT
 }
 
 // Intervals are closed at both ends, so release a slot only when the next
@@ -793,6 +860,83 @@ fn finish_frame(m: MirMod, iv: LiveRanges, mut ra: Arm64Alloc) {
     ra.frame_size = align_up(ra.frame_size, 16)
 }
 
+fn nibble_use_ok(m: MirMod, iid: i64, v: i64) -> bool {
+    let op = m.in_op[iid]
+    if op == MOP_CTZ && m.in_a[iid] == v { return true }
+    if (op == MOP_ICMP || op == MOP_BR_ICMP) && (m.in_sub[iid] == CC_EQ || m.in_sub[iid] == CC_NE) {
+        let a = m.in_a[iid]
+        let b = m.in_b[iid]
+        if a == v && b != v {
+            let db = arm64_const_inst(m, b)
+            return db >= 0 && m.in_imm[db] == 0
+        }
+        if b == v && a != v {
+            let da = arm64_const_inst(m, a)
+            return da >= 0 && m.in_imm[da] == 0
+        }
+    }
+    false
+}
+
+fn mark_nibble_masks(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc) {
+    var has_cand = false
+    var r = 0
+    while r < cfg.n_rpo {
+        var iid = m.bb_first[cfg.rpo[r]]
+        while iid >= 0 {
+            if m.in_op[iid] == MOP_VMOVEMASK && m.in_sub[iid] == VSUB_U8X16 {
+                let dst = m.in_dst[iid]
+                if dst >= 0 && ra.vreg_flags[dst] == A64_VF_NONE {
+                    ra.vreg_flags[dst] = A64_VF_NIBBLE_MASK
+                    has_cand = true
+                }
+            }
+            iid = m.in_next[iid]
+        }
+        r += 1
+    }
+    if !has_cand { return }
+    r = 0
+    while r < cfg.n_rpo {
+        var iid = m.bb_first[cfg.rpo[r]]
+        while iid >= 0 {
+            let op = m.in_op[iid]
+            let mask = mir_op_vreg_mask(op)
+            if (mask & 1) != 0 {
+                let v = m.in_a[iid]
+                if v >= 0 && ra.vreg_flags[v] == A64_VF_NIBBLE_MASK && !nibble_use_ok(m, iid, v) {
+                    ra.vreg_flags[v] = A64_VF_NONE
+                }
+            }
+            if (mask & 2) != 0 {
+                let v = m.in_b[iid]
+                if v >= 0 && ra.vreg_flags[v] == A64_VF_NIBBLE_MASK && !nibble_use_ok(m, iid, v) {
+                    ra.vreg_flags[v] = A64_VF_NONE
+                }
+            }
+            if (mask & 4) != 0 {
+                let v = m.in_c[iid]
+                if v >= 0 && ra.vreg_flags[v] == A64_VF_NIBBLE_MASK {
+                    ra.vreg_flags[v] = A64_VF_NONE
+                }
+            }
+            if (mask & 8) != 0 {
+                var k = m.in_aux_start[iid]
+                let stop = k + m.in_aux_len[iid]
+                while k < stop {
+                    let v = if op == MOP_PHI { m.aux_b[k] } else { m.aux_a[k] }
+                    if v >= 0 && ra.vreg_flags[v] == A64_VF_NIBBLE_MASK {
+                        ra.vreg_flags[v] = A64_VF_NONE
+                    }
+                    k += 1
+                }
+            }
+            iid = m.in_next[iid]
+        }
+        r += 1
+    }
+}
+
 pub fn arm64_regalloc_into(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc) {
     ra.frame_size = 0
     ra.saved_mask = 0
@@ -802,7 +946,14 @@ pub fn arm64_regalloc_into(m: MirMod, cfg: MirCfg, mut ra: Arm64Alloc) {
     collect_uses(m, cfg, ra, mut iv)
     propagate(cfg, mut iv)
     prepare_const_and_phi_reuse(m, cfg, mut ra, mut iv)
+    mark_nibble_masks(m, cfg, mut ra)
     normalize_costs(m, mut iv)
-    linear_scan(m, iv, mut ra)
+    let fp_spilled = linear_scan(m, iv, mut ra, 16)
+    if fp_spilled && cfg.n_rpo > 1 {
+        let _ = linear_scan(m, iv, mut ra, 8)
+        if has_simd_fp_spill(m, cfg, ra) {
+            let _ = linear_scan(m, iv, mut ra, 16)
+        }
+    }
     finish_frame(m, iv, mut ra)
 }

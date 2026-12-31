@@ -4606,8 +4606,8 @@ fn par_parse_discovered_modules(mut dm: DiscoveredMods, prof: bool) with fs.Read
             let s = dm.mods[mid].src
             if skip_hash || (task & 1) == 0 {
                 let sb = Bytes.from_str(s)
-                if sb.len() >= 160 * 1024 {
-                    let sp = lex_find_top_level_splits(sb, 80 * 1024)
+                if sb.len() >= 64 * 1024 {
+                    let sp = lex_find_top_level_splits(sb, 32 * 1024)
                     split_res[slot].items = take sp
                 }
                 if use_slab {

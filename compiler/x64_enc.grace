@@ -1149,6 +1149,13 @@ pub fn crc32_r64_r64(mut a: X64Asm, dst: i64, src: i64) {
     emit_modrm_rr(mut a, dst, src)
 }
 
+pub fn crc32_r64_m64(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
+    a.code.push(0xF2)
+    emit_rex(mut a, 1, dst, 0, base)
+    a.code.push(0x0F); a.code.push(0x38); a.code.push(0xF1)
+    emit_modrm_mem(mut a, dst, base, disp)
+}
+
 pub fn crc32_r64_r8(mut a: X64Asm, dst: i64, src: i64) {
     a.code.push(0xF2)
     emit_rex(mut a, 1, dst, 0, src)
@@ -1730,6 +1737,10 @@ pub fn vbroadcastsd(mut a: X64Asm, dst: i64, src: i64) {
     emit_vex_rr(mut a, 2, 1, 1, 0, dst, 0, src, 0x19)
 }
 
+pub fn vbroadcastsd_ym(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 2, 1, 1, 0, dst, 0, base, disp, 0x19)
+}
+
 pub fn vmovddup_128(mut a: X64Asm, dst: i64, src: i64) {
     emit_vex_rr(mut a, 1, 3, 0, 0, dst, 0, src, 0x12)
 }
@@ -1806,6 +1817,9 @@ pub fn vmovd_rx(mut a: X64Asm, dst_gpr: i64, src_xmm: i64) {
 pub fn vaddpd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0x58) }
 pub fn vsubpd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0x5C) }
 pub fn vmulpd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0x59) }
+pub fn vmulpd_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 1, 1, 1, 0, dst, s1, base, disp, 0x59)
+}
 pub fn vdivpd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0x5E) }
 pub fn vminpd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0x5D) }
 pub fn vmaxpd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0x5F) }
@@ -1949,6 +1963,9 @@ pub fn vshufps_128(mut a: X64Asm, dst: i64, x: i64, y: i64, imm: i64) {
 pub fn vpaddb(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0xFC) }
 pub fn vpaddd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0xFE) }
 pub fn vpaddq(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0xD4) }
+pub fn vpaddq_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 1, 1, 1, 0, dst, s1, base, disp, 0xD4)
+}
 pub fn vpsubb(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0xF8) }
 pub fn vpsubd(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0xFA) }
 pub fn vpsubq(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 1, 0, dst, s1, s2, 0xFB) }
@@ -2020,6 +2037,9 @@ pub fn vzeroupper(mut a: X64Asm) {
 // 128-bit VEX Packed Integer & Conversion Counterparts
 pub fn vpaddb_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0xFC) }
 pub fn vpaddd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0xFE) }
+pub fn vpaddd_128_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64) {
+    emit_vex_rm(mut a, 1, 1, 0, 0, dst, s1, base, disp, 0xFE)
+}
 pub fn vpaddq_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0xD4) }
 pub fn vpsubb_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0xF8) }
 pub fn vpsubd_128(mut a: X64Asm, dst: i64, s1: i64, s2: i64)     { emit_vex_rr(mut a, 1, 1, 0, 0, dst, s1, s2, 0xFA) }
@@ -2108,4 +2128,137 @@ pub fn sha256msg2(mut a: X64Asm, dst: i64, src: i64) {
     emit_rex_opt(mut a, 0, dst, 0, src, false)
     a.code.push(0x0F); a.code.push(0x38); a.code.push(0xCD)
     emit_modrm_rr(mut a, dst, src)
+}
+
+// ---------------------------------------------------------------------------
+// XGETBV & AVX-512 EVEX 512-bit Primitives (runtime CPUID+XGETBV guarded)
+// ---------------------------------------------------------------------------
+
+pub fn xgetbv(mut a: X64Asm) {
+    a.code.push(0x0F); a.code.push(0x01); a.code.push(0xD0)
+}
+
+fn emit_evex512(mut a: X64Asm, map: i64, pp: i64, w: i64, reg: i64, x_bit: i64, b_bit: i64, vvvv: i64) {
+    let r = ((reg >> 3) & 1) ^ 1
+    let rp = ((reg >> 4) & 1) ^ 1
+    let x = (x_bit & 1) ^ 1
+    let b = (b_bit & 1) ^ 1
+    let vp = ((vvvv >> 4) & 1) ^ 1
+    let vv = (vvvv & 15) ^ 15
+    a.code.push(0x62)
+    a.code.push((r << 7) | (x << 6) | (b << 5) | (rp << 4) | (map & 7))
+    a.code.push(((w & 1) << 7) | (vv << 3) | 4 | (pp & 3))
+    a.code.push((2 << 5) | (vp << 3))
+}
+
+fn emit_evex512_rr(mut a: X64Asm, map: i64, pp: i64, w: i64, reg: i64, vvvv: i64, rm: i64, op: i64) {
+    emit_evex512(mut a, map, pp, w, reg, (rm >> 4) & 1, (rm >> 3) & 1, vvvv)
+    a.code.push(op & 0xFF)
+    emit_modrm_rr(mut a, reg, rm)
+}
+
+fn emit_evex512_rm(
+    mut a: X64Asm,
+    map: i64,
+    pp: i64,
+    w: i64,
+    reg: i64,
+    vvvv: i64,
+    base: i64,
+    disp: i64,
+    op: i64,
+    disp8_scale: i64,
+) {
+    emit_evex512(mut a, map, pp, w, reg, 0, (base >> 3) & 1, vvvv)
+    a.code.push(op & 0xFF)
+    let reg_low = reg & 7
+    let base_low = base & 7
+    if disp == 0 && base_low != 5 {
+        a.code.push((reg_low << 3) | base_low)
+        if base_low == 4 { a.code.push(0x24) }
+    } else if (disp % disp8_scale == 0) && (disp / disp8_scale >= -128) && (disp / disp8_scale <= 127) {
+        a.code.push(0x40 | (reg_low << 3) | base_low)
+        if base_low == 4 { a.code.push(0x24) }
+        a.code.push((disp / disp8_scale) & 0xFF)
+    } else {
+        a.code.push(0x80 | (reg_low << 3) | base_low)
+        if base_low == 4 { a.code.push(0x24) }
+        emit_u32(mut a, disp)
+    }
+}
+
+pub fn z_vmovdqu64_rm(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
+    emit_evex512_rm(mut a, 1, 2, 1, dst, 0, base, disp, 0x6F, 64)
+}
+
+pub fn z_vmovdqu64_mr(mut a: X64Asm, base: i64, disp: i64, src: i64) {
+    emit_evex512_rm(mut a, 1, 2, 1, src, 0, base, disp, 0x7F, 64)
+}
+
+pub fn z_vmovdqu64_rr(mut a: X64Asm, dst: i64, src: i64) {
+    emit_evex512_rr(mut a, 1, 2, 1, dst, 0, src, 0x6F)
+}
+
+pub fn z_vbroadcasti32x4_m(mut a: X64Asm, dst: i64, base: i64, disp: i64) {
+    emit_evex512_rm(mut a, 2, 1, 0, dst, 0, base, disp, 0x5A, 16)
+}
+
+pub fn z_vpbroadcastd_r32(mut a: X64Asm, dst: i64, src_gpr: i64) {
+    emit_evex512_rr(mut a, 2, 1, 0, dst, 0, src_gpr, 0x7C)
+}
+
+pub fn z_vpclmulqdq(mut a: X64Asm, dst: i64, s1: i64, s2: i64, imm: i64) {
+    emit_evex512_rr(mut a, 3, 1, 0, dst, s1, s2, 0x44)
+    a.code.push(imm & 0xFF)
+}
+
+pub fn z_vpternlogq_m(mut a: X64Asm, dst: i64, s1: i64, base: i64, disp: i64, imm: i64) {
+    emit_evex512_rm(mut a, 3, 1, 1, dst, s1, base, disp, 0x25, 64)
+    a.code.push(imm & 0xFF)
+}
+
+pub fn z_vpxorq(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_evex512_rr(mut a, 1, 1, 1, dst, s1, s2, 0xEF)
+}
+
+pub fn z_vpandq(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_evex512_rr(mut a, 1, 1, 1, dst, s1, s2, 0xDB)
+}
+
+pub fn z_vporq(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_evex512_rr(mut a, 1, 1, 1, dst, s1, s2, 0xEB)
+}
+
+pub fn z_vpermb(mut a: X64Asm, dst: i64, idx: i64, src: i64) {
+    emit_evex512_rr(mut a, 2, 1, 0, dst, idx, src, 0x8D)
+}
+
+pub fn z_vpermi2b(mut a: X64Asm, dst_idx: i64, tbl0: i64, tbl1: i64) {
+    emit_evex512_rr(mut a, 2, 1, 0, dst_idx, tbl0, tbl1, 0x75)
+}
+
+pub fn z_vpmulhuw(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_evex512_rr(mut a, 1, 1, 0, dst, s1, s2, 0xE4)
+}
+
+pub fn z_vpmullw(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_evex512_rr(mut a, 1, 1, 0, dst, s1, s2, 0xD5)
+}
+
+pub fn z_vpmaddubsw(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_evex512_rr(mut a, 2, 1, 0, dst, s1, s2, 0x04)
+}
+
+pub fn z_vpmaddwd(mut a: X64Asm, dst: i64, s1: i64, s2: i64) {
+    emit_evex512_rr(mut a, 1, 1, 0, dst, s1, s2, 0xF5)
+}
+
+pub fn z_vpmovb2m(mut a: X64Asm, dst_k: i64, src_zmm: i64) {
+    emit_evex512_rr(mut a, 2, 2, 0, dst_k, 0, src_zmm, 0x29)
+}
+
+pub fn kmovq_rk(mut a: X64Asm, dst_gpr: i64, src_k: i64) {
+    vex3_c4(mut a, 1, 3, 0, 1, (dst_gpr >> 3) & 1, 0, (src_k >> 3) & 1, 0)
+    a.code.push(0x93)
+    emit_modrm_rr(mut a, dst_gpr, src_k)
 }

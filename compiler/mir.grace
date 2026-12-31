@@ -38,6 +38,11 @@ pub const MT_PTR: i64  = 8
 pub const MT_V128: i64 = 9
 pub const MT_V256: i64 = 10
 
+// Target architecture tags for arch-tuned MIR optimizations
+pub const MIR_ARCH_X64: i64   = 0
+pub const MIR_ARCH_ARM64: i64 = 1
+pub const MIR_ARCH_WASM: i64  = 2
+
 // SIMD Element/Lane Sub-Kinds
 pub const VSUB_U8X16: i64 = 0
 pub const VSUB_U8X32: i64 = 1
@@ -710,6 +715,7 @@ pub struct MirMod {
     // External symbols
     pub ext_syms: StrVec,
     pub ext_sym_map: StrMap,
+    pub target_arch: i64,
 }
 
 impl MirMod {
@@ -835,6 +841,7 @@ pub fn mir_new() -> MirMod {
 
         ext_syms: StrVec.with_capacity(32),
         ext_sym_map: StrMap.with_capacity(32),
+        target_arch: MIR_ARCH_X64,
     }
 }
 
@@ -897,6 +904,7 @@ pub fn mir_empty_stub() -> MirMod {
 
         ext_syms: StrVec.new(),
         ext_sym_map: StrMap.new(),
+        target_arch: MIR_ARCH_X64,
     }
 }
 
@@ -6788,6 +6796,7 @@ pub fn mir_shard_new(
 
         ext_syms: StrVec.new(),
         ext_sym_map: StrMap.new(),
+        target_arch: m.target_arch,
     }
 }
 

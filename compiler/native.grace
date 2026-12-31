@@ -86,6 +86,8 @@ pub fn native_compile(
             return true
         }
     }
+    let cold_cache = !emit_mir && !supercompile && !str.eq(path, "<repl>") && native_cache_is_cold()
+    defer { native_cache_await_identity() }
     let t_parse0 = if prof { time.now_ns() } else { 0 }
     // .gmeta interfaces omit bodies, so they cannot be used for MIR lowering.
     let root = parse_program_for_target(path, src, false, "mir", target)
@@ -99,7 +101,9 @@ pub fn native_compile(
     // The key covers the compiler image and every parsed source, so a hit is
     // the output of an earlier successful check and needs no second check.
     var cache = ""
-    if !emit_mir && !supercompile && !str.eq(path, "<repl>") && diag_error_count() == 0 {
+    if cold_cache && diag_error_count() == 0 {
+        native_cache_prefetch_identity()
+    } else if !emit_mir && !supercompile && !str.eq(path, "<repl>") && diag_error_count() == 0 {
         cache = native_cache_path(path, level, checked, tests, target, triple)
         if native_cache_restore_ex(cache, out, target != NATIVE_WEB) {
             native_cache_fast_store(path, level, checked, tests, target, triple, cache, srv_fns)
@@ -128,13 +132,29 @@ pub fn native_compile(
     var slens = Vec[i64].new()
     var sowner = Vec[i64].new()
     var lowered_sharded = false
-    if !emit_mir && target == NATIVE_LINUX_X64 {
+    let supports_sharded = target == NATIVE_LINUX_X64 || target == NATIVE_MAC_ARM64 || target == NATIVE_LINUX_ARM64
+    if !emit_mir && supports_sharded {
         lowered_sharded = mir_lower_module_sharded(root, checked, tests, mut m, mut shards, mut sowner)
         if lowered_sharded {
             mir_build_shard_index(sowner, shards.len(), mut sfids, mut sstarts, mut slens)
         }
     } else {
         m = mir_lower_module(root, checked, tests)
+    }
+    let mir_arch = if target == NATIVE_MAC_ARM64 || target == NATIVE_LINUX_ARM64 || target == NATIVE_WINDOWS_ARM64 {
+        MIR_ARCH_ARM64
+    } else if target == NATIVE_WEB {
+        MIR_ARCH_WASM
+    } else {
+        MIR_ARCH_X64
+    }
+    m.target_arch = mir_arch
+    if lowered_sharded {
+        var si: i64 = 0
+        while si < shards.len() {
+            shards[si].target_arch = mir_arch
+            si += 1
+        }
     }
     let t_ver1_0 = if prof { time.now_ns() } else { 0 }
     if diag_error_count() > 0 {
@@ -189,7 +209,7 @@ pub fn native_compile(
     var t_ver2_0: i64 = 0
     var t_cg0: i64 = 0
     var used_direct_shards = false
-    if !emit_mir && target == NATIVE_LINUX_X64 {
+    if !emit_mir && supports_sharded {
         let rc = if lowered_sharded {
             mir_optimize_shards_direct(mut m, level, true, mut shards, sfids, sstarts, slens, sowner)
         } else {
@@ -204,9 +224,15 @@ pub fn native_compile(
             used_direct_shards = true
             t_ver2_0 = if prof { time.now_ns() } else { 0 }
             t_cg0 = t_ver2_0
-            ok = x64_codegen_shards_module_ex(
-                m, shards, sfids, sstarts, slens, sowner, entry, init, tmp, true, str.ends_with(triple, "-musl"), level == 0
-            ) > 0
+            if target == NATIVE_LINUX_X64 {
+                ok = x64_codegen_shards_module_ex(
+                    m, shards, sfids, sstarts, slens, sowner, entry, init, tmp, true, str.ends_with(triple, "-musl"), level == 0
+                ) > 0
+            } else if target == NATIVE_MAC_ARM64 {
+                ok = macho_codegen_shards_module(m, shards, sfids, sstarts, slens, entry, init, tmp) > 0
+            } else {
+                ok = arm64_elf_codegen_shards_module_ex(m, shards, sfids, sstarts, slens, entry, init, tmp, str.ends_with(triple, "-musl")) > 0
+            }
         }
     }
     if !used_direct_shards {
@@ -248,6 +274,10 @@ pub fn native_compile(
                 io.eprintln("note: --supercompile evaluation failed, keeping the native executable")
             }
         }
+    }
+    if ok && cold_cache {
+        native_cache_await_identity()
+        cache = native_cache_path(path, level, checked, tests, target, triple)
     }
     if ok && str.len(cache) > 0 {
         native_cache_store(cache, tmp)

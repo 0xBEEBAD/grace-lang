@@ -130,6 +130,7 @@ pub fn rt_count_byte(ptr: i64, len: i64, needle: i64) -> i64 {
 /// Uses a page-safe unaligned 32-byte AVX2 head load for short strings, then
 /// 32-byte aligned 256-bit SIMD scans so loads never cross an unmapped page.
 @hot
+@hot
 pub fn rt_cstr_len(s: i64) -> i64 {
     if s == 0 { return 0 }
     var p: i64 = s
@@ -144,12 +145,28 @@ pub fn rt_cstr_len(s: i64) -> i64 {
             p += 1
         }
     }
-    while true {
+    while (p & 127) != 0 {
         let m = __mem.load_u8x32(p, 0).eq(vz).bitmask()
-        if m != 0 {
-            return (p - s) + __cpu.ctz(m)
-        }
+        if m != 0 { return (p - s) + __cpu.ctz(m) }
         p += 32
+    }
+    // 128-byte aligned 4x unrolled AVX2/SIMD scan (never crosses a 4096B page!)
+    while true {
+        let v0 = __mem.load_u8x32(p, 0)
+        let v1 = __mem.load_u8x32(p, 32)
+        let v2 = __mem.load_u8x32(p, 64)
+        let v3 = __mem.load_u8x32(p, 96)
+        let mn = v0.min(v1).min(v2.min(v3))
+        if mn.eq(vz).bitmask() != 0 {
+            let m0 = v0.eq(vz).bitmask()
+            if m0 != 0 { return (p - s) + __cpu.ctz(m0) }
+            let m1 = v1.eq(vz).bitmask()
+            if m1 != 0 { return (p - s) + 32 + __cpu.ctz(m1) }
+            let m2 = v2.eq(vz).bitmask()
+            if m2 != 0 { return (p - s) + 64 + __cpu.ctz(m2) }
+            return (p - s) + 96 + __cpu.ctz(v3.eq(vz).bitmask())
+        }
+        p += 128
     }
     0
 }

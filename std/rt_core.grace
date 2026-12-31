@@ -331,7 +331,14 @@ pub fn grace_buf_reserve(v: i64, extra: i64, elem_sz: i64) {
     if need <= cap { return }
     let new_cap = rt_grow_capacity(cap, need, 16)
     let bytes = rt_size_mul(new_cap, esz)
-    let nd = grace_realloc(__mem.load_i64(v, 0), bytes)
+    let old_ptr = __mem.load_i64(v, 0)
+    var nd: i64 = 0
+    if len == 0 && old_ptr != 0 {
+        grace_free(old_ptr)
+        nd = grace_alloc(bytes)
+    } else {
+        nd = grace_realloc(old_ptr, bytes)
+    }
 
     __mem.store_i64(v, 0, nd)
     __mem.store_i64(v, 16, new_cap)
@@ -423,7 +430,14 @@ pub fn grace_bytes_reserve(b: i64, extra: i64) {
     let need = rt_size_add(len, extra)
     if need <= cap { return }
     let ncap = rt_grow_capacity(cap, need, 32)
-    let nd = grace_realloc(__mem.load_i64(b, 0), ncap)
+    let old_ptr = __mem.load_i64(b, 0)
+    var nd: i64 = 0
+    if len == 0 && old_ptr != 0 {
+        grace_free(old_ptr)
+        nd = grace_alloc(ncap)
+    } else {
+        nd = grace_realloc(old_ptr, ncap)
+    }
 
     __mem.store_i64(b, 0, nd)
     __mem.store_i64(b, 16, ncap)
@@ -1068,17 +1082,751 @@ pub fn grace_deque_free(d: i64) {
 }
 
 // ===========================================================================
-// 7. Cache-Friendly 4-ary Max-Heap (`GraceHeap`: 24B `[0]=data, [8]=len, [16]=cap`)
+// 7. Cache-Aware In-Place Sequence Heap (`GraceHeap`: 64B header)
+//    - Small heaps (<= 1024 elems): zero-overhead 4-ary bottom-up Floyd heap.
+//    - Large heaps: Sanders Sequence Heap with in-place adaptive MSB radix
+//      descending runs (32K elems = 256 KB, 0 extra heap bytes) + L1-resident
+//      loser tree (sequential hardware-prefetched streaming, zero random L3 misses!)
+//    Layout: [0]=data, [8]=total_len, [16]=cap, [24]=runs_end,
+//            [32]=h_len, [40]=h_heapified, [48]=meta, [56]=reserved
+//    RunsMeta (2688B, lazy): [0]=n_runs, [8]=lt_ready, [16]=lt_k, [24]=lt_win,
+//            [32]=lt_wval, [40]=has_i64_min, [48]=out_pos, [56]=out_end,
+//            [64..576]=run_pos[64], [576..1088]=run_end[64],
+//            [1088..1600]=lt_tree[64], [1600..2120]=lt_vals[65] (slot 64 = dummy RT_I64_MIN),
+//            [2176..2688]=out_buf[64] (512B L1 burst-pop buffer!)
 // ===========================================================================
 
-const GRACE_HEAP_SZ: i64 = 24
+const GRACE_HEAP_SZ: i64    = 64
+const HEAP_RUN_CHUNK: i64   = 32768
+const HEAP_MAX_RUNS: i64    = 64
+const HEAP_META_SZ: i64     = 19072
+const HEAP_POS_OFF: i64     = 64
+const HEAP_END_OFF: i64     = 576
+const HEAP_TREE_OFF: i64    = 1088
+const HEAP_VALS_OFF: i64    = 1600
+const HEAP_OUT_OFF: i64     = 2176
+const HEAP_HIST0_OFF: i64   = 2688   // 2048 * 4 = 8192B (11-bit low pass histogram)
+const HEAP_HIST1_OFF: i64   = 10880  // 2048 * 4 = 8192B (11-bit high pass histogram)
+const HEAP_DUMMY_SLOT: i64  = 64
+const HEAP_SIGN_BIT: i64    = -9223372036854775808
+
+@hot
+fn rt_heap_isort_desc(d: i64, lo: i64, hi: i64) {
+    var i = lo + 1
+    while i < hi {
+        let v = __mem.load_i64(d, i * 8)
+        var j = i - 1
+        while j >= lo {
+            let w = __mem.load_i64(d, j * 8)
+            if w >= v { break }
+            __mem.store_i64(d, (j + 1) * 8, w)
+            j -= 1
+        }
+        __mem.store_i64(d, (j + 1) * 8, v)
+        i += 1
+    }
+}
+
+/// Fast L1-resident median-of-3 Hoare descending quicksort for small buckets (`<= 512`).
+@hot
+fn rt_heap_qsort_desc(d: i64, lo0: i64, hi0: i64) {
+    var lo = lo0
+    var hi = hi0
+    while hi - lo > 24 {
+        let mid = lo + ((hi - lo) >> 1)
+        let a = __mem.load_i64(d, lo * 8)
+        let b = __mem.load_i64(d, mid * 8)
+        let c = __mem.load_i64(d, (hi - 1) * 8)
+        var piv = b
+        if (a >= b && a <= c) || (a <= b && a >= c) { piv = a }
+        else if (c >= a && c <= b) || (c <= a && c >= b) { piv = c }
+        var i = lo - 1
+        var j = hi
+        while true {
+            i += 1
+            while __mem.load_i64(d, i * 8) > piv { i += 1 }
+            j -= 1
+            while __mem.load_i64(d, j * 8) < piv { j -= 1 }
+            if i >= j { break }
+            let vi = __mem.load_i64(d, i * 8)
+            let vj = __mem.load_i64(d, j * 8)
+            __mem.store_i64(d, i * 8, vj)
+            __mem.store_i64(d, j * 8, vi)
+        }
+        let split = j + 1
+        if split - lo < hi - split {
+            rt_heap_qsort_desc(d, lo, split)
+            lo = split
+        } else {
+            rt_heap_qsort_desc(d, split, hi)
+            hi = split
+        }
+    }
+    if hi - lo > 1 { rt_heap_isort_desc(d, lo, hi) }
+}
+
+/// In-place adaptive 8-bit MSB American-Flag descending sort over `d[lo..hi)`.
+/// Uses zero heap memory (stack-only 4KB counts), skips constant high bytes,
+/// delegates `<= 512`-elem L1 buckets to median-of-3 quicksort, and handles all `i64`.
+@hot
+fn rt_heap_msb_sort_desc(d: i64, lo: i64, hi: i64, max_shift: i64) {
+    let n = hi - lo
+    if n <= 512 {
+        rt_heap_qsort_desc(d, lo, hi)
+        return
+    }
+    // Find highest differing bit in unsigned-mapped keys so constant bytes are skipped
+    let k0 = __mem.load_i64(d, lo * 8) ^ HEAP_SIGN_BIT
+    var diff: i64 = 0
+    var p = lo + 1
+    while p + 4 <= hi {
+        diff = diff |
+            ((__mem.load_i64(d, p * 8) ^ HEAP_SIGN_BIT) ^ k0) |
+            ((__mem.load_i64(d, (p + 1) * 8) ^ HEAP_SIGN_BIT) ^ k0) |
+            ((__mem.load_i64(d, (p + 2) * 8) ^ HEAP_SIGN_BIT) ^ k0) |
+            ((__mem.load_i64(d, (p + 3) * 8) ^ HEAP_SIGN_BIT) ^ k0)
+        p += 4
+    }
+    while p < hi {
+        diff = diff | ((__mem.load_i64(d, p * 8) ^ HEAP_SIGN_BIT) ^ k0)
+        p += 1
+    }
+    if diff == 0 { return }
+    let top_bit = 63 - __cpu.clz(diff)
+    var shift = top_bit & (~7)
+    if shift > max_shift { shift = max_shift }
+
+    // 256-bucket histogram on stack (descending: bucket = 255 - byte)
+    let cnts = __mem.stack_alloc(2048)
+    let ends = __mem.stack_alloc(2048)
+    __mem.memset(cnts, 0, 2048)
+    p = lo
+    while p < hi {
+        let b = 255 - (((__mem.load_i64(d, p * 8) ^ HEAP_SIGN_BIT) >> shift) & 255)
+        let bo = b * 8
+        __mem.store_i64(cnts, bo, __mem.load_i64(cnts, bo) + 1)
+        p += 1
+    }
+
+    // Prefix sums: `cnts[b]` becomes current write cursor, `ends[b]` becomes bucket end
+    var acc = lo
+    var b: i64 = 0
+    while b < 256 {
+        let bo = b * 8
+        let c = __mem.load_i64(cnts, bo)
+        __mem.store_i64(cnts, bo, acc)
+        acc += c
+        __mem.store_i64(ends, bo, acc)
+        b += 1
+    }
+
+    // In-place cycle permutation (American Flag Sort)
+    b = 0
+    while b < 256 {
+        let bo = b * 8
+        var cur = __mem.load_i64(cnts, bo)
+        let bend = __mem.load_i64(ends, bo)
+        while cur < bend {
+            var val = __mem.load_i64(d, cur * 8)
+            var dst_b = 255 - (((val ^ HEAP_SIGN_BIT) >> shift) & 255)
+            if dst_b == b {
+                cur += 1
+            } else {
+                while dst_b != b {
+                    let dbo = dst_b * 8
+                    let dst_idx = __mem.load_i64(cnts, dbo)
+                    __mem.store_i64(cnts, dbo, dst_idx + 1)
+                    let tmp = __mem.load_i64(d, dst_idx * 8)
+                    __mem.store_i64(d, dst_idx * 8, val)
+                    val = tmp
+                    dst_b = 255 - (((val ^ HEAP_SIGN_BIT) >> shift) & 255)
+                }
+                __mem.store_i64(d, cur * 8, val)
+                cur += 1
+            }
+        }
+        __mem.store_i64(cnts, bo, bend)
+        b += 1
+    }
+
+    if shift == 0 { return }
+    let next_shift = shift - 8
+    var start = lo
+    b = 0
+    while b < 256 {
+        let bend = __mem.load_i64(ends, b * 8)
+        let bsz = bend - start
+        if bsz > 512 {
+            rt_heap_msb_sort_desc(d, start, bend, next_shift)
+        } else if bsz > 24 {
+            rt_heap_qsort_desc(d, start, bend)
+        } else if bsz > 1 {
+            rt_heap_isort_desc(d, start, bend)
+        }
+        start = bend
+        b += 1
+    }
+}
+
+@inline
+fn rt_heap_ensure_meta(h: i64) -> i64 {
+    var m = __mem.load_i64(h, 48)
+    if m == 0 {
+        m = grace_calloc(1, HEAP_META_SZ)
+        __mem.store_i64(h, 48, m)
+    }
+    m
+}
+
+@hot
+fn rt_heap_4ary_sift_down(base: i64, n: i64, start_i: i64) {
+    let x = __mem.load_i64(base, start_i * 8)
+    var i = start_i
+    let limit = (n - 1) >> 2
+    while i < limit {
+        let c0 = (i << 2) + 1
+        let cp = base + c0 * 8
+        let v0 = __mem.load_i64(cp, 0)
+        let v1 = __mem.load_i64(cp, 8)
+        let v2 = __mem.load_i64(cp, 16)
+        let v3 = __mem.load_i64(cp, 24)
+        let c01 = v1 > v0
+        let b01 = if c01 { c0 + 1 } else { c0 }
+        let m01 = if c01 { v1 } else { v0 }
+        let c23 = v3 > v2
+        let b23 = if c23 { c0 + 3 } else { c0 + 2 }
+        let m23 = if c23 { v3 } else { v2 }
+        let cbest = m23 > m01
+        let best = if cbest { b23 } else { b01 }
+        let mv = if cbest { m23 } else { m01 }
+        __mem.store_i64(base, i * 8, mv)
+        i = best
+    }
+    let c0 = (i << 2) + 1
+    if c0 < n {
+        var best = c0
+        var best_v = __mem.load_i64(base, c0 * 8)
+        var c = c0 + 1
+        while c < n {
+            let vc = __mem.load_i64(base, c * 8)
+            if vc > best_v { best_v = vc; best = c }
+            c += 1
+        }
+        __mem.store_i64(base, i * 8, best_v)
+        i = best
+    }
+    while i > start_i {
+        let p = (i - 1) >> 2
+        let pv = __mem.load_i64(base, p * 8)
+        if pv >= x { break }
+        __mem.store_i64(base, i * 8, pv)
+        i = p
+    }
+    __mem.store_i64(base, i * 8, x)
+}
+
+@hot
+fn rt_heap_ensure_h_heapified(h: i64) {
+    if __mem.load_i64(h, 40) != 0 { return }
+    let hl = __mem.load_i64(h, 32)
+    if hl > 1 {
+        let base = __mem.load_i64(h, 0) + __mem.load_i64(h, 24) * 8
+        var i = (hl - 2) >> 2
+        while i >= 0 {
+            rt_heap_4ary_sift_down(base, hl, i)
+            i -= 1
+        }
+    }
+    __mem.store_i64(h, 40, 1)
+}
+
+@hot
+fn rt_heap_4ary_pop_h(h: i64) -> i64 {
+    let base = __mem.load_i64(h, 0) + __mem.load_i64(h, 24) * 8
+    let hl = __mem.load_i64(h, 32)
+    let top = __mem.load_i64(base, 0)
+    let n = hl - 1
+    __mem.store_i64(h, 32, n)
+    if n == 0 { return top }
+    let x = __mem.load_i64(base, n * 8)
+    var i: i64 = 0
+    let limit = (n - 1) >> 2
+    while i < limit {
+        let c0 = (i << 2) + 1
+        let cp = base + c0 * 8
+        let v0 = __mem.load_i64(cp, 0)
+        let v1 = __mem.load_i64(cp, 8)
+        let v2 = __mem.load_i64(cp, 16)
+        let v3 = __mem.load_i64(cp, 24)
+        let c01 = v1 > v0
+        let b01 = if c01 { c0 + 1 } else { c0 }
+        let m01 = if c01 { v1 } else { v0 }
+        let c23 = v3 > v2
+        let b23 = if c23 { c0 + 3 } else { c0 + 2 }
+        let m23 = if c23 { v3 } else { v2 }
+        let cbest = m23 > m01
+        let best = if cbest { b23 } else { b01 }
+        let mv = if cbest { m23 } else { m01 }
+        __mem.store_i64(base, i * 8, mv)
+        i = best
+    }
+    let c0 = (i << 2) + 1
+    if c0 < n {
+        var best = c0
+        var best_v = __mem.load_i64(base, c0 * 8)
+        var c = c0 + 1
+        while c < n {
+            let vc = __mem.load_i64(base, c * 8)
+            if vc > best_v { best_v = vc; best = c }
+            c += 1
+        }
+        __mem.store_i64(base, i * 8, best_v)
+        i = best
+    }
+    while i > 0 {
+        let p = (i - 1) >> 2
+        let pv = __mem.load_i64(base, p * 8)
+        if pv >= x { break }
+        __mem.store_i64(base, i * 8, pv)
+        i = p
+    }
+    __mem.store_i64(base, i * 8, x)
+    top
+}
+
+@hot
+fn rt_heap_lt_rebuild(h: i64, m: i64) {
+    let nr = __mem.load_i64(m, 0)
+    __mem.store_i64(m, HEAP_VALS_OFF + HEAP_DUMMY_SLOT * 8, RT_I64_MIN)
+    if nr <= 0 {
+        __mem.store_i64(m, 8, 1)
+        __mem.store_i64(m, 16, 0)
+        __mem.store_i64(m, 24, -1)
+        __mem.store_i64(m, 32, RT_I64_MIN)
+        return
+    }
+    let d = __mem.load_i64(h, 0)
+    var k: i64 = 1
+    while k < nr { k = k << 1 }
+    __mem.store_i64(m, 16, k)
+    // Load active run heads; dummy slots [nr..k) map to HEAP_DUMMY_SLOT (value RT_I64_MIN)
+    var r: i64 = 0
+    while r < nr {
+        let pos = __mem.load_i64(m, HEAP_POS_OFF + r * 8)
+        __mem.store_i64(m, HEAP_VALS_OFF + r * 8, __mem.load_i64(d, pos * 8))
+        r += 1
+    }
+    if nr == 1 {
+        __mem.store_i64(m, 24, 0)
+        __mem.store_i64(m, 32, __mem.load_i64(m, HEAP_VALS_OFF))
+        __mem.store_i64(m, 8, 1)
+        return
+    }
+    // Build bottom-up tournament storing losers in `lt_tree[1..k-1]`
+    let wins = __mem.stack_alloc(512)
+    var i: i64 = 0
+    while i < k {
+        __mem.store_i64(wins, i * 8, if i < nr { i } else { HEAP_DUMMY_SLOT })
+        i += 1
+    }
+    var level_sz = k >> 1
+    var base_node = level_sz
+    while level_sz > 0 {
+        i = 0
+        while i < level_sz {
+            let a = __mem.load_i64(wins, (i * 2) * 8)
+            let b = __mem.load_i64(wins, (i * 2 + 1) * 8)
+            var w = a
+            var l = b
+            if a == HEAP_DUMMY_SLOT {
+                w = b; l = a
+            } else if b != HEAP_DUMMY_SLOT {
+                let va = __mem.load_i64(m, HEAP_VALS_OFF + a * 8)
+                let vb = __mem.load_i64(m, HEAP_VALS_OFF + b * 8)
+                if vb > va { w = b; l = a }
+            }
+            __mem.store_i64(m, HEAP_TREE_OFF + (base_node + i) * 8, l)
+            __mem.store_i64(wins, i * 8, w)
+            i += 1
+        }
+        level_sz = level_sz >> 1
+        base_node = level_sz
+    }
+    let w0 = __mem.load_i64(wins, 0)
+    __mem.store_i64(m, 24, w0)
+    __mem.store_i64(m, 32, if w0 != HEAP_DUMMY_SLOT { __mem.load_i64(m, HEAP_VALS_OFF + w0 * 8) } else { RT_I64_MIN })
+    __mem.store_i64(m, 8, 1)
+}
+
+@cold
+fn rt_heap_drain_out_to_h(h: i64, m: i64) {
+    let op = __mem.load_i64(m, 48)
+    let oe = __mem.load_i64(m, 56)
+    let k = oe - op
+    if k <= 0 { return }
+    let rend = __mem.load_i64(h, 24)
+    let hl = __mem.load_i64(h, 32)
+    let cap = __mem.load_i64(h, 16)
+    if rend + hl + k > cap {
+        var ncap = if cap == 0 { 64 } else { cap * 2 }
+        while ncap < rend + hl + k { ncap = ncap * 2 }
+        let nd = grace_realloc(__mem.load_i64(h, 0), rt_size_mul(ncap, 8))
+        __mem.store_i64(h, 0, nd)
+        __mem.store_i64(h, 16, ncap)
+    }
+    let d = __mem.load_i64(h, 0)
+    __mem.memcpy(d + (rend + hl) * 8, m + HEAP_OUT_OFF + op * 8, k * 8)
+    __mem.store_i64(h, 32, hl + k)
+    __mem.store_i64(h, 40, 0)
+    __mem.store_i64(m, 48, 0)
+    __mem.store_i64(m, 56, 0)
+}
+
+@cold
+fn rt_heap_compact_runs(h: i64, m: i64) {
+    rt_heap_drain_out_to_h(h, m)
+    let d = __mem.load_i64(h, 0)
+    let nr = __mem.load_i64(m, 0)
+    let old_rend = __mem.load_i64(h, 24)
+    let hl = __mem.load_i64(h, 32)
+    // Compact live runs to front of `data` (preserving relative order; runs are non-overlapping & ordered by pos?
+    // Runs can be swapped on removal, so sort run descriptors by `pos` first via insertion sort!)
+    var i: i64 = 1
+    while i < nr {
+        let kp = __mem.load_i64(m, HEAP_POS_OFF + i * 8)
+        let ke = __mem.load_i64(m, HEAP_END_OFF + i * 8)
+        var j = i - 1
+        while j >= 0 && __mem.load_i64(m, HEAP_POS_OFF + j * 8) > kp {
+            __mem.store_i64(m, HEAP_POS_OFF + (j + 1) * 8, __mem.load_i64(m, HEAP_POS_OFF + j * 8))
+            __mem.store_i64(m, HEAP_END_OFF + (j + 1) * 8, __mem.load_i64(m, HEAP_END_OFF + j * 8))
+            j -= 1
+        }
+        __mem.store_i64(m, HEAP_POS_OFF + (j + 1) * 8, kp)
+        __mem.store_i64(m, HEAP_END_OFF + (j + 1) * 8, ke)
+        i += 1
+    }
+    var dst: i64 = 0
+    i = 0
+    while i < nr {
+        let p = __mem.load_i64(m, HEAP_POS_OFF + i * 8)
+        let e = __mem.load_i64(m, HEAP_END_OFF + i * 8)
+        let ln = e - p
+        if dst != p && ln > 0 {
+            __mem.memmove(d + dst * 8, d + p * 8, ln * 8)
+        }
+        __mem.store_i64(m, HEAP_POS_OFF + i * 8, dst)
+        __mem.store_i64(m, HEAP_END_OFF + i * 8, dst + ln)
+        dst += ln
+        i += 1
+    }
+    if hl > 0 && dst != old_rend {
+        __mem.memmove(d + dst * 8, d + old_rend * 8, hl * 8)
+    }
+    __mem.store_i64(h, 24, dst)
+    __mem.store_i64(m, 8, 0)
+}
+
+@cold
+fn rt_heap_merge_all_runs(h: i64, m: i64) {
+    // Compact all live runs + H into a single sorted descending run at `data[0..live]`
+    rt_heap_compact_runs(h, m)
+    let d = __mem.load_i64(h, 0)
+    let total = __mem.load_i64(h, 24) + __mem.load_i64(h, 32)
+    if total > 1 {
+        rt_heap_msb_sort_desc(d, 0, total, 56)
+    }
+    if total > 0 {
+        __mem.store_i64(m, 0, 1)
+        __mem.store_i64(m, HEAP_POS_OFF, 0)
+        __mem.store_i64(m, HEAP_END_OFF, total)
+        __mem.store_i64(h, 24, total)
+    } else {
+        __mem.store_i64(m, 0, 0)
+        __mem.store_i64(h, 24, 0)
+    }
+    __mem.store_i64(h, 32, 0)
+    __mem.store_i64(h, 40, 0)
+    __mem.store_i64(m, 8, 0)
+}
+
+/// Ultra-fast 2-pass fused-histogram 11+11-bit LSD descending radix sort using
+/// `tmp` (borrowed from free tail of `data` = ZERO extra RSS!).
+/// Sorts by top 22 differing bits (`2^22 = 4.19M` buckets for 32K items -> 0.008 avg
+/// bucket size!), then repairs any lower-bit ties via O(N) insertion / qsort fallback.
+@hot
+fn rt_heap_lsd22_sort_desc(d: i64, lo: i64, hi: i64, tmp: i64, m: i64) {
+    let n = hi - lo
+    if n <= 512 {
+        rt_heap_qsort_desc(d, lo, hi)
+        return
+    }
+    let src = d + lo * 8
+    let k0 = __mem.load_i64(src, 0) ^ HEAP_SIGN_BIT
+    var diff: i64 = 0
+    var i: i64 = 1
+    while i + 4 <= n {
+        diff = diff |
+            ((__mem.load_i64(src, i * 8) ^ HEAP_SIGN_BIT) ^ k0) |
+            ((__mem.load_i64(src, (i + 1) * 8) ^ HEAP_SIGN_BIT) ^ k0) |
+            ((__mem.load_i64(src, (i + 2) * 8) ^ HEAP_SIGN_BIT) ^ k0) |
+            ((__mem.load_i64(src, (i + 3) * 8) ^ HEAP_SIGN_BIT) ^ k0)
+        i += 4
+    }
+    while i < n {
+        diff = diff | ((__mem.load_i64(src, i * 8) ^ HEAP_SIGN_BIT) ^ k0)
+        i += 1
+    }
+    if diff == 0 { return }
+    let top_bit = 63 - __cpu.clz(diff)
+    let sh1 = if top_bit >= 10 { top_bit - 10 } else { 0 }
+    let sh0 = if sh1 >= 11 { sh1 - 11 } else { 0 }
+
+    let h0 = m + HEAP_HIST0_OFF
+    let h1 = m + HEAP_HIST1_OFF
+    __mem.memset(h0, 0, 16384)
+
+    // Single fused histogram pass for both 11-bit digits (descending: 2047 - digit)
+    i = 0
+    while i < n {
+        let u = __mem.load_i64(src, i * 8) ^ HEAP_SIGN_BIT
+        let b0 = 2047 - ((u >> sh0) & 2047)
+        let b1 = 2047 - ((u >> sh1) & 2047)
+        __mem.store_u32(h0, b0 * 4, __mem.load_u32(h0, b0 * 4) + 1)
+        __mem.store_u32(h1, b1 * 4, __mem.load_u32(h1, b1 * 4) + 1)
+        i += 1
+    }
+
+    // Exclusive prefix sums
+    var s0: i64 = 0
+    var s1: i64 = 0
+    var b: i64 = 0
+    while b < 2048 {
+        let bo = b * 4
+        let c0 = __mem.load_u32(h0, bo)
+        __mem.store_u32(h0, bo, s0)
+        s0 += c0
+        let c1 = __mem.load_u32(h1, bo)
+        __mem.store_u32(h1, bo, s1)
+        s1 += c1
+        b += 1
+    }
+
+    // Pass 1: src -> tmp (low 11 bits)
+    i = 0
+    while i < n {
+        let v = __mem.load_i64(src, i * 8)
+        let bo = (2047 - (((v ^ HEAP_SIGN_BIT) >> sh0) & 2047)) * 4
+        let dst_i = __mem.load_u32(h0, bo)
+        __mem.store_u32(h0, bo, dst_i + 1)
+        __mem.store_i64(tmp, dst_i * 8, v)
+        i += 1
+    }
+
+    // Pass 2: tmp -> src (high 11 bits)
+    i = 0
+    while i < n {
+        let v = __mem.load_i64(tmp, i * 8)
+        let bo = (2047 - (((v ^ HEAP_SIGN_BIT) >> sh1) & 2047)) * 4
+        let dst_i = __mem.load_u32(h1, bo)
+        __mem.store_u32(h1, bo, dst_i + 1)
+        __mem.store_i64(src, dst_i * 8, v)
+        i += 1
+    }
+
+    // If low bits below `sh0` remain, resolve any same-22-bit-prefix collisions
+    if sh0 > 0 {
+        let mask22 = (~((1 << sh0) - 1))
+        var run_st: i64 = 0
+        var prev_hi = (__mem.load_i64(src, 0) ^ HEAP_SIGN_BIT) & mask22
+        i = 1
+        while i < n {
+            let cur_hi = (__mem.load_i64(src, i * 8) ^ HEAP_SIGN_BIT) & mask22
+            if cur_hi != prev_hi {
+                let rlen = i - run_st
+                if rlen > 1 {
+                    if rlen <= 24 { rt_heap_isort_desc(d, lo + run_st, lo + i) }
+                    else { rt_heap_qsort_desc(d, lo + run_st, lo + i) }
+                }
+                run_st = i
+                prev_hi = cur_hi
+            }
+            i += 1
+        }
+        let rlen = n - run_st
+        if rlen > 1 {
+            if rlen <= 24 { rt_heap_isort_desc(d, lo + run_st, lo + n) }
+            else { rt_heap_qsort_desc(d, lo + run_st, lo + n) }
+        }
+    }
+}
+
+@cold
+fn rt_heap_flush_h_to_run(h: i64) {
+    let m = rt_heap_ensure_meta(h)
+    rt_heap_drain_out_to_h(h, m)
+    let hl = __mem.load_i64(h, 32)
+    if hl <= 0 { return }
+    var nr = __mem.load_i64(m, 0)
+    if nr >= HEAP_MAX_RUNS {
+        rt_heap_merge_all_runs(h, m)
+        return
+    }
+    let d = __mem.load_i64(h, 0)
+    let rend = __mem.load_i64(h, 24)
+    let cap = __mem.load_i64(h, 16)
+    // Borrow unused tail of `data` as zero-RSS LSD scratch whenever available!
+    if rend + hl + hl <= cap {
+        rt_heap_lsd22_sort_desc(d, rend, rend + hl, d + (rend + hl) * 8, m)
+    } else {
+        rt_heap_msb_sort_desc(d, rend, rend + hl, 56)
+    }
+    __mem.store_i64(m, HEAP_POS_OFF + nr * 8, rend)
+    __mem.store_i64(m, HEAP_END_OFF + nr * 8, rend + hl)
+    __mem.store_i64(m, 0, nr + 1)
+    __mem.store_i64(m, 8, 0)
+    __mem.store_i64(h, 24, rend + hl)
+    __mem.store_i64(h, 32, 0)
+    __mem.store_i64(h, 40, 0)
+}
+
+@cold
+fn rt_heap_grow_or_compact(h: i64) {
+    let cap = __mem.load_i64(h, 16)
+    let rend = __mem.load_i64(h, 24)
+    let hl = __mem.load_i64(h, 32)
+    let tlen = __mem.load_i64(h, 8)
+    let m = __mem.load_i64(h, 48)
+    // Reclaim dead prefix if >= 50% of runs_end was already popped
+    if m != 0 && rend > 0 && (rend + hl - tlen) * 2 >= cap {
+        rt_heap_compact_runs(h, m)
+        if __mem.load_i64(h, 24) + __mem.load_i64(h, 32) < cap {
+            return
+        }
+    }
+    let ncap = if cap == 0 { 16 } else { cap * 2 }
+    let nd = grace_realloc(__mem.load_i64(h, 0), rt_size_mul(ncap, 8))
+    __mem.store_i64(h, 0, nd)
+    __mem.store_i64(h, 16, ncap)
+}
+
+@cold
+fn rt_heap_remove_empty_run(h: i64, m: i64, win: i64) {
+    let nr = __mem.load_i64(m, 0) - 1
+    if win < nr {
+        __mem.store_i64(m, HEAP_POS_OFF + win * 8, __mem.load_i64(m, HEAP_POS_OFF + nr * 8))
+        __mem.store_i64(m, HEAP_END_OFF + win * 8, __mem.load_i64(m, HEAP_END_OFF + nr * 8))
+    }
+    __mem.store_i64(m, 0, nr)
+    if nr == 0 {
+        let hl = __mem.load_i64(h, 32)
+        let old_rend = __mem.load_i64(h, 24)
+        if hl > 0 && old_rend > 0 {
+            let d = __mem.load_i64(h, 0)
+            __mem.memmove(d, d + old_rend * 8, hl * 8)
+        }
+        __mem.store_i64(h, 24, 0)
+    }
+    rt_heap_lt_rebuild(h, m)
+}
+
+/// Refills up to 64 elements into the L1 `out_buf` via branchless loser-tree streaming!
+/// Zero per-element call overhead, zero branch mispredictions, 100% L1 + sequential DRAM!
+@hot
+fn rt_heap_lt_refill(h: i64, m: i64) {
+    if __mem.load_i64(m, 8) == 0 { rt_heap_lt_rebuild(h, m) }
+    var nr = __mem.load_i64(m, 0)
+    if nr <= 0 {
+        __mem.store_i64(m, 48, 0)
+        __mem.store_i64(m, 56, 0)
+        return
+    }
+    let d = __mem.load_i64(h, 0)
+    let out_base = m + HEAP_OUT_OFF
+    let pos_base = m + HEAP_POS_OFF
+    let end_base = m + HEAP_END_OFF
+    let tree_base = m + HEAP_TREE_OFF
+    let vals_base = m + HEAP_VALS_OFF
+    var out_cnt: i64 = 0
+
+    // Single-run ultra-fast path: direct 64-element memcpy!
+    if nr == 1 {
+        let p = __mem.load_i64(pos_base, 0)
+        let e = __mem.load_i64(end_base, 0)
+        var cnt = e - p
+        if cnt > 64 { cnt = 64 }
+        __mem.memcpy(out_base, d + p * 8, cnt * 8)
+        let np = p + cnt
+        __mem.store_i64(pos_base, 0, np)
+        if np >= e {
+            rt_heap_remove_empty_run(h, m, 0)
+        } else {
+            let nv = __mem.load_i64(d, np * 8)
+            __mem.store_i64(vals_base, 0, nv)
+            __mem.store_i64(m, 32, nv)
+        }
+        __mem.store_i64(m, 48, 0)
+        __mem.store_i64(m, 56, cnt)
+        return
+    }
+
+    var win = __mem.load_i64(m, 24)
+    var wval = __mem.load_i64(m, 32)
+    let k = __mem.load_i64(m, 16)
+    let safe_min = __mem.load_i64(m, 40) != 0
+    while out_cnt < 64 {
+        __mem.store_i64(out_base, out_cnt * 8, wval)
+        out_cnt += 1
+        let npos = __mem.load_i64(pos_base, win * 8) + 1
+        __mem.store_i64(pos_base, win * 8, npos)
+        if npos >= __mem.load_i64(end_base, win * 8) {
+            rt_heap_remove_empty_run(h, m, win)
+            __mem.store_i64(m, 48, 0)
+            __mem.store_i64(m, 56, out_cnt)
+            return
+        }
+        wval = __mem.load_i64(d, npos * 8)
+        __mem.store_i64(vals_base, win * 8, wval)
+        var node = (win + k) >> 1
+        if !safe_min {
+            while node > 0 {
+                let loser = __mem.load_i64(tree_base, node * 8)
+                let lval = __mem.load_i64(vals_base, loser * 8)
+                let sw = lval > wval
+                let nt = if sw { win } else { loser }
+                let nw = if sw { loser } else { win }
+                let nv = if sw { lval } else { wval }
+                __mem.store_i64(tree_base, node * 8, nt)
+                win = nw
+                wval = nv
+                node = node >> 1
+            }
+        } else {
+            while node > 0 {
+                let loser = __mem.load_i64(tree_base, node * 8)
+                if loser != HEAP_DUMMY_SLOT {
+                    let lval = __mem.load_i64(vals_base, loser * 8)
+                    let sw = lval > wval
+                    let nt = if sw { win } else { loser }
+                    let nw = if sw { loser } else { win }
+                    let nv = if sw { lval } else { wval }
+                    __mem.store_i64(tree_base, node * 8, nt)
+                    win = nw
+                    wval = nv
+                }
+                node = node >> 1
+            }
+        }
+    }
+    __mem.store_i64(m, 24, win)
+    __mem.store_i64(m, 32, wval)
+    __mem.store_i64(m, 48, 0)
+    __mem.store_i64(m, 56, out_cnt)
+}
 
 pub fn grace_heap_with_capacity(cap: i64) -> i64 {
     let h = grace_calloc(1, GRACE_HEAP_SZ)
     if cap > 0 {
-        let bytes = rt_size_mul(cap, 8)
-        let data = grace_alloc(bytes)
-
+        let data = grace_alloc(rt_size_mul(cap, 8))
         __mem.store_i64(h, 0, data)
         __mem.store_i64(h, 16, cap)
     }
@@ -1089,87 +1837,127 @@ pub fn grace_heap_new() -> i64 {
     grace_heap_with_capacity(0)
 }
 
+@hot
 pub fn grace_heap_push(h: i64, x: i64) {
-    let len = __mem.load_i64(h, 8)
+    let rend = __mem.load_i64(h, 24)
+    var hl = __mem.load_i64(h, 32)
     let cap = __mem.load_i64(h, 16)
-    if len >= cap {
-        let ncap = if cap == 0 { 16 } else { cap * 2 }
-        let nd = grace_realloc(__mem.load_i64(h, 0), rt_size_mul(ncap, 8))
-        __mem.store_i64(h, 0, nd)
-        __mem.store_i64(h, 16, ncap)
+    if rend + hl >= cap {
+        rt_heap_grow_or_compact(h)
     }
+    if x == RT_I64_MIN {
+        let mm = rt_heap_ensure_meta(h)
+        __mem.store_i64(mm, 40, 1)
+    }
+    let cur_rend = __mem.load_i64(h, 24)
     let d = __mem.load_i64(h, 0)
-    var i: i64 = len
-    __mem.store_i64(h, 8, len + 1)
+    __mem.store_i64(h, 8, __mem.load_i64(h, 8) + 1)
+    if __mem.load_i64(h, 40) == 0 {
+        // O(1) append to unsorted H buffer (flushes to sorted run at 32K!)
+        __mem.store_i64(d, (cur_rend + hl) * 8, x)
+        hl += 1
+        __mem.store_i64(h, 32, hl)
+        if hl >= HEAP_RUN_CHUNK {
+            rt_heap_flush_h_to_run(h)
+        }
+        return
+    }
+    // H is an active L1 4-ary heap (interleaved push/pop): sift-up in L1!
+    let base = d + cur_rend * 8
+    var i = hl
+    __mem.store_i64(h, 32, hl + 1)
     while i > 0 {
         let p = (i - 1) >> 2
-        let pv = __mem.load_i64(d, p * 8)
+        let pv = __mem.load_i64(base, p * 8)
         if pv >= x { break }
-        __mem.store_i64(d, i * 8, pv)
+        __mem.store_i64(base, i * 8, pv)
         i = p
     }
-    __mem.store_i64(d, i * 8, x)
+    __mem.store_i64(base, i * 8, x)
+    if hl + 1 >= HEAP_RUN_CHUNK {
+        rt_heap_flush_h_to_run(h)
+    }
 }
 
+@hot
 pub fn grace_heap_pop(h: i64) -> i64 {
     if h == 0 { return 0 }
-    let cur_len = __mem.load_i64(h, 8)
-    if cur_len <= 0 { return 0 }
-    let d = __mem.load_i64(h, 0)
-    let top = __mem.load_i64(d, 0)
-    let n = cur_len - 1
-    __mem.store_i64(h, 8, n)
-    if n == 0 { return top }
+    let tlen = __mem.load_i64(h, 8)
+    if tlen <= 0 { return 0 }
+    __mem.store_i64(h, 8, tlen - 1)
 
-    let x = __mem.load_i64(d, n * 8)
-    var i: i64 = 0
-    let limit = (n - 1) >> 2
-    // 4-ary bottom-up Floyd sift with 4-way tournament
-    while i < limit {
-        let c0 = (i << 2) + 1
-        let v0 = __mem.load_i64(d, c0 * 8)
-        let v1 = __mem.load_i64(d, (c0 + 1) * 8)
-        let v2 = __mem.load_i64(d, (c0 + 2) * 8)
-        let v3 = __mem.load_i64(d, (c0 + 3) * 8)
-        let b01 = if v1 > v0 { c0 + 1 } else { c0 }
-        let m01 = if v1 > v0 { v1 } else { v0 }
-        let b23 = if v3 > v2 { c0 + 3 } else { c0 + 2 }
-        let m23 = if v3 > v2 { v3 } else { v2 }
-        let best = if m23 > m01 { b23 } else { b01 }
-        let mv = if m23 > m01 { m23 } else { m01 }
-        __mem.store_i64(d, i * 8, mv)
-        i = best
-    }
-    let c0 = (i << 2) + 1
-    if c0 < n {
-        var best: i64 = c0
-        var best_v: i64 = __mem.load_i64(d, c0 * 8)
-        var c: i64 = c0 + 1
-        while c < n {
-            let vc = __mem.load_i64(d, c * 8)
-            if vc > best_v {
-                best_v = vc
-                best = c
-            }
-            c += 1
+    let m = __mem.load_i64(h, 48)
+    let hl = __mem.load_i64(h, 32)
+    // Ultra-fast path 1: O(1) pop from L1 burst buffer `out_buf` (H empty!)
+    if hl == 0 && m != 0 {
+        let op = __mem.load_i64(m, 48)
+        let oe = __mem.load_i64(m, 56)
+        if op < oe {
+            __mem.store_i64(m, 48, op + 1)
+            return __mem.load_i64(m, HEAP_OUT_OFF + op * 8)
         }
-        __mem.store_i64(d, i * 8, best_v)
-        i = best
+        rt_heap_lt_refill(h, m)
+        __mem.store_i64(m, 48, 1)
+        return __mem.load_i64(m, HEAP_OUT_OFF)
     }
-    while i > 0 {
-        let p = (i - 1) >> 2
-        let pv = __mem.load_i64(d, p * 8)
-        if pv >= x { break }
-        __mem.store_i64(d, i * 8, pv)
-        i = p
+    // Fast path 2: small pure 4-ary heap (no runs and no buffered outputs)
+    let nr = if m != 0 { __mem.load_i64(m, 0) } else { 0 }
+    let has_out = m != 0 && __mem.load_i64(m, 48) < __mem.load_i64(m, 56)
+    if nr == 0 && !has_out && hl <= 1024 {
+        rt_heap_ensure_h_heapified(h)
+        return rt_heap_4ary_pop_h(h)
     }
-    __mem.store_i64(d, i * 8, x)
-    top
+    // Flush large H (>= 256 elems) into a sorted run (ONLY if out_buf is empty so ordering stays exact!)
+    if hl >= 256 && !has_out {
+        rt_heap_flush_h_to_run(h)
+        let m2 = __mem.load_i64(h, 48)
+        rt_heap_lt_refill(h, m2)
+        __mem.store_i64(m2, 48, 1)
+        return __mem.load_i64(m2, HEAP_OUT_OFF)
+    }
+    // Interleaved mode: ensure out_buf has the max run element if any run exists
+    var op = __mem.load_i64(m, 48)
+    var oe = __mem.load_i64(m, 56)
+    if op >= oe && nr > 0 {
+        rt_heap_lt_refill(h, m)
+        op = 0
+        oe = __mem.load_i64(m, 56)
+    }
+    if op >= oe {
+        rt_heap_ensure_h_heapified(h)
+        return rt_heap_4ary_pop_h(h)
+    }
+    rt_heap_ensure_h_heapified(h)
+    let h_top = __mem.load_i64(__mem.load_i64(h, 0), __mem.load_i64(h, 24) * 8)
+    let r_top = __mem.load_i64(m, HEAP_OUT_OFF + op * 8)
+    if h_top >= r_top {
+        return rt_heap_4ary_pop_h(h)
+    }
+    __mem.store_i64(m, 48, op + 1)
+    r_top
 }
 
 pub fn grace_heap_peek(h: i64) -> i64 {
     if h == 0 || __mem.load_i64(h, 8) <= 0 { return 0 }
-    __mem.load_i64(__mem.load_i64(h, 0), 0)
+    let m = __mem.load_i64(h, 48)
+    let hl = __mem.load_i64(h, 32)
+    let nr = if m != 0 { __mem.load_i64(m, 0) } else { 0 }
+    let has_out = m != 0 && __mem.load_i64(m, 48) < __mem.load_i64(m, 56)
+    if nr == 0 && !has_out {
+        rt_heap_ensure_h_heapified(h)
+        return __mem.load_i64(__mem.load_i64(h, 0), __mem.load_i64(h, 24) * 8)
+    }
+    var r_top = RT_I64_MIN
+    if has_out {
+        r_top = __mem.load_i64(m, HEAP_OUT_OFF + __mem.load_i64(m, 48) * 8)
+    } else {
+        if __mem.load_i64(m, 8) == 0 { rt_heap_lt_rebuild(h, m) }
+        r_top = __mem.load_i64(m, 32)
+    }
+    if hl == 0 { return r_top }
+    rt_heap_ensure_h_heapified(h)
+    let h_top = __mem.load_i64(__mem.load_i64(h, 0), __mem.load_i64(h, 24) * 8)
+    if h_top >= r_top { h_top } else { r_top }
 }
 
 pub fn grace_heap_len(h: i64) -> i64 {
@@ -1178,12 +1966,27 @@ pub fn grace_heap_len(h: i64) -> i64 {
 }
 
 pub fn grace_heap_clear(h: i64) {
-    if h != 0 { __mem.store_i64(h, 8, 0) }
+    if h == 0 { return }
+    __mem.store_i64(h, 8, 0)
+    __mem.store_i64(h, 24, 0)
+    __mem.store_i64(h, 32, 0)
+    __mem.store_i64(h, 40, 0)
+    let m = __mem.load_i64(h, 48)
+    if m != 0 {
+        __mem.store_i64(m, 0, 0)
+        __mem.store_i64(m, 8, 0)
+        __mem.store_i64(m, 40, 0)
+        __mem.store_i64(m, 48, 0)
+        __mem.store_i64(m, 56, 0)
+    }
 }
 
 pub fn grace_heap_free(h: i64) {
     if h == 0 { return }
-    grace_free(__mem.load_i64(h, 0))
+    let d = __mem.load_i64(h, 0)
+    if d != 0 { grace_free(d) }
+    let m = __mem.load_i64(h, 48)
+    if m != 0 { grace_free(m) }
     grace_free(h)
 }
 

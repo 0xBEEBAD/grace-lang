@@ -31,6 +31,7 @@ pub fn rt_sha256_compress_blocks_hw(
     var p = data_ptr
     let end = data_ptr + (nblocks << 6)
     while p < end {
+        __mem.prefetch(p + 512)
         let abcd_save = abcd
         let efgh_save = efgh
 
@@ -168,6 +169,23 @@ pub fn rt_sha256_compress_blocks_hw(
     __mem.store_i32x4(st_ptr, 16, efgh)
 }
 
+pub fn rt_crc32c_has_vpclmul() -> bool {
+    false
+}
+
+pub fn rt_x64_has_pclmul() -> bool {
+    false
+}
+
+pub fn rt_x64_has_aes_gcm() -> bool {
+    false
+}
+
+pub fn rt_crc32c_vpclmul(crc: i64, ptr: i64, len: i64) -> i64 {
+    let _ = ptr; let _ = len
+    crc
+}
+
 pub fn rt_b64_encode_avx2(src_ptr: i64, dst_ptr: i64, simd_end: i64, stbl: i64, is_url: bool) -> i64 {
     let _ = src_ptr; let _ = dst_ptr; let _ = simd_end; let _ = stbl; let _ = is_url
     0
@@ -176,4 +194,26 @@ pub fn rt_b64_encode_avx2(src_ptr: i64, dst_ptr: i64, simd_end: i64, stbl: i64, 
 pub fn rt_b64_decode_avx2(src_ptr: i64, dst_ptr: i64, simd_end: i64, dtbl: i64, is_url: bool) -> i64 {
     let _ = src_ptr; let _ = dst_ptr; let _ = simd_end; let _ = dtbl; let _ = is_url
     0
+}
+
+@hot
+pub fn rt_b64_encode_fast(src_ptr: i64, dst_ptr: i64, n: i64, stbl: i64, is_url: bool) -> i64 {
+    let _ = stbl
+    if n < 48 { return 0 }
+    if is_url {
+        __cpu.arm64_b64_encode_neon(src_ptr, dst_ptr, n, 1)
+    } else {
+        __cpu.arm64_b64_encode_neon(src_ptr, dst_ptr, n, 0)
+    }
+}
+
+@hot
+pub fn rt_b64_decode_fast(src_ptr: i64, dst_ptr: i64, n: i64, dtbl: i64, is_url: bool) -> i64 {
+    let _ = dtbl
+    if n < 64 { return 0 }
+    if is_url {
+        __cpu.arm64_b64_decode_neon(src_ptr, dst_ptr, n, 1)
+    } else {
+        __cpu.arm64_b64_decode_neon(src_ptr, dst_ptr, n, 0)
+    }
 }

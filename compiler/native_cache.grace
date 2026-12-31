@@ -9,6 +9,8 @@ use std.io
 use std.str
 use std.sys
 use std.sync.{AtomicI64}
+use std.thread
+use std.thread.{Thread}
 use compiler.par.{par_worker_count, par_run}
 use compiler.ast.*
 use compiler.gmeta.{gmeta_cache_root_ro, gmeta_unescape}
@@ -18,16 +20,23 @@ use compiler.pkg.{pkg_find_root}
 // Compiler processes can build several programs (e.g. grace test). Compute
 // the identity once, including embedded std and runtime implementation bytes.
 static mut compiler_digest: str = ""
+static mut g_bg_id_started: i64 = 0
+static mut g_bg_id_thread:  Thread = 0
+static mut g_bg_exe:        str = ""
+static mut g_bg_size:       i64 = 0
+static mut g_bg_lsize:      i64 = 0
+static mut g_bg_linux:      i64 = 0
+static mut g_bg_digest:     str = ""
 
 // Hash independent, fixed-size leaves over the same read-only image. The root
 // covers its byte length and the ordered leaf digests, so scheduling, CPU count
 // or an unavailable worker cannot affect the key.
 const IMAGE_CHUNK: i64 = 524288
 
-fn hash_chunk(image: Bytes, mut leaves: Bytes, i: i64) {
+fn hash_chunk(image: Bytes, mut leaf: Sha256, mut leaves: Bytes, i: i64) {
     let off = i * IMAGE_CHUNK
     let remain = image.len() - off
-    var leaf = Sha256.new()
+    leaf.reset()
     leaf.update_slice(image, off, if remain < IMAGE_CHUNK { remain } else { IMAGE_CHUNK })
     let digest = leaf.finalize()
     leaves.copy_from(8 + i * 32, digest, 0, 32)
@@ -37,24 +46,34 @@ fn image_digest_raw(image: Bytes) -> Bytes {
     let count = (image.len() + IMAGE_CHUNK - 1) / IMAGE_CHUNK
     var leaves = Bytes.zeroed(8 + count * 32)
     leaves.write_u64_le(0, image.len())
-    // Initialize the hash tables before publishing any jobs.
-    var root = Sha256.new()
-    let nw = par_worker_count(count, 2)
+    // Initialize the hash tables & CPUID SHA-NI dispatch before publishing any jobs.
+    let _ = crypto.sha256_raw(Bytes.new())
+    let nw = par_worker_count(count, 1)
     if nw > 1 && count > 1 {
         let next_i = AtomicI64.new(0)
         par_run(nw, |_wid: i64| {
+            var leaf = Sha256.new()
             while true {
                 let index = next_i.fetch_add(1)
                 if index >= count { break }
-                hash_chunk(image, mut leaves, index)
+                hash_chunk(image, mut leaf, mut leaves, index)
             }
         })
         next_i.free()
     } else {
-        for i in 0..count { hash_chunk(image, mut leaves, i) }
+        var leaf = Sha256.new()
+        for i in 0..count { hash_chunk(image, mut leaf, mut leaves, i) }
     }
-    root.update(leaves)
-    root.finalize()
+    crypto.sha256_raw(leaves)
+}
+
+fn image_digest_seq(image: Bytes) -> str {
+    let count = (image.len() + IMAGE_CHUNK - 1) / IMAGE_CHUNK
+    var leaves = Bytes.zeroed(8 + count * 32)
+    leaves.write_u64_le(0, image.len())
+    var leaf = Sha256.new()
+    for i in 0..count { hash_chunk(image, mut leaf, mut leaves, i) }
+    enc.hex_encode_bytes(crypto.sha256_raw(leaves))
 }
 
 fn image_digest(image: Bytes) -> str {
@@ -67,7 +86,61 @@ fn launcher_path() -> str {
     sys.find_in_path(arg)
 }
 
+/// Returns `true` when caching is enabled and `<cache>/native` does not yet exist
+/// (so a lookup is guaranteed to miss, allowing identity hashing to overlap with compilation).
+pub fn native_cache_is_cold() -> bool with fs.Read {
+    if sys.has_env("GRACE_NO_CACHE") { return false }
+    let root = gmeta_cache_root_ro()
+    if root == fs.path_join(sys.temp_dir(), "grace-cache") { return false }
+    !fs.is_dir(fs.path_join(root, "native"))
+}
+
+fn bg_identity_worker() -> i64 with fs.Read {
+    let image = fs.read_bytes(g_bg_exe)
+    if image.len() == 0 || (image.len() != g_bg_size && (g_bg_linux == 0 || image.len() != g_bg_lsize)) {
+        return 0
+    }
+    g_bg_digest = image_digest_seq(image)
+    1
+}
+
+/// Starts hashing the running compiler executable on a single background OS thread
+/// so cold builds pay zero wall-clock wait for `compiler_identity()`.
+pub fn native_cache_prefetch_identity() with fs.Read {
+    if str.len(compiler_digest) > 0 || g_bg_id_started != 0 { return }
+    if sys.cpu_count() <= 1 { return }
+    let linux = sys.os() == "linux"
+    let exe = if linux { "/proc/self/exe" } else { launcher_path() }
+    if str.len(exe) == 0 { return }
+    let size = fs.file_size(exe)
+    if size <= 0 { return }
+    let lsize = if linux { fs.file_size(launcher_path()) } else { size }
+    // Pre-initialize SHA-256 constants & hardware CPUID state on main thread before spawn.
+    let _ = crypto.sha256_raw(Bytes.new())
+    g_bg_exe = exe
+    g_bg_size = size
+    g_bg_lsize = lsize
+    g_bg_linux = if linux { 1 } else { 0 }
+    g_bg_digest = ""
+    let t = thread.spawn(|| -> i64 { bg_identity_worker() })
+    if t.is_valid() {
+        g_bg_id_thread = t
+        g_bg_id_started = 1
+    }
+}
+
+/// Joins any in-flight background `compiler_identity()` worker and publishes its digest.
+pub fn native_cache_await_identity() {
+    if g_bg_id_started == 0 { return }
+    let _ = g_bg_id_thread.join()
+    g_bg_id_started = 0
+    if str.len(g_bg_digest) == 64 {
+        compiler_digest = g_bg_digest
+    }
+}
+
 fn compiler_identity() -> str with fs.Read {
+    if g_bg_id_started != 0 { native_cache_await_identity() }
     if str.len(compiler_digest) > 0 { return compiler_digest }
     // /proc identifies the running image even after an atomic self-update.
     let linux = sys.os() == "linux"
@@ -389,6 +462,9 @@ fn fast_lookup_manifest(
     path: str, src: str, level: i64, checked: bool, tests: bool, target: i64, triple: str,
     check_only: bool, mut out_hit: FastResolved,
 ) -> bool with fs.Read {
+    if sys.has_env("GRACE_NO_CACHE") || path == "<repl>" { return false }
+    let root = gmeta_cache_root_ro()
+    if !fs.is_dir(fs.path_join(root, "fast")) { return false }
     let pkg_root = pkg_find_root(fs.path_parent(path))
     let manifest = fast_manifest_path(path, level, checked, tests, target, triple, check_only, pkg_root)
     if str.len(manifest) == 0 { return false }

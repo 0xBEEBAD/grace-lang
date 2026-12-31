@@ -2,6 +2,8 @@
 // registers free, so calls and returns can be marshalled without spilling a
 // permutation of live argument registers. A Grace V256 uses two adjacent Qs.
 use std.str
+use std.sync.{AtomicI64}
+use compiler.par.{par_worker_count, par_run, par_for}
 use compiler.mir.*
 use compiler.arm64_enc.*
 use compiler.arm64_regalloc.*
@@ -205,16 +207,21 @@ fn plan_frame(m: MirMod, cfg: MirCfg, ra: Arm64Alloc, darwin: bool) -> A64Frame 
                     have_call = true
                 }
             }
-            if op == MOP_FIBER_SWAP { have_call = true }
-            if is_simd(op) && op != MOP_VLOAD && op != MOP_VSTORE {
-                let dst = m.in_dst[iid]
-                if !(op == MOP_VSPLAT && dst >= 0 && ra.vreg_flags[dst] != A64_VF_NONE) {
-                    let mask = arm64_operand_mask(m, iid)
-                    if (mask & 1) != 0 { simd_mask |= simd_spill_mask(m, ra, m.in_a[iid], 0) }
-                    if (mask & 2) != 0 { simd_mask |= simd_spill_mask(m, ra, m.in_b[iid], 1) }
-                    if (mask & 4) != 0 { simd_mask |= simd_spill_mask(m, ra, m.in_c[iid], 2) }
-                    simd_mask |= simd_spill_mask(m, ra, dst, 3)
+            if op == MOP_FIBER_SWAP || (op == MOP_CPUID && m.in_sub[iid] >= 16) { have_call = true }
+            let idst = m.in_dst[iid]
+            if idst >= 0 && fp_reg(m.in_ty[iid]) {
+                let dr = ra.reg[idst]
+                if dr >= 8 && dr <= 15 {
+                    simd_mask |= if m.in_ty[iid] == MT_V256 { 3 << dr } else { 1 << dr }
                 }
+            }
+            if is_simd(op) && op != MOP_VLOAD && op != MOP_VSTORE && op != MOP_VSPLAT {
+                let dst = m.in_dst[iid]
+                let mask = arm64_operand_mask(m, iid)
+                if (mask & 1) != 0 { simd_mask |= simd_spill_mask(m, ra, m.in_a[iid], 0) }
+                if (mask & 2) != 0 { simd_mask |= simd_spill_mask(m, ra, m.in_b[iid], 1) }
+                if (mask & 4) != 0 { simd_mask |= simd_spill_mask(m, ra, m.in_c[iid], 2) }
+                simd_mask |= simd_spill_mask(m, ra, dst, 3)
             }
             iid = m.in_next[iid]
         }
@@ -567,6 +574,12 @@ fn emit_int(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: i64) {
     else if op == MOP_CTZ {
         a64_rr(mut a, 0xDAC00000, d, x)
         a64_rr(mut a, 0xDAC01000, d, d)
+        let va = m.in_a[iid]
+        if va >= 0 && ra.vreg_flags[va] == A64_VF_NIBBLE_MASK {
+            a64_rr(mut a, 0xD342FC00, 8, d)
+            a64_emit(mut a, 0xF100001F | (64 << 10) | (d << 5))
+            a64_rrr(mut a, 0x9A800000, d, d, 8)
+        }
     } else if op == MOP_POPCNT {
         a64_rr(mut a, 0x9E670000, 0, x)
         a64_emit(mut a, 0x0E205800)
@@ -999,6 +1012,75 @@ fn edge_copies(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, bb: i64,
         if remaining == mark { break }
     }
     if remaining == 0 { return }
+    // Fast path: pure register-to-register PHI cycles (no spills, no V256 partial
+    // overlaps) break cleanly in-register using scratch x8 (GPR) or v0 (FP/V128),
+    // eliminating stack store-to-load forwarding stalls on loop back-edges.
+    var reg_cycle_ok = true
+    var ci = 0
+    while ci < srcs.len() {
+        if srcs[ci] >= 0 {
+            let sv = srcs[ci]
+            let dv = dsts[ci]
+            let st = m.vreg_ty[sv]
+            let dt = m.vreg_ty[dv]
+            if ra.reg[sv] < 0 || ra.reg[dv] < 0 || int_const(m, sv) ||
+               st == MT_V256 || dt == MT_V256 || fp_reg(st) != fp_reg(dt)
+            {
+                reg_cycle_ok = false
+                break
+            }
+            var cj = ci + 1
+            while cj < srcs.len() {
+                if srcs[cj] >= 0 && ra.reg[dsts[cj]] == ra.reg[dv] && fp_reg(m.vreg_ty[dsts[cj]]) == fp_reg(dt) {
+                    reg_cycle_ok = false
+                    break
+                }
+                cj += 1
+            }
+            if !reg_cycle_ok { break }
+        }
+        ci += 1
+    }
+    if reg_cycle_ok {
+        while remaining > 0 {
+            var start = -1
+            var k = 0
+            while k < srcs.len() {
+                if srcs[k] >= 0 { start = k; break }
+                k += 1
+            }
+            if start < 0 { break }
+            let is_fp = fp_reg(m.vreg_ty[dsts[start]])
+            let tmp = if is_fp { 0 } else { 8 }
+            let saved_reg = ra.reg[srcs[start]]
+            if is_fp { a64_vmov(mut a, tmp, saved_reg) } else { a64_mov(mut a, tmp, saved_reg) }
+            var cur_free = saved_reg
+            var guard = 0
+            while guard <= srcs.len() {
+                guard += 1
+                var p = -1
+                var j = 0
+                while j < srcs.len() {
+                    if srcs[j] >= 0 && fp_reg(m.vreg_ty[dsts[j]]) == is_fp && ra.reg[dsts[j]] == cur_free {
+                        p = j
+                        break
+                    }
+                    j += 1
+                }
+                if p < 0 || p == start { break }
+                let sreg = ra.reg[srcs[p]]
+                if is_fp { a64_vmov(mut a, cur_free, sreg) } else { a64_mov(mut a, cur_free, sreg) }
+                srcs[p] = -1
+                remaining -= 1
+                cur_free = sreg
+            }
+            let d0 = ra.reg[dsts[start]]
+            if is_fp { a64_vmov(mut a, d0, tmp) } else { a64_mov(mut a, d0, tmp) }
+            srcs[start] = -1
+            remaining -= 1
+        }
+        return
+    }
     var pass = 0
     while pass < 2 {
         var off = f.phi_base
@@ -1234,10 +1316,10 @@ fn emit_simd_fast(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: 
     let dst = m.in_dst[iid]
     if op == MOP_VSPLAT {
         if dst >= 0 && ra.vreg_flags[dst] != A64_VF_NONE { return true }
+        let rd = destination(ra, dst, 2)
+        let size = simd_lane_size(sub)
+        let halves = 1 + (sub & 1)
         if arm64_vsplat_movi_fits(m, iid) {
-            let rd = destination(ra, dst, 14)
-            let size = simd_lane_size(sub)
-            let halves = 1 + (sub & 1)
             let c = m.in_imm[m.vreg_def[m.in_a[iid]]]
             var i = 0
             while i < halves {
@@ -1247,7 +1329,14 @@ fn emit_simd_fast(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: 
             commit_reg(mut a, m, ra, f, dst, rd)
             return true
         }
-        return false
+        let va = m.in_a[iid]
+        let is_fp = sub >= VSUB_F32X4
+        let rn = source(mut a, m, ra, f, va, if is_fp { 0 } else { 4 })
+        let base = if is_fp { 0x4E000400 } else { 0x4E000C00 }
+        a64_rr(mut a, base | ((1 << size) << 16), rd, rn)
+        if halves == 2 { a64_vmov(mut a, rd + 1, rd) }
+        commit_reg(mut a, m, ra, f, dst, rd)
+        return true
     }
     if arm64_vsplat_const_shift(m, iid) {
         let rd = destination(ra, dst, 14)
@@ -1327,6 +1416,17 @@ fn emit_simd_fast(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: 
     if op == MOP_VMOVEMASK && sub == VSUB_U8X16 {
         let d = destination(ra, dst, 7)
         let x = simd_input(mut a, m, ra, f, m.in_a[iid], 0)
+        if dst >= 0 && ra.vreg_flags[dst] == A64_VF_NIBBLE_MASK {
+            var src_v = x
+            if !arm64_is_bool_mask_vec(m, m.in_a[iid], 4) {
+                a64_rr(mut a, 0x4E20A800, 0, x) // CMLT v0.16b, vX.16b, #0
+                src_v = 0
+            }
+            a64_rr(mut a, 0x0F0C8400, 0, src_v) // SHRN v0.8b, vSrc.8h, #4
+            a64_rr(mut a, 0x9E660000, d, 0)     // FMOV xD, d0
+            commit_reg(mut a, m, ra, f, dst, d)
+            return true
+        }
         a64_rr(mut a, 0x6F090400, 0, x)     // USHR v0.16b, vX.16b, #7
         a64_rr(mut a, 0x6F191400, 0, 0)     // USRA v0.8h, v0.8h, #7
         a64_rr(mut a, 0x6F321400, 0, 0)     // USRA v0.4s, v0.4s, #14
@@ -1335,6 +1435,19 @@ fn emit_simd_fast(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: 
         a64_rr(mut a, 0x0E023C00, d, 0)     // UMOV wD, v0.h[0]
         commit_reg(mut a, m, ra, f, dst, d)
         return true
+    }
+    false
+}
+
+fn arm64_is_bool_mask_vec(m: MirMod, v: i64, depth: i64) -> bool {
+    if v < 0 || depth <= 0 { return false }
+    let di = m.vreg_def[v]
+    if di < 0 || m.in_dead[di] != 0 { return false }
+    let op = m.in_op[di]
+    if op == MOP_VCMP { return true }
+    if op == MOP_VOR || op == MOP_VAND || op == MOP_VXOR {
+        return arm64_is_bool_mask_vec(m, m.in_a[di], depth - 1) &&
+               arm64_is_bool_mask_vec(m, m.in_b[di], depth - 1)
     }
     false
 }
@@ -1408,8 +1521,191 @@ fn emit_instruction(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid
         }
         commit_reg(mut a, m, ra, f, dst, rd)
     } else if op == MOP_CPUID {
-        a.error = "CPUID is an x86 instruction and cannot be emitted on AArch64"
+        let sub = m.in_sub[iid]
+        if sub == 20 {
+            emit_arm64_b64_encode_neon(mut a, m, ra, f, iid)
+        } else if sub == 21 {
+            emit_arm64_b64_decode_neon(mut a, m, ra, f, iid)
+        } else {
+            a.error = "CPUID is an x86 instruction and cannot be emitted on AArch64"
+        }
     } else { a.error = "unrecognized AArch64 MIR instruction" }
+}
+
+fn a64_store_sp_u64s_8(mut a: Arm64Asm, off: i64, w0: i64, w1: i64, w2: i64, w3: i64, w4: i64, w5: i64, w6: i64, w7: i64) {
+    a64_mov_imm(mut a, 5, w0); a64_mem(mut a, true, MW_I64, 5, 31, off + 0)
+    a64_mov_imm(mut a, 5, w1); a64_mem(mut a, true, MW_I64, 5, 31, off + 8)
+    a64_mov_imm(mut a, 5, w2); a64_mem(mut a, true, MW_I64, 5, 31, off + 16)
+    a64_mov_imm(mut a, 5, w3); a64_mem(mut a, true, MW_I64, 5, 31, off + 24)
+    a64_mov_imm(mut a, 5, w4); a64_mem(mut a, true, MW_I64, 5, 31, off + 32)
+    a64_mov_imm(mut a, 5, w5); a64_mem(mut a, true, MW_I64, 5, 31, off + 40)
+    a64_mov_imm(mut a, 5, w6); a64_mem(mut a, true, MW_I64, 5, 31, off + 48)
+    a64_mov_imm(mut a, 5, w7); a64_mem(mut a, true, MW_I64, 5, 31, off + 56)
+}
+
+// Kernel sub=20: ARM64 NEON Base64 encode (2x unrolled 96B -> 128B + 48B -> 64B via ld3 + 4x tbl4 + st4).
+fn emit_arm64_b64_encode_neon(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: i64) {
+    let dst = m.in_dst[iid]
+    let is_url = m.in_imm[iid] != 0
+    into_reg(mut a, m, ra, f, m.in_a[iid], 0) // x0 = src
+    into_reg(mut a, m, ra, f, m.in_b[iid], 1) // x1 = dst
+    into_reg(mut a, m, ra, f, m.in_c[iid], 2) // x2 = n
+
+    let lbl_loop2 = a64_label(mut a)
+    let lbl_tail1 = a64_label(mut a)
+    let lbl_loop1 = a64_label(mut a)
+    let lbl_done = a64_label(mut a)
+
+    a64_mov(mut a, 3, 0)                      // x3 = orig_src
+    a64_emit(mut a, 0xF1000000 | (48 << 10) | (2 << 5) | 31) // cmp x2, #48
+    a64_branch(mut a, 0x5400000B, lbl_done)   // b.lt lbl_done
+
+    a64_addr(mut a, 31, 31, -64)
+    let last_alp = if is_url { 0x5f2d393837363534 } else { 0x2f2b393837363534 }
+    a64_store_sp_u64s_8(mut a, 0,
+        0x4847464544434241, 0x504f4e4d4c4b4a49, 0x5857565554535251, 0x6665646362615a59,
+        0x6e6d6c6b6a696867, 0x767574737271706f, 0x333231307a797877, last_alp)
+    a64_emit(mut a, 0x4CDF2000 | (31 << 5) | 16) // ld1 {v16..v19}, [sp], #64
+    let _ = a64_neon_movi(mut a, 0, 20, 63)      // movi v20.16b, #63
+
+    a64_emit(mut a, 0xF1000000 | (96 << 10) | (2 << 5) | 31) // cmp x2, #96
+    a64_branch(mut a, 0x5400000B, lbl_tail1)  // b.lt lbl_tail1
+    a64_emit(mut a, 0xD1000000 | (96 << 10) | (2 << 5) | 4) // sub x4, x2, #96
+    a64_rrr(mut a, 0x8B000000, 4, 0, 4)                      // add x4, x0, x4 (end_ptr2)
+
+    a64_bind(mut a, lbl_loop2)
+    a64_emit(mut a, 0x4CDF4000 | (0 << 5) | 0)               // ld3 {v0..v2}, [x0], #48
+    a64_emit(mut a, 0x4CDF4000 | (0 << 5) | 21)              // ld3 {v21..v23}, [x0], #48
+    a64_emit(mut a, 0x6F080400 | (6 << 16) | (0 << 5) | 4)   // ushr v4, v0, #2
+    a64_emit(mut a, 0x6F080400 | (4 << 16) | (1 << 5) | 5)   // ushr v5, v1, #4
+    a64_emit(mut a, 0x6F085400 | (4 << 16) | (0 << 5) | 5)   // sli  v5, v0, #4
+    a64_rrr(mut a, 0x4E201C00, 5, 5, 20)                     // and  v5, v5, #63
+    a64_emit(mut a, 0x6F080400 | (2 << 16) | (2 << 5) | 6)   // ushr v6, v2, #6
+    a64_emit(mut a, 0x6F085400 | (2 << 16) | (1 << 5) | 6)   // sli  v6, v1, #2
+    a64_rrr(mut a, 0x4E201C00, 6, 6, 20)                     // and  v6, v6, #63
+    a64_rrr(mut a, 0x4E201C00, 7, 2, 20)                     // and  v7, v2, #63
+    a64_emit(mut a, 0x6F080400 | (6 << 16) | (21 << 5) | 24) // ushr v24, v21, #2
+    a64_emit(mut a, 0x6F080400 | (4 << 16) | (22 << 5) | 25) // ushr v25, v22, #4
+    a64_emit(mut a, 0x6F085400 | (4 << 16) | (21 << 5) | 25) // sli  v25, v21, #4
+    a64_rrr(mut a, 0x4E201C00, 25, 25, 20)                   // and  v25, v25, #63
+    a64_emit(mut a, 0x6F080400 | (2 << 16) | (23 << 5) | 26) // ushr v26, v23, #6
+    a64_emit(mut a, 0x6F085400 | (2 << 16) | (22 << 5) | 26) // sli  v26, v22, #2
+    a64_rrr(mut a, 0x4E201C00, 26, 26, 20)                   // and  v26, v26, #63
+    a64_rrr(mut a, 0x4E201C00, 27, 23, 20)                   // and  v27, v23, #63
+    a64_rrr(mut a, 0x4E006000, 4, 16, 4)                     // tbl v4, {v16..v19}, v4
+    a64_rrr(mut a, 0x4E006000, 5, 16, 5)                     // tbl v5, {v16..v19}, v5
+    a64_rrr(mut a, 0x4E006000, 6, 16, 6)                     // tbl v6, {v16..v19}, v6
+    a64_rrr(mut a, 0x4E006000, 7, 16, 7)                     // tbl v7, {v16..v19}, v7
+    a64_rrr(mut a, 0x4E006000, 24, 16, 24)                   // tbl v24, {v16..v19}, v24
+    a64_rrr(mut a, 0x4E006000, 25, 16, 25)                   // tbl v25, {v16..v19}, v25
+    a64_rrr(mut a, 0x4E006000, 26, 16, 26)                   // tbl v26, {v16..v19}, v26
+    a64_rrr(mut a, 0x4E006000, 27, 16, 27)                   // tbl v27, {v16..v19}, v27
+    a64_emit(mut a, 0x4C9F0000 | (1 << 5) | 4)               // st4 {v4..v7}, [x1], #64
+    a64_emit(mut a, 0x4C9F0000 | (1 << 5) | 24)              // st4 {v24..v27}, [x1], #64
+    a64_rrr(mut a, 0xEB000000, 31, 0, 4)                     // cmp x0, x4
+    a64_branch(mut a, 0x54000009, lbl_loop2)                 // b.ls lbl_loop2
+
+    a64_bind(mut a, lbl_tail1)
+    a64_emit(mut a, 0xD1000000 | (48 << 10) | (2 << 5) | 4) // sub x4, x2, #48
+    a64_rrr(mut a, 0x8B000000, 4, 3, 4)                      // add x4, x3, x4 (end_ptr1)
+    a64_rrr(mut a, 0xEB000000, 31, 0, 4)                     // cmp x0, x4
+    a64_branch(mut a, 0x54000008, lbl_done)                  // b.hi lbl_done
+
+    a64_bind(mut a, lbl_loop1)
+    a64_emit(mut a, 0x4CDF4000 | (0 << 5) | 0)               // ld3 {v0..v2}, [x0], #48
+    a64_emit(mut a, 0x6F080400 | (6 << 16) | (0 << 5) | 4)   // ushr v4, v0, #2
+    a64_emit(mut a, 0x6F080400 | (4 << 16) | (1 << 5) | 5)   // ushr v5, v1, #4
+    a64_emit(mut a, 0x6F085400 | (4 << 16) | (0 << 5) | 5)   // sli  v5, v0, #4
+    a64_rrr(mut a, 0x4E201C00, 5, 5, 20)                     // and  v5, v5, #63
+    a64_emit(mut a, 0x6F080400 | (2 << 16) | (2 << 5) | 6)   // ushr v6, v2, #6
+    a64_emit(mut a, 0x6F085400 | (2 << 16) | (1 << 5) | 6)   // sli  v6, v1, #2
+    a64_rrr(mut a, 0x4E201C00, 6, 6, 20)                     // and  v6, v6, #63
+    a64_rrr(mut a, 0x4E201C00, 7, 2, 20)                     // and  v7, v2, #63
+    a64_rrr(mut a, 0x4E006000, 4, 16, 4)                     // tbl v4, {v16..v19}, v4
+    a64_rrr(mut a, 0x4E006000, 5, 16, 5)                     // tbl v5, {v16..v19}, v5
+    a64_rrr(mut a, 0x4E006000, 6, 16, 6)                     // tbl v6, {v16..v19}, v6
+    a64_rrr(mut a, 0x4E006000, 7, 16, 7)                     // tbl v7, {v16..v19}, v7
+    a64_emit(mut a, 0x4C9F0000 | (1 << 5) | 4)               // st4 {v4..v7}, [x1], #64
+    a64_rrr(mut a, 0xEB000000, 31, 0, 4)                     // cmp x0, x4
+    a64_branch(mut a, 0x54000009, lbl_loop1)                 // b.ls lbl_loop1
+
+    a64_bind(mut a, lbl_done)
+    a64_rrr(mut a, 0xCB000000, 0, 0, 3)                      // sub x0, x0, x3
+    commit_reg(mut a, m, ra, f, dst, 0)
+}
+
+// Kernel sub=21: ARM64 NEON Base64 decode (64B -> 48B via ld4 + tbl4/tbx1 + uminv + sli + st3).
+fn emit_arm64_b64_decode_neon(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: i64) {
+    let dst = m.in_dst[iid]
+    let is_url = m.in_imm[iid] != 0
+    into_reg(mut a, m, ra, f, m.in_a[iid], 0) // x0 = src
+    into_reg(mut a, m, ra, f, m.in_b[iid], 1) // x1 = dst
+    into_reg(mut a, m, ra, f, m.in_c[iid], 2) // x2 = n
+
+    let lbl_loop = a64_label(mut a)
+    let lbl_bail = a64_label(mut a)
+    let lbl_done = a64_label(mut a)
+
+    a64_mov(mut a, 3, 0)                      // x3 = orig_src
+    a64_emit(mut a, 0xF1000000 | (64 << 10) | (2 << 5) | 31) // cmp x2, #64
+    a64_branch(mut a, 0x5400000B, lbl_done)   // b.lt lbl_done
+
+    a64_addr(mut a, 31, 31, -80)
+    let lut0_w0 = if is_url { 0xb6b5b40000be0000 } else { 0xb6b5b4bf000000be }
+    let lut0_w6 = if is_url { 0x9b9a00bf00000000 } else { 0x9b9a000000000000 }
+    a64_store_sp_u64s_8(mut a, 0,
+        lut0_w0, 0x00bdbcbbbab9b8b7, 0x8180000000000000, 0x8988878685848382,
+        0x91908f8e8d8c8b8a, 0x9998979695949392, lut0_w6, 0xa3a2a1a09f9e9d9c)
+    a64_mov_imm(mut a, 5, 0xabaaa9a8a7a6a5a4); a64_mem(mut a, true, MW_I64, 5, 31, 64)
+    a64_mov_imm(mut a, 5, 0xb3b2b1b0afaeadac); a64_mem(mut a, true, MW_I64, 5, 31, 72)
+    a64_emit(mut a, 0x4CDF2000 | (31 << 5) | 16) // ld1 {v16..v19}, [sp], #64
+    a64_emit(mut a, 0x4CDF7000 | (31 << 5) | 20) // ld1 {v20}, [sp], #16
+    let _ = a64_neon_movi(mut a, 0, 24, 43)      // movi v24, #43
+    let _ = a64_neon_movi(mut a, 0, 25, 107)     // movi v25, #107
+
+    a64_emit(mut a, 0xD1000000 | (64 << 10) | (2 << 5) | 4) // sub x4, x2, #64
+    a64_rrr(mut a, 0x8B000000, 4, 0, 4)                      // add x4, x0, x4 (end_ptr)
+
+    a64_bind(mut a, lbl_loop)
+    a64_emit(mut a, 0x4CDF0000 | (0 << 5) | 0)               // ld4 {v0..v3}, [x0], #64
+    a64_rrr(mut a, 0x6E208400, 4, 0, 24)                     // sub v4, v0, #43
+    a64_rrr(mut a, 0x6E208400, 5, 1, 24)                     // sub v5, v1, #43
+    a64_rrr(mut a, 0x6E208400, 6, 2, 24)                     // sub v6, v2, #43
+    a64_rrr(mut a, 0x6E208400, 7, 3, 24)                     // sub v7, v3, #43
+    a64_rrr(mut a, 0x4E006000, 21, 16, 4)                    // tbl v21, {v16..v19}, v4
+    a64_rrr(mut a, 0x4E006000, 22, 16, 5)                    // tbl v22, {v16..v19}, v5
+    a64_rrr(mut a, 0x4E006000, 23, 16, 6)                    // tbl v23, {v16..v19}, v6
+    a64_rrr(mut a, 0x4E006000, 26, 16, 7)                    // tbl v26, {v16..v19}, v7
+    a64_rrr(mut a, 0x6E208400, 0, 0, 25)                     // sub v0, v0, #107
+    a64_rrr(mut a, 0x6E208400, 1, 1, 25)                     // sub v1, v1, #107
+    a64_rrr(mut a, 0x6E208400, 2, 2, 25)                     // sub v2, v2, #107
+    a64_rrr(mut a, 0x6E208400, 3, 3, 25)                     // sub v3, v3, #107
+    a64_rrr(mut a, 0x4E001000, 21, 20, 0)                    // tbx v21, {v20}, v0
+    a64_rrr(mut a, 0x4E001000, 22, 20, 1)                    // tbx v22, {v20}, v1
+    a64_rrr(mut a, 0x4E001000, 23, 20, 2)                    // tbx v23, {v20}, v2
+    a64_rrr(mut a, 0x4E001000, 26, 20, 3)                    // tbx v26, {v20}, v3
+    a64_rrr(mut a, 0x4E201C00, 5, 21, 22)                    // and v5, v21, v22
+    a64_rrr(mut a, 0x4E201C00, 6, 23, 26)                    // and v6, v23, v26
+    a64_rrr(mut a, 0x4E201C00, 5, 5, 6)                      // and v5, v5, v6
+    a64_rr(mut a, 0x6E31A800, 5, 5)                          // uminv b5, v5.16b
+    a64_rr(mut a, 0x1E260000, 5, 5)                          // fmov w5, s5
+    a64_branch(mut a, 0x36380000 | 5, lbl_bail)              // tbz w5, #7, lbl_bail
+    a64_emit(mut a, 0x6F080400 | (4 << 16) | (22 << 5) | 0)  // ushr v0, v22, #4
+    a64_emit(mut a, 0x6F085400 | (2 << 16) | (21 << 5) | 0)  // sli  v0, v21, #2
+    a64_emit(mut a, 0x6F080400 | (6 << 16) | (23 << 5) | 1)  // ushr v1, v23, #2
+    a64_emit(mut a, 0x6F085400 | (4 << 16) | (22 << 5) | 1)  // sli  v1, v22, #4
+    a64_vmov(mut a, 2, 26)                                   // mov  v2, v26
+    a64_emit(mut a, 0x6F085400 | (6 << 16) | (23 << 5) | 2)  // sli  v2, v23, #6
+    a64_emit(mut a, 0x4C9F4000 | (1 << 5) | 0)               // st3 {v0..v2}, [x1], #48
+    a64_rrr(mut a, 0xEB000000, 31, 0, 4)                     // cmp x0, x4
+    a64_branch(mut a, 0x54000009, lbl_loop)                  // b.ls lbl_loop
+    a64_branch(mut a, 0x14000000, lbl_done)                  // b lbl_done
+
+    a64_bind(mut a, lbl_bail)
+    a64_emit(mut a, 0xD1000000 | (64 << 10) | (0 << 5) | 0)  // sub x0, x0, #64
+    a64_bind(mut a, lbl_done)
+    a64_rrr(mut a, 0xCB000000, 0, 0, 3)                      // sub x0, x0, x3
+    commit_reg(mut a, m, ra, f, dst, 0)
 }
 
 fn find_incoming_gpr_arg(m: MirMod, fid: i64, darwin: bool, v: i64) -> i64 {
@@ -1877,7 +2173,7 @@ fn try_fuse_inst(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, cfg: M
                 if m.in_a[nxt] == dst && m.in_b[nxt] != dst { other_v = m.in_b[nxt] }
                 else if m.in_b[nxt] == dst && m.in_a[nxt] != dst { other_v = m.in_a[nxt] }
             }
-            if other_v >= 0 && ra.reg[other_v] >= 0 {
+            if other_v >= 0 && ra.reg[other_v] >= 0 && arm64_imm_operand(m, nop, m.in_a[nxt], m.in_b[nxt]) == 0 {
                 let k = m.in_imm[m.vreg_def[m.in_b[iid]]] & 63
                 let stype = if op == MOP_SHL { 0 } else if op == MOP_LSHR { 1 } else { 2 }
                 let rn = ra.reg[other_v]
@@ -2034,5 +2330,188 @@ pub fn arm64_codegen(mut a: Arm64Asm, m: MirMod, darwin: bool) -> bool {
         if m.fn_entry_bb[fid] >= 0 && !codegen_function(mut a, m, mut ra, mut use_cnt, fid) { return false }
         fid += 1
     }
+    true
+}
+
+/// Compiles L2-resident `MirMod` shards directly in parallel with LPT work-stealing
+/// and stitches machine code in exact `fid = 0..n_fns-1` order for deterministic layout.
+pub fn arm64_codegen_from_shards(
+    mut a: Arm64Asm,
+    shards: Vec[MirMod],
+    fids: Vec[i64],
+    starts: Vec[i64],
+    lens: Vec[i64],
+    n_fns: i64,
+    darwin: bool,
+    dynamic_tls: bool
+) -> bool {
+    if (a.code.len() & 3) != 0 || a.fn_offs.len() != 0 {
+        a.error = "AArch64 code generation requires a fresh instruction buffer"
+        return false
+    }
+    a.darwin = darwin
+    a.dynamic_tls = dynamic_tls
+    let ns = shards.len()
+    let nw = par_worker_count(ns, 1)
+
+    var max_vr: i64 = 64
+    var si0: i64 = 0
+    while si0 < ns {
+        let vr = shards[si0].vreg_ty.len()
+        if vr > max_vr { max_vr = vr }
+        si0 += 1
+    }
+
+    var sh_w = Vec[i64].with_capacity(ns)
+    var sh_order = Vec[i64].with_capacity(ns)
+    si0 = 0
+    while si0 < ns {
+        sh_w.push(shards[si0].in_op.len() + 4 * shards[si0].bb_first.len())
+        sh_order.push(si0)
+        si0 += 1
+    }
+    var oi0: i64 = 1
+    while oi0 < ns {
+        let key = sh_order[oi0]
+        let kw = sh_w[key]
+        var oj0 = oi0 - 1
+        while oj0 >= 0 && sh_w[sh_order[oj0]] < kw {
+            sh_order[oj0 + 1] = sh_order[oj0]
+            oj0 -= 1
+        }
+        sh_order[oj0 + 1] = key
+        oi0 += 1
+    }
+
+    var shard_asms = Vec[Arm64Asm].with_capacity(nw)
+    var w: i64 = 0
+    while w < nw {
+        shard_asms.push(arm64_new())
+        shard_asms[w].darwin = darwin
+        shard_asms[w].dynamic_tls = dynamic_tls
+        w += 1
+    }
+
+    var fn_code_st = Vec[i64].zeroed(n_fns)
+    var fn_code_ln = Vec[i64].zeroed(n_fns)
+    var fn_rel_st = Vec[i64].zeroed(n_fns)
+    var fn_rel_ln = Vec[i64].zeroed(n_fns)
+    var fn_asm_w = Vec[i64].zeroed(n_fns)
+
+    let cur_s = AtomicI64.new(0)
+    par_run(nw, |wid: i64| {
+        var f0: i64 = 0
+        while f0 < n_fns { shard_asms[wid].fn_offs.push(-1); f0 += 1 }
+        var ra = arm64_regalloc_new_sized(max_vr)
+        var use_cnt = Vec[i64].zeroed(max_vr)
+        while true {
+            let idx = cur_s.fetch_add(1)
+            if idx >= ns { break }
+            let sid = sh_order[idx]
+            let sh = shards[sid]
+            let vr_lim = sh.vreg_ty.len()
+            var vi: i64 = 0
+            while vi < vr_lim { ra.reg[vi] = -1; vi += 1 }
+            let st = starts[sid]
+            let ln = lens[sid]
+            var k: i64 = 0
+            while k < ln {
+                let fid = fids[st + k]
+                if sh.fn_entry_bb[fid] >= 0 {
+                    let rst = shard_asms[wid].rel_pos.len()
+                    if !codegen_function(mut shard_asms[wid], sh, mut ra, mut use_cnt, fid) { break }
+                    let cst = shard_asms[wid].fn_offs[fid]
+                    fn_code_st[fid] = cst
+                    fn_code_ln[fid] = shard_asms[wid].code.len() - cst
+                    fn_rel_st[fid] = rst
+                    fn_rel_ln[fid] = shard_asms[wid].rel_pos.len() - rst
+                    fn_asm_w[fid] = wid
+                }
+                k += 1
+            }
+            if str.len(shard_asms[wid].error) != 0 { break }
+        }
+    })
+    cur_s.free()
+
+    w = 0
+    while w < nw {
+        if str.len(shard_asms[w].error) != 0 {
+            a.error = str.concat(shard_asms[w].error, "")
+            return false
+        }
+        w += 1
+    }
+
+    var out_off = Vec[i64].with_capacity(n_fns)
+    var out_pad_prev = Vec[i64].with_capacity(n_fns)
+    var out_rel_off = Vec[i64].with_capacity(n_fns)
+    var total_code: i64 = 0
+    var total_rels: i64 = 0
+    var fid: i64 = 0
+    while fid < n_fns {
+        let ln = fn_code_ln[fid]
+        if ln > 0 {
+            out_pad_prev.push(total_code)
+            let rem = total_code & 15
+            if rem != 0 { total_code += 16 - rem }
+            out_off.push(total_code)
+            out_rel_off.push(total_rels)
+            total_code += ln
+            total_rels += fn_rel_ln[fid]
+        } else {
+            out_pad_prev.push(-1)
+            out_off.push(-1)
+            out_rel_off.push(0)
+        }
+        fid += 1
+    }
+
+    a.code = Bytes.zeroed(total_code)
+    a.fn_offs.clear()
+    a.fn_offs.reserve(n_fns)
+    fid = 0
+    while fid < n_fns { a.fn_offs.push(out_off[fid]); fid += 1 }
+    a.rel_pos = Vec[i64].zeroed(total_rels)
+    a.rel_kind = Vec[i64].zeroed(total_rels)
+    a.rel_sym = Vec[i64].zeroed(total_rels)
+    a.rel_addend = Vec[i64].zeroed(total_rels)
+
+    par_for(ns, |_wid: i64, sid: i64| {
+        let st = starts[sid]
+        let ln = lens[sid]
+        var i: i64 = 0
+        while i < ln {
+            let f = fids[st + i]
+            let off = out_off[f]
+            if off >= 0 {
+                let aw = fn_asm_w[f]
+                var p = out_pad_prev[f]
+                while p + 4 <= off {
+                    a.code.write_u32_le(p, 0xD503201F)
+                    p += 4
+                }
+                let cst = fn_code_st[f]
+                let cln = fn_code_ln[f]
+                a.code.copy_from(off, shard_asms[aw].code, cst, cln)
+
+                let rst = fn_rel_st[f]
+                let rln = fn_rel_ln[f]
+                let rdst = out_rel_off[f]
+                let delta = off - cst
+                var k: i64 = 0
+                while k < rln {
+                    let ri = rst + k
+                    let di = rdst + k
+                    a.rel_pos[di] = shard_asms[aw].rel_pos[ri] + delta
+                    a.rel_kind[di] = shard_asms[aw].rel_kind[ri]
+                    a.rel_sym[di] = shard_asms[aw].rel_sym[ri]
+                    a.rel_addend[di] = shard_asms[aw].rel_addend[ri]
+                    k += 1
+                }
+            }
+            i += 1
+        }
+    })
     true
 }

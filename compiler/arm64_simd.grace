@@ -139,8 +139,18 @@ fn neon_lane_op(mut a: Arm64Asm, op: i64, size: i64, fp: bool, imm: i64,
     else if op == MOP_VMUL && size < 3 { a64_rrr(mut a, 0x4e209c00 | sz, d, n, m) }
     else if op == MOP_VMUL { neon_mul64(mut a, d, n, m) }
     else if op == MOP_VFMA && fp {
-        a64_vmov(mut a, d, acc)
-        a64_rrr(mut a, 0x4e20cc00 | fsz, d, n, m) // FMLA
+        if d != acc {
+            if d == n || d == m {
+                a64_vmov(mut a, 3, acc)
+                a64_rrr(mut a, 0x4e20cc00 | fsz, 3, n, m) // FMLA
+                a64_vmov(mut a, d, 3)
+            } else {
+                a64_vmov(mut a, d, acc)
+                a64_rrr(mut a, 0x4e20cc00 | fsz, d, n, m) // FMLA
+            }
+        } else {
+            a64_rrr(mut a, 0x4e20cc00 | fsz, d, n, m) // FMLA
+        }
     } else if op == MOP_VMIN || op == MOP_VMAX {
         neon_minmax(mut a, d, n, m, size, fp, op == MOP_VMIN)
     } else if op == MOP_VSQRT && fp { a64_rr(mut a, 0x6ea1f800 | fsz, d, n) }
@@ -155,8 +165,14 @@ fn neon_lane_op(mut a: Arm64Asm, op: i64, size: i64, fp: bool, imm: i64,
     } else if op == MOP_VSHUF {
         neon_shuffle(mut a, d, n, m, fp && size == 2, imm)
     } else if op == MOP_VBLEND {
-        a64_vmov(mut a, d, n)
-        a64_rrr(mut a, 0x6e601c00, d, m, acc) // BSL mask, true, false
+        if d == m || d == acc {
+            a64_vmov(mut a, 3, n)
+            a64_rrr(mut a, 0x6e601c00, 3, m, acc) // BSL mask, true, false
+            a64_vmov(mut a, d, 3)
+        } else {
+            a64_vmov(mut a, d, n)
+            a64_rrr(mut a, 0x6e601c00, d, m, acc) // BSL mask, true, false
+        }
     } else {
         a.error = "unsupported ARM64 SIMD operation"
         return false
@@ -188,6 +204,12 @@ fn neon_movemask(mut a: Arm64Asm, d: i64, n: i64, size: i64, halves: i64) {
         a64_rrr(mut a, 0x4e001800, 0, 0, 0)
         a64_rrr(mut a, 0x4e001800, 0, 0, 0)
         a64_rr(mut a, if halves == 2 { 0x0e043c00 } else { 0x0e023c00 }, d, 0)
+    } else if size == 3 && halves == 1 {
+        // Single SIMD->GPR transfer for f64x2/i64x2: XTN packs lane0@bit0, lane1@bit32.
+        a64_rr(mut a, 0x0ea12800, 0, 0)        // XTN v0.2s, v0.2d
+        a64_rr(mut a, 0x9e660000, d, 0)        // FMOV xD, d0
+        a64_rrr(mut a, 0xaa407c00, d, d, d)    // ORR xD, xD, xD, LSR #31
+        a64_rr(mut a, 0x92400400, d, d)        // AND xD, xD, #3
     } else {
         let bits = if size == 2 { 2 } else { 1 }
         part = 0

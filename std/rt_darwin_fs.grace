@@ -5,7 +5,7 @@
 use std.str
 use std.rt_core
 use std.rt_arch.{ARCH_ARM64}
-use std.rt_alloc.{g_rt_argc, g_rt_argv, g_rt_envp, grace_rt_set_args, grace_free}
+use std.rt_alloc.{g_rt_argc, g_rt_argv, g_rt_envp, grace_rt_set_args, grace_alloc, grace_free}
 use std.rt_os.{os_write_all, os_exit, os_monotonic_ns, os_sleep_ns}
 use std.rt_common.{RT_I64_MAX}
 use std.rt_posix_paths.*
@@ -394,7 +394,45 @@ pub fn grace_fs_read_bytes(path: str) -> Bytes {
 }
 
 pub fn grace_fs_read_text(path: str) -> str {
-    let data = grace_fs_read_bytes(path)
+    let fd = open_file_at(AT_FDCWD, path, O_RDONLY)
+    if fd < 0 {
+        let ptr = grace_alloc(1)
+        __mem.store_u8(ptr, 0, 0)
+        return __mem.str_from_ptr(ptr)
+    }
+    let st = __mem.stack_alloc(144)
+    var r = c_int(fstat(fd, st))
+    while r < 0 && last_error() == EINTR { r = c_int(fstat(fd, st)) }
+    if r == 0 && file_type(st) == S_IFREG {
+        let size = __mem.load_i64(st, ST_SIZE)
+        if size > 0 {
+            let ptr = grace_alloc(size + 1)
+            var off: i64 = 0
+            while off < size {
+                let n = read_retry(fd, ptr + off, size - off)
+                if n <= 0 { break }
+                off += n
+            }
+            close_fd(fd)
+            __mem.store_u8(ptr, off, 0)
+            return __mem.str_from_ptr(ptr)
+        }
+        if size == 0 {
+            close_fd(fd)
+            let ptr = grace_alloc(1)
+            __mem.store_u8(ptr, 0, 0)
+            return __mem.str_from_ptr(ptr)
+        }
+    }
+    var data = Bytes.new()
+    while true {
+        let off = data.len()
+        data.reserve(8192)
+        let n = read_retry(fd, bytes_data(data) + off, 8192)
+        if n <= 0 { break }
+        data.set_len(off + n)
+    }
+    close_fd(fd)
     data.to_str()
 }
 

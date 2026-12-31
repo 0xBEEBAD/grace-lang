@@ -28,7 +28,7 @@ use std.bits
 use std.str
 use std.crypto
 use std.simd.{u8x16, i32x4}
-use std.rt_arch.{ARCH_X64, ARCH_ARM64, rt_sha256_has_hw, rt_sha256_compress_blocks_hw}
+use std.rt_arch.{ARCH_X64, ARCH_ARM64, rt_sha256_has_hw, rt_sha256_compress_blocks_hw, rt_x64_has_aes_gcm}
 use std.rt_os.{os_has_arm64_sha2}
 
 // ===========================================================================
@@ -447,8 +447,7 @@ static mut g_sha256_hw_state: i64 = 0 // 0=unchecked, 1=sw, 2=hw
 fn sha256_compress_blocks(st_ptr: i64, data_ptr: i64, nblocks: i64) {
     if nblocks <= 0 { return }
     let k32p = __mem.load_i64(__mem.ptr_of(g_sha256_k32), 0)
-    var scratch = Bytes.zeroed(256)
-    let sp = __mem.load_i64(__mem.ptr_of(scratch), 0)
+    let sp = __mem.stack_alloc(256)
     var hw_st = g_sha256_hw_state
     if hw_st == 0 {
         let has_hw = if ARCH_X64 != 0 { rt_sha256_has_hw(sp) }
@@ -595,8 +594,7 @@ impl Sha256 {
         var pos = off
         let end = off + len
 
-        var st_buf = Bytes.zeroed(32)
-        let stp = __mem.load_i64(__mem.ptr_of(st_buf), 0)
+        let stp = __mem.stack_alloc(32)
         __mem.store_u32(stp, 0, self.h0);  __mem.store_u32(stp, 4, self.h1)
         __mem.store_u32(stp, 8, self.h2);  __mem.store_u32(stp, 12, self.h3)
         __mem.store_u32(stp, 16, self.h4); __mem.store_u32(stp, 20, self.h5)
@@ -650,32 +648,32 @@ impl Sha256 {
     /// Computes and returns the 32-byte raw SHA-256 digest without mutating `self`.
     pub fn finalize(self) -> Bytes {
         ensure_sha256_k()
-        var st = Vec[i64].zeroed(8)
-        st[0] = self.h0; st[1] = self.h1; st[2] = self.h2; st[3] = self.h3
-        st[4] = self.h4; st[5] = self.h5; st[6] = self.h6; st[7] = self.h7
-        var w = Vec[i64].zeroed(64)
+        let stp = __mem.stack_alloc(32)
+        __mem.store_u32(stp, 0, self.h0);  __mem.store_u32(stp, 4, self.h1)
+        __mem.store_u32(stp, 8, self.h2);  __mem.store_u32(stp, 12, self.h3)
+        __mem.store_u32(stp, 16, self.h4); __mem.store_u32(stp, 20, self.h5)
+        __mem.store_u32(stp, 24, self.h6); __mem.store_u32(stp, 28, self.h7)
 
         let rem = self.buf_len
         let pad_len = if rem < 56 { 64 } else { 128 }
-        var pad = Bytes.zeroed(pad_len)
-        var i: i64 = 0
-        while i < rem {
-            pad[i] = self.buf[i]
-            i += 1
+        let padp = __mem.stack_alloc(128)
+        __mem.memset(padp, 0, pad_len)
+        if rem > 0 {
+            let bufp = __mem.load_i64(__mem.ptr_of(self.buf), 0)
+            __mem.memcpy(padp, bufp, rem)
         }
-        pad[rem] = 0x80
-        pad.write_u64_be(pad_len - 8, self.total_len << 3)
-        sha256_compress_vec(mut st, pad, 0, mut w)
-        if pad_len == 128 {
-            sha256_compress_vec(mut st, pad, 64, mut w)
-        }
+        __mem.store_u8(padp, rem, 0x80)
+        __mem.store_i64(padp, pad_len - 8, __cpu.bswap64(self.total_len << 3))
+        sha256_compress_blocks(stp, padp, pad_len >> 6)
 
         var out = Bytes.with_capacity(32)
-        i = 0
+        let op = __mem.load_i64(__mem.ptr_of(out), 0)
+        var i: i64 = 0
         while i < 8 {
-            out.push_u32_be(st[i])
+            __mem.store_u32(op, i << 2, __cpu.bswap32(__mem.load_u32(stp, i << 2)))
             i += 1
         }
+        __mem.store_i64(__mem.ptr_of(out), 8, 32)
         out
     }
 
@@ -685,19 +683,16 @@ impl Sha256 {
     }
 }
 
-/// Computes the 32-byte raw SHA-256 digest of `b` (FIPS 180-4) using hardware
-/// SHA-NI when available on x86-64, with raw-pointer scalar fallback.
-pub fn sha256_raw(b: Bytes) -> Bytes {
+/// Computes the 32-byte raw SHA-256 digest of `[dp .. dp + n)` (FIPS 180-4) using
+/// hardware SHA-NI / ARMv8 SHA2 when available, with zero temporary heap buffers.
+pub fn sha256_raw_ptr(dp: i64, n: i64) -> Bytes {
     ensure_sha256_k()
-    var st_buf = Bytes.zeroed(32)
-    let stp = __mem.load_i64(__mem.ptr_of(st_buf), 0)
+    let stp = __mem.stack_alloc(32)
     __mem.store_u32(stp, 0, 0x6a09e667);  __mem.store_u32(stp, 4, 0xbb67ae85)
     __mem.store_u32(stp, 8, 0x3c6ef372);  __mem.store_u32(stp, 12, 0xa54ff53a)
     __mem.store_u32(stp, 16, 0x510e527f); __mem.store_u32(stp, 20, 0x9b05688c)
     __mem.store_u32(stp, 24, 0x1f83d9ab); __mem.store_u32(stp, 28, 0x5be0cd19)
 
-    let n = b.len()
-    let dp = __mem.load_i64(__mem.ptr_of(b), 0)
     let nblocks = n >> 6
     if nblocks > 0 {
         sha256_compress_blocks(stp, dp, nblocks)
@@ -706,22 +701,31 @@ pub fn sha256_raw(b: Bytes) -> Bytes {
     let off = nblocks << 6
     let rem = n - off
     let pad_len = if rem < 56 { 64 } else { 128 }
-    var pad = Bytes.zeroed(pad_len)
-    let padp = __mem.load_i64(__mem.ptr_of(pad), 0)
+    let padp = __mem.stack_alloc(128)
+    __mem.memset(padp, 0, pad_len)
     if rem > 0 {
         __mem.memcpy(padp, dp + off, rem)
     }
     __mem.store_u8(padp, rem, 0x80)
-    pad.write_u64_be(pad_len - 8, n << 3)
+    let bits_len = n << 3
+    __mem.store_i64(padp, pad_len - 8, __cpu.bswap64(bits_len))
     sha256_compress_blocks(stp, padp, pad_len >> 6)
 
     var out = Bytes.with_capacity(32)
+    let op = __mem.load_i64(__mem.ptr_of(out), 0)
     var i: i64 = 0
     while i < 8 {
-        out.push_u32_be(__mem.load_u32(stp, i << 2))
+        __mem.store_u32(op, i << 2, __cpu.bswap32(__mem.load_u32(stp, i << 2)))
         i += 1
     }
+    __mem.store_i64(__mem.ptr_of(out), 8, 32)
     out
+}
+
+/// Computes the 32-byte raw SHA-256 digest of `b` (FIPS 180-4) using hardware
+/// SHA-NI when available on x86-64, with raw-pointer scalar fallback.
+pub fn sha256_raw(b: Bytes) -> Bytes {
+    sha256_raw_ptr(__mem.load_i64(__mem.ptr_of(b), 0), b.len())
 }
 
 /// Computes the 64-character lowercase hex SHA-256 digest of `b`.
@@ -3259,30 +3263,23 @@ fn aes_gcm_has_hw() -> bool {
     if ARCH_X64 == 0 { return false }
     var st = g_aes_hw
     if st != 0 { return st == 2 }
-    let regs = __mem.stack_alloc(16)
-    let max_leaf = __cpu.cpuid(0, 0, regs)
     st = 1
-    if max_leaf >= 1 {
-        let _ = __cpu.cpuid(1, 0, regs)
-        let ecx = __mem.load_u32(regs, 8)
-        // ECX bit 1 = PCLMULQDQ, bit 9 = SSSE3, bit 25 = AES-NI
-        if (ecx & 0x02000202) == 0x02000202 {
-            g_gcm_consts = Bytes.zeroed(64)
-            let gc = __mem.load_i64(__mem.ptr_of(g_gcm_consts), 0)
-            // +0: bswap16 [15,14,...,1,0]
-            __mem.store_i64(gc, 0,  0x08090a0b0c0d0e0f)
-            __mem.store_i64(gc, 8,  0x0001020304050607)
-            // +16: shuf_ctr [0..11, 15,14,13,12]
-            __mem.store_i64(gc, 16, 0x0706050403020100)
-            __mem.store_i64(gc, 24, 0x0c0d0e0f0b0a0908)
-            // +32: Montgomery GHASH reduction poly q(y) = 0xc200000000000000
-            __mem.store_i64(gc, 32, 0xc200000000000000)
-            __mem.store_i64(gc, 40, 0)
-            // +48: inc1 = [0, 0, 0, 1] as 4x u32 LE
-            __mem.store_i64(gc, 48, 0)
-            __mem.store_i64(gc, 56, 0x0000000100000000)
-            st = 2
-        }
+    if rt_x64_has_aes_gcm() {
+        g_gcm_consts = Bytes.zeroed(64)
+        let gc = __mem.load_i64(__mem.ptr_of(g_gcm_consts), 0)
+        // +0: bswap16 [15,14,...,1,0]
+        __mem.store_i64(gc, 0,  0x08090a0b0c0d0e0f)
+        __mem.store_i64(gc, 8,  0x0001020304050607)
+        // +16: shuf_ctr [0..11, 15,14,13,12]
+        __mem.store_i64(gc, 16, 0x0706050403020100)
+        __mem.store_i64(gc, 24, 0x0c0d0e0f0b0a0908)
+        // +32: Montgomery GHASH reduction poly q(y) = 0xc200000000000000
+        __mem.store_i64(gc, 32, 0xc200000000000000)
+        __mem.store_i64(gc, 40, 0)
+        // +48: inc1 = [0, 0, 0, 1] as 4x u32 LE
+        __mem.store_i64(gc, 48, 0)
+        __mem.store_i64(gc, 56, 0x0000000100000000)
+        st = 2
     }
     g_aes_hw = st
     st == 2

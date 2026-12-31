@@ -430,6 +430,56 @@ pub fn arm64_elf_codegen_module(m: MirMod, entry_fn: i64, init_fn: i64, out_path
     arm64_elf_codegen_module_ex(m, entry_fn, init_fn, out_path, false)
 }
 
+/// Parallel sharded Linux AArch64 ELF codegen & link.
+pub fn arm64_elf_codegen_shards_module_ex(
+    m: MirMod,
+    shards: Vec[MirMod],
+    fids: Vec[i64],
+    starts: Vec[i64],
+    lens: Vec[i64],
+    entry_fn: i64,
+    init_fn: i64,
+    out_path: str,
+    musl: bool
+) -> i64 with fs.Write {
+    var a = arm64_new()
+    let dyn_tls = m.ext_syms.len() > 0
+    if !arm64_codegen_from_shards(mut a, shards, fids, starts, lens, m.fn_entry_bb.len(), false, dyn_tls) {
+        io.eprintln("error: AArch64 code generation failed: " + a.error)
+        return 0
+    }
+    if dyn_tls {
+        var i = 0
+        while i < a.rel_kind.len() && a.rel_kind[i] != A64_REL_EXT { i += 1 }
+        if i == a.rel_kind.len() {
+            a = arm64_new()
+            if !arm64_codegen_from_shards(mut a, shards, fids, starts, lens, m.fn_entry_bb.len(), false, false) {
+                io.eprintln("error: AArch64 code generation failed: " + a.error)
+                return 0
+            }
+        }
+    }
+    let elf = arm64_elf_link_bytes_ex(m, mut a, entry_fn, init_fn, musl)
+    if elf.len() == 0 {
+        io.eprintln("error: AArch64 ELF: " + a.error)
+        return 0
+    }
+    let parent = fs.path_parent(out_path)
+    if str.len(parent) > 0 && !fs.mkdir_all(parent) {
+        io.eprintln("error: cannot create output directory " + parent)
+        return 0
+    }
+    if !fs.write_bytes(out_path, elf) {
+        io.eprintln("error: cannot write AArch64 ELF " + out_path)
+        return 0
+    }
+    if !fs.chmod_exec(out_path) {
+        io.eprintln("error: cannot mark AArch64 ELF executable " + out_path)
+        return 0
+    }
+    elf.len()
+}
+
 /// Select the target's loader and libc for external calls. Programs without
 /// imports always use the same static, syscall-only executable format.
 pub fn arm64_elf_codegen_module_ex(m: MirMod, entry_fn: i64, init_fn: i64, out_path: str, musl: bool) -> i64 with fs.Write {

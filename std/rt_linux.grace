@@ -390,6 +390,20 @@ pub fn linux_poll(fds: i64, n: i64, timeout_ms: i64) -> i64 {
 }
 
 pub fn os_map(bytes: i64) -> i64 {
+    if bytes >= (LINUX_HUGEPAGE_SZ << 1) {
+        let extra = bytes + LINUX_HUGEPAGE_SZ
+        let raw = linux_mmap_anon(extra)
+        if raw != 0 {
+            let mask = LINUX_HUGEPAGE_SZ - 1
+            let aligned = (raw + mask) & ~mask
+            let head = aligned - raw
+            if head > 0 { let _ = linux_munmap(raw, head) }
+            let tail = LINUX_HUGEPAGE_SZ - head
+            if tail > 0 { let _ = linux_munmap(aligned + bytes, tail) }
+            linux_madvise_hugepage(aligned, bytes)
+            return aligned
+        }
+    }
     let ptr = linux_mmap_anon(bytes)
     if ptr != 0 && bytes >= LINUX_HUGEPAGE_SZ { linux_madvise_hugepage(ptr, bytes) }
     ptr

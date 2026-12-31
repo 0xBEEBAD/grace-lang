@@ -24,6 +24,7 @@
 //!     `GraceDictSlot` (32B): `k(+0), v(+8), hash(+16), state(+24)`
 
 use std.rt_alloc.*
+use std.rt_arch.{rt_crc32c_has_vpclmul, rt_crc32c_vpclmul}
 use std.rt_common.*
 use std.rt_os.{os_getrandom}
 use std.rt_str.*
@@ -137,25 +138,143 @@ pub fn grace_hash_wyhash_str(s: i64, seed: i64) -> i64 {
     rt_wyhash_raw(s, len, seed)
 }
 
+static mut g_crc32c_shift1k: i64 = 0
+
+fn rt_crc32c_gf2_mat_vec(mat: i64, vec: i64) -> i64 {
+    var sum: i64 = 0
+    var v = vec & 0xFFFFFFFF
+    var row: i64 = 0
+    while v != 0 {
+        if (v & 1) != 0 {
+            sum = sum ^ __mem.load_u32(mat, row << 2)
+        }
+        v = v >> 1
+        row += 1
+    }
+    sum
+}
+
+fn rt_crc32c_gf2_mat_sq(dst: i64, src: i64) {
+    var i: i64 = 0
+    while i < 32 {
+        __mem.store_u32(dst, i << 2, rt_crc32c_gf2_mat_vec(src, __mem.load_u32(src, i << 2)))
+        i += 1
+    }
+}
+
+@cold
+fn rt_crc32c_init_shift1k() -> i64 {
+    let existing = g_crc32c_shift1k
+    if existing != 0 { return existing }
+    let odd = __mem.stack_alloc(128)
+    let even = __mem.stack_alloc(128)
+    // 1-bit reflected Castagnoli polynomial 0x82F63B78 shift operator
+    __mem.store_u32(odd, 0, 0x82F63B78)
+    var k: i64 = 1
+    while k < 32 {
+        __mem.store_u32(odd, k << 2, 1 << (k - 1))
+        k += 1
+    }
+    // Square 13 times: 2^13 bits = 1024 zero bytes
+    // (odd -> even: 2b, even -> odd: 4b, ..., 13th square lands in `even`)
+    var s: i64 = 0
+    while s < 6 {
+        rt_crc32c_gf2_mat_sq(even, odd)
+        rt_crc32c_gf2_mat_sq(odd, even)
+        s += 1
+    }
+    rt_crc32c_gf2_mat_sq(even, odd)
+
+    // Precompute 4 x 256 u32 byte lookup tables (4096 bytes) for O(1) 1024-byte shift
+    let tbl = grace_alloc(4096)
+    var b: i64 = 0
+    while b < 256 {
+        __mem.store_u32(tbl, b << 2, rt_crc32c_gf2_mat_vec(even, b))
+        __mem.store_u32(tbl, 1024 + (b << 2), rt_crc32c_gf2_mat_vec(even, b << 8))
+        __mem.store_u32(tbl, 2048 + (b << 2), rt_crc32c_gf2_mat_vec(even, b << 16))
+        __mem.store_u32(tbl, 3072 + (b << 2), rt_crc32c_gf2_mat_vec(even, b << 24))
+        b += 1
+    }
+    g_crc32c_shift1k = tbl
+    tbl
+}
+
+@inline
+fn rt_crc32c_shift1k(tbl: i64, c: i64) -> i64 {
+    __mem.load_u32(tbl, (c & 255) << 2) ^
+    __mem.load_u32(tbl, 1024 + (((c >> 8) & 255) << 2)) ^
+    __mem.load_u32(tbl, 2048 + (((c >> 16) & 255) << 2)) ^
+    __mem.load_u32(tbl, 3072 + (((c >> 24) & 255) << 2))
+}
+
 /// Hardware SSE4.2 / ARM64 Castagnoli CRC-32C over `ptr[0..len)`.
+/// Uses 4-way parallel 1024B stripes (4096B/chunk, 4x unrolled = 128B/iter) with
+/// O(1) GF(2) combine on large buffers to saturate hardware CRC32 pipes & DRAM.
+@hot
 fn rt_crc32c_raw(ptr: i64, len: i64) -> i64 {
     if ptr == 0 || len <= 0 { return 0 }
     var crc: i64 = 0xFFFFFFFF
-    var i: i64 = 0
-    while i + 32 <= len {
-        crc = __cpu.crc32_u64(crc, __mem.load_i64(ptr + i))
-        crc = __cpu.crc32_u64(crc, __mem.load_i64(ptr + i + 8))
-        crc = __cpu.crc32_u64(crc, __mem.load_i64(ptr + i + 16))
-        crc = __cpu.crc32_u64(crc, __mem.load_i64(ptr + i + 24))
-        i += 32
+    var p = ptr
+    var rem = len
+    if rem >= 512 && rt_crc32c_has_vpclmul() {
+        crc = rt_crc32c_vpclmul(crc, p, rem)
+        let done = rem & -256
+        p += done
+        rem -= done
     }
-    while i + 8 <= len {
-        crc = __cpu.crc32_u64(crc, __mem.load_i64(ptr + i))
-        i += 8
+    if rem >= 4096 {
+        var tbl = g_crc32c_shift1k
+        if tbl == 0 { tbl = rt_crc32c_init_shift1k() }
+        while rem >= 4096 {
+            var c0 = crc
+            var c1: i64 = 0
+            var c2: i64 = 0
+            var c3: i64 = 0
+            var q = p
+            let q_end = p + 1024
+            while q < q_end {
+                c0 = __cpu.crc32_u64(c0, __mem.load_i64(q, 0))
+                c1 = __cpu.crc32_u64(c1, __mem.load_i64(q, 1024))
+                c2 = __cpu.crc32_u64(c2, __mem.load_i64(q, 2048))
+                c3 = __cpu.crc32_u64(c3, __mem.load_i64(q, 3072))
+                c0 = __cpu.crc32_u64(c0, __mem.load_i64(q, 8))
+                c1 = __cpu.crc32_u64(c1, __mem.load_i64(q, 1032))
+                c2 = __cpu.crc32_u64(c2, __mem.load_i64(q, 2056))
+                c3 = __cpu.crc32_u64(c3, __mem.load_i64(q, 3080))
+                c0 = __cpu.crc32_u64(c0, __mem.load_i64(q, 16))
+                c1 = __cpu.crc32_u64(c1, __mem.load_i64(q, 1040))
+                c2 = __cpu.crc32_u64(c2, __mem.load_i64(q, 2064))
+                c3 = __cpu.crc32_u64(c3, __mem.load_i64(q, 3088))
+                c0 = __cpu.crc32_u64(c0, __mem.load_i64(q, 24))
+                c1 = __cpu.crc32_u64(c1, __mem.load_i64(q, 1048))
+                c2 = __cpu.crc32_u64(c2, __mem.load_i64(q, 2072))
+                c3 = __cpu.crc32_u64(c3, __mem.load_i64(q, 3096))
+                q += 32
+            }
+            var comb = rt_crc32c_shift1k(tbl, c0) ^ c1
+            comb = rt_crc32c_shift1k(tbl, comb) ^ c2
+            crc = rt_crc32c_shift1k(tbl, comb) ^ c3
+            p += 4096
+            rem -= 4096
+        }
     }
-    while i < len {
-        crc = __cpu.crc32_u8(crc, __mem.load_u8(ptr + i))
-        i += 1
+    while rem >= 32 {
+        crc = __cpu.crc32_u64(crc, __mem.load_i64(p, 0))
+        crc = __cpu.crc32_u64(crc, __mem.load_i64(p, 8))
+        crc = __cpu.crc32_u64(crc, __mem.load_i64(p, 16))
+        crc = __cpu.crc32_u64(crc, __mem.load_i64(p, 24))
+        p += 32
+        rem -= 32
+    }
+    while rem >= 8 {
+        crc = __cpu.crc32_u64(crc, __mem.load_i64(p, 0))
+        p += 8
+        rem -= 8
+    }
+    while rem > 0 {
+        crc = __cpu.crc32_u8(crc, __mem.load_u8(p, 0))
+        p += 1
+        rem -= 1
     }
     (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
 }

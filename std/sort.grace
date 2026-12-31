@@ -1001,22 +1001,24 @@ fn ips4o_permute_256(ptr: i64, owner_p: i64, meta_p: i64) {
                     let t_addr = ptr + (target << 8)
                     let t0 = __mem.load_u8x32(t_addr, 0)
                     let t1 = __mem.load_u8x32(t_addr, 32)
-                    let t2 = __mem.load_u8x32(t_addr, 64)
-                    let t3 = __mem.load_u8x32(t_addr, 96)
                     __mem.store_u8x32(t_addr, 0, c0)
                     __mem.store_u8x32(t_addr, 32, c1)
+                    c0 = t0; c1 = t1
+                    let t2 = __mem.load_u8x32(t_addr, 64)
+                    let t3 = __mem.load_u8x32(t_addr, 96)
                     __mem.store_u8x32(t_addr, 64, c2)
                     __mem.store_u8x32(t_addr, 96, c3)
-                    c0 = t0; c1 = t1; c2 = t2; c3 = t3
+                    c2 = t2; c3 = t3
                     let t4 = __mem.load_u8x32(t_addr, 128)
                     let t5 = __mem.load_u8x32(t_addr, 160)
-                    let t6 = __mem.load_u8x32(t_addr, 192)
-                    let t7 = __mem.load_u8x32(t_addr, 224)
                     __mem.store_u8x32(t_addr, 128, c4)
                     __mem.store_u8x32(t_addr, 160, c5)
+                    c4 = t4; c5 = t5
+                    let t6 = __mem.load_u8x32(t_addr, 192)
+                    let t7 = __mem.load_u8x32(t_addr, 224)
                     __mem.store_u8x32(t_addr, 192, c6)
                     __mem.store_u8x32(t_addr, 224, c7)
-                    c4 = t4; c5 = t5; c6 = t6; c7 = t7
+                    c6 = t6; c7 = t7
                     __mem.store_u8(owner_p + target, dst)
                     dst = next_dst
                     if dst == d { break }
@@ -1218,28 +1220,24 @@ fn ips4o_permute_128(ptr: i64, stage_p: i64, owner_p: i64) {
                     let t_addr = ptr + (target << 8)
                     let t0 = __mem.load_u8x32(t_addr, 0)
                     let t1 = __mem.load_u8x32(t_addr, 32)
-                    let t2 = __mem.load_u8x32(t_addr, 64)
-                    let t3 = __mem.load_u8x32(t_addr, 96)
                     __mem.store_u8x32(t_addr, 0, c0)
                     __mem.store_u8x32(t_addr, 32, c1)
+                    c0 = t0; c1 = t1
+                    let t2 = __mem.load_u8x32(t_addr, 64)
+                    let t3 = __mem.load_u8x32(t_addr, 96)
                     __mem.store_u8x32(t_addr, 64, c2)
                     __mem.store_u8x32(t_addr, 96, c3)
-                    c0 = t0
-                    c1 = t1
-                    c2 = t2
-                    c3 = t3
+                    c2 = t2; c3 = t3
                     let t4 = __mem.load_u8x32(t_addr, 128)
                     let t5 = __mem.load_u8x32(t_addr, 160)
-                    let t6 = __mem.load_u8x32(t_addr, 192)
-                    let t7 = __mem.load_u8x32(t_addr, 224)
                     __mem.store_u8x32(t_addr, 128, c4)
                     __mem.store_u8x32(t_addr, 160, c5)
+                    c4 = t4; c5 = t5
+                    let t6 = __mem.load_u8x32(t_addr, 192)
+                    let t7 = __mem.load_u8x32(t_addr, 224)
                     __mem.store_u8x32(t_addr, 192, c6)
                     __mem.store_u8x32(t_addr, 224, c7)
-                    c4 = t4
-                    c5 = t5
-                    c6 = t6
-                    c7 = t7
+                    c6 = t6; c7 = t7
                     __mem.store_u8(owner_p + target, dst)
                     dst = next_dst
                     if dst == d { break }

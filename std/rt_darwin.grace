@@ -93,7 +93,7 @@ pub fn os_getrandom(ptr: i64, len: i64) -> i64 {
     len
 }
 
-pub fn os_exit(code: i64) { _exit(code) }
+pub fn os_exit(code: i64) { while true { _exit(code) } }
 pub fn os_has_arm64_sha2() -> bool { ARCH_ARM64 != 0 }
 
 pub fn os_monotonic_ns() -> i64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }

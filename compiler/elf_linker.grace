@@ -175,6 +175,19 @@ fn build_start_stub(entry_fn: i64, init_fn: i64, use_ret_as_exit: bool) -> X64As
     var s = x64_new()
     // Mark deepest frame (SysV ABI convention)
     xor_rr(mut s, RBP, RBP)
+    if init_fn < 0 {
+        // Linux enters `_start` with 16-byte aligned RSP; `call` establishes SysV entry alignment.
+        call_fn(mut s, entry_fn)
+        if use_ret_as_exit {
+            mov_rr(mut s, RDI, RAX)
+        } else {
+            xor_rr(mut s, RDI, RDI)
+        }
+        // SYS_exit_group = 231
+        mov_ri64(mut s, RAX, 231)
+        syscall(mut s)
+        return s
+    }
     // Extract Linux initial stack frame:
     //   rdi = argc = [rsp]
     //   rsi = argv = rsp + 8
@@ -185,13 +198,11 @@ fn build_start_stub(entry_fn: i64, init_fn: i64, use_ret_as_exit: bool) -> X64As
     // Align RSP down to 16-byte boundary before calling into compiled code
     and_ri(mut s, RSP, -16)
 
-    if init_fn >= 0 {
-        // The main thread's reserved TLS record stays live until exit_group.
-        // The runtime initializes it before publishing its address in GS.
-        sub_ri(mut s, RSP, 64)
-        mov_rr(mut s, RCX, RSP)
-        call_fn(mut s, init_fn)
-    }
+    // The main thread's reserved TLS record stays live until exit_group.
+    // The runtime initializes it before publishing its address in GS.
+    sub_ri(mut s, RSP, 64)
+    mov_rr(mut s, RCX, RSP)
+    call_fn(mut s, init_fn)
     call_fn(mut s, entry_fn)
 
     if use_ret_as_exit {
@@ -272,8 +283,26 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
     let num_ext = imports.len()
     let start_asm = build_start_stub(inp.entry_fn, inp.init_fn, use_ret_as_exit)
 
-    // 2. Partition mutable globals into `.data` (initialized) and `.bss` (zero-init)
+    // 2. Partition live mutable globals into `.data` (initialized) and `.bss` (zero-init)
     let num_globs = inp.glob_sizes.len()
+    var glob_live = Vec[i64].zeroed(num_globs)
+    var ro_used = is_dyn
+    if is_dyn {
+        var gi0: i64 = 0
+        while gi0 < num_globs { glob_live[gi0] = 1; gi0 += 1 }
+    } else {
+        var rl: i64 = 0
+        while rl < num_rels {
+            let rk = inp.asm.rel_kind[rl]
+            let rs = inp.asm.rel_sym[rl]
+            if rk == REL_PC32_GLOB && rs >= 0 && rs < num_globs {
+                glob_live[rs] = 1
+            } else if rk == REL_PC32_RO || rk == REL_ABS64_RO {
+                ro_used = true
+            }
+            rl += 1
+        }
+    }
     var glob_is_data = Vec.with_capacity(num_globs)
     var glob_local_off = Vec.with_capacity(num_globs)
     var glob_eff_size = Vec.with_capacity(num_globs)
@@ -284,6 +313,15 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
     var bss_sz: i64 = 0
     var gid: i64 = 0
     while gid < num_globs {
+        if glob_live[gid] == 0 {
+            glob_is_data.push(0)
+            glob_local_off.push(0)
+            glob_eff_size.push(0)
+            glob_init_val.push(0)
+            glob_init_ro.push(-1)
+            gid += 1
+            continue
+        }
         var sz = inp.glob_sizes[gid]
         if sz < 8 { sz = 8 }
         sz = align_up(sz, 8)
@@ -293,6 +331,7 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
         if gid < inp.glob_ro_id.len() {
             ro_id = inp.glob_ro_id[gid]
         }
+        if ro_id >= 0 { ro_used = true }
         var ival: i64 = 0
         if gid < inp.glob_init_i64.len() {
             ival = inp.glob_init_i64[gid]
@@ -367,24 +406,27 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
     }
 
     // 4. Determine active segments and program header count
-    let has_ro = is_dyn || inp.rodata.len() > 0
+    // Static executables pack `.rodata` directly into the RX PT_LOAD (32B aligned) to
+    // avoid a 4 KiB page gap and cut disk + RSS overhead.
+    let pack_ro_in_rx = !is_dyn && ro_used && inp.rodata.len() > 0
+    let has_ro = is_dyn
     let has_rw = is_dyn || data_sz > 0 || bss_sz > 0
     var phnum: i64 = 2 // PT_LOAD(RX) + PT_GNU_STACK
     if is_dyn {
         phnum = 7 // PT_PHDR, PT_INTERP, PT_LOAD(RX), PT_LOAD(RO), PT_LOAD(RW), PT_DYNAMIC, PT_GNU_STACK
     } else {
-        if has_ro { phnum += 1 }
         if has_rw { phnum += 1 }
     }
 
     // 5. Compute exact page-aligned segment layout (p_offset % 0x1000 == p_vaddr % 0x1000)
-    // Segment 1 (RX): Ehdr + Phdrs + _start + .text + [.plt]
+    // Segment 1 (RX): Ehdr + Phdrs + _start + .text + [.plt | packed .rodata]
     let ehdr_sz: i64 = 64
     let phdrs_sz: i64 = phnum * 56
     let start_off = align_up(ehdr_sz + phdrs_sz, 16)
     let start_vaddr = ELF_BASE_VADDR + start_off
 
-    let text_off = align_up(start_off + start_asm.code.len(), 16)
+    let compact_tiny = !is_dyn && !pack_ro_in_rx && !has_rw && text_len <= 64
+    let text_off = if compact_tiny { start_off + start_asm.code.len() } else { align_up(start_off + start_asm.code.len(), 16) }
     let text_vaddr = ELF_BASE_VADDR + text_off
     let text_end = text_off + inp.asm.code.len()
 
@@ -419,6 +461,12 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
     var rela_plt_sz: i64 = 0
     var rodata_off: i64 = 0
     var rodata_vaddr: i64 = 0
+
+    if pack_ro_in_rx {
+        rodata_off = align_up(rx_end, 32)
+        rodata_vaddr = ELF_BASE_VADDR + rodata_off
+        rx_end = rodata_off + inp.rodata.len()
+    }
 
     if has_ro {
         seg2_off = align_up(rx_end, ELF_PAGE_SIZE)
@@ -578,9 +626,13 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
         sr += 1
     }
 
-    // 11. Emit `.text`
+    // 11. Emit `.text` (and packed `.rodata` for static executables)
     pad_to(mut elf, text_off)
     elf.push_bytes(inp.asm.code)
+    if pack_ro_in_rx {
+        pad_to(mut elf, rodata_off)
+        elf.push_bytes(inp.rodata)
+    }
 
     // 12. Emit `.plt` (if dynamic)
     if is_dyn {
@@ -752,7 +804,7 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
         pad_to(mut elf, data_off)
         gid = 0
         while gid < num_globs {
-            if glob_is_data[gid] != 0 {
+            if glob_live[gid] != 0 && glob_is_data[gid] != 0 {
                 let target_off = data_off + glob_local_off[gid]
                 pad_to(mut elf, target_off)
                 let ro_id = glob_init_ro[gid]

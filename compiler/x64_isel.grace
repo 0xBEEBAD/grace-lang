@@ -3274,6 +3274,10 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64
     }
 
     if op == MOP_CPUID {
+        if m.in_sub[iid] >= 16 {
+            isel_cpuid_kernel(mut a, m, mut ra, iid)
+            return
+        }
         let dloc = if dst >= 0 { ra.vreg_loc[dst] } else { -1 }
         if dloc != RAX { push_r(mut a, RAX) }
         if dloc != RBX { push_r(mut a, RBX) }
@@ -3313,6 +3317,323 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64
         if dloc != RCX { pop_r(mut a, RCX) }
         if dloc != RBX { pop_r(mut a, RBX) }
         if dloc != RAX { pop_r(mut a, RAX) }
+    }
+}
+
+fn x64_store_stack_u64s_8(mut a: X64Asm, w0: i64, w1: i64, w2: i64, w3: i64, w4: i64, w5: i64, w6: i64, w7: i64) {
+    mov_ri64(mut a, R11, w0); mov_mr(mut a, RSP, 0, R11)
+    mov_ri64(mut a, R11, w1); mov_mr(mut a, RSP, 8, R11)
+    mov_ri64(mut a, R11, w2); mov_mr(mut a, RSP, 16, R11)
+    mov_ri64(mut a, R11, w3); mov_mr(mut a, RSP, 24, R11)
+    mov_ri64(mut a, R11, w4); mov_mr(mut a, RSP, 32, R11)
+    mov_ri64(mut a, R11, w5); mov_mr(mut a, RSP, 40, R11)
+    mov_ri64(mut a, R11, w6); mov_mr(mut a, RSP, 48, R11)
+    mov_ri64(mut a, R11, w7); mov_mr(mut a, RSP, 56, R11)
+}
+
+// Kernel sub=17: 256B AVX-512 VPCLMULQDQ Castagnoli CRC-32C fold (caller-saved regs only).
+fn emit_x64_crc32c_vpclmul(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64) {
+    let dst = m.in_dst[iid]
+    pc_clear(mut ra.pc)
+    let ka = pc_vreg_kind(m, ra, m.in_a[iid]); let va_v = pc_vreg_val(ra, m.in_a[iid])
+    let kb = pc_vreg_kind(m, ra, m.in_b[iid]); let vb_v = pc_vreg_val(ra, m.in_b[iid])
+    let kc = pc_vreg_kind(m, ra, m.in_c[iid]); let vc_v = pc_vreg_val(ra, m.in_c[iid])
+    pc_add(mut ra.pc, PC_GPR, RAX, ka, va_v)
+    pc_add(mut ra.pc, PC_GPR, R8, kb, vb_v)
+    pc_add(mut ra.pc, PC_GPR, R9, kc, vc_v)
+    x64_emit_parallel_copies_mut(mut a, mut ra.pc)
+
+    let lbl_loop = x64_new_label(mut a)
+    let lbl_final = x64_new_label(mut a)
+    let lbl_fin_loop = x64_new_label(mut a)
+    let lbl_done = x64_new_label(mut a)
+
+    mov_rr32(mut a, RAX, RAX)
+    and_ri(mut a, R9, -256)
+    test_rr(mut a, R9, R9)
+    jcc_lbl(mut a, XCC_E, lbl_done)
+    add_rr(mut a, R9, R8)
+
+    z_vmovdqu64_rm(mut a, 0, R8, 0)
+    z_vmovdqu64_rm(mut a, 1, R8, 64)
+    z_vmovdqu64_rm(mut a, 2, R8, 128)
+    z_vmovdqu64_rm(mut a, 3, R8, 192)
+    vmovq_xr(mut a, 4, RAX)
+    z_vpxorq(mut a, 0, 0, 4)
+    add_ri(mut a, R8, 256)
+    cmp_rr(mut a, R8, R9)
+    jcc_lbl(mut a, XCC_AE, lbl_final)
+
+    sub_ri(mut a, RSP, 16)
+    mov_ri64(mut a, R11, 0x00000000dcb17aa4)
+    mov_mr(mut a, RSP, 0, R11)
+    mov_ri64(mut a, R11, 0x00000000b9e02b86)
+    mov_mr(mut a, RSP, 8, R11)
+    z_vbroadcasti32x4_m(mut a, 20, RSP, 0)
+    add_ri(mut a, RSP, 16)
+
+    x64_align(mut a, 16)
+    x64_bind_label(mut a, lbl_loop)
+    z_vpclmulqdq(mut a, 4, 0, 20, 0x00)
+    z_vpclmulqdq(mut a, 0, 0, 20, 0x11)
+    z_vpternlogq_m(mut a, 0, 4, R8, 0, 0x96)
+    z_vpclmulqdq(mut a, 5, 1, 20, 0x00)
+    z_vpclmulqdq(mut a, 1, 1, 20, 0x11)
+    z_vpternlogq_m(mut a, 1, 5, R8, 64, 0x96)
+    z_vpclmulqdq(mut a, 16, 2, 20, 0x00)
+    z_vpclmulqdq(mut a, 2, 2, 20, 0x11)
+    z_vpternlogq_m(mut a, 2, 16, R8, 128, 0x96)
+    z_vpclmulqdq(mut a, 17, 3, 20, 0x00)
+    z_vpclmulqdq(mut a, 3, 3, 20, 0x11)
+    z_vpternlogq_m(mut a, 3, 17, R8, 192, 0x96)
+    add_ri(mut a, R8, 256)
+    cmp_rr(mut a, R8, R9)
+    jcc_lbl(mut a, XCC_B, lbl_loop)
+
+    x64_bind_label(mut a, lbl_final)
+    sub_ri(mut a, RSP, 256)
+    z_vmovdqu64_mr(mut a, RSP, 0, 0)
+    z_vmovdqu64_mr(mut a, RSP, 64, 1)
+    z_vmovdqu64_mr(mut a, RSP, 128, 2)
+    z_vmovdqu64_mr(mut a, RSP, 192, 3)
+    xor_rr(mut a, RAX, RAX)
+    mov_rr(mut a, R8, RSP)
+    mov_rr(mut a, R9, RSP)
+    add_ri(mut a, R9, 256)
+    x64_bind_label(mut a, lbl_fin_loop)
+    crc32_r64_m64(mut a, RAX, R8, 0)
+    crc32_r64_m64(mut a, RAX, R8, 8)
+    crc32_r64_m64(mut a, RAX, R8, 16)
+    crc32_r64_m64(mut a, RAX, R8, 24)
+    add_ri(mut a, R8, 32)
+    cmp_rr(mut a, R8, R9)
+    jcc_lbl(mut a, XCC_B, lbl_fin_loop)
+    add_ri(mut a, RSP, 256)
+    vzeroupper(mut a)
+
+    x64_bind_label(mut a, lbl_done)
+    store_gpr(mut a, ra, dst, RAX)
+}
+
+// Kernel sub=18: 2x-unrolled AVX-512 VBMI Base64 encode (96B->128B / 48B->64B).
+fn emit_x64_b64_encode_vbmi(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64) {
+    let dst = m.in_dst[iid]
+    let is_url = m.in_imm[iid] != 0
+    pc_clear(mut ra.pc)
+    let ka = pc_vreg_kind(m, ra, m.in_a[iid]); let va_v = pc_vreg_val(ra, m.in_a[iid])
+    let kb = pc_vreg_kind(m, ra, m.in_b[iid]); let vb_v = pc_vreg_val(ra, m.in_b[iid])
+    let kc = pc_vreg_kind(m, ra, m.in_c[iid]); let vc_v = pc_vreg_val(ra, m.in_c[iid])
+    pc_add(mut ra.pc, PC_GPR, R8, ka, va_v)
+    pc_add(mut ra.pc, PC_GPR, R9, kb, vb_v)
+    pc_add(mut ra.pc, PC_GPR, R10, kc, vc_v)
+    x64_emit_parallel_copies_mut(mut a, mut ra.pc)
+
+    let lbl_loop2 = x64_new_label(mut a)
+    let lbl_loop1_prep = x64_new_label(mut a)
+    let lbl_loop1 = x64_new_label(mut a)
+    let lbl_fin = x64_new_label(mut a)
+    let lbl_done = x64_new_label(mut a)
+
+    xor_rr(mut a, RAX, RAX)
+    cmp_ri(mut a, R10, 64)
+    jcc_lbl(mut a, XCC_L, lbl_done)
+    mov_rr(mut a, RDX, R8)
+
+    sub_ri(mut a, RSP, 64)
+    x64_store_stack_u64s_8(mut a,
+        0x0405030401020001, 0x0a0b090a07080607, 0x10110f100d0e0c0d, 0x1617151613141213,
+        0x1c1d1b1c191a1819, 0x222321221f201e1f, 0x2829272825262425, 0x2e2f2d2e2b2c2a2b)
+    z_vmovdqu64_rm(mut a, 16, RSP, 0)
+    let last_alp = if is_url { 0x5f2d393837363534 } else { 0x2f2b393837363534 }
+    x64_store_stack_u64s_8(mut a,
+        0x4847464544434241, 0x504f4e4d4c4b4a49, 0x5857565554535251, 0x6665646362615a59,
+        0x6e6d6c6b6a696867, 0x767574737271706f, 0x333231307a797877, last_alp)
+    z_vmovdqu64_rm(mut a, 21, RSP, 0)
+    add_ri(mut a, RSP, 64)
+
+    mov_ri64(mut a, R11, 0x0fc0fc00); z_vpbroadcastd_r32(mut a, 17, R11)
+    mov_ri64(mut a, R11, 0x04000040); z_vpbroadcastd_r32(mut a, 18, R11)
+    mov_ri64(mut a, R11, 0x003f03f0); z_vpbroadcastd_r32(mut a, 19, R11)
+    mov_ri64(mut a, R11, 0x01000010); z_vpbroadcastd_r32(mut a, 20, R11)
+
+    mov_rr(mut a, RCX, R10)
+    sub_ri(mut a, RCX, 112)
+    jcc_lbl(mut a, XCC_L, lbl_loop1_prep)
+    add_rr(mut a, RCX, R8)
+    x64_align(mut a, 16)
+    x64_bind_label(mut a, lbl_loop2)
+    z_vmovdqu64_rm(mut a, 0, R8, 0)
+    z_vmovdqu64_rm(mut a, 2, R8, 48)
+    z_vpermb(mut a, 0, 16, 0)
+    z_vpermb(mut a, 2, 16, 2)
+    z_vpandq(mut a, 1, 0, 17)
+    z_vpandq(mut a, 3, 2, 17)
+    z_vpmulhuw(mut a, 1, 1, 18)
+    z_vpmulhuw(mut a, 3, 3, 18)
+    z_vpandq(mut a, 0, 0, 19)
+    z_vpandq(mut a, 2, 2, 19)
+    z_vpmullw(mut a, 0, 0, 20)
+    z_vpmullw(mut a, 2, 2, 20)
+    z_vporq(mut a, 0, 0, 1)
+    z_vporq(mut a, 2, 2, 3)
+    z_vpermb(mut a, 0, 0, 21)
+    z_vpermb(mut a, 2, 2, 21)
+    z_vmovdqu64_mr(mut a, R9, 0, 0)
+    z_vmovdqu64_mr(mut a, R9, 64, 2)
+    add_ri(mut a, R8, 96)
+    add_ri(mut a, R9, 128)
+    cmp_rr(mut a, R8, RCX)
+    jcc_lbl(mut a, XCC_BE, lbl_loop2)
+
+    x64_bind_label(mut a, lbl_loop1_prep)
+    sub_ri(mut a, R10, 64)
+    add_rr(mut a, R10, RDX)
+    x64_bind_label(mut a, lbl_loop1)
+    cmp_rr(mut a, R8, R10)
+    jcc_lbl(mut a, XCC_A, lbl_fin)
+    z_vmovdqu64_rm(mut a, 0, R8, 0)
+    z_vpermb(mut a, 0, 16, 0)
+    z_vpandq(mut a, 1, 0, 17)
+    z_vpmulhuw(mut a, 1, 1, 18)
+    z_vpandq(mut a, 0, 0, 19)
+    z_vpmullw(mut a, 0, 0, 20)
+    z_vporq(mut a, 0, 0, 1)
+    z_vpermb(mut a, 0, 0, 21)
+    z_vmovdqu64_mr(mut a, R9, 0, 0)
+    add_ri(mut a, R8, 48)
+    add_ri(mut a, R9, 64)
+    jmp_lbl(mut a, lbl_loop1)
+
+    x64_bind_label(mut a, lbl_fin)
+    mov_rr(mut a, RAX, R8)
+    sub_rr(mut a, RAX, RDX)
+    vzeroupper(mut a)
+
+    x64_bind_label(mut a, lbl_done)
+    store_gpr(mut a, ra, dst, RAX)
+}
+
+// Kernel sub=19: 2x-unrolled AVX-512 VBMI Base64 decode (128B->96B / 64B->48B, exact 0..255 check).
+fn emit_x64_b64_decode_vbmi(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64) {
+    let dst = m.in_dst[iid]
+    let is_url = m.in_imm[iid] != 0
+    pc_clear(mut ra.pc)
+    let ka = pc_vreg_kind(m, ra, m.in_a[iid]); let va_v = pc_vreg_val(ra, m.in_a[iid])
+    let kb = pc_vreg_kind(m, ra, m.in_b[iid]); let vb_v = pc_vreg_val(ra, m.in_b[iid])
+    let kc = pc_vreg_kind(m, ra, m.in_c[iid]); let vc_v = pc_vreg_val(ra, m.in_c[iid])
+    pc_add(mut ra.pc, PC_GPR, R8, ka, va_v)
+    pc_add(mut ra.pc, PC_GPR, R9, kb, vb_v)
+    pc_add(mut ra.pc, PC_GPR, R10, kc, vc_v)
+    x64_emit_parallel_copies_mut(mut a, mut ra.pc)
+
+    let lbl_loop2 = x64_new_label(mut a)
+    let lbl_loop1_prep = x64_new_label(mut a)
+    let lbl_loop1 = x64_new_label(mut a)
+    let lbl_fin = x64_new_label(mut a)
+    let lbl_done = x64_new_label(mut a)
+
+    xor_rr(mut a, RAX, RAX)
+    cmp_ri(mut a, R10, 64)
+    jcc_lbl(mut a, XCC_L, lbl_done)
+    mov_rr(mut a, RDX, R8)
+
+    sub_ri(mut a, RSP, 64)
+    let lut0_w5 = if is_url { 0x80803e8080808080 } else { 0x3f803e803e808080 }
+    x64_store_stack_u64s_8(mut a,
+        0x8080808080808080, 0x8080808080808080, 0x8080808080808080, 0x8080808080808080,
+        0x8080808080808080, lut0_w5, 0x3b3a393837363534, 0x8080808080803d3c)
+    z_vmovdqu64_rm(mut a, 16, RSP, 0)
+    x64_store_stack_u64s_8(mut a,
+        0x0605040302010080, 0x0e0d0c0b0a090807, 0x161514131211100f, 0x3f80808080191817,
+        0x201f1e1d1c1b1a80, 0x2827262524232221, 0x302f2e2d2c2b2a29, 0x8080808080333231)
+    z_vmovdqu64_rm(mut a, 17, RSP, 0)
+    x64_store_stack_u64s_8(mut a,
+        0x090a040506000102, 0x161011120c0d0e08, 0x1c1d1e18191a1415, 0x292a242526202122,
+        0x363031322c2d2e28, 0x3c3d3e38393a3435, 0, 0)
+    z_vmovdqu64_rm(mut a, 20, RSP, 0)
+    add_ri(mut a, RSP, 64)
+
+    mov_ri64(mut a, R11, 0x01400140); z_vpbroadcastd_r32(mut a, 18, R11)
+    mov_ri64(mut a, R11, 0x00011000); z_vpbroadcastd_r32(mut a, 19, R11)
+
+    mov_rr(mut a, RCX, R10)
+    sub_ri(mut a, RCX, 128)
+    jcc_lbl(mut a, XCC_L, lbl_loop1_prep)
+    add_rr(mut a, RCX, R8)
+    x64_align(mut a, 16)
+    x64_bind_label(mut a, lbl_loop2)
+    z_vmovdqu64_rm(mut a, 0, R8, 0)
+    z_vmovdqu64_rm(mut a, 3, R8, 64)
+    z_vmovdqu64_rr(mut a, 1, 0)
+    z_vmovdqu64_rr(mut a, 4, 3)
+    z_vpermi2b(mut a, 1, 16, 17)
+    z_vpermi2b(mut a, 4, 16, 17)
+    z_vporq(mut a, 2, 1, 0)
+    z_vporq(mut a, 5, 4, 3)
+    z_vporq(mut a, 2, 2, 5)
+    z_vpmovb2m(mut a, 1, 2)
+    kmovq_rk(mut a, R11, 1)
+    test_rr(mut a, R11, R11)
+    jcc_lbl(mut a, XCC_NE, lbl_loop1_prep)
+    z_vpmaddubsw(mut a, 1, 1, 18)
+    z_vpmaddubsw(mut a, 4, 4, 18)
+    z_vpmaddwd(mut a, 1, 1, 19)
+    z_vpmaddwd(mut a, 4, 4, 19)
+    z_vpermb(mut a, 1, 20, 1)
+    z_vpermb(mut a, 4, 20, 4)
+    z_vmovdqu64_mr(mut a, R9, 0, 1)
+    z_vmovdqu64_mr(mut a, R9, 48, 4)
+    add_ri(mut a, R8, 128)
+    add_ri(mut a, R9, 96)
+    cmp_rr(mut a, R8, RCX)
+    jcc_lbl(mut a, XCC_BE, lbl_loop2)
+
+    x64_bind_label(mut a, lbl_loop1_prep)
+    sub_ri(mut a, R10, 64)
+    add_rr(mut a, R10, RDX)
+    x64_bind_label(mut a, lbl_loop1)
+    cmp_rr(mut a, R8, R10)
+    jcc_lbl(mut a, XCC_A, lbl_fin)
+    z_vmovdqu64_rm(mut a, 0, R8, 0)
+    z_vmovdqu64_rr(mut a, 1, 0)
+    z_vpermi2b(mut a, 1, 16, 17)
+    z_vporq(mut a, 2, 1, 0)
+    z_vpmovb2m(mut a, 1, 2)
+    kmovq_rk(mut a, R11, 1)
+    test_rr(mut a, R11, R11)
+    jcc_lbl(mut a, XCC_NE, lbl_fin)
+    z_vpmaddubsw(mut a, 1, 1, 18)
+    z_vpmaddwd(mut a, 1, 1, 19)
+    z_vpermb(mut a, 1, 20, 1)
+    z_vmovdqu64_mr(mut a, R9, 0, 1)
+    add_ri(mut a, R8, 64)
+    add_ri(mut a, R9, 48)
+    jmp_lbl(mut a, lbl_loop1)
+
+    x64_bind_label(mut a, lbl_fin)
+    mov_rr(mut a, RAX, R8)
+    sub_rr(mut a, RAX, RDX)
+    vzeroupper(mut a)
+
+    x64_bind_label(mut a, lbl_done)
+    store_gpr(mut a, ra, dst, RAX)
+}
+
+fn isel_cpuid_kernel(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64) {
+    let sub = m.in_sub[iid]
+    if sub == 16 {
+        let dst = m.in_dst[iid]
+        load_gpr_into(mut a, ra, m.in_a[iid], RCX)
+        xgetbv(mut a)
+        shl_ri(mut a, RDX, 32)
+        or_rr(mut a, RAX, RDX)
+        store_gpr(mut a, ra, dst, RAX)
+    } else if sub == 17 {
+        emit_x64_crc32c_vpclmul(mut a, m, mut ra, iid)
+    } else if sub == 18 {
+        emit_x64_b64_encode_vbmi(mut a, m, mut ra, iid)
+    } else if sub == 19 {
+        emit_x64_b64_decode_vbmi(mut a, m, mut ra, iid)
     }
 }
 
@@ -5651,6 +5972,30 @@ fn isel_block_insts(
             }
             isel_float_op(mut a, m, ra, iid)
         } else if op >= MOP_LOAD && op <= MOP_PREFETCH {
+            // Fuse single-use `MOP_LOAD.i64` + `MOP_CRC32_U64(acc, ld_v)` into `crc32q disp(base), dst`!
+            if op == MOP_LOAD && m.in_sub[iid] == MW_I64 && m.in_dst[iid] >= 0 {
+                let ld_v = m.in_dst[iid]
+                let nxt_i = m.in_next[iid]
+                let disp = m.in_imm[iid]
+                let base_v = m.in_a[iid]
+                if nxt_i >= 0 && !(stop_at_term && nxt_i == term_iid) &&
+                   m.in_op[nxt_i] == MOP_CRC32_U64 && m.in_b[nxt_i] == ld_v &&
+                   m.in_a[nxt_i] != ld_v && m.in_dst[nxt_i] >= 0 &&
+                   ra.vreg_uses[ld_v] == 1 && fits_i32(disp) &&
+                   try_alloca_rbp_off(m, ra, base_v) == 0
+                {
+                    let acc_v = m.in_a[nxt_i]
+                    let cdst = m.in_dst[nxt_i]
+                    let dloc = ra.vreg_loc[cdst]
+                    let bloc = ra.vreg_loc[base_v]
+                    if dloc >= 0 && bloc >= 0 && dloc != bloc {
+                        load_gpr_into(mut a, ra, acc_v, dloc)
+                        crc32_r64_m64(mut a, dloc, bloc, disp)
+                        iid = m.in_next[nxt_i]
+                        continue
+                    }
+                }
+            }
             // Fuse single-use `MOP_LOAD_IDX.i64` + `ADD/SUB/AND/OR/XOR/MUL/ICMP` into SIB mem-op!
             if op == MOP_LOAD_IDX && m.in_sub[iid] == MW_I64 && m.in_dst[iid] >= 0 {
                 let ld_v = m.in_dst[iid]
@@ -5674,7 +6019,7 @@ fn isel_block_insts(
                         } else if nop != MOP_SUB && na == ld_v && nb != ld_v {
                             other_v = nb
                         }
-                        if other_v >= 0 && ra.vreg_loc[other_v] >= 0 {
+                        if other_v >= 0 && ra.vreg_loc[other_v] >= 0 && x64_imm_operand(m, nop, na, nb) == 0 {
                             let fdst = m.in_dst[nxt_i]
                             let dloc = ra.vreg_loc[fdst]
                             let oloc = ra.vreg_loc[other_v]
@@ -5705,7 +6050,7 @@ fn isel_block_insts(
                             other_v = nb
                             cc = mir_cc_swap(cc)
                         }
-                        if other_v >= 0 && ra.vreg_loc[other_v] >= 0 {
+                        if other_v >= 0 && ra.vreg_loc[other_v] >= 0 && x64_imm_operand(m, MOP_ICMP, na, nb) == 0 {
                             let cdst = m.in_dst[nxt_i]
                             let sel_i = m.in_next[nxt_i]
                             if sel_i >= 0 && !(stop_at_term && sel_i == term_iid) &&
@@ -5779,6 +6124,25 @@ fn isel_block_insts(
                             continue
                         }
                     }
+                }
+            }
+            // Fuse single-use `MOP_LOAD.f64 [base+disp]` + `MOP_VSPLAT.f64x4` into `vbroadcastsd ymm, [base+disp]`!
+            if op == MOP_LOAD && m.in_sub[iid] == MW_F64 && m.in_dst[iid] >= 0 {
+                let nxt_i = m.in_next[iid]
+                let ld_v = m.in_dst[iid]
+                let disp = m.in_imm[iid]
+                let base_v = m.in_a[iid]
+                if nxt_i >= 0 && m.in_op[nxt_i] == MOP_VSPLAT && m.in_sub[nxt_i] == VSUB_F64X4 &&
+                   m.in_a[nxt_i] == ld_v && m.in_dst[nxt_i] >= 0 &&
+                   fits_i32(disp) && try_alloca_rbp_off(m, ra, base_v) == 0 &&
+                   !vreg_used_outside_sel_chain(m, ra, ld_v, nxt_i, m.in_next[nxt_i])
+                {
+                    let br = load_gpr(mut a, ra, base_v, SCRATCH_GPR)
+                    let dx = dst_xmm_or(ra, m.in_dst[nxt_i], SCRATCH_XMM0)
+                    vbroadcastsd_ym(mut a, dx, br, disp)
+                    store_xmm(mut a, m, ra, m.in_dst[nxt_i], dx)
+                    iid = m.in_next[nxt_i]
+                    continue
                 }
             }
             isel_mem_op(mut a, m, mut ra, iid)
@@ -5931,12 +6295,76 @@ fn isel_block_insts(
                     }
                 }
             }
-            // Fuse single-use `MOP_VLOAD.f64x4` + `MOP_VFMA.f64x4` into memory-operand `vfmadd231pd`!
+            // Fuse single-use `MOP_VLOAD.i32x4` + `MOP_VADD.i32x4` into memory-operand `vpaddd`!
+            if op == MOP_VLOAD && m.in_sub[iid] == VSUB_I32X4 && m.in_dst[iid] >= 0 {
+                let nxt_i = m.in_next[iid]
+                let ld_v = m.in_dst[iid]
+                let disp = m.in_imm[iid]
+                let base_v = m.in_a[iid]
+                if nxt_i >= 0 && m.in_op[nxt_i] == MOP_VADD && m.in_sub[nxt_i] == VSUB_I32X4 &&
+                   m.in_imm[nxt_i] == 0 && m.in_dst[nxt_i] >= 0 &&
+                   fits_i32(disp) && try_alloca_rbp_off(m, ra, base_v) == 0 &&
+                   ((m.in_a[nxt_i] == ld_v && m.in_b[nxt_i] != ld_v) ||
+                    (m.in_b[nxt_i] == ld_v && m.in_a[nxt_i] != ld_v)) &&
+                   !vreg_used_outside_sel_chain(m, ra, ld_v, nxt_i, m.in_next[nxt_i])
+                {
+                    let other_v = if m.in_a[nxt_i] == ld_v { m.in_b[nxt_i] } else { m.in_a[nxt_i] }
+                    let adst = m.in_dst[nxt_i]
+                    let ox = load_xmm(mut a, m, ra, other_v, SCRATCH_XMM0)
+                    let dx = dst_xmm_or(ra, adst, SCRATCH_XMM0)
+                    let br = load_gpr(mut a, ra, base_v, SCRATCH_GPR)
+                    vpaddd_128_m(mut a, dx, ox, br, disp)
+                    store_xmm(mut a, m, ra, adst, dx)
+                    iid = m.in_next[nxt_i]
+                    continue
+                }
+            }
+            // Fuse single-use `MOP_VLOAD.i64x4` + `MOP_VADD.i64x4` into memory-operand `vpaddq`!
+            if op == MOP_VLOAD && m.in_sub[iid] == VSUB_I64X4 && m.in_dst[iid] >= 0 {
+                let nxt_i = m.in_next[iid]
+                let ld_v = m.in_dst[iid]
+                let disp = m.in_imm[iid]
+                let base_v = m.in_a[iid]
+                if nxt_i >= 0 && m.in_op[nxt_i] == MOP_VADD && m.in_sub[nxt_i] == VSUB_I64X4 &&
+                   m.in_imm[nxt_i] == 0 && m.in_dst[nxt_i] >= 0 &&
+                   fits_i32(disp) && try_alloca_rbp_off(m, ra, base_v) == 0 &&
+                   ((m.in_a[nxt_i] == ld_v && m.in_b[nxt_i] != ld_v) ||
+                    (m.in_b[nxt_i] == ld_v && m.in_a[nxt_i] != ld_v)) &&
+                   !vreg_used_outside_sel_chain(m, ra, ld_v, nxt_i, m.in_next[nxt_i])
+                {
+                    let other_v = if m.in_a[nxt_i] == ld_v { m.in_b[nxt_i] } else { m.in_a[nxt_i] }
+                    let adst = m.in_dst[nxt_i]
+                    let ox = load_xmm(mut a, m, ra, other_v, SCRATCH_XMM0)
+                    let dx = dst_xmm_or(ra, adst, SCRATCH_XMM0)
+                    let br = load_gpr(mut a, ra, base_v, SCRATCH_GPR)
+                    vpaddq_m(mut a, dx, ox, br, disp)
+                    store_xmm(mut a, m, ra, adst, dx)
+                    iid = m.in_next[nxt_i]
+                    continue
+                }
+            }
+            // Fuse single-use `MOP_VLOAD.f64x4` + `MOP_VFMA.f64x4` or `MOP_VMUL.f64x4`!
             if op == MOP_VLOAD && m.in_sub[iid] == VSUB_F64X4 && m.in_dst[iid] >= 0 {
                 let nxt_i = m.in_next[iid]
                 let ld_v = m.in_dst[iid]
                 let disp = m.in_imm[iid]
                 let base_v = m.in_a[iid]
+                if nxt_i >= 0 && m.in_op[nxt_i] == MOP_VMUL && m.in_sub[nxt_i] == VSUB_F64X4 &&
+                   m.in_dst[nxt_i] >= 0 && fits_i32(disp) && try_alloca_rbp_off(m, ra, base_v) == 0 &&
+                   ((m.in_a[nxt_i] == ld_v && m.in_b[nxt_i] != ld_v) ||
+                    (m.in_b[nxt_i] == ld_v && m.in_a[nxt_i] != ld_v)) &&
+                   !vreg_used_outside_sel_chain(m, ra, ld_v, nxt_i, m.in_next[nxt_i])
+                {
+                    let other_v = if m.in_a[nxt_i] == ld_v { m.in_b[nxt_i] } else { m.in_a[nxt_i] }
+                    let mdst = m.in_dst[nxt_i]
+                    let ox = load_xmm(mut a, m, ra, other_v, SCRATCH_XMM0)
+                    let dx = dst_xmm_or(ra, mdst, SCRATCH_XMM0)
+                    let br = load_gpr(mut a, ra, base_v, SCRATCH_GPR)
+                    vmulpd_m(mut a, dx, ox, br, disp)
+                    store_xmm(mut a, m, ra, mdst, dx)
+                    iid = m.in_next[nxt_i]
+                    continue
+                }
                 if nxt_i >= 0 && m.in_op[nxt_i] == MOP_VFMA && m.in_sub[nxt_i] == VSUB_F64X4 &&
                    m.in_dst[nxt_i] >= 0 && fits_i32(disp) && try_alloca_rbp_off(m, ra, base_v) == 0 &&
                    m.in_c[nxt_i] != ld_v &&
@@ -6344,8 +6772,8 @@ pub fn x64_codegen_module_into(m: MirMod, mut a: X64Asm) {
     if nfns > 32 { a.fn_offs.reserve(nfns) }
 
     var n_shards: i64 = 1
-    if a.code.len() == 0 && ninsts >= 16000 && nfns >= 32 {
-        n_shards = par_worker_count(ninsts, 12000)
+    if a.code.len() == 0 && ninsts >= 3000 && nfns >= 24 {
+        n_shards = par_worker_count(ninsts, 1000)
     }
 
     if n_shards <= 1 {
@@ -6769,17 +7197,140 @@ pub fn x64_codegen_module(
 }
 
 /// Select the Linux loader ABI for programs with live external imports.
+// Computes the live call graph from `entry_fn` and checks whether `init_fn` (`grace_rt_init`)
+// has any observable effect on `entry_fn` (TLS, external/indirect calls, entry params, or
+// shared globals). Returns `init_fn` if needed, or `-1` if `init_fn` can be safely omitted.
+fn x64_compute_live_and_init(m: MirMod, entry_fn: i64, init_fn: i64, mut fn_live: Bytes) -> i64 {
+    let nfns = m.fn_entry_bb.len()
+    let nglobs = m.glob_sizes.len()
+    var glob_used = Bytes.zeroed(if nglobs > 0 { nglobs } else { 1 })
+    var queue = Vec[i64].with_capacity(64)
+    var needs_init = entry_fn >= 0 && entry_fn < m.fn_nparams.len() && m.fn_nparams[entry_fn] > 0
+    if entry_fn >= 0 && entry_fn < nfns && m.fn_entry_bb[entry_fn] >= 0 {
+        fn_live[entry_fn] = 1
+        queue.push(entry_fn)
+    }
+    var qi: i64 = 0
+    while qi < queue.len() {
+        let fid = queue[qi]
+        qi += 1
+        var bb = m.fn_bb_first[fid]
+        while bb >= 0 {
+            if m.bb_dead[bb] == 0 {
+                var iid = m.bb_first[bb]
+                while iid >= 0 {
+                    let op = m.in_op[iid]
+                    if op == MOP_CALL || op == MOP_TAILCALL || op == MOP_CONST_FN {
+                        let t = m.in_imm[iid]
+                        if t >= 0 && t < nfns && m.fn_entry_bb[t] >= 0 && fn_live[t] == 0 {
+                            fn_live[t] = 1
+                            queue.push(t)
+                        }
+                    } else if op == MOP_CONST_GLOBAL {
+                        let g = m.in_imm[iid]
+                        if g >= 0 && g < nglobs { glob_used[g] = 1 }
+                    } else if op == MOP_THREAD_PTR || op == MOP_SET_THREAD_PTR ||
+                              op == MOP_CALL_EXT || op == MOP_CALL_IND || op == MOP_FIBER_SWAP
+                    {
+                        needs_init = true
+                    }
+                    iid = m.in_next[iid]
+                }
+            }
+            bb = m.bb_fn_next[bb]
+        }
+    }
+    if init_fn < 0 || init_fn >= nfns || m.fn_entry_bb[init_fn] < 0 { return -1 }
+    if !needs_init {
+        var ivis = Bytes.zeroed(nfns)
+        var iq = Vec[i64].with_capacity(16)
+        ivis[init_fn] = 1
+        iq.push(init_fn)
+        var ii: i64 = 0
+        while ii < iq.len() && !needs_init {
+            let fid = iq[ii]
+            ii += 1
+            var bb = m.fn_bb_first[fid]
+            while bb >= 0 && !needs_init {
+                if m.bb_dead[bb] == 0 {
+                    var iid = m.bb_first[bb]
+                    while iid >= 0 {
+                        let op = m.in_op[iid]
+                        if op == MOP_CALL || op == MOP_TAILCALL || op == MOP_CONST_FN {
+                            let t = m.in_imm[iid]
+                            if t >= 0 && t < nfns && m.fn_entry_bb[t] >= 0 && ivis[t] == 0 {
+                                ivis[t] = 1
+                                iq.push(t)
+                            }
+                        } else if op == MOP_CONST_GLOBAL {
+                            let g = m.in_imm[iid]
+                            if g >= 0 && g < nglobs && glob_used[g] != 0 { needs_init = true; break }
+                        } else if op == MOP_CALL_EXT || op == MOP_CALL_IND {
+                            needs_init = true; break
+                        }
+                        iid = m.in_next[iid]
+                    }
+                }
+                bb = m.bb_fn_next[bb]
+            }
+        }
+    }
+    if !needs_init { return -1 }
+    if fn_live[init_fn] == 0 {
+        fn_live[init_fn] = 1
+        queue.push(init_fn)
+        while qi < queue.len() {
+            let fid = queue[qi]
+            qi += 1
+            var bb = m.fn_bb_first[fid]
+            while bb >= 0 {
+                if m.bb_dead[bb] == 0 {
+                    var iid = m.bb_first[bb]
+                    while iid >= 0 {
+                        let op = m.in_op[iid]
+                        if op == MOP_CALL || op == MOP_TAILCALL || op == MOP_CONST_FN {
+                            let t = m.in_imm[iid]
+                            if t >= 0 && t < nfns && m.fn_entry_bb[t] >= 0 && fn_live[t] == 0 {
+                                fn_live[t] = 1
+                                queue.push(t)
+                            }
+                        }
+                        iid = m.in_next[iid]
+                    }
+                }
+                bb = m.bb_fn_next[bb]
+            }
+        }
+    }
+    init_fn
+}
+
 pub fn x64_codegen_module_ex(
     m: MirMod, entry_fn: i64, init_fn: i64, out_path: str,
     use_ret_as_exit: bool, musl: bool,
 ) -> i64 with fs.Write {
-    var inp = elf_input_new(entry_fn, init_fn)
+    let nfns = m.fn_entry_bb.len()
+    var fn_live = Bytes.zeroed(if nfns > 0 { nfns } else { 1 })
+    let eff_init = x64_compute_live_and_init(m, entry_fn, init_fn, mut fn_live)
+    var inp = elf_input_new(entry_fn, eff_init)
     inp.musl = musl
     inp.pthread_create_global = m.glob_name_map.get_or("gm_std_rt_ulinux__g_linux_pthread_create", -1)
     inp.pthread_join_global = m.glob_name_map.get_or("gm_std_rt_ulinux__g_linux_pthread_join", -1)
     let t0 = if sys.has_env("GRACE_PROFILE") { time.now_ns() } else { 0 }
-    x64_codegen_module_into(m, mut inp.asm)
-    if str.len(inp.asm.error) != 0 { return 0 }
+    if eff_init < 0 {
+        var ra = x64_regalloc_new_worker(m)
+        var fid: i64 = 0
+        while fid < nfns {
+            if fn_live[fid] != 0 && m.fn_entry_bb[fid] >= 0 {
+                x64_codegen_fn_into(mut inp.asm, m, fid, mut ra)
+                if str.len(inp.asm.error) != 0 { return 0 }
+            }
+            fid += 1
+        }
+    } else {
+        x64_codegen_module_into(m, mut inp.asm)
+        if str.len(inp.asm.error) != 0 { return 0 }
+    }
     let t1 = if t0 != 0 { time.now_ns() } else { 0 }
 
     inp.rodata.reserve(m.rodata.len())

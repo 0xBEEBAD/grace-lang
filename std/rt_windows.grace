@@ -123,7 +123,7 @@ pub fn os_getrandom(ptr: i64, len: i64) -> i64 {
 pub fn os_has_arm64_sha2() -> bool { false }
 
 pub fn os_exit(code: i64) {
-    ExitProcess(win_u32(code))
+    while true { ExitProcess(win_u32(code)) }
 }
 
 pub fn os_monotonic_ns() -> i64 {

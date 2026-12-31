@@ -196,7 +196,9 @@ fn x64_vsplat_const_shift(m: MirMod, iid: i64) -> bool {
 
 fn is_x64_call_op(m: MirMod, iid: i64) -> bool {
     let op = m.in_op[iid]
-    if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_FIBER_SWAP {
+    if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_FIBER_SWAP ||
+       (op == MOP_CPUID && m.in_sub[iid] >= 16)
+    {
         return true
     }
     if op == MOP_TAILCALL || op == MOP_TAILCALL_IND {
@@ -1880,6 +1882,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                 flags = flags | 64
             }
             if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_FIBER_SWAP ||
+               (op == MOP_CPUID && m.in_sub[iid] >= 16) ||
                ((op == MOP_TAILCALL || op == MOP_TAILCALL_IND) && x64_tailcall_spills_stack(m, iid))
             {
                 res.rpo_has_call[r] = 1
@@ -2051,7 +2054,9 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                 res.iv_weight[dlv_cur] = res.iv_weight[dlv_cur] + lw
 
                 if !fast_o0 {
-                if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_SYSCALL {
+                if op == MOP_CALL || op == MOP_CALL_IND || op == MOP_CALL_EXT || op == MOP_SYSCALL ||
+                   (op == MOP_CPUID && m.in_sub[iid] >= 16)
+                {
                     res.iv_hint[dlv_cur] = if res.lv_is_flt[dlv_cur] != 0 { XMM0 } else { RAX }
                 } else if op == MOP_MULHI_U || op == MOP_SREM || op == MOP_UREM {
                     res.iv_hint[dlv_cur] = RDX
@@ -2087,6 +2092,7 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                            ((op >= MOP_SHL && op <= MOP_ROTR) && x64_imm_operand(m, op, m.in_a[iid], m.in_b[iid]) == 2) ||
                            op == MOP_SHA256RNDS2 || op == MOP_SHA256MSG1 || op == MOP_SHA256MSG2 ||
                            op == MOP_AESENC || op == MOP_AESENCLAST || op == MOP_PCLMUL ||
+                           op == MOP_CRC32_U64 || op == MOP_CRC32_U8 ||
                            (op == MOP_VSHUF && (m.in_sub[iid] == VSUB_I32X4 || (m.in_sub[iid] == VSUB_I64X4 && m.in_imm[iid] == 0)))) &&
                           m.in_a[iid] >= 0
                 {

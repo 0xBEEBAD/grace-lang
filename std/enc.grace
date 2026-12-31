@@ -6,7 +6,7 @@
 
 use std.str
 use std.rt_alloc.{grace_alloc}
-use std.rt_arch.{ARCH_X64, rt_b64_encode_avx2, rt_b64_decode_avx2}
+use std.rt_arch.{ARCH_X64, ARCH_ARM64, rt_b64_encode_fast, rt_b64_decode_fast}
 use std.simd.{u8x16, u8x32, i32x4, i32x8}
 
 const B64_STD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -553,14 +553,30 @@ fn b64_encode_raw(src_ptr: i64, n: i64, is_url: bool, padded: bool) -> str {
 
     var i: i64 = 0
     var o: i64 = 0
-    // Muła-Lemire 256-bit SIMD fast loop: 24 bytes -> 32 Base64 chars per iteration!
-    // Requires 28-byte input lookahead (`load_u8x16` at +12 reads up to +27).
-    if n >= 28 {
-        if ARCH_X64 != 0 {
-            i = rt_b64_encode_avx2(src_ptr, dst_ptr, n - 28, g_b64_simd_tbl, is_url)
-        } else {
-            i = b64_encode_simd_loop(src_ptr, dst_ptr, n - 28, is_url)
+    // Align destination pointer to 64-byte cache line for large x64 ZMM stores:
+    // `grace_alloc` returns `base + 16`; 36 input bytes -> 48 output bytes reaches `base + 64`.
+    if ARCH_X64 != 0 && n >= 256 && (dst_ptr & 63) == 16 {
+        while i < 36 {
+            let raw = __cpu.bswap64(__mem.load_i64(src_ptr + i))
+            let p0 = __mem.load_u16(lut12 + (((raw >> 52) & 4095) << 1))
+            let p1 = __mem.load_u16(lut12 + (((raw >> 40) & 4095) << 1))
+            let p2 = __mem.load_u16(lut12 + (((raw >> 28) & 4095) << 1))
+            let p3 = __mem.load_u16(lut12 + (((raw >> 16) & 4095) << 1))
+            __mem.store_i64(dst_ptr + o, p0 | (p1 << 16) | (p2 << 32) | (p3 << 48))
+            i += 6
+            o += 8
         }
+    }
+    // Hardware SIMD fast loop: AVX-512 VBMI / AVX2 on x64, NEON ld3+tbl4+st4 on ARM64!
+    if ARCH_X64 != 0 || ARCH_ARM64 != 0 {
+        let rem_n = n - i
+        if rem_n >= 28 {
+            let done_i = rt_b64_encode_fast(src_ptr + i, dst_ptr + o, rem_n, g_b64_simd_tbl, is_url)
+            i += done_i
+            o += (done_i / 3) * 4
+        }
+    } else if n >= 28 {
+        i = b64_encode_simd_loop(src_ptr, dst_ptr, n - 28, is_url)
         o = (i / 3) * 4
     }
     let fast_end = n - 8
@@ -665,10 +681,12 @@ fn b64_decode_raw(s: str, is_url: bool) -> Bytes {
 
     var i: i64 = 0
     var o: i64 = 0
-    // Muła-Lemire SIMD fast loop: 32->24B AVX2 on x64, 16->12B portable elsewhere!
-    if ARCH_X64 != 0 && n >= 36 {
-        i = rt_b64_decode_avx2(src_ptr, dst_ptr, n - 36, g_b64_dec_avx2_tbl, is_url)
-        o = (i >> 2) * 3
+    // Hardware SIMD fast loop: AVX-512 VBMI / AVX2 on x64, NEON ld4+tbl4/tbx1+st3 on ARM64!
+    if ARCH_X64 != 0 || ARCH_ARM64 != 0 {
+        if n >= 36 {
+            i = rt_b64_decode_fast(src_ptr, dst_ptr, n, g_b64_dec_avx2_tbl, is_url)
+            o = (i >> 2) * 3
+        }
     } else if n >= 20 {
         i = b64_decode_simd_loop(src_ptr, dst_ptr, n - 20, is_url)
         o = (i >> 2) * 3

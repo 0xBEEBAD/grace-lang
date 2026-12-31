@@ -23,7 +23,7 @@ use std.str
 use std.bits
 use std.rt_alloc.{grace_alloc, grace_calloc, grace_free}
 use std.rt_core.{grace_bytes_reserve}
-use std.rt_arch.{ARCH_X64}
+use std.rt_arch.{ARCH_X64, rt_x64_has_pclmul}
 use std.simd.{u8x16}
 
 const M32: i64 = 4294967295 // 0xFFFFFFFF
@@ -213,14 +213,7 @@ fn crc32_raw(init_crc: i64, ptr: i64, len: i64) -> i64 {
     if ARCH_X64 != 0 && len >= 64 {
         var hw = g_crc32_hw
         if hw == 0 {
-            let regs = __mem.stack_alloc(16)
-            let max_leaf = __cpu.cpuid(0, 0, regs)
-            hw = 1
-            if max_leaf >= 1 {
-                let _ = __cpu.cpuid(1, 0, regs)
-                let ecx = __mem.load_u32(regs, 8)
-                if ((ecx >> 1) & 1) != 0 { hw = 2 }
-            }
+            hw = if rt_x64_has_pclmul() { 2 } else { 1 }
             g_crc32_hw = hw
         }
         if hw == 2 {

@@ -6198,6 +6198,43 @@ fn ml_emit_cpu_intrinsic(mut ml: MlCtx, mut m: MirMod, mth: str, call_e: i64) ->
         let _ = mir_emit(mut m, ml.cur_bb, MOP_CPUID, MT_I64, 0, dst, leaf, subleaf, out_copy, 0)
         return dst
     }
+    if str.eq(mth, "x64_xgetbv") && nargs >= 1 {
+        let ecx_v = ml_ensure_ty(mut ml, mut m, ml_emit_expr(mut ml, mut m, g_n_i0[ast_child(call_e, 0)]), MT_I64)
+        if ml.terminated != 0 { return ml_const_i64(mut ml, mut m, 0) }
+        let dst = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, ml.cur_bb, MOP_CPUID, MT_I64, 16, dst, ecx_v, -1, -1, 0)
+        return dst
+    }
+    if str.eq(mth, "x64_crc32c_vpclmul") && nargs >= 3 {
+        let crc_v = ml_ensure_ty(mut ml, mut m, ml_emit_expr(mut ml, mut m, g_n_i0[ast_child(call_e, 0)]), MT_I64)
+        if ml.terminated != 0 { return ml_const_i64(mut ml, mut m, 0) }
+        let ptr_v = ml_ensure_ty(mut ml, mut m, ml_emit_expr(mut ml, mut m, g_n_i0[ast_child(call_e, 1)]), MT_I64)
+        if ml.terminated != 0 { return ml_const_i64(mut ml, mut m, 0) }
+        let len_v = ml_ensure_ty(mut ml, mut m, ml_emit_expr(mut ml, mut m, g_n_i0[ast_child(call_e, 2)]), MT_I64)
+        if ml.terminated != 0 { return ml_const_i64(mut ml, mut m, 0) }
+        let dst = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, ml.cur_bb, MOP_CPUID, MT_I64, 17, dst, crc_v, ptr_v, len_v, 0)
+        return dst
+    }
+    if (str.eq(mth, "x64_b64_encode_vbmi") || str.eq(mth, "x64_b64_decode_vbmi") ||
+        str.eq(mth, "arm64_b64_encode_neon") || str.eq(mth, "arm64_b64_decode_neon")) && nargs >= 4
+    {
+        let src_v = ml_ensure_ty(mut ml, mut m, ml_emit_expr(mut ml, mut m, g_n_i0[ast_child(call_e, 0)]), MT_I64)
+        if ml.terminated != 0 { return ml_const_i64(mut ml, mut m, 0) }
+        let dst_v = ml_ensure_ty(mut ml, mut m, ml_emit_expr(mut ml, mut m, g_n_i0[ast_child(call_e, 1)]), MT_I64)
+        if ml.terminated != 0 { return ml_const_i64(mut ml, mut m, 0) }
+        let len_v = ml_ensure_ty(mut ml, mut m, ml_emit_expr(mut ml, mut m, g_n_i0[ast_child(call_e, 2)]), MT_I64)
+        if ml.terminated != 0 { return ml_const_i64(mut ml, mut m, 0) }
+        let is_url_imm = ml_eval_const_i64(mut ml, g_n_i0[ast_child(call_e, 3)])
+        let sub_k =
+            if str.eq(mth, "x64_b64_encode_vbmi") { 18 }
+            else if str.eq(mth, "x64_b64_decode_vbmi") { 19 }
+            else if str.eq(mth, "arm64_b64_encode_neon") { 20 }
+            else { 21 }
+        let dst = mir_new_vreg(mut m, MT_I64)
+        let _ = mir_emit(mut m, ml.cur_bb, MOP_CPUID, MT_I64, sub_k, dst, src_v, dst_v, len_v, is_url_imm)
+        return dst
+    }
 
     // CRC32
     if (str.eq(mth, "crc32_u64") || str.eq(mth, "crc32_u8")) && nargs >= 2 {
@@ -12776,7 +12813,11 @@ fn ml_ast_prequeue_collect(node: i64, cur_mod: i64, fid: i64, mut out_fids: Vec[
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let rsym: i64 = g_n_sym0[r]
             if rsym == SYM_RT {
-                let ms = g_ml_runtime_short.get_or(msym, 0)
+                var ms = g_ml_runtime_short.get_or(msym, 0)
+                if ms <= 0 {
+                    let mapped = native_std_symbol(str.concat("grace_", sym_str(msym)))
+                    if str.len(mapped) > 0 { ms = sym_lookup_str_ro(mapped) }
+                }
                 if ms > 0 && !g_ml_sym_to_fid.contains(ms) {
                     out_fids.push(fid)
                     out_syms.push(ms)
@@ -13193,7 +13234,8 @@ pub fn mir_lower_module_sharded(
     let t2 = if prof { time.now_ns() } else { 0 }
 
     // Tiny programs or server-RPC modules fall back to fast zero-overhead single-thread lowering
-    let nw = if n_init < 64 || g_ml_has_server_fn != 0 { 1 } else { par_worker_count(n_init, 32) }
+    var nw = if n_init < 48 || g_ml_has_server_fn != 0 { 1 } else { par_worker_count(n_init, 12) }
+    if n_init < 512 && nw > 8 { nw = 8 }
     if nw <= 1 {
         ml_reserve_mir_mod(mut master_m, g_n_kind.len())
         var fid: i64 = 0
@@ -13225,7 +13267,7 @@ pub fn mir_lower_module_sharded(
         return false
     }
 
-    // Parallel sharded lowering across `nw` workers and `ns` L2-resident shards (4x overdecomposed)!
+    // Parallel sharded lowering across `nw` workers and `ns` L2-resident shards!
     let ns = if nw >= 8 && n_init >= 1024 { nw * 4 } else if nw >= 8 && n_init >= 512 { nw * 2 } else { nw }
     let n_syms = sym_count()
     var est_in_per_s = (g_n_kind.len() * 3) / (4 * ns) + 1024

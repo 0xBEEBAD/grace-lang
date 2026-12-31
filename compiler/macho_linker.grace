@@ -642,6 +642,30 @@ pub fn macho_x64_link_bytes(m: MirMod, mut a: X64Asm, entry_fn: i64, init_fn: i6
     image
 }
 
+/// Select Darwin ARM64 instructions from sharded MIR in parallel, link, sign, and write an executable.
+pub fn macho_codegen_shards_module(
+    m: MirMod,
+    shards: Vec[MirMod],
+    fids: Vec[i64],
+    starts: Vec[i64],
+    lens: Vec[i64],
+    entry_fn: i64,
+    init_fn: i64,
+    out_path: str
+) -> i64 with fs.Write {
+    var a = arm64_new()
+    if !arm64_codegen_from_shards(mut a, shards, fids, starts, lens, m.fn_entry_bb.len(), true, false) {
+        io.eprintln("error: Darwin ARM64 code generation failed: " + a.error)
+        return 0
+    }
+    let image = macho_link_bytes(m, mut a, entry_fn, init_fn)
+    if image.len() == 0 {
+        io.eprintln("error: ARM64 Mach-O: " + a.error)
+        return 0
+    }
+    mach_write(image, out_path)
+}
+
 /// Select Darwin ARM64 instructions, link, sign, and write an executable.
 /// Returns the file size in bytes on success, or zero after a diagnostic.
 pub fn macho_codegen_module(m: MirMod, entry_fn: i64, init_fn: i64, out_path: str) -> i64 with fs.Write {
