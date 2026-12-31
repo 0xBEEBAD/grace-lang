@@ -1,6 +1,6 @@
-# The Grace Programming Language — Design & Grammar Specification (v0.1)
+# The Grace Programming Language — Design & Grammar Specification
 
-> This design document includes proposed features. The [build guide](docs/guide-build.md) describes the compiler, targets and cache behavior available today.
+> **Status note (v0.4.2):** This document is Grace's overarching language design and target grammar specification (originally drafted at v0.1). Sections below are annotated with **v0.4.2 implementation status** where the current self-hosted compiler (`0.4.2`) intentionally differs or has not yet implemented a proposed feature. For what works out of the box today, see the [language tour](docs/tour.md), [standard library overview](STDLIB.md), and [build guide](docs/guide-build.md).
 
 > *Effortless speed. Modular safety. Unified effects.*
 
@@ -40,7 +40,7 @@
 ## 2. Lexical Structure
 
 ### 2.1 Encoding & Whitespace
-- Source files are valid UTF-8 (`.grace` extension). A leading UTF-8 BOM is rejected.
+- Source files are valid UTF-8 (`.grace` extension). A leading UTF-8 BOM is rejected *(proposed; not currently enforced by `compiler/lexer.grace`)*.
 - Horizontal whitespace (`' '`, `'\t'`) separates tokens.
 - Newlines (`'\n'` or `"\r\n"`) terminate statements according to the [newline continuation rules](#41-newline-statement-termination). Semicolons (`;`) are optional and permitted to place multiple statements on one line.
 
@@ -52,8 +52,8 @@
 
 ### 2.3 Identifiers & Keywords
 - Standard identifiers start with an ASCII letter or `_` (or Unicode `XID_Start`) followed by `XID_Continue` characters.
-- Raw identifiers `r#<ident>` escape any keyword (e.g., `r#match`, `r#type`).
-- Convention (enforced by `grace lint --style`): `UpperCamelCase` for types, traits, effects, handlers, and enum variants; `snake_case` for functions, methods, variables, fields, modules, and packages; `SCREAMING_SNAKE_CASE` for constants.
+- Raw identifiers `r#<ident>` escape any keyword (e.g., `r#match`, `r#type`) *(proposed; not yet lexed in v0.4.2)*.
+- Convention (target for `grace lint --style`; not yet enforced by `grace lint`): `UpperCamelCase` for types, traits, effects, handlers, and enum variants; `snake_case` for functions, methods, variables, fields, modules, and packages; `SCREAMING_SNAKE_CASE` for constants.
 
 #### Reserved Keywords (50)
 ```text
@@ -82,12 +82,12 @@ sync      trusted   yield
 | Float | `3.14`, `1.0e-9`, `2.5f32`, `1_000.5f64` | Inferred from context; defaults to `f64` if unconstrained |
 | Char | `'a'`, `'\n'`, `'\''`, `'\u{1F600}'` | Unicode scalar value `char` (32-bit, non-surrogate) |
 | Byte char | `b'a'`, `b'\n'`, `b'\x7f'` | Single ASCII/byte `u8` |
-| String | `"hello"`, `"hi $name, ${n + 1}"`, `"cost: $$5"` | UTF-8 `str` (or `ref str of(static)` when constant); `$$` escapes `$` |
+| String | `"hello"`, `"hi $name, ${n + 1}"`, `"cost: $$5"` | UTF-8 `str` (or `ref str of(static)` when constant); `$$` escapes `$`. *(v0.4.2: NUL-terminated UTF-8 pointer; interior `\0` is rejected with `embedded_nul`.)* |
 | Raw string | `r"no \escapes $here"`, `r#"quotes "ok" here"#` | Verbatim UTF-8 `str`; no escapes or interpolation |
-| Block string | `"""\n  line 1\n  line 2\n  """` | Leading newline stripped; closing line indentation stripped; supports interpolation |
-| Byte string | `b"PNG\r\n\x1a\n"` | Fixed array `[u8; N]` (auto-borrows to `[u8]`) |
-| C string | `c"hello"` | Null-terminated `std.ffi.CStr` (static lifetime, rejects interior NUL) |
-| Tagged literal | `sql"SELECT * FROM t WHERE id = $id"`, `re"^[a-z]+$"` | Dispatched to pure `comptime` `@tag_literal` parser |
+| Block string | `"""\n  line 1\n  line 2\n  """` | Target: leading newline + closing-line indentation stripped; interpolation supported. *(v0.4.2: strips only the leading newline; no dedent or `$` interpolation yet.)* |
+| Byte string | `b"PNG\r\n\x1a\n"` | Target: fixed array `[u8; N]` (auto-borrows to `[u8]`). *(v0.4.2: NUL-safe byte sequence / `Bytes`, or inline `[u8; N]` in `const` / `extern struct`.)* |
+| C string | `c"hello"` | Null-terminated C string literal (rejects interior NUL; `std.ffi.CStr` wrapper type proposed) |
+| Tagged literal | `sql"SELECT * FROM t WHERE id = $id"`, `re"^[a-z]+$"` | Target: dispatched to pure `comptime` `@tag_literal` parser. *(v0.4.2: built-in compile-time validation for `re"..."` and `sql"..."` only, yielding `str`.)* |
 | Boolean | `true`, `false` | `bool` |
 
 ### 2.5 Operators & Precedence Table
@@ -96,22 +96,23 @@ Ordered from **highest (tightest)** to **lowest (loosest)** precedence:
 
 | Level | Category | Operators | Associativity |
 |---|---|---|---|
-| 1 | Postfix | `.field`, `.0`, `.method(...)`, `(...)`, `[...]`, `?` | Left |
-| 2 | Prefix unary | `-`, `!`, `~`, `take`, `mut` | Right (prefix) |
-| 3 | Multiplicative | `*`, `/`, `%` | Left |
-| 4 | Additive | `+`, `-` | Left |
-| 5 | Bit shift | `<<`, `>>` | Left |
-| 6 | Bitwise AND | `&` | Left |
-| 7 | Bitwise XOR | `^` | Left |
-| 8 | Bitwise OR | `\|` | Left |
-| 9 | Range | `..`, `..=` | Non-associative |
-| 10 | Relational | `<`, `<=`, `>`, `>=` | Non-associative |
-| 11 | Equality | `==`, `!=` | Non-associative |
-| 12 | Pattern test | `is Pattern` | Non-associative |
-| 13 | Logical AND | `&&` | Left |
-| 14 | Logical OR | `\|\|` | Left |
-| 15 | Coalesce | `??` | Right (`a ?? b ?? c` = `a ?? (b ?? c)`) |
-| 16 | Assignment | `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `\|=`, `^=`, `<<=`, `>>=` | Right (statement-level; yields `()`) |
+| 1 | Postfix | `.field`, `.0`, `.method(...)`, `(...)`, `[...]`, `?`, `catch` *(v0.4.2)* | Left |
+| 2 | Prefix unary | `-`, `!`, `~`, `take`, `mut`, `&` *(v0.4.2 alias)* | Right (prefix) |
+| 3 | Cast *(v0.4.2)* | `as Type` | Left |
+| 4 | Multiplicative | `*`, `/`, `%` | Left |
+| 5 | Additive | `+`, `-` | Left |
+| 6 | Bit shift | `<<`, `>>` | Left |
+| 7 | Bitwise AND | `&` | Left |
+| 8 | Bitwise XOR | `^` | Left |
+| 9 | Bitwise OR | `\|` | Left |
+| 10 | Range | `..`, `..=` | Non-associative |
+| 11 | Relational | `<`, `<=`, `>`, `>=` | Non-associative |
+| 12 | Equality | `==`, `!=` | Non-associative |
+| 13 | Pattern test | `is Pattern` | Non-associative |
+| 14 | Logical AND | `&&` | Left |
+| 15 | Logical OR | `\|\|` | Left |
+| 16 | Coalesce | `??` *(v0.4.2: empty-`str` / zero-scalar fallback; target: `Option`/`throws`)* | Right (`a ?? b ?? c` = `a ?? (b ?? c)`) |
+| 17 | Assignment | `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `\|=`, `^=`, `<<=`, `>>=` | Right (statement-level; yields `()`) |
 
 ---
 
@@ -188,6 +189,7 @@ Visibility   ::= 'pub' [ '(' 'read' ')' ]   (* 'pub(read)' valid on struct field
 
 ImportDecl   ::= 'use' ImportTree Sep
 ImportTree   ::= Path [ 'as' IDENT ]
+               | Path '.' '*'                               (* glob import; implemented in v0.4.2 *)
                | Path '.' '{' ImportTree { ',' ImportTree } [ ',' ] '}'
 
 Path         ::= IDENT { '.' IDENT }
@@ -197,7 +199,7 @@ Sep          ::= ';' | NL
 ### 3.3 Functions, Contracts & Clauses
 
 ```ebnf
-FnDecl       ::= [ 'comptime' ] 'fn' IDENT [ GenericParams ]
+FnDecl       ::= [ 'comptime' ] [ 'must' ] 'fn' IDENT [ GenericParams ]
                  '(' [ ParamList ] ')'
                  [ '->' Type ]
                  { FnClause }
@@ -212,7 +214,8 @@ FnClause     ::= WithClause
 WithClause     ::= 'with' EffectRow
 ThrowsClause   ::= 'throws' UnionType                       (* e.g. IoError | ParseError *)
 RequiresClause ::= 'requires' Expr
-EnsuresClause  ::= 'ensures' ( '{' IDENT '=>' Expr '}' | Expr )
+EnsuresClause  ::= 'ensures' ( '{' IDENT '=>' Expr '}'      (* proposed *)
+                             | Expr )                       (* v0.4.2: implicit `result` binding *)
 
 EffectRow      ::= EffectItem { '+' EffectItem }            (* '+' eliminates comma ambiguity in param lists *)
                  | '{' '}'                                  (* explicit empty / pure row *)
@@ -324,14 +327,18 @@ HandlerArm   ::= OpDiscipline IDENT '(' [ PatternList ] ')' '=>' Expr [ Sep ]
                | OpDiscipline 'fn' IDENT '(' [ ParamList ] ')' [ '->' Type ] Block
                | 'return' IDENT '=>' Expr [ Sep ]           (* optional return-value transform *)
 
-ConstDecl    ::= 'const' IDENT ':' Type '=' Expr Sep
-StaticDecl   ::= 'static' IDENT ':' Type '=' Expr Sep
+ConstDecl    ::= 'const' IDENT [ ':' Type ] '=' Expr Sep
+StaticDecl   ::= 'static' [ 'mut' ] IDENT [ ':' Type ] '=' Expr Sep
 
-ExternDecl   ::= 'extern' FfiTier IDENT '{' { ExternItem } '}'
+(* v0.4.2 C FFI + proposed two-tier sandboxed FFI *)
+ExternDecl   ::= 'extern' [ STR_LIT ] 'struct' IDENT '{' [ FieldDeclList ] '}'   (* v0.4.2 C-layout struct *)
+               | 'extern' [ STR_LIT ] '{' { ExternItem } '}'                     (* v0.4.2 native C ABI *)
+               | 'extern' [ STR_LIT ] ExternItem                                 (* v0.4.2 single fn *)
+               | 'extern' FfiTier IDENT '{' { ExternItem } '}'                   (* proposed two-tier FFI *)
 FfiTier      ::= '(' 'sandbox' ':' 'wasm' ')'
                | '(' 'trusted' ':' 'native' ')'
-ExternItem   ::= { Attr } 'fn' IDENT '(' [ ParamList ] ')' [ '->' Type ]
-                 [ ThrowsClause ] [ '=' STR_LIT ] Sep
+ExternItem   ::= { Attr } [ Visibility ] 'fn' IDENT '(' [ ParamList [ ',' '...' ] ] ')'
+                 [ '->' Type ] [ ThrowsClause ] [ '=' STR_LIT ] Sep
 
 TestDecl     ::= 'test' STR_LIT [ '(' ParamList ')' ] Block
 BenchDecl    ::= 'bench' STR_LIT [ '(' ParamList ')' ] Block
@@ -351,9 +358,11 @@ BaseType     ::= PrimitiveType
                | '(' ')'                                    (* unit *)
                | '(' Type ',' [ Type { ',' Type } [ ',' ] ] ')'  (* tuple *)
                | '(' Type ')'                               (* grouping *)
-               | 'ref' [ 'mut' ] BaseType                   (* borrowed reference *)
+               | ( 'ref' | '&' ) [ 'mut' ] BaseType         (* borrowed reference; `&` alias in v0.4.2 *)
+               | '{' IDENT ':' Type '|' Expr '}'            (* inline refined type; implemented in v0.4.2 *)
                | 'dyn' TypeBounds                           (* trait object *)
                | CallableType
+               | 'extern' [ STR_LIT ] 'fn' '(' [ CallableParamList [ ',' '...' ] ] ')' [ '->' Type ]  (* v0.4.2 C fn ptr *)
                | 'never'
                | 'Self'
 
@@ -460,11 +469,13 @@ BitXorExpr   ::= BitAndExpr { '^' BitAndExpr }
 BitAndExpr   ::= ShiftExpr { '&' ShiftExpr }
 ShiftExpr    ::= AddExpr { ( '<<' | '>>' ) AddExpr }
 AddExpr      ::= MulExpr { ( '+' | '-' ) MulExpr }
-MulExpr      ::= UnaryExpr { ( '*' | '/' | '%' ) UnaryExpr }
+MulExpr      ::= CastExpr { ( '*' | '/' | '%' ) CastExpr }
+CastExpr     ::= UnaryExpr { 'as' Type }                    (* implemented in v0.4.2 *)
 
 UnaryExpr    ::= ( '-' | '!' | '~' ) UnaryExpr
                | 'take' UnaryExpr
                | 'mut' UnaryExpr
+               | '&' [ 'mut' ] UnaryExpr                    (* v0.4.2 alias *)
                | PostfixExpr
 
 PostfixExpr  ::= PrimaryExpr { PostfixOp }
@@ -476,6 +487,7 @@ PostfixOp    ::= '.' IDENT [ GenericArgs ] [ '(' [ CallArgList ] ')' ] [ Trailin
                | TrailingClosure                            (* only when same-line & has '=>' *)
                | '[' IndexArg ']'
                | '?'
+               | 'catch' [ IDENT [ '=>' ] ] Expr            (* implemented inline error catch in v0.4.2 *)
 
 IndexArg     ::= Expr                                       (* single index or range a..b, ..b, a.., .. *)
 
@@ -532,12 +544,15 @@ MapLit       ::= '{' ':' '}'
 MapEntry     ::= Expr ':' Expr
 
 ClosureExpr  ::= '{' [ ClosureHeader ] { Stmt } [ Expr ] '}'
+               | '||' [ '->' Type ] Expr                    (* pipe closure; implemented in v0.4.2 *)
+               | '|' [ PipeClosureParams ] '|' [ '->' Type ] Expr
 ClosureHeader ::= ClosureParamList '=>'
                 | '(' [ TypedClosureParams ] ')' '->' Type '=>'
                 | '=>'                                      (* explicit 0-arg closure: { => expr } *)
 ClosureParamList ::= ClosureParam { ',' ClosureParam }
 ClosureParam ::= [ 'take' ] [ 'mut' ] Pattern [ ':' Type ]
 TypedClosureParams ::= ClosureParam { ',' ClosureParam } [ ',' ]
+PipeClosureParams  ::= [ 'mut' | 'take' ] IDENT [ ':' Type ] { ',' [ 'mut' | 'take' ] IDENT [ ':' Type ] } [ ',' ]
 TrailingClosure ::= ClosureExpr                             (* same-line only; see Section 4.3 *)
 
 IfExpr       ::= 'if' Expr Block [ 'else' ( IfExpr | Block ) ]
@@ -561,8 +576,10 @@ BecomeExpr   ::= 'become' PostfixExpr                       (* tail call; must b
 BreakExpr    ::= 'break' [ Expr ]
 ContinueExpr ::= 'continue'
 ThrowExpr    ::= 'throw' Expr
-ResumeExpr   ::= 'resume' '(' [ Expr ] ')'                  (* valid inside ctl handler arm *)
+ResumeExpr   ::= 'resume' '(' [ Expr ] ')'                  (* valid inside ctl handler arm; proposed *)
 ```
+
+> **v0.4.2 Parser Status:** In addition to the core grammar above, `compiler/parser.grace` implements the unified View DSL (`html { ... }` and `ui { ... }` — see [docs/guide-web-ui.md](docs/guide-web-ui.md)), `include_str("path")`, `sizeof(T)` / `alignof(T)`, and `use __mem` / `__cpu` / `__atomic` intrinsics. Conversely, several proposed EBNF forms are either not yet parsed (`let ... else`, `for ... else`, `[expr; N]` repeat arrays, `type T = U where expr`, `extern (sandbox: wasm)`, `try { ... } catch { match arms }`, `resume(...)`) or are currently parsed and discarded as scaffolding (list comprehensions, `{:}`/`{"k": v}` map literals, `union` bodies, `bench` blocks, default struct-field/parameter values, `self.{...}` field projection lists, `pub(read)`, `must struct`/`enum`, `use ... on_close`, `ctl` qualifiers, and `| B` union branches on types).
 
 ### 3.10 Manifest Grammar (`package.grace` & `workspace.grace`)
 
@@ -570,10 +587,27 @@ Manifests are pure declarative Grace data literals validated against built-in `P
 
 ```ebnf
 PackageManifest   ::= 'Package' StructLitBody EOF
-WorkspaceManifest ::= 'Workspace' StructLitBody EOF
+WorkspaceManifest ::= 'Workspace' StructLitBody EOF         (* proposed; not yet implemented *)
 ```
 
-Schema definitions:
+**Implemented in v0.4.2 (`compiler/pkg.grace`):**
+```grace
+Package {
+    name: "my_app"
+    version: "0.1.0"
+    entry: "src/main.grace"
+    libs: ["m"]                                             // optional native libraries to link
+    deps: {
+        "std": Dep { source: .Std, caps: [] }
+        "local": Dep { path: "../local" }
+        "slug": Dep { github: "owner/repo", tag: "v0.1.0" }
+        "extra": Dep { git: "https://example.com/extra.git", rev: "9f8e7d6c5b" }
+    }
+}
+```
+Pinned commits are stored in `grace.lock` (see [docs/guide-packages.md](docs/guide-packages.md)).
+
+**Proposed full schema (capabilities, grants & FFI policy — not yet enforced in v0.4.2):**
 ```grace
 struct Package {
     name: str
@@ -670,6 +704,13 @@ Computed automatically from fields (cannot be hand-implemented, except via trust
 - `Send`: safe to move across threads/tasks.
 - `Sync`: safe to share `ref` across threads/tasks.
 
+> **v0.4.2 Status (Type System & Representation):**
+> - **`str` layout:** Currently a NUL-terminated UTF-8 pointer (rejecting interior `\0` with `embedded_nul`, accelerated by a 32-byte SIMD short-string path and an O(1) per-thread length cache for larger strings; see `std/rt_str.grace`). The 24-byte / 23-byte SSO layout remains planned.
+> - **`dyn Trait`:** Implemented via `compiler/mono.grace` as a **tagged dispatch struct** (`__dyn_<Trait> { __tag, __data }`) with switch dispatch (portable across x86-64, ARM64, and Wasm32) rather than `(data_ptr, vtable_ptr)` fat pointers.
+> - **Niche optimization:** Currently applied to 2-variant enums whose first variant is unit and second carries a payload (e.g. `Option[T]`, recursive `Tree`). `Option[bool]` / `Option[Vec]` / `Option[str]` niches remain planned.
+> - **SIMD & primitives:** `std.simd` ships concrete vector and mask types (`u8x16`, `u8x32`, `i32x4`..`i32x16`, `i64x2`..`i64x4`, `f32x4`..`f32x16`, `f64x2`..`f64x4`, `m8x16`..`m64x4`) lowering to AVX2/NEON/Wasm SIMD128. Generic `Simd[T, const N]` and primitive `i128`/`u128`/`f16` types are planned (`f16` conversions exist via `math.f16_to_f32`/`f32_to_f16`).
+> - **Generics & traits:** Generic functions, structs, enums, `impl[T]`, trait bounds, default trait methods, and conditional generic impls (`impl[T: Display] Display for Box[T]`) are implemented. Associated types/consts, const generics, `origin`/`effect` generic params, and automatic `Send`/`Sync` marker traits remain planned.
+
 ---
 
 ## 6. Ownership, Modular Provenance & Split Borrows
@@ -732,6 +773,10 @@ An `Arena` is an ordinary value whose allocator methods return `ref [T] of(self)
 
 Each form supports shared (`fn`), mutable (`mut fn`), and single-shot consuming (`once fn`) calling conventions.
 
+> **v0.4.2 Status (Ownership, Provenance & Arenas):**
+> - **Implemented:** `let` (immutable) vs `var` (mutable), `let &r = place` / `var &r = mut place` zero-copy references, `read`/`mut`/`take` parameter modes (`use_after_move`), modular return provenance `ref T of(...)` (`dangling_ref_escape`, `provenance_mismatch`), NLL borrow conflict checking (`borrow_conflict`), disjoint call-site field borrows (`swap(mut p.x, mut p.y)`), scoped arenas via `with Arena.new() { ... }` with static `arena_escape` checking, and a defense-in-depth MIR CFG ownership verifier (`compiler/mir_own.grace`, which checks stack escape, UAF/double-free, and container borrow invalidation, including an interprocedural MIR parameter-return summary).
+> - **Proposed / not yet enforced:** Signature-level `self.{mut field}` split-borrow projections (the parser currently skips the `{...}` field list and treats the receiver as whole-struct `mut self`), first-class caller-passed `mut arena: Arena` returning `ref T of(arena)`, Polonius early-return branch loans, temporary `mut` holes, and `own fn` / `ref fn of(...)` / `once fn` callable storage qualifiers.
+
 ---
 
 ## 7. Resource Tiers: `copy`, Affine `Drop`, and `must` Obligations
@@ -761,6 +806,10 @@ Grace separates **automatic memory cleanup** from **mandatory protocol completio
 - `defer { ... }` runs LIFO on normal exit, `return`, `break`, `continue`, `throw`, and task cancellation.
 - `errdefer { ... }` runs LIFO on `throw` or cancellation exits only (cannot itself `throw`).
 - Control-flow jumps (`return`, `break`, `continue`) out of a `defer`/`errdefer` block are rejected statically (`jump_out_of_defer`).
+
+> **v0.4.2 Status (Resource Tiers):**
+> - **Implemented:** `copy struct`, affine RAII `Drop` (automatic NLL cleanup of containers, manual and auto-synthesized struct `__drop` destructors, stack-unboxed `Vec`/`Bytes`), **`must fn`** (`unused_must` when ignoring a call's return value), `defer`, and `errdefer`.
+> - **Proposed / not yet enforced:** `must struct` / `must enum` linear types (the `must` qualifier is currently dropped on struct/enum items), conditional-`Drop` linearity in generics (`Vec[File]`), checked `use mut f = ... on_close { ... }` scopes (currently lowered as plain `let`/`var`), and `Shared[T]`.
 
 ---
 
@@ -805,6 +854,10 @@ Every effect operation carries one of three explicit resumption disciplines:
 - **Structured combinators:** `task.scope { s => ... }`, `s.spawn { ... } -> must Task[T]`, `task.all(...)`, `task.race(...)`, `task.race_ok(...)`, `task.timeout(d) { ... }`.
 - **Uniform cancellation:** Cancelling a task drops its suspended `ctl` continuation cleanly, running all `defer`/`use` cleanups and waking **every** blocking primitive uniformly (`sleep`, `Channel`, `Net`, `Mutex`, `Semaphore`, `Latch`, `Barrier`).
 
+> **v0.4.2 Status (Algebraic Effects, Errors & Concurrency):**
+> - **Implemented:** User-defined `effect`, named `handler`, inline `handle ... with`, `with Handler` blocks, **`sync`** and **`abort`** effects (including stateful capturing handlers, conditional `abort(val)` / `abort val`, partial handler forwarding, LIFO `defer` unwinding across `abort`, and `std.memfs.MemFs` filesystem substitution via `compiler/effects_lower.grace`); single-type `throws E`, `throw`, `?`, postfix `expr catch e => fallback`, `defer`, `errdefer`; native `with task.deterministic(seed)` + `task.race(a, b)` + `task.sleep(dur)` (lowered as runtime intrinsics in `std/rt_core.grace`); and OS threads/synchronization in `std.thread`, `std.sync`, and `std.sync_ext` (`Thread`, `ThreadPool`, `AtomicI64`, `Mutex`, `RwLock`, `Condvar`, `Barrier`, `Once`, `Semaphore`, `Channel` of `i64`).
+> - **Proposed:** One-shot delimited continuations (`ctl fn` / `resume(val)`), `effect e` row polymorphism, `op(pat) => expr` and `return x => expr` handler arms, topological `with` dependency ordering, structural multi-error unions (`throws E1 | E2` / `try` -> `Result[T, E1 | E2]`), `task.multi_thread()`, `task.scope`, `s.spawn -> must Task[T]`, `task.all` / `task.race_ok` / `task.timeout`, and `gt1_...` replay tokens (native property testing currently uses `std.prop` with `--seed` / choice-tape replay).
+
 ---
 
 ## 9. Static Relational Verification
@@ -828,6 +881,11 @@ Grace embeds a fast, deterministic, pure-Grace **Relational Abstract Interpreter
 4. **Structurally Sealed Purity:**
    - Functions with `with {}` are mathematically guaranteed pure and deterministic. Internal stdlib memory mutations (`Vec.push`, `str.clear`) operate strictly on uniquely owned `mut self` storage and are verified pure—never leaking host non-determinism into caller test cacheability.
 
+> **v0.4.2 Status (Static Verification):**
+> - **Implemented:** Octagon/DBM bounds and div-by-zero check elision, `requires`, `ensures` (with implicit `result` binding, e.g. `ensures result > 0`), `check cond else ...`, and inline refined types **`{ v: T | pred }`** (see [docs/verification.md](docs/verification.md)).
+> - **3-valued hybrid enforcement (intentional v0.4.2 model):** Statically proved violations are compile errors (`precondition_violated`, `postcondition_violated`, `refinement_violated`); statically proved valid checks are elided; statically **unknown** cases fail closed to runtime traps (`precondition_failed`, `refinement_failed`) rather than rejecting dynamic values at compile time.
+> - **Proposed:** `type Percent = u8 where self <= 100` alias syntax and behavioral `requires`/`ensures` contracts on `trait` and `effect` methods.
+
 ---
 
 ## 10. Metaprogramming: `@derive`, Pure `comptime`, and Tagged Literals
@@ -846,6 +904,10 @@ Grace avoids untyped token-stream proc-macros (slow, opaque, cache-hostile) whil
    ```
    - `re"^[a-z0-9_]+$"` compiles directly into a static DFA table in `.rodata` at compile time; invalid regex syntax is a **compile error with caret span inside the string literal!**
    - `sql"SELECT * FROM orders WHERE total > $min"` parses SQL at compile time, rejects SQL injection structurally (interpolations only bind as typed query parameters, never raw SQL text!), and validates column/parameter types!
+
+> **v0.4.2 Status (Metaprogramming & Comptime):**
+> - **Implemented:** `@derive(Eq, Clone, Debug, Default, Json)` (`compiler/derive.grace`), `comptime for` struct-field reflection (`Type.fields(S)`, `S.fields`, `val.(field)`, `comptime if`) on **concrete** structs, typed bounded `const`/`comptime` evaluation, `include_str("path")`, compile-time `re"..."` syntax checking (`invalid_regex`) and `sql"..."` quote-interpolation checking (`sql_injection`) producing `str`, compile-time static folding for `html { ... }`, and `--supercompile` on Linux x86-64 (see [docs/comptime.md](docs/comptime.md)).
+> - **Proposed:** Additional derives (`Ord`, `Hash`, `Display`, `Pack`, `Sql.Row`, `Http.Api`, `Cli`, `SoA`, `Abi.C`), post-monomorphization generic `Type.fields(T)` reflection (currently `expand_derives_and_comptime` runs before `mono_module`), user-defined `@tag_literal` / `@budget`, and compile-time `.rodata` regex DFAs / typed bound SQL queries.
 
 ---
 
@@ -871,6 +933,11 @@ Grace avoids untyped token-stream proc-macros (slow, opaque, cache-hostile) whil
 - **`extern (trusted: native) LibName { ... }`:** Zero-overhead direct C ABI linking for audited OS/GPU APIs (`wgpu`, Vulkan, Metal, POSIX). Requires explicit root approval (`ffi: .TrustedNative(symbols)`) and lockfile attestation (`grace audit`).
 - **Safe ABI Types:** `NonNullPtr[T]`, `NonNullMut[T]`, `Option[NonNullPtr[T]]` (null-niched), `CStr`, `@c_ptr` slice bindings, and explicit `pinned` scope guards ensuring buffers stay alive across foreign calls.
 
+> **v0.4.2 Status (Modules, Visibility, Packages & FFI):**
+> - **Modules & visibility (intentional v0.4.2 model):** Each `.grace` file is its own module (`foo/bar.grace` or `foo/bar/mod.grace`), top-level items default to **file-private** (`pub` exports across modules), and wildcard imports (`use mod.*`) are supported. Folder-as-module, package-private defaults, `pub(read)`, and struct field visibility enforcement remain proposed.
+> - **Packages & capabilities:** `package.grace` resolves `path`/`github`/`git` dependencies with `grace.lock` pinning and `libs: [...]` native link libraries (`compiler/pkg.grace`). Manifest `caps`/`test_caps`/`grants`/`ffi` enforcement, `workspace.grace`, and attenuated handlers (`fs.scoped_dir`, `net.allow_hosts`, `env.allow_keys`, `proc.allow_bins`) remain proposed; `std.memfs.MemFs` provides in-memory filesystem substitution today.
+> - **FFI:** Native C FFI is implemented via `extern "C" { ... }`, `extern struct`, `@packed`, `extern "C" fn(...)`, C varargs (`...`), `@link("lib")`, and `-l`/`--link-lib` (no sandbox isolation). Two-tier Wasm/RLBox sandboxed FFI (`extern (sandbox: wasm)`) and `NonNullPtr`/`CStr`/`@c_ptr`/`pinned` remain proposed.
+
 ---
 
 ## 12. Standard Library Laws & Numerics
@@ -891,53 +958,77 @@ Grace avoids untyped token-stream proc-macros (slow, opaque, cache-hostile) whil
 4. **Guaranteed Tail Calls (`become`):** Explicit tail calls in MIR for interpreters, state machines, and recursive pipelines.
 5. **Built-in Testing & Verification:** Inline `test "..."` blocks, property tests with shrinking and `gt1_...` replay tokens, and finite-state model checking (`std.verify`) running at full native speed.
 
+> **v0.4.2 Status (Standard Library & Numerics):**
+> - **Collections & hashing:** `std.collections` and `std.collections_ext` currently provide monomorphic containers (`HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict`, `Deque`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `LruCache`, `RingBuf`, `BloomFilter`, `DynBitSet`). Default `HashMap` uses unkeyed WyHash for speed; keyed SipHash-1-3 HashDoS resistance is opt-in via **`SecureMap`**. Methods use direct/sentinel returns (`Vec.pop() -> i64`, `HashMap.get_or`, `Dict.get -> str`, owned `str.trim()`), and lengths/indices use `i64`. Generic `Map[K, V]`/`Set[T]`/`IndexMap`, lazy `Iter[T]` pipelines, `Option[ref T]` lookups, and `usize` indexing remain proposed.
+> - **Arithmetic & conversions:** Bounds and division-by-zero are always checked unless DBM-proved, while signed/narrow integer overflow traps are **opt-in via `--checked-arith`** (default arithmetic wraps). Explicit casts use `as`, and wrapping/saturating helpers live in `std.bits` and `std.math` (`bits.add_wrap`, `math.saturating_add`, etc.); `u8.try_from` / `.truncate[T]()` / `@overflow(wrap)` and `std.ops` operator overloading remain proposed.
+> - **Testing & verification:** Inline `test "..."`, `std.test`, `std.prop` (deterministic `Tape` generators, shrinking, `--seed` / choice-tape replay), and `std.verify` (bounded BFS model checker) are all implemented natively (see [STDLIB.md](STDLIB.md)).
+
 ---
 
 ## 13. Compiler Architecture, Incremental Engine & CLI
 
 ### 13.1 Pipeline
+
+**Actual v0.4.2 self-hosted pipeline (`compiler/native.grace`):**
 ```text
 .grace files (disk = sole source of truth)
   │
-  ▼ [Transparent BLAKE3 Content-Addressed Query Cache]
-Lex & Parse ──▶ Name & Module Resolve ──▶ Type, Provenance & Effect Check
-  │                                               │
-  │   (Modular signature firewall:                ▼
-  │    body edits NEVER re-check callers)   Comptime Eval (pure, cached)
-  │                                               │
-  │                                               ▼
-  │                                     Algebraic Effect Lowering
-  │                                     (abort->Result, sync->evidence, ctl->state machine)
-  │                                               │
-  │                                               ▼
-  │                                     Relational Static Verifier (Octagon/DBM + Ownership)
-  │                                     ──▶ Verified GIR
-  │                                       ├── Dev Backend (direct x86_64/arm64, <50ms rebuild)
-  │                                       ├── Release Backend (optimized MIR, native x86-64 and ARM64 code generation)
-  │                                       └── Wasm Backend (Wasm32 + SIMD128 + return_call)
+  ▼ [Whole-Program SHA-256 Caches: .gfast pre-parse manifest, .gcheck, .gexe]
+Parallel Lex & Parse ──▶ @derive & Concrete comptime for (`derive.grace`)
+  ──▶ Generics, Traits & dyn Trait Mono (`mono.grace`)
+  ──▶ Algebraic Effects & MemFs Lowering (`effects_lower.grace`)
+  ──▶ Semantic Type, Provenance, Effect & DBM Verifier (`checker.grace`)
+  ──▶ Typed MIR Lowering (`mir_lower.grace`)
+  ──▶ MIR Verifier & CFG Ownership Verifier (`mir_own.grace`)
+  ──▶ MIR Optimizer (`mir_opt.grace`)
+        ├── Direct x86-64 / ARM64 Native Codegen + ELF / Mach-O / PE Direct Linkers
+        │     (Linux glibc/musl, macOS, Windows, iOS/iOS-sim ARM64, Android ARM64 PIE)
+        ├── Optional `--supercompile` (Linux x86-64 pure closed-program ELF residualizer)
+        ├── Browser WebAssembly (`--target web`, `mir_wasm.grace` + SIMD128 + return_call + SSR/RPC)
+        └── Standalone WebAssembly (`--target wasm32`, `wasm_codegen.grace`)
 ```
 
+> **Proposed incremental & target upgrades:** A definition-level BLAKE3 incremental query cache (`Stage<R>`) with reaching-test selection (so body edits skip rebuilding unrelated callers — currently whole-program SHA-256 caches invalidate on any source/include edit) and Wasm Component Model output remain planned.
+
 ### 13.2 CLI Surface
+
+**Implemented in v0.4.2 (`compiler/main.grace`):**
 ```sh
-grace new [PATH] [--lib | --workspace]
-grace check [PATH | SYM...]             # sub-second incremental verification
-grace test [TARGET...] [-k SUBSTR] [--fuzz 10s] [--seed N] [--replay TOKEN]
-grace build [ENTRY] [--dev | --release] [--target TRIPLE] [--emit exe|cdylib|staticlib|wasm]
-grace run [ENTRY | FILE.grace] [-- ARGS...]
-grace fmt [--check]
+grace new [--lib] <NAME>
+grace add <SPEC> [--as ALIAS] [--tag T | --branch B | --rev SHA]
+grace install
+grace remove <ALIAS>
+grace pkg <add|install|remove|list>
+grace check [FILE] [--target TARGET]
+grace test <FILE> [--release | --dev | -O1..-O3] [--checked-arith] [-l LIB]
+grace run [FILE] [--target web] [--port N] [--server] [--release|--dev] [--checked-arith] [-l LIB] [-- ARGS...]
+grace build [FILE] [--dev|--release|-O0..-O3] [--target TARGET] [--emit-mir] [--test-runner]
+                   [--supercompile] [--checked-arith] [-l LIB] [--no-ssr] [--server] [-o PATH]
+grace web <build|dev> [DIR] [-o OUT] [--port N] [--server]
+grace doc [PATH] [-o DIR] [--format html|md|json] [--title T] [--prefix P] [--repo URL] [--private] [--serve]
+grace fmt [--check] <FILE>
+grace lint <FILE>
+grace audit <FILE>
+grace repl
+grace lsp
+```
+
+**Proposed additional CLI commands/flags (not yet implemented):**
+```sh
+grace new --workspace
+grace test [-k SUBSTR] [--fuzz 10s] [--seed N] [--replay TOKEN]
+grace build [--emit exe|cdylib|staticlib|wasm]
 grace lint [--fix]
-grace audit                             # prints full capability + FFI trust graph
 grace bench [-k SUBSTR] [--compare REF]
 grace profile ENTRY [--alloc]
-grace pkg add|remove|update|lock|why
-grace lsp
+grace pkg update|lock|why
 ```
 
 ---
 
 ## 14. Complete Worked Examples
 
-Every line below strictly conforms to the formal EBNF grammar in [Section 3](#3-complete-formal-grammar-ebnf).
+> **Note:** The six examples below illustrate the **aspirational target language** described by the full EBNF (including proposed features such as `origin`, `pub(read)`, `of(arena)`, `ctl`/`resume`, `use mut`, `throws E1 | E2`, generic `Type.fields(T)`, `task.scope`, `fs.scoped_dir`, and `std.sql`) and will not compile verbatim under v0.4.2. For runnable, CI-verified v0.4.2 programs, see [`examples/`](examples/) and the [language tour](docs/tour.md).
 
 ### Example 1: Zero-Copy Binary Frame Parser (Static DBM Proofs, Caller Arena & Split Borrows)
 

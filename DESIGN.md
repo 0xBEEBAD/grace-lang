@@ -1,6 +1,6 @@
 # Grace — Language Design Specification
 
-> This design document includes proposed features. The [build guide](docs/guide-build.md) describes the compiler, targets and cache behavior available today.
+> **Status note (v0.4.2):** This document describes Grace's overarching architecture and design goals (originally drafted at v0.1). Each pillar below includes a **v0.4.2 Status** note distinguishing what is shipped today, where the implementation intentionally evolved, and what remains proposed. For current usage, see the [language tour](docs/tour.md), [standard library](STDLIB.md), and [build guide](docs/guide-build.md).
 
 > **Tagline:** *Effortless speed. Modular safety. Unified effects.*
 >
@@ -166,6 +166,10 @@ Dynamic dispatch (`dyn Trait`) is first-class:
 - `Box[dyn Shape]` or `ref dyn Shape of(arena)` (owned or arena-allocated heterogeneous collections!).
 - Blanket implementations (`impl[T: Display] ToString for T`) are fully supported with standard coherence rules.
 
+> **v0.4.2 Status (Pillar 1):**
+> - **Implemented:** `let`/`var`, `let &r = place` / `var &r = mut place`, `read`/`mut`/`take` parameter modes (`use_after_move`), modular return provenance `ref T of(...)` (`dangling_ref_escape`, `provenance_mismatch`), NLL borrow conflict checking (`borrow_conflict`), disjoint call-site field borrows (`swap(mut p.x, mut p.y)`), block-scoped arenas (`with Arena.new() { ... }` with static `arena_escape`), MIR-level CFG ownership verification (`compiler/mir_own.grace`, which includes an interprocedural parameter-return mask), pipe (`|x| expr`) and brace (`{ x => expr }`) closures, generics (`impl[T]`, trait bounds, default trait methods, conditional generic impls), and `dyn Trait` (lowered as a portable tagged dispatch struct `__dyn_<Trait> { __tag, __data }` in `compiler/mono.grace` rather than `(data_ptr, vtable_ptr)` fat pointers).
+> - **Proposed / not yet implemented:** Signature-level `self.{mut field}` split-borrow projections (the parser currently skips `{...}` and treats the receiver as whole-struct `mut self`), first-class caller-passed `mut arena: Arena` returning `ref T of(arena)`, Polonius early-return branch loans, temporary `mut` holes, `own fn` / `ref fn of(...)` / `once fn` callable storage qualifiers, `Box[dyn Trait]`, and `origin` generic parameters.
+
 ---
 
 ### Pillar 2: Unified Typed Algebraic Effects & Handlers
@@ -260,6 +264,10 @@ Because `Async`, `Clock`, `Random`, `Fs`, and `Net` are genuine `ctl` / `sync` e
   - `with task.deterministic(seed: 42) { ... }` installs a **native compiled single-threaded discrete-event scheduler + virtual `Clock` + deterministic `Random`**!
   - `race` with `sleep(40.ms)` vs `sleep(10.ms)` advances virtual time to `10.ms` and picks the faster branch **in native `-O3` machine code**—making property fuzzing, shrinking, and model checking **50–100× faster than Blood's BIR VM interpreter** with zero semantic divergence!
 
+> **v0.4.2 Status (Pillar 2):**
+> - **Implemented:** User-defined `effect`, named `handler`, inline `handle ... with`, `with Handler` blocks, **`sync`** and **`abort`** effects (stateful capturing handlers, conditional `abort(val)` / `abort val`, partial forwarding, LIFO `defer` unwinding across `abort`, and `std.memfs.MemFs` service substitution); single-type `throws E`, `throw`, `?`, postfix `expr catch e => fallback`, `defer`, `errdefer`; native `with task.deterministic(seed)` + `task.race(a, b)` + `task.sleep(dur)` (lowered as runtime intrinsics); and OS concurrency primitives in `std.thread`, `std.sync`, and `std.sync_ext` (`Thread`, `ThreadPool`, `AtomicI64`, `Mutex`, `RwLock`, `Condvar`, `Barrier`, `Once`, `Semaphore`, `Channel` of `i64`).
+> - **Proposed / not yet implemented:** One-shot delimited continuations (`ctl fn` / `resume(val)`), `effect e` row polymorphism, topological `with` dependency ordering, structural multi-error unions (`throws E1 | E2` / `try` -> `Result[T, E1 | E2]`), `Option`/`throws` semantics for `??` (currently empty-`str`/zero-scalar fallback), and library-level `task.scope` / `s.spawn -> must Task[T]` / `task.all` / `task.race_ok` / `task.timeout`.
+
 ---
 
 ### Pillar 3: Affine Ownership + `must` Obligations (Zero Linear API Duplication)
@@ -290,6 +298,10 @@ Grace separates **memory lifetime** from **protocol obligation**:
        }
        ```
      - If the body succeeds, `f.close()?` propagates any close error. If the body already failed with `err`, `f.close()` still runs (with close failure attached as a suppressed cause or handled via `use mut f = ... on_close { close_err => ... }`), never silently losing cleanup *or* corrupting linear ownership!
+
+> **v0.4.2 Status (Pillar 3):**
+> - **Implemented:** `copy struct`, affine RAII `Drop` (automatic NLL cleanup for containers, manual and auto-synthesized struct `__drop` destructors, stack-unboxed `Vec`/`Bytes`), and **`must fn`** (`unused_must` if a return value is ignored).
+> - **Proposed / not yet implemented:** `must struct` / `must enum` non-droppable obligations (currently dropped during parsing), conditional-`Drop` linearity in generics (`Vec[File]`), checked `use mut f = ... on_close { ... }` scopes (currently lowered as plain `let`/`var`), and `Shared[T]`.
 
 ---
 
@@ -338,6 +350,10 @@ Every collection operation obeys one predictable matrix—no traps, no ratchet f
   ```
   Grace lowers `become` to an explicit MIR tail call. See [tail-call support by target](docs/systems.md) for the conditions under which a call can reuse its frame.
 
+> **v0.4.2 Status (Pillar 4):**
+> - **Implemented:** Zero-RC containers in `std.collections` and `std.collections_ext` (`HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict`, `Deque`, `BinaryHeap`, `BTreeMap`, `BTreeSet`, `LruCache`, `RingBuf`, `BloomFilter`, `DynBitSet`), concrete hardware SIMD (`std.simd`: `u8x16`..`f64x4`), `as` casts, `std.bits`/`std.math` wrapping and saturating helpers, opt-in `--checked-arith` overflow traps (bounds and div-by-zero are always checked unless DBM-proved), and `become` explicit MIR tail calls.
+> - **Intentional v0.4.2 differences & backlog:** Default `HashMap` uses unkeyed WyHash for peak speed, while keyed SipHash-1-3 HashDoS resistance is opt-in via **`SecureMap`**. `str` is currently a NUL-terminated UTF-8 pointer with an O(1) per-thread length cache for larger strings (24B/23B SSO planned). Collections are currently monomorphic with direct/sentinel returns and `i64` lengths/indices (`Vec.pop() -> i64`, `HashMap.get_or`, owned `str.trim()`); generic `Map[K, V]`/`Set[T]`/`IndexMap`, lazy `Iter[T]` pipelines, `Option[ref T]` lookups, `usize` indexing, default-checked overflow, and `std.ops` operator overloading traits remain proposed.
+
 ---
 
 ### Pillar 5: Deterministic Static Relational Verifier (No SMT, Real Proofs)
@@ -369,6 +385,11 @@ Grace upgrades the verifier to a **Fast Relational Octagon / Difference-Bound Ma
    - Every function with `with {}` is guaranteed referentially transparent and cacheable.
    - Internal stdlib buffer mutations (like `str.clear()` or `Vec.push()`) mutate only exclusively owned local memory (`mut self`), NEVER leaking raw runtime non-determinism into caller effect sets—making Blood's `str.clear()` purity-taint bug impossible by construction.
 
+> **v0.4.2 Status (Pillar 5):**
+> - **Implemented:** Octagon/DBM bounds and div-by-zero elision, `requires`, `ensures` (with implicit `result` binding, e.g. `ensures result > 0`), `check cond else ...`, and inline refined types **`{ v: T | pred }`** (see [docs/verification.md](docs/verification.md)).
+> - **3-valued hybrid enforcement (intentional v0.4.2 model):** Statically proved violations are compile errors (`precondition_violated`, `postcondition_violated`, `refinement_violated`); proved valid checks are elided; statically **unknown** cases fail closed to runtime traps (`precondition_failed`, `refinement_failed`) instead of rejecting all dynamic values at compile time.
+> - **Proposed:** `type Percent = u8 where self <= 100` alias syntax and `requires`/`ensures` contracts on `trait` and `effect` methods.
+
 ---
 
 ### Pillar 6: Clean Modules, Explicit Imports & Two-Level Visibility
@@ -394,6 +415,10 @@ Grace completely eliminates Blood's global namespace conflicts, `std.r#test` cla
    - Struct fields without `pub` or `pub(read)` are writable only inside their defining module and readable within the package.
    - No `priv` keyword. No special compiler/`std` privacy backdoors.
 
+> **v0.4.2 Status (Pillar 6):**
+> - **Implemented (intentional v0.4.2 model):** **File = Module** (`foo/bar.grace` or `foo/bar/mod.grace`), **file-private** default visibility (`pub` exports across modules), explicit + selective + aliased + wildcard (`use mod.*`) imports, `package.grace` local/Git/GitHub dependency aliases (`Dep { path: ... }`, `Dep { github: ..., tag: ... }`, `Dep { git: ..., rev: ... }`, `libs: [...]`) with `grace.lock`, and `std.test` (see [docs/guide-packages.md](docs/guide-packages.md)). The ambient prelude in `std/prelude.grace` provides `Vec`, `Bytes`, `StrVec`, `StringBuilder`, `Arena`, `Option`, `Result`, `Ordering`, `Eq`, `Ord`, `Hash`, `Display`, `Clone`, `Default`, and `Close`.
+> - **Proposed / not yet enforced:** Folder-as-module, package-private default visibility, `pub(read)`, and struct field visibility enforcement.
+
 ---
 
 ### Pillar 7: Attenuated Object Capabilities & Truly Sandboxed FFI
@@ -417,6 +442,10 @@ Grace closes all three:
    - **`ffi(sandbox: wasm)` (default for third-party C/C++/Rust libs):** Compiles C sources (via embedded Clang -> Wasm32 / RLBox SFI) into an in-process hardware-isolated sandbox. A buffer overflow or UAF inside `libpng`, `sqlite`, or `zlib` **cannot read or corrupt Grace's heap or steal keys!**
    - **`ffi(trusted: native)`:** Direct zero-overhead C ABI linking for trusted OS/GPU drivers (`wgpu`, Vulkan, Metal, POSIX syscalls). Requires explicit root approval + symbol manifest + `grace audit` lockfile attestation.
    - **Safe Pointer Interop:** `NonNullPtr[T]` / `NonNullMut[T]` (null-niched `Option[NonNullPtr[T]]` matches C pointer ABI with zero wrapper overhead); slices carry automatic `(ptr, len)` or `@c_ptr` bindings; explicit `pinned` lifetime guards prevent C from seeing freed buffers!
+
+> **v0.4.2 Status (Pillar 7):**
+> - **Implemented:** Compile-time `with` effect checking (`unhandled_effect`), `grace audit` capability/FFI reporting, `--supercompile` closed-program purity verification, `std.memfs.MemFs` in-memory FS handler, and direct native C FFI via `extern "C" { ... }`, `extern struct`, `@packed`, `extern "C" fn(...)`, C varargs (`...`), `@link("lib")`, `-l`/`--link-lib`, and `package.grace` `libs: [...]` (no sandbox isolation).
+> - **Proposed / not yet implemented:** Manifest `caps`/`test_caps`/`grants`/`ffi` enforcement, `workspace.grace`, attenuated runtime handlers (`fs.scoped_dir`, `net.allow_hosts`, `env.allow_keys`, `proc.allow_bins`), Wasm/RLBox-sandboxed FFI (`ffi(sandbox: wasm)`), and `NonNullPtr`/`CStr`/`@c_ptr`/`pinned`.
 
 ---
 
@@ -455,15 +484,18 @@ Grace keeps Blood's definition-level query engine (`Stage<R>` + cryptographic BL
 - **Multi-Tier Single-Semantics Backends:**
   ```
   Source (.grace)
-    └─▶ Lex/Parse ─▶ Resolve & Effects ─▶ Type + Provenance Check ─▶ Typed Core IR
-          └─▶ Comptime Eval (pure, cached)
-          └─▶ Algebraic Effect Lowering (abort -> Result ABI, sync -> evidence, ctl -> state machine)
-          └─▶ Relational Static Verifier (Octagon/DBM + Ownership Certificate Check -> Verified GIR)
-                ├─▶ Dev Backend (direct x86_64/arm64 native codegen, <50ms incremental edit->run)
-                ├─▶ Release Backend (optimized MIR, native x86-64 and ARM64 code generation)
-                └─▶ Wasm Backend (Wasm32 + Component Model + SIMD128 + tail-call)
+    └─▶ Parallel Lex/Parse ─▶ @derive & Concrete comptime for ─▶ Generics/dyn Mono ─▶ Effects Lowering
+          └─▶ Semantic Type, Provenance, Effect & DBM Check
+          └─▶ MIR Lowering ─▶ MIR Verifier & CFG Ownership Check (`mir_own`) ─▶ MIR Optimizer
+                ├─▶ Native Backend (direct x86-64 & ARM64 codegen + ELF/Mach-O/PE direct linkers for Linux, macOS, Windows, iOS, Android; -O0..-O3)
+                ├─▶ Supercompiler (`--supercompile`, Linux x86-64 pure closed-program residual ELF)
+                └─▶ Wasm Backends (`--target web` MIR->Wasm32 + SIMD128 + return_call + SSR/RPC; `--target wasm32` standalone)
   ```
-- **Tooling Built In:** `grace check`, `grace test` (incremental reaching tests + native deterministic fuzzing/shrinking + `--replay` + model checking), `grace fmt`, `grace lint`, `grace audit` (capability & FFI trust graph), `grace bench`, `grace profile`, `grace lsp`.
+- **Tooling Built In (v0.4.2):** `grace new`, `grace add` / `install` / `remove` / `pkg`, `grace check`, `grace test` (native test runner; `std.prop` deterministic shrinking + `std.verify` BFS model checker), `grace run`, `grace build`, `grace web build|dev`, `grace doc`, `grace fmt`, `grace lint`, `grace audit`, `grace repl`, `grace lsp`.
+
+> **v0.4.2 Status (Pillar 8):**
+> - **Implemented:** `@derive(Eq, Clone, Debug, Default, Json)`, concrete `comptime for` reflection (`Type.fields(S)`, `S.fields`, `val.(field)`), typed bounded `const`/`comptime` evaluation, `include_str("path")`, built-in `re"..."` and `sql"..."` static validation (returning `str`), unified `html { ... }` / `ui { ... }` View DSL with compile-time static HTML folding, `--supercompile`, parallel self-hosted native compiler, and **whole-program SHA-256 caches** (`.gfast` pre-parse manifest, `.gcheck`, `.gexe` in `compiler/native_cache.grace`).
+> - **Proposed / not yet implemented:** Additional `@derive` traits (`Ord`, `Hash`, `Display`, `Pack`, `Sql.Row`, etc.), post-monomorphization generic `Type.fields(T)` reflection, user-defined `@tag_literal` / compile-time regex DFAs & bound SQL queries, definition-level BLAKE3 incremental query caching (`Stage<R>` + reaching-test selection — current caches invalidate on any source/include edit), Wasm Component Model output, `grace bench`, and `grace profile`.
 
 ---
 
@@ -471,23 +503,24 @@ Grace keeps Blood's definition-level query engine (`Stage<R>` + cryptographic BL
 
 | Construct | Grace Syntax | Notes |
 |---|---|---|
-| Immutable / Mutable local | `let x = 1` / `var x = 1` | Explicit mutability |
-| Function | `pub fn f(x: T, mut y: U, take z: V) -> R with E throws Err` | Modular signature; `throws` = `Fail` effect |
+| Immutable / Mutable local | `let x = 1` / `var x = 1` | Explicit mutability (`static mut` for globals) |
+| Function | `pub fn f(x: T, mut y: U, take z: V) -> R with E throws Err` | Modular signature; `must fn` checks unused returns |
 | Provenance return | `fn pick(a: str, b: str, c: bool) -> ref str of(a, b)` | Zero `'a` ticks; elided when single source |
-| Split-borrow method | `fn bump(self.{mut score, level})` | Explicit, modular disjoint field borrowing |
-| Copy / Owned / Obligation | `copy struct Pt` / `struct User` / `must struct File` | 3 clean resource tiers |
-| Struct field visibility | `pub id: u64`, `pub(read) len: usize`, `raw: u32` | Package-private default |
-| Generic brackets | `Vec[T]`, `Map[K, V]`, `Result[T, E]` | Square brackets `[T]` eliminate `< >` turbofish/comparison ambiguity! |
+| Split-borrow method *(proposed)* | `fn bump(self.{mut score, level})` | Call-site `swap(mut p.x, mut p.y)` works today; signature projections parsed as `mut self` |
+| Copy / Owned / Obligation | `copy struct Pt` / `struct User` / `must struct File` *(proposed)* | `copy struct`, RAII `Drop`, and `must fn` implemented |
+| Struct field visibility | `pub id: u64`, `pub(read) len: usize` *(proposed)*, `raw: u32` | Top-level items are file-private by default |
+| Generic brackets | `Vec[T]`, `Map[K, V]`, `Result[T, E]` | Square brackets `[T]` eliminate `< >` turbofish/comparison ambiguity |
 | Slice / Array types | `[T]` (borrowed slice), `[T; N]` (fixed array) | Unambiguous: `xs: [u8]`, `Vec[u8]`, `[u8; 4]` |
 | Enums & leading-dot | `enum Opt[T] { None, Some(T) }` -> `.Some(42)`, `.None` | Clean positional & named variants |
-| Pattern matching | `match x { .Some(v) if v > 0 => v, _ => 0 }`, `if x is .Some(v)` | Exhaustive, `let .Some(v) = x else { return }` |
-| Closures | `xs.iter().filter { x => x > 0 }`, `retry() { ping() }` | Trailing braces; first-class `own fn` / `ref fn` |
-| Effects & Handlers | `effect Log { sync fn info(msg: str) }`, `with Log.Stdout { ... }` | Unified `abort`, `sync`, `ctl` |
-| Checked resource scope | `use f = File.open(p)?` | LIFO checked close for `must` types |
-| Static contracts | `requires at + 4 <= buf.len()`, `ensures r => r > 0` | Statically proved by DBM verifier |
+| Pattern matching | `match x { .Some(v) if v > 0 => v, _ => 0 }`, `if x is .Some(v)` | Exhaustive; `let ... else` proposed |
+| Closures | `\|x\| x * 2`, `xs.filter { x => x > 0 }`, `retry() { ping() }` | Both pipe and brace closures; `own fn` / `ref fn` proposed |
+| Effects & Handlers | `effect Log { sync fn info(msg: str) }`, `with Log.Stdout { ... }` | `sync` & `abort` implemented; `ctl`/`resume` proposed |
+| Checked resource scope *(proposed)* | `use f = File.open(p)?` | LIFO checked close for `must` types (currently lowered as `let`/`var`) |
+| Static contracts & refinements | `requires at + 4 <= buf.len()`, `ensures result > 0`, `{ v: i64 \| v > 0 }` | DBM-verified (3-valued hybrid); `ensures { r => ... }` & `type T = U where ...` proposed |
 | Guaranteed tail call | `become eval_step(mut vm, next_pc)` | See [tail-call support by target](docs/systems.md) |
-| Modules & imports | `use std.fs`, `use http.{Client, Request}` | Folder = module, no global squatting |
-| Comptime & tagged strings | `comptime for f in Type.fields(T)`, `sql"..."`, `re"..."` | Pure, cached, hygienic |
+| Modules & imports | `use std.fs`, `use http.{Client, Request}`, `use mod.*` | File = module, manifest-aliased packages |
+| C FFI & View DSL *(v0.4.2)* | `extern "C" { ... }`, `extern struct`, `@link("m")`, `html { ... }`, `ui { ... }` | Direct C ABI + compile-time HTML/UI views |
+| Comptime & tagged strings | `comptime for f in Type.fields(S)`, `include_str("...")`, `sql"..."`, `re"..."` | Concrete reflection & validation implemented; generic `Type.fields(T)` & `@tag_literal` proposed |
 
 > **Why `[T]` for generics instead of `<T>`?**
 > Blood uses `<T>` (causing turbofish/parser disambiguations like `Vec.new<T>()` and `f<u64> { ... }`). Using `Vec[T]` cleanly eliminates `<`/`>` lexical ambiguity with comparison operators (`a < b > c`), keeps nested generics crisp (`Map[str, Vec[Option[u64]]]`), and stays unambiguous with borrowed slices (`[u8]` in type position has no preceding type name, whereas `Vec[u8]` does—proven cleanly in Scala 3 and Mojo).
@@ -495,6 +528,8 @@ Grace keeps Blood's definition-level query engine (`Stage<R>` + cryptographic BL
 ---
 
 ## 5. Comparison Matrix: Blood vs. Rust vs. Grace
+
+> *This matrix compares Grace's **target architecture** against Rust and Blood; see the **v0.4.2 Status** notes under Pillars 1–8 above for features still in progress.*
 
 | Dimension | Rust | Blood (`anomalyco/blood`) | **Grace** |
 |---|---|---|---|
@@ -517,11 +552,21 @@ Grace keeps Blood's definition-level query engine (`Stage<R>` + cryptographic BL
 
 ---
 
-## 6. Roadmap for Bootstrapping Grace
+## 6. Implementation Status & Remaining Roadmap
 
-1. **Stage 0 (Core Frontend & Provenance Checker):** Lexer, parser, folder-module resolver, type + provenance checker (`ref T of(...)`, `mut self.{field}`), and Girard-style `must`/affine obligation checker.
-2. **Stage 1 (Algebraic Effects & Relational Verifier):** Evidence-passing lowering for `abort`/`sync`, stackless state-machine lowering for one-shot `ctl`, and the Octagon/DBM static verifier on GIR.
-3. **Stage 2 (Dual Backends & Query Engine):** Native development and release builds plus Wasm32 code generation behind the content-addressed incremental query graph (disk-as-truth cache).
-4. **Stage 3 (Self-Hosting, Sandboxed FFI & Batteries):** Standard library obeying the Zero-Silent-Clone Law, native `SimRuntime` deterministic fuzzer/model-checker, Wasm-sandboxed C FFI, and self-hosted compiler.
+Grace is already **self-hosted** (`0.4.2`) with its compiler, native runtime, and standard library written in Grace:
 
-See runnable language showcases in [`examples/`](examples/) (`web_api_server.grace`, `cli_grep_tool.grace`, `ui_and_web_dsl.grace`, `deterministic_sim.grace`, `tailcall_vm.grace`, and `wasm_math.grace`).
+- **Shipped in v0.4.2:**
+  - Parallel lexer/parser, file-based module resolver, `package.grace` / `grace.lock` local & Git dependency management, unified `html { ... }` / `ui { ... }` View DSL, and `include_str(...)`.
+  - Generics monomorphization, trait bounds, default trait methods, conditional generic impls, and tagged-struct `dyn Trait`.
+  - Modular provenance (`ref T of(...)`), `let`/`var`, `let &r` / `var &r = mut`, `mut`/`take`, NLL borrow checking, call-site disjoint borrows, `copy struct`, `must fn`, `with Arena.new()` (`arena_escape`), and MIR CFG ownership verification (`mir_own`).
+  - User-defined `sync` and `abort` algebraic effects/handlers (`handle`, `with`, stateful captures, forwarding, `MemFs`), `throws`/`?`/`catch`/`defer`/`errdefer`, and native `with task.deterministic(seed)` + `task.race` + `task.sleep`.
+  - Octagon/DBM bounds & div0 elision, 3-valued `requires`/`ensures` and `{ v: T | pred }` refined types, `@derive(Eq, Clone, Debug, Default, Json)`, concrete `comptime for` reflection, and `re"..."`/`sql"..."` static validation.
+  - Self-hosted MIR optimizer, direct x86-64 & ARM64 codegen, direct ELF/Mach-O/PE linkers (Linux, macOS, Windows, iOS/iOS-sim ARM64, Android ARM64 PIE), standalone Wasm32 + `--target web` (SIMD128, `return_call`, SSR/RPC), Linux x86-64 `--supercompile`, SHA-256 whole-program caches (`.gfast`/`.gcheck`/`.gexe`), native `extern "C"` FFI (`extern struct`, varargs, `@link`, `-l`), and full stdlib (`std.prop`, `std.verify`, `std.simd`, `std.sqlite`, `std.postgres`, `std.http`/`h2`/`tls`/`ws`, `std.ui`, `std.ann`/`gguf`).
+- **Remaining Design Roadmap (Proposed):**
+  1. **Ownership & Resource Completion:** Signature-level `self.{mut field}` split-borrow projections, `must struct`/`must enum` + conditional-`Drop` generics + `use ... on_close`, caller-passed `mut arena: Arena` (`of(arena)`), Polonius branch loans, temporary `mut` holes, and `own fn` / `ref fn of(...)`.
+  2. **Full Algebraic Effects & Unified Errors:** One-shot delimited continuations (`ctl fn` / `resume(val)`), `effect e` row polymorphism, structural multi-error unions (`throws E1 | E2` / `Result[T, E1 | E2]`), and library-level `task.scope`/`all`/`timeout`.
+  3. **Representation & Zero-Silent-Clone Stdlib:** 24-byte/23B SSO `str`, generic `Map[K, V]`/`Set[T]` and lazy `Iter[T]` pipelines returning `Option[ref T]`, `usize` indexing, `std.ops` operator overloading, and post-monomorphization generic `Type.fields(T)` reflection.
+  4. **Sandboxing, Capabilities & Definition-Level Caching:** Enforced manifest `caps`/`grants`/`ffi`, `workspace.grace`, attenuated handlers (`fs.scoped_dir`, `net.allow_hosts`), Wasm/RLBox-sandboxed FFI (`extern (sandbox: wasm)`), definition-level BLAKE3 incremental caching (`Stage<R>`), and Wasm Component Model support.
+
+See runnable v0.4.2 language showcases in [`examples/`](examples/) (`web_api_server.grace`, `cli_grep_tool.grace`, `ui_and_web_dsl.grace`, `deterministic_sim.grace`, `tailcall_vm.grace`, `wasm_math.grace`, `fullstack_app.grace`, `https_ai_stream_and_ws.grace`, `local_ai_engine.grace`, `native_ui_studio.grace`, and `simd_toml_parser.grace`).
