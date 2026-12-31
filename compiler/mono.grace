@@ -135,6 +135,13 @@ static mut g_m_loc_sym: Vec      = 0
 static mut g_m_loc_ty: Vec       = 0
 static mut g_m_cur_mod: i64      = 0
 static mut g_m_cur_ret_ty: i64   = -1
+static mut g_m_cur_throws_ty: i64 = -1
+static mut g_m_err_union_cache: StrMap = 0
+static mut g_m_err_union_mem: HashSet = 0     // mono_key(union_sym, member_sym)
+static mut g_m_err_union_list: HashMap = 0    // union_sym -> index in g_m_eu_mstart
+static mut g_m_eu_mstart: Vec = 0
+static mut g_m_eu_mlen: Vec = 0
+static mut g_m_eu_msyms: Vec = 0
 static mut g_m_cur_depth: i64    = 0
 static mut g_m_tmp_id: i64       = 0
 static mut g_m_bound_depth: i64  = 0
@@ -182,6 +189,12 @@ fn mono_init() {
         g_m_struct_by_sym.clear()
         g_m_fn_by_sym.clear()
         g_m_generated_items.clear()
+        g_m_err_union_cache.clear()
+        g_m_err_union_mem.clear()
+        g_m_err_union_list.clear()
+        g_m_eu_mstart.clear()
+        g_m_eu_mlen.clear()
+        g_m_eu_msyms.clear()
         g_m_sub_names.clear()
         g_m_sub_tys.clear()
         g_m_wk_kind.clear()
@@ -268,6 +281,12 @@ fn mono_init() {
         g_m_wrap_bsym       = Vec.with_capacity(8)
         g_m_wrap_tsym       = Vec.with_capacity(8)
         g_m_wrap_ty         = Vec.with_capacity(8)
+        g_m_err_union_cache = StrMap.with_capacity(8)
+        g_m_err_union_mem   = HashSet.with_capacity(16)
+        g_m_err_union_list  = HashMap.with_capacity(8)
+        g_m_eu_mstart       = Vec.with_capacity(8)
+        g_m_eu_mlen         = Vec.with_capacity(8)
+        g_m_eu_msyms        = Vec.with_capacity(16)
         g_m_inited = 1
     }
 
@@ -288,6 +307,7 @@ fn mono_init() {
     g_m_dyn_box_f32_sym = 0
     g_m_cur_mod = 0
     g_m_cur_ret_ty = -1
+    g_m_cur_throws_ty = -1
     g_m_cur_depth = 0
     g_m_tmp_id = 0
     g_m_bound_depth = 0
@@ -690,7 +710,7 @@ fn mono_clone_ty_exact_inner(ty: i64) -> i64 {
         return id
     }
     if k == NK_TY_FN {
-        let id = ast_new_sym(NK_TY_FN, st, en, mono_clone_ty_exact(g_n_i0[ty]), g_n_i1[ty], g_n_i2[ty], 0, 0, 0)
+        let id = ast_new_sym(NK_TY_FN, st, en, mono_clone_ty_exact(g_n_i0[ty]), g_n_i1[ty], g_n_i2[ty], g_n_i3[ty], g_n_sym0[ty], g_n_sym1[ty])
         let n = ast_clen(ty)
         var kids = Vec.with_capacity(n)
         var i: i64 = 0
@@ -1263,6 +1283,88 @@ fn mono_subst_ty_inner(ty: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
     let st: i64 = g_n_start[ty]
     let en: i64 = g_n_end[ty]
 
+    if k == NK_TY_UNION {
+        let nm = ast_clen(ty)
+        var mtys = Vec.with_capacity(nm)
+        var msyms = Vec.with_capacity(nm)
+        var i: i64 = 0
+        while i < nm {
+            let ct = mono_subst_ty(ast_child(ty, i), cur_mod, snames, stys)
+            let ms = if ct >= 0 && g_n_kind[ct] == NK_TY_PATH { g_n_sym1[ct] } else { sym_intern_str("i64") }
+            var dup = false
+            var j: i64 = 0
+            while j < msyms.len() {
+                if msyms[j] == ms { dup = true; break }
+                j += 1
+            }
+            if !dup {
+                mtys.push(ct)
+                msyms.push(ms)
+            }
+            i += 1
+        }
+        if msyms.len() == 1 { return mtys[0] }
+        var si: i64 = 0
+        while si < msyms.len() {
+            var sj = si + 1
+            while sj < msyms.len() {
+                if str.cmp(sym_str(msyms[sj]), sym_str(msyms[si])) < 0 {
+                    let ts = msyms[si]; msyms[si] = msyms[sj]; msyms[sj] = ts
+                    let tt = mtys[si]; mtys[si] = mtys[sj]; mtys[sj] = tt
+                }
+                sj += 1
+            }
+            si += 1
+        }
+        var key_sb = StringBuilder.with_capacity(64)
+        key_sb.push_str("__ErrUnion")
+        i = 0
+        while i < msyms.len() {
+            key_sb.push_byte(95)
+            key_sb.push_str(sym_str(msyms[i]))
+            i += 1
+        }
+        let uname = key_sb.finish()
+        var usym = g_m_err_union_cache.get_or(uname, 0)
+        if usym == 0 {
+            usym = sym_intern_str(uname)
+            g_m_err_union_cache.insert(uname, usym)
+            let mst = g_m_eu_msyms.len()
+            var vkids = Vec.with_capacity(msyms.len())
+            i = 0
+            while i < msyms.len() {
+                let ms: i64 = msyms[i]
+                let mt: i64 = mtys[i]
+                g_m_err_union_mem.insert(mono_key(usym, ms))
+                g_m_eu_msyms.push(ms)
+                let f = ast_new_sym(NK_FIELD, st, en, mono_clone_ty_exact(mt), 1, 0, 0, 0, 0)
+                var fks = Vec.with_capacity(1)
+                fks.push(f)
+                let vn = ast_new_sym(NK_VARIANT, st, en, 1, 0, 0, 0, ms, 0)
+                ast_set_children(vn, fks)
+                vkids.push(vn)
+                i += 1
+            }
+            g_m_err_union_list.insert(usym, g_m_eu_mstart.len())
+            g_m_eu_mstart.push(mst)
+            g_m_eu_mlen.push(msyms.len())
+            let saved_m = g_cur_parse_mod
+            g_cur_parse_mod = cur_mod
+            let enode = ast_new_sym(NK_ENUM, st, en, STRUCT_PUB, 0, 0, 0, usym, 0)
+            ast_set_children(enode, vkids)
+            mod_register_def_sym(cur_mod, usym, enode, 1)
+            g_m_enum_by_sym.insert(usym, enode)
+            g_m_generated_items.push(enode)
+            g_cur_parse_mod = saved_m
+        } else {
+            let enode = g_m_enum_by_sym.get_or(usym, -1)
+            if enode >= 0 && g_n_mod[enode] != cur_mod {
+                mod_add_sym_import_sym(cur_mod, usym, g_n_mod[enode], usym)
+            }
+        }
+        return mono_make_ty_path(usym, st, en)
+    }
+
     if k == NK_TY_PATH {
         let full_sym: i64 = g_n_sym0[ty]
         let last_sym: i64 = g_n_sym1[ty]
@@ -1385,7 +1487,7 @@ fn mono_subst_ty_inner(ty: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
     if k == NK_TY_FN {
         let n = ast_clen(ty)
         let rty = mono_subst_ty(g_n_i0[ty], cur_mod, snames, stys)
-        let id = ast_new_sym(NK_TY_FN, st, en, rty, g_n_i1[ty], g_n_i2[ty], 0, 0, 0)
+        let id = ast_new_sym(NK_TY_FN, st, en, rty, g_n_i1[ty], g_n_i2[ty], g_n_i3[ty], g_n_sym0[ty], g_n_sym1[ty])
         var kids = Vec.with_capacity(n)
         var i: i64 = 0
         while i < n { kids.push(mono_subst_ty(ast_child(ty, i), cur_mod, snames, stys)); i += 1 }
@@ -1401,6 +1503,36 @@ fn mono_subst_ty_inner(ty: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
 // ---------------------------------------------------------------------------
 // Instantiating Generic Structs, Enums, Impls, Functions, and Methods
 // ---------------------------------------------------------------------------
+fn mono_ty_is_must(ty: i64, cur_mod: i64, depth: i64) -> bool {
+    if ty < 0 || depth > 8 { return false }
+    let k: i64 = g_n_kind[ty]
+    if k == NK_TY_PATH {
+        let full_sym: i64 = g_n_sym0[ty]
+        let last_sym: i64 = g_n_sym1[ty]
+        if last_sym == SYM_VEC && ast_clen(ty) >= 1 {
+            return mono_ty_is_must(ast_child(ty, 0), cur_mod, depth + 1)
+        }
+        var nid = g_m_struct_by_sym.get_or(last_sym, -1)
+        if nid < 0 { nid = g_m_enum_by_sym.get_or(last_sym, -1) }
+        if nid < 0 { nid = mono_resolve_decl_in(cur_mod, full_sym, last_sym) }
+        if nid >= 0 && (g_n_kind[nid] == NK_STRUCT || g_n_kind[nid] == NK_ENUM) {
+            return (g_n_i0[nid] & STRUCT_MUST) != 0
+        }
+        return false
+    }
+    if k == NK_TY_TUPLE {
+        var i: i64 = 0
+        while i < ast_clen(ty) {
+            if mono_ty_is_must(ast_child(ty, i), cur_mod, depth + 1) { return true }
+            i += 1
+        }
+    }
+    if k == NK_TY_ARRAY {
+        return mono_ty_is_must(g_n_i0[ty], cur_mod, depth + 1)
+    }
+    false
+}
+
 fn mono_record_origin(csym: i64, tmpl_id: i64, cargs: Vec) {
     let st = g_m_origin_args.len()
     var i: i64 = 0
@@ -1468,13 +1600,16 @@ fn mono_instantiate_struct(tmpl_id: i64, cargs: Vec, use_mod: i64, st: i64, en: 
 
     let nf = ast_clen(tmpl_id)
     var fkids = Vec.with_capacity(nf)
+    var has_must_field = false
     i = 0
     while i < nf {
         let f = ast_child(tmpl_id, i)
         let fty = mono_subst_ty(g_n_i0[f], tmod, snames, stys)
+        if mono_ty_is_must(fty, tmod, 0) { has_must_field = true }
         fkids.push(ast_new_sym(NK_FIELD, g_n_start[f], g_n_end[f], fty, g_n_i1[f], 0, 0, g_n_sym0[f], 0))
         i += 1
     }
+    if has_must_field { g_n_i0[snode] = g_n_i0[snode] | STRUCT_MUST }
     ast_set_children(snode, fkids)
     g_m_generated_items.push(snode)
     g_cur_parse_mod = saved_mod
@@ -1541,6 +1676,7 @@ fn mono_instantiate_enum(tmpl_id: i64, cargs: Vec, use_mod: i64, st: i64, en: i6
 
     let nv = ast_clen(tmpl_id)
     var vkids = Vec.with_capacity(nv)
+    var has_must_payload = false
     i = 0
     while i < nv {
         let v = ast_child(tmpl_id, i)
@@ -1557,6 +1693,7 @@ fn mono_instantiate_enum(tmpl_id: i64, cargs: Vec, use_mod: i64, st: i64, en: i6
         while fi < nf {
             let f = ast_child(v, fi)
             let fty = mono_subst_ty(g_n_i0[f], tmod, snames, stys)
+            if mono_ty_is_must(fty, tmod, 0) { has_must_payload = true }
             fkids.push(ast_new_sym(NK_FIELD, g_n_start[f], g_n_end[f], fty, g_n_i1[f], 0, 0, g_n_sym0[f], 0))
             fi += 1
         }
@@ -1565,6 +1702,7 @@ fn mono_instantiate_enum(tmpl_id: i64, cargs: Vec, use_mod: i64, st: i64, en: i6
         vkids.push(new_v)
         i += 1
     }
+    if has_must_payload { g_n_i0[enode] = g_n_i0[enode] | STRUCT_MUST }
     ast_set_children(enode, vkids)
     g_m_generated_items.push(enode)
     g_cur_parse_mod = saved_mod
@@ -2066,7 +2204,7 @@ fn mono_infer_expr_ty(e: i64, cur_mod: i64) -> i64 {
 
     if k == NK_CAST { return g_n_i1[e] }
     if k == NK_IS { return g_m_ty_bool }
-    if k == NK_TRY || k == NK_CATCH || k == NK_COMPTIME { return mono_infer_expr_ty(g_n_i0[e], cur_mod) }
+    if k == NK_TRY || k == NK_CATCH || k == NK_COMPTIME || k == NK_WITH || k == NK_HANDLE { return mono_infer_expr_ty(g_n_i0[e], cur_mod) }
 
     if k == NK_BLOCK {
         let tail = g_n_i0[e]
@@ -2194,6 +2332,23 @@ fn mono_infer_expr_ty(e: i64, cur_mod: i64) -> i64 {
     if k == NK_METHOD_CALL {
         let r: i64 = g_n_i0[e]
         let msym: i64 = g_n_sym0[e]
+        if msym == SYM_TRY_FROM && r >= 0 && g_n_kind[r] == NK_PATH && (sym_flags(g_n_sym0[r]) & SYMF_PRIM_INT) != 0 {
+            let opt_ty = ast_new_sym(NK_TY_PATH, g_n_start[e], g_n_end[e], 0, 0, 0, 0, sym_intern_str("Option"), sym_intern_str("Option"))
+            let tnode = ast_new_sym(NK_TY_PATH, g_n_start[r], g_n_end[r], 0, 0, 0, 0, g_n_sym0[r], g_n_sym0[r])
+            var okids = Vec.with_capacity(1)
+            okids.push(tnode)
+            ast_set_children(opt_ty, okids)
+            return opt_ty
+        }
+        if (msym == SYM_CHECKED_ADD || msym == SYM_CHECKED_SUB || msym == SYM_CHECKED_MUL) && r >= 0 {
+            var rt = mono_infer_expr_ty(r, cur_mod)
+            if rt < 0 { rt = g_m_ty_i64 }
+            let opt_ty = ast_new_sym(NK_TY_PATH, g_n_start[e], g_n_end[e], 0, 0, 0, 0, sym_intern_str("Option"), sym_intern_str("Option"))
+            var okids = Vec.with_capacity(1)
+            okids.push(mono_clone_ty_exact(rt))
+            ast_set_children(opt_ty, okids)
+            return opt_ty
+        }
         // `Vec[T].new()` / `with_capacity` / `zeroed`
         if r >= 0 && g_n_kind[r] == NK_INDEX {
             let rb: i64 = g_n_i0[r]
@@ -2991,9 +3146,241 @@ fn mono_clone_block(blk: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty:
         ntail = mono_maybe_coerce_dyn(ntail, expected_ty, cur_mod)
     }
     mono_loc_truncate(mark)
-    let id = ast_new_sym(NK_BLOCK, g_n_start[blk], g_n_end[blk], ntail, 0, 0, 0, 0, 0)
+    let id = ast_new_sym(NK_BLOCK, g_n_start[blk], g_n_end[blk], ntail, g_n_i1[blk], 0, 0, 0, 0)
     ast_set_children(id, skids)
     id
+}
+
+fn mono_mk_opt_ctor(st: i64, en: i64, tsym: i64, is_some: bool, payload: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
+    let opt_sym = sym_intern_str("Option")
+    let opt_ty = ast_new_sym(NK_TY_PATH, st, en, 0, 0, 0, 0, opt_sym, opt_sym)
+    let elem_ty = ast_new_sym(NK_TY_PATH, st, en, 0, 0, 0, 0, tsym, tsym)
+    var tk = Vec.with_capacity(1)
+    tk.push(elem_ty)
+    ast_set_children(opt_ty, tk)
+    let pre_mid = g_mod_by_key.get_or("std.prelude", cur_mod)
+    let conc_opt_ty = mono_subst_ty(opt_ty, pre_mid, snames, stys)
+    let esym: i64 = g_n_sym1[conc_opt_ty]
+    if pre_mid >= 0 && pre_mid != cur_mod {
+        mod_add_sym_import_sym(cur_mod, esym, pre_mid, esym)
+    }
+    let ep = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, esym, esym)
+    if !is_some {
+        let vsym = sym_intern_str("None")
+        let mvar = g_m_enum_var_map.get_or(mono_key(esym, vsym), vsym)
+        return ast_new_sym(NK_FIELD_ACCESS, st, en, ep, 0, 0, 0, mvar, 0)
+    }
+    let vsym = sym_intern_str("Some")
+    let mvar = g_m_enum_var_map.get_or(mono_key(esym, vsym), vsym)
+    let mc = ast_new_sym(NK_METHOD_CALL, st, en, ep, 0, 0, 0, mvar, 0)
+    var ak = Vec.with_capacity(1)
+    ak.push(ast_new_sym(NK_ARG, st, en, payload, PM_READ, 0, 0, 0, 0))
+    ast_set_children(mc, ak)
+    mc
+}
+
+fn mono_desugar_try_from(e: i64, tsym: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
+    let st: i64 = g_n_start[e]
+    let en: i64 = g_n_end[e]
+    let arg_raw: i64 = g_n_i0[ast_child(e, 0)]
+    let arg_v = mono_clone_expr(arg_raw, cur_mod, snames, stys, -1)
+    let src_ty = mono_infer_expr_ty(arg_raw, cur_mod)
+    let src_s = if src_ty >= 0 && g_n_kind[src_ty] == NK_TY_PATH { sym_str(g_n_sym1[src_ty]) } else { "i64" }
+    let src_unsigned = str.eq(src_s, "u8") || str.eq(src_s, "u16") || str.eq(src_s, "u32") || str.eq(src_s, "u64") || str.eq(src_s, "usize")
+    let dst_s = sym_str(tsym)
+
+    let vsym = sym_intern_str("__tf_v")
+    let let_st = ast_new_sym(NK_STMT_LET, st, en, -1, arg_v, 0, -1, vsym, 0)
+    let vp1 = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, vsym, vsym)
+    let vp2 = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, vsym, vsym)
+    let vp3 = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, vsym, vsym)
+
+    var cond: i64 = ast_new_sym(NK_LIT_BOOL, st, en, 1, 0, 0, 0, SYM_TRUE, 0)
+    if str.eq(dst_s, "u8") {
+        let c1 = ast_new_sym(NK_BINARY, st, en, BOP_GE, vp1, ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0), 0, 0, 0)
+        let c2 = ast_new_sym(NK_BINARY, st, en, BOP_LE, vp2, ast_new_sym(NK_LIT_INT, st, en, 255, 0, 0, 0, 0, 0), 0, 0, 0)
+        cond = ast_new_sym(NK_BINARY, st, en, BOP_AND, c1, c2, 0, 0, 0)
+    } else if str.eq(dst_s, "u16") {
+        let c1 = ast_new_sym(NK_BINARY, st, en, BOP_GE, vp1, ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0), 0, 0, 0)
+        let c2 = ast_new_sym(NK_BINARY, st, en, BOP_LE, vp2, ast_new_sym(NK_LIT_INT, st, en, 65535, 0, 0, 0, 0, 0), 0, 0, 0)
+        cond = ast_new_sym(NK_BINARY, st, en, BOP_AND, c1, c2, 0, 0, 0)
+    } else if str.eq(dst_s, "u32") {
+        let c1 = ast_new_sym(NK_BINARY, st, en, BOP_GE, vp1, ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0), 0, 0, 0)
+        let c2 = ast_new_sym(NK_BINARY, st, en, BOP_LE, vp2, ast_new_sym(NK_LIT_INT, st, en, 4294967295, 0, 0, 0, 0, 0), 0, 0, 0)
+        cond = ast_new_sym(NK_BINARY, st, en, BOP_AND, c1, c2, 0, 0, 0)
+    } else if str.eq(dst_s, "u64") || str.eq(dst_s, "usize") {
+        if !src_unsigned {
+            cond = ast_new_sym(NK_BINARY, st, en, BOP_GE, vp1, ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0), 0, 0, 0)
+        }
+    } else if str.eq(dst_s, "i8") {
+        let c1 = ast_new_sym(NK_BINARY, st, en, BOP_GE, vp1, ast_new_sym(NK_LIT_INT, st, en, -128, 0, 0, 0, 0, 0), 0, 0, 0)
+        let c2 = ast_new_sym(NK_BINARY, st, en, BOP_LE, vp2, ast_new_sym(NK_LIT_INT, st, en, 127, 0, 0, 0, 0, 0), 0, 0, 0)
+        cond = ast_new_sym(NK_BINARY, st, en, BOP_AND, c1, c2, 0, 0, 0)
+    } else if str.eq(dst_s, "i16") {
+        let c1 = ast_new_sym(NK_BINARY, st, en, BOP_GE, vp1, ast_new_sym(NK_LIT_INT, st, en, -32768, 0, 0, 0, 0, 0), 0, 0, 0)
+        let c2 = ast_new_sym(NK_BINARY, st, en, BOP_LE, vp2, ast_new_sym(NK_LIT_INT, st, en, 32767, 0, 0, 0, 0, 0), 0, 0, 0)
+        cond = ast_new_sym(NK_BINARY, st, en, BOP_AND, c1, c2, 0, 0, 0)
+    } else if str.eq(dst_s, "i32") {
+        let c1 = ast_new_sym(NK_BINARY, st, en, BOP_GE, vp1, ast_new_sym(NK_LIT_INT, st, en, -2147483648, 0, 0, 0, 0, 0), 0, 0, 0)
+        let c2 = ast_new_sym(NK_BINARY, st, en, BOP_LE, vp2, ast_new_sym(NK_LIT_INT, st, en, 2147483647, 0, 0, 0, 0, 0), 0, 0, 0)
+        cond = ast_new_sym(NK_BINARY, st, en, BOP_AND, c1, c2, 0, 0, 0)
+    } else if str.eq(dst_s, "i64") || str.eq(dst_s, "isize") {
+        if str.eq(src_s, "u64") || str.eq(src_s, "usize") {
+            let as_i64 = ast_new_sym(NK_CAST, st, en, vp1, g_m_ty_i64, 0, 0, 0, 0)
+            cond = ast_new_sym(NK_BINARY, st, en, BOP_GE, as_i64, ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0), 0, 0, 0)
+        }
+    }
+
+    let dty = ast_new_sym(NK_TY_PATH, st, en, 0, 0, 0, 0, tsym, tsym)
+    let cast_v = ast_new_sym(NK_CAST, st, en, vp3, dty, 0, 0, 0, 0)
+    let some_e = mono_mk_opt_ctor(st, en, tsym, true, cast_v, cur_mod, snames, stys)
+    let none_e = mono_mk_opt_ctor(st, en, tsym, false, -1, cur_mod, snames, stys)
+    let tb = ast_new_sym(NK_BLOCK, st, en, some_e, 1, 0, 0, 0, 0)
+    let eb = ast_new_sym(NK_BLOCK, st, en, none_e, 0, 0, 0, 0, 0)
+    let ife = ast_new_sym(NK_IF, st, en, cond, tb, eb, 0, 0, 0)
+    let blk = ast_new_sym(NK_BLOCK, st, en, ife, 0, 0, 0, 0, 0)
+    var sk = Vec.with_capacity(1)
+    sk.push(let_st)
+    ast_set_children(blk, sk)
+    blk
+}
+
+fn mono_desugar_checked_arith(e: i64, msym: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
+    let st: i64 = g_n_start[e]
+    let en: i64 = g_n_end[e]
+    let r_raw: i64 = g_n_i0[e]
+    let b_raw: i64 = g_n_i0[ast_child(e, 0)]
+    let rty = mono_infer_expr_ty(r_raw, cur_mod)
+    var tsym: i64 = if rty >= 0 && g_n_kind[rty] == NK_TY_PATH { g_n_sym1[rty] } else { sym_intern_str("i64") }
+    if (sym_flags(tsym) & SYMF_PRIM_INT) == 0 { tsym = sym_intern_str("i64") }
+    let ts = sym_str(tsym)
+    let lv = mono_clone_expr(r_raw, cur_mod, snames, stys, -1)
+    let rv = mono_clone_expr(b_raw, cur_mod, snames, stys, -1)
+
+    let asym = sym_intern_str("__ca_l")
+    let bsym = sym_intern_str("__ca_r")
+    let rsym = sym_intern_str("__ca_res")
+    let tnode = ast_new_sym(NK_TY_PATH, st, en, 0, 0, 0, 0, tsym, tsym)
+    let la_st = ast_new_sym(NK_STMT_LET, st, en, tnode, lv, 0, -1, asym, 0)
+    let lb_st = ast_new_sym(NK_STMT_LET, st, en, mono_clone_ty_exact(tnode), rv, 0, -1, bsym, 0)
+
+    let bop = if msym == SYM_CHECKED_ADD { BOP_ADD } else if msym == SYM_CHECKED_SUB { BOP_SUB } else { BOP_MUL }
+    let a1 = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym)
+    let b1 = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym)
+
+    let is_u64 = str.eq(ts, "u64") || str.eq(ts, "usize")
+    let is_i64 = str.eq(ts, "i64") || str.eq(ts, "isize")
+    let some_none_base = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, rsym, rsym)
+
+    if !is_u64 && !is_i64 {
+        // Narrow integer (i8/i16/i32/u8/u16/u32): compute in i64 (u32*u32 uses u64) and check bounds!
+        let wid_ty = if str.eq(ts, "u32") { ast_new_sym(NK_TY_PATH, st, en, 0, 0, 0, 0, sym_intern_str("u64"), sym_intern_str("u64")) } else { g_m_ty_i64 }
+        let wa = ast_new_sym(NK_CAST, st, en, a1, wid_ty, 0, 0, 0, 0)
+        let wb = ast_new_sym(NK_CAST, st, en, b1, mono_clone_ty_exact(wid_ty), 0, 0, 0, 0)
+        let raw_op = ast_new_sym(NK_BINARY, st, en, bop, wa, wb, 0, 0, 0)
+        let wrap_blk = ast_new_sym(NK_BLOCK, st, en, raw_op, 1, 0, 0, 0, 0)
+        let lres = ast_new_sym(NK_STMT_LET, st, en, -1, wrap_blk, 0, -1, rsym, 0)
+        var lo: i64 = 0
+        var hi: i64 = 255
+        if str.eq(ts, "u16") { hi = 65535 }
+        else if str.eq(ts, "u32") { hi = 4294967295 }
+        else if str.eq(ts, "i8") { lo = -128; hi = 127 }
+        else if str.eq(ts, "i16") { lo = -32768; hi = 32767 }
+        else if str.eq(ts, "i32") { lo = -2147483648; hi = 2147483647 }
+        let r1 = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, rsym, rsym)
+        let r2 = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, rsym, rsym)
+        var ok_cond: i64 = 0
+        if str.eq(ts, "u32") {
+            // u32 sub can underflow in u64 -> check b <= a for sub, else r <= 4294967295
+            if bop == BOP_SUB {
+                ok_cond = ast_new_sym(NK_BINARY, st, en, BOP_LE, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym), 0, 0, 0)
+            } else {
+                ok_cond = ast_new_sym(NK_BINARY, st, en, BOP_LE, r1, ast_new_sym(NK_LIT_INT, st, en, hi, 0, 0, 0, 0, sym_intern_str("u64")), 0, 0, 0)
+            }
+        } else {
+            let c1 = ast_new_sym(NK_BINARY, st, en, BOP_GE, r1, ast_new_sym(NK_LIT_INT, st, en, lo, 0, 0, 0, 0, 0), 0, 0, 0)
+            let c2 = ast_new_sym(NK_BINARY, st, en, BOP_LE, r2, ast_new_sym(NK_LIT_INT, st, en, hi, 0, 0, 0, 0, 0), 0, 0, 0)
+            ok_cond = ast_new_sym(NK_BINARY, st, en, BOP_AND, c1, c2, 0, 0, 0)
+        }
+        let cast_r = ast_new_sym(NK_CAST, st, en, some_none_base, mono_clone_ty_exact(tnode), 0, 0, 0, 0)
+        let some_e = mono_mk_opt_ctor(st, en, tsym, true, cast_r, cur_mod, snames, stys)
+        let none_e = mono_mk_opt_ctor(st, en, tsym, false, -1, cur_mod, snames, stys)
+        let tb = ast_new_sym(NK_BLOCK, st, en, some_e, 1, 0, 0, 0, 0)
+        let eb = ast_new_sym(NK_BLOCK, st, en, none_e, 0, 0, 0, 0, 0)
+        let ife = ast_new_sym(NK_IF, st, en, ok_cond, tb, eb, 0, 0, 0)
+        let blk = ast_new_sym(NK_BLOCK, st, en, ife, 0, 0, 0, 0, 0)
+        var sk = Vec.with_capacity(3)
+        sk.push(la_st); sk.push(lb_st); sk.push(lres)
+        ast_set_children(blk, sk)
+        return blk
+    }
+
+    // 64-bit signed (`i64`/`isize`) or unsigned (`u64`/`usize`)
+    let wrap_op = ast_new_sym(NK_BLOCK, st, en, ast_new_sym(NK_BINARY, st, en, bop, a1, b1, 0, 0, 0), 1, 0, 0, 0, 0)
+    let lres = ast_new_sym(NK_STMT_LET, st, en, mono_clone_ty_exact(tnode), wrap_op, 0, -1, rsym, 0)
+    var ovf_cond: i64 = ast_new_sym(NK_LIT_BOOL, st, en, 0, 0, 0, 0, SYM_FALSE, 0)
+    let ap = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym)
+    let bp = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym)
+    let rp = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, rsym, rsym)
+    if is_u64 {
+        if bop == BOP_ADD {
+            ovf_cond = ast_new_sym(NK_BINARY, st, en, BOP_LT, rp, ap, 0, 0, 0)
+        } else if bop == BOP_SUB {
+            ovf_cond = ast_new_sym(NK_BINARY, st, en, BOP_LT, ap, bp, 0, 0, 0)
+        } else {
+            let nz = ast_new_sym(NK_BINARY, st, en, BOP_NE, ap, ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, tsym), 0, 0, 0)
+            let div_r = ast_new_sym(NK_BINARY, st, en, BOP_DIV, rp, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym), 0, 0, 0)
+            let ne_b = ast_new_sym(NK_BINARY, st, en, BOP_NE, div_r, bp, 0, 0, 0)
+            ovf_cond = ast_new_sym(NK_BINARY, st, en, BOP_AND, nz, ne_b, 0, 0, 0)
+        }
+    } else {
+        // Signed i64/isize exact two's-complement overflow check
+        let imax = ast_new_sym(NK_LIT_INT, st, en, 9223372036854775807, 0, 0, 0, 0, 0)
+        let imin = ast_new_sym(NK_LIT_INT, st, en, -9223372036854775808, 0, 0, 0, 0, 0)
+        let zero = ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0)
+        if bop == BOP_ADD {
+            let p1 = ast_new_sym(NK_BINARY, st, en, BOP_GT, bp, zero, 0, 0, 0)
+            let p2 = ast_new_sym(NK_BINARY, st, en, BOP_GT, ap, ast_new_sym(NK_BINARY, st, en, BOP_SUB, imax, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), 0, 0, 0), 0, 0, 0)
+            let pos_ovf = ast_new_sym(NK_BINARY, st, en, BOP_AND, p1, p2, 0, 0, 0)
+            let n1 = ast_new_sym(NK_BINARY, st, en, BOP_LT, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0), 0, 0, 0)
+            let n2 = ast_new_sym(NK_BINARY, st, en, BOP_LT, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym), ast_new_sym(NK_BINARY, st, en, BOP_SUB, imin, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), 0, 0, 0), 0, 0, 0)
+            let neg_ovf = ast_new_sym(NK_BINARY, st, en, BOP_AND, n1, n2, 0, 0, 0)
+            ovf_cond = ast_new_sym(NK_BLOCK, st, en, ast_new_sym(NK_BINARY, st, en, BOP_OR, pos_ovf, neg_ovf, 0, 0, 0), 1, 0, 0, 0, 0)
+        } else if bop == BOP_SUB {
+            let p1 = ast_new_sym(NK_BINARY, st, en, BOP_LT, bp, zero, 0, 0, 0)
+            let p2 = ast_new_sym(NK_BINARY, st, en, BOP_GT, ap, ast_new_sym(NK_BINARY, st, en, BOP_ADD, imax, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), 0, 0, 0), 0, 0, 0)
+            let pos_ovf = ast_new_sym(NK_BINARY, st, en, BOP_AND, p1, p2, 0, 0, 0)
+            let n1 = ast_new_sym(NK_BINARY, st, en, BOP_GT, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0), 0, 0, 0)
+            let n2 = ast_new_sym(NK_BINARY, st, en, BOP_LT, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym), ast_new_sym(NK_BINARY, st, en, BOP_ADD, imin, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), 0, 0, 0), 0, 0, 0)
+            let neg_ovf = ast_new_sym(NK_BINARY, st, en, BOP_AND, n1, n2, 0, 0, 0)
+            ovf_cond = ast_new_sym(NK_BLOCK, st, en, ast_new_sym(NK_BINARY, st, en, BOP_OR, pos_ovf, neg_ovf, 0, 0, 0), 1, 0, 0, 0, 0)
+        } else {
+            // a != 0 && b != 0 && ((a == -1 && b == MIN) || (b == -1 && a == MIN) || (res / a != b))
+            let nz_a = ast_new_sym(NK_BINARY, st, en, BOP_NE, ap, zero, 0, 0, 0)
+            let nz_b = ast_new_sym(NK_BINARY, st, en, BOP_NE, bp, ast_new_sym(NK_LIT_INT, st, en, 0, 0, 0, 0, 0, 0), 0, 0, 0)
+            let both_nz = ast_new_sym(NK_BINARY, st, en, BOP_AND, nz_a, nz_b, 0, 0, 0)
+            let m1 = ast_new_sym(NK_BINARY, st, en, BOP_AND,
+                ast_new_sym(NK_BINARY, st, en, BOP_EQ, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym), ast_new_sym(NK_LIT_INT, st, en, -1, 0, 0, 0, 0, 0), 0, 0, 0),
+                ast_new_sym(NK_BINARY, st, en, BOP_EQ, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), imin, 0, 0, 0), 0, 0, 0)
+            let m2 = ast_new_sym(NK_BINARY, st, en, BOP_AND,
+                ast_new_sym(NK_BINARY, st, en, BOP_EQ, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), ast_new_sym(NK_LIT_INT, st, en, -1, 0, 0, 0, 0, 0), 0, 0, 0),
+                ast_new_sym(NK_BINARY, st, en, BOP_EQ, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym), ast_new_sym(NK_LIT_INT, st, en, -9223372036854775808, 0, 0, 0, 0, 0), 0, 0, 0), 0, 0, 0)
+            let div_r = ast_new_sym(NK_BINARY, st, en, BOP_DIV, rp, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, asym, asym), 0, 0, 0)
+            let ne_b = ast_new_sym(NK_BINARY, st, en, BOP_NE, div_r, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, bsym, bsym), 0, 0, 0)
+            let bad = ast_new_sym(NK_BINARY, st, en, BOP_OR, ast_new_sym(NK_BINARY, st, en, BOP_OR, m1, m2, 0, 0, 0), ne_b, 0, 0, 0)
+            ovf_cond = ast_new_sym(NK_BLOCK, st, en, ast_new_sym(NK_BINARY, st, en, BOP_AND, both_nz, bad, 0, 0, 0), 1, 0, 0, 0, 0)
+        }
+    }
+    let none_e = mono_mk_opt_ctor(st, en, tsym, false, -1, cur_mod, snames, stys)
+    let some_e = mono_mk_opt_ctor(st, en, tsym, true, some_none_base, cur_mod, snames, stys)
+    let tb = ast_new_sym(NK_BLOCK, st, en, none_e, 0, 0, 0, 0, 0)
+    let eb = ast_new_sym(NK_BLOCK, st, en, some_e, 0, 0, 0, 0, 0)
+    let ife = ast_new_sym(NK_IF, st, en, ovf_cond, tb, eb, 0, 0, 0)
+    let blk = ast_new_sym(NK_BLOCK, st, en, ife, 0, 0, 0, 0, 0)
+    var sk = Vec.with_capacity(3)
+    sk.push(la_st); sk.push(lb_st); sk.push(lres)
+    ast_set_children(blk, sk)
+    blk
 }
 
 fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i64) -> i64 {
@@ -3158,8 +3545,17 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
                 )
             }
         }
+        // Post-monomorphization generic reflection: `T.fields` -> `ConcreteStruct.fields`
+        if base >= 0 && g_n_kind[base] == NK_PATH && str.eq(sym_str(fsym), "fields") && snames.len() > 0 {
+            let sub = mono_sub_lookup(g_n_sym0[base], snames, stys)
+            if sub >= 0 && g_n_kind[sub] == NK_TY_PATH {
+                let cbase = ast_new_sym(NK_PATH, g_n_start[base], g_n_end[base], 0, 0, 0, 0, g_n_sym1[sub], g_n_sym1[sub])
+                return ast_new_sym(NK_FIELD_ACCESS, st, en, cbase, 0, 0, 0, fsym, 0)
+            }
+        }
         let nbase = mono_clone_expr(base, cur_mod, snames, stys, -1)
-        return ast_new_sym(NK_FIELD_ACCESS, st, en, nbase, 0, 0, 0, fsym, 0)
+        let ni1 = if fsym == SYM_DYN_FIELD && g_n_i1[e] >= 0 { mono_clone_expr(g_n_i1[e], cur_mod, snames, stys, -1) } else { g_n_i1[e] }
+        return ast_new_sym(NK_FIELD_ACCESS, st, en, nbase, ni1, 0, 0, fsym, 0)
     }
 
     if k == NK_STRUCT_LIT {
@@ -3377,6 +3773,16 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
         let r: i64 = g_n_i0[e]
         let msym: i64 = g_n_sym0[e]
         let nargs = ast_clen(e)
+
+        if msym == SYM_TRY_FROM && nargs == 1 && r >= 0 && g_n_kind[r] == NK_PATH && (sym_flags(g_n_sym0[r]) & SYMF_PRIM_INT) != 0 {
+            return mono_desugar_try_from(e, g_n_sym0[r], cur_mod, snames, stys)
+        }
+        if (msym == SYM_CHECKED_ADD || msym == SYM_CHECKED_SUB || msym == SYM_CHECKED_MUL) && nargs == 1 && r >= 0 {
+            let rty_chk = mono_infer_expr_ty(r, cur_mod)
+            if rty_chk < 0 || (g_n_kind[rty_chk] == NK_TY_PATH && (sym_flags(g_n_sym1[rty_chk]) & SYMF_PRIM_INT) != 0) {
+                return mono_desugar_checked_arith(e, msym, cur_mod, snames, stys)
+            }
+        }
 
         // Check static/module calls on `NK_PATH` (`Maybe[T].Some`, `Box[T].new`, `mod.id`)
         // OR module-qualified `NK_FIELD_ACCESS` (`mod.Maybe[T].Some`, `mod.Box[T].new`)
@@ -3614,6 +4020,26 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
             }
         }
 
+        // Post-monomorphization generic reflection: `Type.fields(T)` -> `Type.fields(ConcreteStruct)`
+        if r >= 0 && g_n_kind[r] == NK_PATH && str.eq(sym_str(g_n_sym0[r]), "Type") &&
+           str.eq(sym_str(msym), "fields") && nargs == 1 && snames.len() > 0
+        {
+            let a0 = ast_child(e, 0)
+            let av0 = g_n_i0[a0]
+            if av0 >= 0 && g_n_kind[av0] == NK_PATH {
+                let sub = mono_sub_lookup(g_n_sym0[av0], snames, stys)
+                if sub >= 0 && g_n_kind[sub] == NK_TY_PATH {
+                    let nr0 = ast_new_sym(NK_PATH, g_n_start[r], g_n_end[r], 0, 0, 0, 0, g_n_sym0[r], g_n_sym1[r])
+                    let ca = ast_new_sym(NK_PATH, g_n_start[av0], g_n_end[av0], 0, 0, 0, 0, g_n_sym1[sub], g_n_sym1[sub])
+                    var fk = Vec.with_capacity(1)
+                    fk.push(ast_new_sym(NK_ARG, g_n_start[a0], g_n_end[a0], ca, PM_READ, 0, 0, 0, 0))
+                    let mc = ast_new_sym(NK_METHOD_CALL, st, en, nr0, 0, 0, 0, msym, 0)
+                    ast_set_children(mc, fk)
+                    return mc
+                }
+            }
+        }
+
         // Instance / concrete receiver method call
         let new_r = mono_clone_expr(r, cur_mod, snames, stys, -1)
         let rty = mono_infer_expr_ty(new_r, cur_mod)
@@ -3694,6 +4120,16 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
         }
 
         let id = ast_new_sym(NK_METHOD_CALL, st, en, new_r, 0, 0, 0, msym, 0)
+        let n_ta = ast_targ_count(e)
+        if n_ta > 0 {
+            let ta_st = g_targ_nodes.len()
+            var ti: i64 = 0
+            while ti < n_ta {
+                g_targ_nodes.push(mono_subst_ty(ast_targ_at(e, ti), cur_mod, snames, stys))
+                ti += 1
+            }
+            ast_set_targs(id, ta_st, n_ta)
+        }
         var kids = Vec.with_capacity(nargs)
         var i: i64 = 0
         while i < nargs {
@@ -3802,7 +4238,9 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
         if pat < 0 { mono_loc_push(vsym, elem_ty) }
         let body = mono_clone_block(g_n_i1[e], cur_mod, snames, stys, -1)
         mono_loc_truncate(mark)
-        return ast_new_sym(NK_FOR, st, en, iter, body, npat, 0, vsym, 0)
+        let nfor = ast_new_sym(NK_FOR, st, en, iter, body, npat, 0, vsym, 0)
+        if g_ast_for_take.contains(e) { g_ast_for_take.insert(nfor) }
+        return nfor
     }
 
     if k == NK_RETURN {
@@ -3821,7 +4259,131 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
         return ast_new_sym(NK_BREAK, st, en, nbv, 0, 0, 0, 0, 0)
     }
     if k == NK_CONTINUE { return ast_new_sym(NK_CONTINUE, st, en, 0, 0, 0, 0, 0, 0) }
-    if k == NK_THROW || k == NK_TRY || k == NK_BECOME || k == NK_COMPTIME {
+    if k == NK_THROW {
+        var iv = mono_clone_expr(g_n_i0[e], cur_mod, snames, stys, -1)
+        if g_m_cur_throws_ty >= 0 && g_n_kind[g_m_cur_throws_ty] == NK_TY_PATH {
+            let usym: i64 = g_n_sym1[g_m_cur_throws_ty]
+            if g_m_err_union_list.contains(usym) {
+                let it = mono_infer_expr_ty(iv, cur_mod)
+                if it >= 0 && g_n_kind[it] == NK_TY_PATH {
+                    let ms: i64 = g_n_sym1[it]
+                    if ms != usym && g_m_err_union_mem.contains(mono_key(usym, ms)) {
+                        let up = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, usym, usym)
+                        let mc = ast_new_sym(NK_METHOD_CALL, st, en, up, 0, 0, 0, ms, 0)
+                        var ak = Vec.with_capacity(1)
+                        ak.push(ast_new_sym(NK_ARG, st, en, iv, PM_READ, 0, 0, 0, 0))
+                        ast_set_children(mc, ak)
+                        iv = mc
+                    }
+                }
+            }
+        }
+        return ast_new_sym(NK_THROW, st, en, iv, 0, 0, 0, 0, 0)
+    }
+    if k == NK_TRY {
+        let is_prefix = g_n_i1[e] != 0
+        let raw_in: i64 = g_n_i0[e]
+        var inner = mono_clone_expr(raw_in, cur_mod, snames, stys, -1)
+        var cal_throws: i64 = -1
+        if raw_in >= 0 && g_n_kind[raw_in] == NK_CALL {
+            let cal: i64 = g_n_i0[raw_in]
+            if cal >= 0 && g_n_kind[cal] == NK_PATH {
+                let fdecl = mod_resolve_local_sym(cur_mod, g_n_sym0[cal])
+                if fdecl >= 0 && g_n_kind[fdecl] == NK_FN { cal_throws = g_n_i3[fdecl] }
+            }
+        } else if raw_in >= 0 && g_n_kind[raw_in] == NK_METHOD_CALL {
+            let rr: i64 = g_n_i0[raw_in]
+            if rr >= 0 && g_n_kind[rr] == NK_PATH {
+                let tmod = mod_resolve_alias_sym(cur_mod, g_n_sym0[rr])
+                if tmod >= 0 {
+                    let fdecl = mod_resolve_member_sym(tmod, g_n_sym0[raw_in])
+                    if fdecl >= 0 && g_n_kind[fdecl] == NK_FN { cal_throws = g_n_i3[fdecl] }
+                }
+            }
+        }
+        if cal_throws >= 0 { cal_throws = mono_subst_ty(cal_throws, cur_mod, snames, stys) }
+
+        let want_res = is_prefix && (g_m_cur_throws_ty < 0 || (expected_ty >= 0 && g_n_kind[expected_ty] == NK_TY_PATH && str.starts_with(sym_str(g_n_sym1[expected_ty]), "__mono_gm_std_prelude__Result__")))
+        if want_res && cal_throws >= 0 {
+            var ok_ty = mono_infer_expr_ty(inner, cur_mod)
+            if ok_ty < 0 { ok_ty = g_m_ty_i64 }
+            let res_sym = sym_intern_str("Result")
+            let res_ty = ast_new_sym(NK_TY_PATH, st, en, 0, 0, 0, 0, res_sym, res_sym)
+            var rtk = Vec.with_capacity(2)
+            rtk.push(mono_clone_ty_exact(ok_ty))
+            rtk.push(mono_clone_ty_exact(cal_throws))
+            ast_set_children(res_ty, rtk)
+            let pre_mid = g_mod_by_key.get_or("std.prelude", cur_mod)
+            let conc_res = mono_subst_ty(res_ty, pre_mid, snames, stys)
+            let esym: i64 = g_n_sym1[conc_res]
+            if pre_mid >= 0 && pre_mid != cur_mod { mod_add_sym_import_sym(cur_mod, esym, pre_mid, esym) }
+            let ok_var = g_m_enum_var_map.get_or(mono_key(esym, sym_intern_str("Ok")), sym_intern_str("Ok"))
+            let err_var = g_m_enum_var_map.get_or(mono_key(esym, sym_intern_str("Err")), sym_intern_str("Err"))
+            let vsym = sym_intern_str("__tr_ok")
+            let esym_b = sym_intern_str("__tr_err")
+            let l_ok = ast_new_sym(NK_STMT_LET, st, en, -1, inner, 0, -1, vsym, 0)
+            let ok_mc = ast_new_sym(NK_METHOD_CALL, st, en, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, esym, esym), 0, 0, 0, ok_var, 0)
+            var oka = Vec.with_capacity(1)
+            oka.push(ast_new_sym(NK_ARG, st, en, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, vsym, vsym), PM_READ, 0, 0, 0, 0))
+            ast_set_children(ok_mc, oka)
+            let ok_blk = ast_new_sym(NK_BLOCK, st, en, ok_mc, 0, 0, 0, 0, 0)
+            var ok_sk = Vec.with_capacity(1); ok_sk.push(l_ok)
+            ast_set_children(ok_blk, ok_sk)
+            let err_mc = ast_new_sym(NK_METHOD_CALL, st, en, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, esym, esym), 0, 0, 0, err_var, 0)
+            var erra = Vec.with_capacity(1)
+            erra.push(ast_new_sym(NK_ARG, st, en, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, esym_b, esym_b), PM_READ, 0, 0, 0, 0))
+            ast_set_children(err_mc, erra)
+            return ast_new_sym(NK_CATCH, st, en, ok_blk, err_mc, 0, 0, esym_b, 0)
+        }
+
+        if g_m_cur_throws_ty >= 0 && g_n_kind[g_m_cur_throws_ty] == NK_TY_PATH && cal_throws >= 0 && g_n_kind[cal_throws] == NK_TY_PATH {
+            let usym: i64 = g_n_sym1[g_m_cur_throws_ty]
+            let csym: i64 = g_n_sym1[cal_throws]
+            if g_m_err_union_list.contains(usym) && csym != usym {
+                if g_m_err_union_mem.contains(mono_key(usym, csym)) {
+                    let esym_b = sym_intern_str("__uw_e")
+                    let up = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, usym, usym)
+                    let mc = ast_new_sym(NK_METHOD_CALL, st, en, up, 0, 0, 0, csym, 0)
+                    var ak = Vec.with_capacity(1)
+                    ak.push(ast_new_sym(NK_ARG, st, en, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, esym_b, esym_b), PM_READ, 0, 0, 0, 0))
+                    ast_set_children(mc, ak)
+                    let thr = ast_new_sym(NK_THROW, st, en, mc, 0, 0, 0, 0, 0)
+                    return ast_new_sym(NK_CATCH, st, en, inner, thr, 0, 0, esym_b, 0)
+                }
+                if g_m_err_union_list.contains(csym) {
+                    let sub_idx = g_m_err_union_list.get_or(csym, -1)
+                    if sub_idx >= 0 {
+                        let esym_b = sym_intern_str("__uw_e")
+                        let mst: i64 = g_m_eu_mstart[sub_idx]
+                        let mln: i64 = g_m_eu_mlen[sub_idx]
+                        var marms = Vec.with_capacity(mln)
+                        var mi: i64 = 0
+                        while mi < mln {
+                            let ms: i64 = g_m_eu_msyms[mst + mi]
+                            let psym = sym_intern_str("__uw_p")
+                            let pat = ast_new_sym(NK_PAT_VARIANT, st, en, 0, 0, 0, 0, ms, ms)
+                            var pk = Vec.with_capacity(1)
+                            pk.push(ast_new_sym(NK_PAT_IDENT, st, en, 0, 0, 0, 0, psym, 0))
+                            ast_set_children(pat, pk)
+                            let up = ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, usym, usym)
+                            let mc = ast_new_sym(NK_METHOD_CALL, st, en, up, 0, 0, 0, ms, 0)
+                            var ak = Vec.with_capacity(1)
+                            ak.push(ast_new_sym(NK_ARG, st, en, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, psym, psym), PM_READ, 0, 0, 0, 0))
+                            ast_set_children(mc, ak)
+                            let thr = ast_new_sym(NK_THROW, st, en, mc, 0, 0, 0, 0, 0)
+                            marms.push(ast_new_sym(NK_MATCH_ARM, st, en, pat, -1, thr, 0, 0, 0))
+                            mi += 1
+                        }
+                        let mnode = ast_new_sym(NK_MATCH, st, en, ast_new_sym(NK_PATH, st, en, 0, 0, 0, 0, esym_b, esym_b), 0, 0, 0, 0, 0)
+                        ast_set_children(mnode, marms)
+                        return ast_new_sym(NK_CATCH, st, en, inner, mnode, 0, 0, esym_b, 0)
+                    }
+                }
+            }
+        }
+        return ast_new_sym(NK_TRY, st, en, inner, 0, 0, 0, 0, 0)
+    }
+    if k == NK_BECOME || k == NK_COMPTIME {
         return ast_new_sym(k, st, en, mono_clone_expr(g_n_i0[e], cur_mod, snames, stys, -1), 0, 0, 0, 0, 0)
     }
     if k == NK_HANDLE {
@@ -3983,9 +4545,11 @@ fn mono_expand_fn_body(tmpl_fn: i64, target_fn: i64, owner_sym: i64, cur_mod: i6
 
     let saved_mod = g_cur_parse_mod
     let saved_ret = g_m_cur_ret_ty
+    let saved_thr = g_m_cur_throws_ty
     let saved_self = g_m_has_self_sym
     g_cur_parse_mod = cur_mod
     g_m_cur_ret_ty = g_n_i1[target_fn]
+    g_m_cur_throws_ty = g_n_i3[target_fn]
     g_m_has_self_sym = if is_nonstruct_self { 1 } else { 0 }
 
     let mark = g_m_loc_sym.len()
@@ -4020,6 +4584,7 @@ fn mono_expand_fn_body(tmpl_fn: i64, target_fn: i64, owner_sym: i64, cur_mod: i6
     mono_loc_truncate(mark)
     g_cur_parse_mod = saved_mod
     g_m_cur_ret_ty = saved_ret
+    g_m_cur_throws_ty = saved_thr
     g_m_has_self_sym = saved_self
 }
 
@@ -4226,7 +4791,7 @@ fn mono_emit_dyn_dispatch_impls() {
 // Returns the number of NEW diagnostics emitted by monomorphization.
 pub fn mono_module(mod_node: i64) -> i64 {
     // O(1) fast path: zero overhead on non-generic programs (including compiler/main.grace)!
-    if mod_node < 0 || (g_ast_has_generic == 0 && g_ast_has_trait == 0 && g_dyn_ty_set.len() == 0) {
+    if mod_node < 0 || (g_ast_has_generic == 0 && g_ast_has_trait == 0 && g_dyn_ty_set.len() == 0 && g_ast_has_checked_conv == 0 && g_ast_has_err_union == 0) {
         return 0
     }
 
@@ -4240,7 +4805,7 @@ pub fn mono_module(mod_node: i64) -> i64 {
     var conc_impls   = Vec.with_capacity(32)
     var conc_globals = Vec.with_capacity(32)
     var conc_tests   = Vec.with_capacity(16)
-    var has_nonstd_gen = false
+    var has_nonstd_gen = g_ast_has_checked_conv != 0 || g_ast_has_err_union != 0
     var std_gen_mods = HashSet.with_capacity(8)
     var std_gen_keys = HashSet.with_capacity(32)
 
@@ -4546,7 +5111,7 @@ pub fn mono_module(mod_node: i64) -> i64 {
     while i < conc_fns.len() {
         let f = conc_fns[i]
         let mid: i64 = g_n_mod[f]
-        if g_n_i2[f] >= 0 && g_mod_is_std[mid] == 0 {
+        if g_n_i2[f] >= 0 && (g_mod_is_std[mid] == 0 || std_gen_mods.contains(mid)) {
             mono_expand_fn_body(f, f, 0, mid, empty_n, empty_t, false)
         }
         i += 1
@@ -4555,7 +5120,7 @@ pub fn mono_module(mod_node: i64) -> i64 {
     while i < conc_impls.len() {
         let imp = conc_impls[i]
         let mid: i64 = g_n_mod[imp]
-        if !g_m_nonstruct_impls.contains(imp) && g_mod_is_std[mid] == 0 {
+        if !g_m_nonstruct_impls.contains(imp) && (g_mod_is_std[mid] == 0 || std_gen_mods.contains(mid)) {
             let osym: i64 = g_n_sym0[imp]
             var mi: i64 = 0
             while mi < ast_clen(imp) {

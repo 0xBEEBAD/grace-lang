@@ -2041,3 +2041,31 @@ pub fn grace_str_strip_suffix(s: i64, suffix: i64) -> i64 {
     }
     rt_str_dup_n(s, slen)
 }
+
+/// Allocates a NUL-terminated `str` copy of `len` raw bytes from `ptr` (safe for `StrSlice` / `Str`).
+pub fn grace_str_copy_n(ptr: i64, len: i64) -> i64 {
+    rt_str_dup_n(ptr, len)
+}
+
+/// Compares `len` raw bytes at `a` and `b` (`< 0`, `0`, or `> 0`), NUL-safe.
+pub fn grace_str_memcmp_n(a: i64, b: i64, len: i64) -> i64 {
+    if len <= 0 || a == b { return 0 }
+    rt_memcmp(a, b, len)
+}
+
+/// Searches `hay[0..hlen)` for `needle[0..nlen)`, returning byte offset or `-1` (NUL-safe).
+pub fn grace_str_memmem_n(hay: i64, hlen: i64, needle: i64, nlen: i64) -> i64 {
+    rt_memmem(hay, hlen, needle, nlen)
+}
+
+/// Validates RFC 3629 UTF-8 over `len` raw bytes at `ptr` (NUL-safe).
+pub fn grace_str_valid_utf8_n(ptr: i64, len: i64) -> i64 {
+    if ptr == 0 || len <= 0 { return 1 }
+    rt_valid_utf8_n(ptr, len)
+}
+
+/// Counts occurrences of byte `ch` in `ptr[0..len)` (AVX2-accelerated, NUL-safe).
+pub fn grace_str_count_byte_n(ptr: i64, len: i64, ch: i64) -> i64 {
+    if ptr == 0 || len <= 0 { return 0 }
+    rt_count_byte(ptr, len, ch)
+}

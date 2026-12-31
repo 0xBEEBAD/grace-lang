@@ -75,6 +75,8 @@ const LF_BORROWED: i64   = 512
 const LF_OWNED_VAL: i64  = 1024
 const LF_SAFE_IDX: i64   = 2048 // i64 strictly in [0, SAFE_IDX_MAX] (overflow-free for `+ small_step`)
 const LF_MUST_LIVE: i64  = 4096 // unconsumed `must struct` / `must enum` linear obligation
+const LF_MUST_ELEM: i64  = 8192 // `Vec[MustT]` holding linear `must` elements
+const LF_ONCE_FN: i64    = 16384 // `once fn(...)` affine-linear callable (moved after 1st call)
 const LF_DBM_MASK: i64   = 2288 // LF_NONNEG | LF_NONZERO | LF_POS | LF_HAS_CONST | LF_SAFE_IDX
 
 const SAFE_IDX_MAX: i64  = 0x00FFFFFFFFFFFFFF // 2^56 - 1
@@ -111,11 +113,31 @@ static mut g_chk_pkg_caps_init: i64 = 0
 static mut g_chk_pkg_caps_enforced: i64 = 0
 static mut g_chk_pkg_caps: StrMap = 0
 static mut g_chk_pkg_test_caps: StrMap = 0
+static mut g_chk_pkg_ffi_pol: i64 = 0
+static mut g_chk_pkg_ffi_libs: StrMap = 0
+
+pub fn chk_set_pkg_ffi_policy(policy: i64, trusted_libs: StrVec) {
+    if g_chk_pkg_caps_init == 0 {
+        g_chk_pkg_caps = StrMap.with_capacity(16)
+        g_chk_pkg_test_caps = StrMap.with_capacity(16)
+        g_chk_pkg_ffi_libs = StrMap.with_capacity(8)
+        g_chk_pkg_caps_init = 1
+    } else {
+        g_chk_pkg_ffi_libs.clear()
+    }
+    g_chk_pkg_ffi_pol = policy
+    var i: i64 = 0
+    while i < trusted_libs.len() {
+        g_chk_pkg_ffi_libs.insert(trusted_libs.get(i), 1)
+        i += 1
+    }
+}
 
 pub fn chk_set_pkg_caps(enforced: bool, caps: StrVec, test_caps: StrVec) {
     if g_chk_pkg_caps_init == 0 {
         g_chk_pkg_caps = StrMap.with_capacity(16)
         g_chk_pkg_test_caps = StrMap.with_capacity(16)
+        g_chk_pkg_ffi_libs = StrMap.with_capacity(8)
         g_chk_pkg_caps_init = 1
     } else {
         g_chk_pkg_caps.clear()
@@ -365,9 +387,16 @@ struct ChkCtx {
     loc_ity: Vec[i64],
     loc_refine: Vec[i64],
     loc_velem: Vec[i64],
+    loc_velem_tnode: Vec[i64],
     loc_stmt_id: Vec[i64],
     loc_blk_depth: Vec[i64],
     loc_arena_src: Vec[i64],
+    loc_decl_prov: Vec[i64],
+    hole_loc: Vec[i64],
+    hole_fsym: Vec[i64],
+    hole_st: Vec[i64],
+    hole_en: Vec[i64],
+    suppress_hole_path: i64,
     fn_has_velem: i64,
 
     str_pool: StrVec,
@@ -494,9 +523,16 @@ fn chk_ctx_new(is_par: i64) -> ChkCtx {
         loc_ity: Vec[i64].with_capacity(64),
         loc_refine: Vec[i64].with_capacity(64),
         loc_velem: Vec[i64].with_capacity(64),
+        loc_velem_tnode: Vec[i64].with_capacity(64),
         loc_stmt_id: Vec[i64].with_capacity(64),
         loc_blk_depth: Vec[i64].with_capacity(64),
         loc_arena_src: Vec[i64].with_capacity(64),
+        loc_decl_prov: Vec[i64].with_capacity(64),
+        hole_loc: Vec[i64].new(),
+        hole_fsym: Vec[i64].new(),
+        hole_st: Vec[i64].new(),
+        hole_en: Vec[i64].new(),
+        suppress_hole_path: 0,
         fn_has_velem: 0,
         str_pool: StrVec.with_capacity(32),
         snap_fl: Vec[i64].with_capacity(256),
@@ -748,9 +784,11 @@ fn loc_push_ty(mut c: ChkCtx, sym: i64, flags: i64, prov: i64, lt_len: i64, len_
     c.loc_ity.push(0)
     c.loc_refine.push(-1)
     c.loc_velem.push(TY_ANY)
+    c.loc_velem_tnode.push(0)
     c.loc_stmt_id.push(-1)
     c.loc_blk_depth.push(c.cur_blk_depth)
     c.loc_arena_src.push(0)
+    c.loc_decl_prov.push(0)
 }
 
 fn loc_push_full(mut c: ChkCtx, sym: i64, flags: i64, prov: i64, lt_len: i64, len_of: i64, cval: i64, ty: i64, tname: i64, tnode: i64, tup: i64, ity: i64, refine: i64) {
@@ -794,9 +832,11 @@ fn loc_truncate(mut c: ChkCtx, mark: i64) {
     c.loc_ity.set_len(mark)
     c.loc_refine.set_len(mark)
     c.loc_velem.set_len(mark)
+    c.loc_velem_tnode.set_len(mark)
     c.loc_stmt_id.set_len(mark)
     c.loc_blk_depth.set_len(mark)
     c.loc_arena_src.set_len(mark)
+    c.loc_decl_prov.set_len(mark)
 }
 
 fn chk_pool_put(mut c: ChkCtx, s: str) -> i64 {
@@ -1525,6 +1565,50 @@ fn chk_impl_method(mut c: ChkCtx, tsym: i64, msym: i64) -> i64 {
     g_impl_fn.get_or((g_n_mod[owner] << 32) | (pair & 0xFFFFFFFF), -1)
 }
 
+fn chk_op_method_sym(op: i64) -> i64 {
+    if op == BOP_ADD { return SYM_ADD }
+    if op == BOP_SUB { return SYM_SUB }
+    if op == BOP_MUL { return SYM_MUL }
+    if op == BOP_DIV { return SYM_DIV }
+    if op == BOP_MOD { return SYM_REM }
+    if op == BOP_BITAND { return SYM_BITAND }
+    if op == BOP_BITOR { return SYM_BITOR }
+    if op == BOP_BITXOR { return SYM_BITXOR }
+    if op == BOP_SHL { return SYM_SHL }
+    if op == BOP_SHR { return SYM_SHR }
+    if op == BOP_EQ || op == BOP_NE { return SYM_EQ }
+    if op == BOP_LT || op == BOP_LE || op == BOP_GT || op == BOP_GE { return SYM_CMP }
+    0
+}
+
+fn chk_is_lossless_conv(dst_sym: i64, src_ty: i64, src_ity: i64) -> bool {
+    let ds = sym_str(dst_sym)
+    if src_ty == TY_FLOAT {
+        return str.eq(ds, "f64") || str.eq(ds, "f32")
+    }
+    if src_ty != TY_INT { return true }
+    if str.eq(ds, "f64") {
+        // i8/i16/i32/u8/u16/u32 are lossless into f64 (53-bit significand)
+        return src_ity == ITY_I8 || src_ity == ITY_I16 || src_ity == ITY_I32 ||
+            src_ity == ITY_U8 || src_ity == ITY_U16 || src_ity == ITY_U32 || src_ity == ITY_NONE
+    }
+    if str.eq(ds, "f32") {
+        return src_ity == ITY_I8 || src_ity == ITY_I16 || src_ity == ITY_U8 || src_ity == ITY_U16
+    }
+    if src_ity == ITY_NONE {
+        // Plain i64 integer literal or i64 local
+        return str.eq(ds, "i64") || str.eq(ds, "isize")
+    }
+    if src_ity == ITY_I8 { return str.eq(ds, "i8") || str.eq(ds, "i16") || str.eq(ds, "i32") || str.eq(ds, "i64") || str.eq(ds, "isize") }
+    if src_ity == ITY_I16 { return str.eq(ds, "i16") || str.eq(ds, "i32") || str.eq(ds, "i64") || str.eq(ds, "isize") }
+    if src_ity == ITY_I32 { return str.eq(ds, "i32") || str.eq(ds, "i64") || str.eq(ds, "isize") }
+    if src_ity == ITY_U8 { return str.eq(ds, "u8") || str.eq(ds, "u16") || str.eq(ds, "u32") || str.eq(ds, "u64") || str.eq(ds, "usize") || str.eq(ds, "i16") || str.eq(ds, "i32") || str.eq(ds, "i64") || str.eq(ds, "isize") }
+    if src_ity == ITY_U16 { return str.eq(ds, "u16") || str.eq(ds, "u32") || str.eq(ds, "u64") || str.eq(ds, "usize") || str.eq(ds, "i32") || str.eq(ds, "i64") || str.eq(ds, "isize") }
+    if src_ity == ITY_U32 { return str.eq(ds, "u32") || str.eq(ds, "u64") || str.eq(ds, "usize") || str.eq(ds, "i64") || str.eq(ds, "isize") }
+    if src_ity == ITY_U64 { return str.eq(ds, "u64") || str.eq(ds, "usize") }
+    true
+}
+
 fn chk_simd_method_ret_tname(rt_rec: i64, msym: i64) -> i64 {
     if msym == CS_TO_F32X8 || msym == CS_AS_F32X8 { return SYM_F32X8 }
     if msym == CS_TO_F32X16 || msym == CS_AS_F32X16 { return SYM_F32X16 }
@@ -1610,6 +1694,7 @@ fn chk_method_ret_ty(mut c: ChkCtx, r: i64, msym: i64, recv_ty: i64, r_tn: i64, 
     }
     let mfl = sym_flags(msym)
     if recv_ty == TY_STR && (mfl & SYMF_STR_OWNED_MTH) != 0 { return TY_STR }
+    if recv_ty == TY_STR && str.eq(c_sym_str(c, msym), "is_match") { return TY_BOOL }
     if recv_ty == TY_SIMD {
         if msym == CS_ANY || msym == CS_ALL_L || msym == CS_NONE { return TY_BOOL }
         if msym == CS_BITMASK || msym == CS_MOVEMASK || msym == CS_COUNT_ONES ||
@@ -1804,6 +1889,7 @@ fn has_with_effect(c: ChkCtx, eff_sym: i64) -> bool {
 
 fn has_effect_in_scope(mut c: ChkCtx, eff_sym: i64) -> bool {
     if has_with_effect(c, eff_sym) { return true }
+    if g_ast_eff_params.contains(eff_sym) { return true }
     if c.cur_fn_is_main_or_test != 0 { return true }
     var i: i64 = 0
     let n = c.cur_fn_effs.len()
@@ -2478,6 +2564,10 @@ fn chk_setup_cur_fn_ret_prov(mut c: ChkCtx, f: i64) {
                     c.cur_fn_ret_allows_static = 1
                 } else {
                     let tsym = c_lookup_sym(raw)
+                    if tsym > 0 && g_ast_origin_params.contains(tsym) {
+                        i += 1
+                        continue
+                    }
                     let idx = loc_find_sym(mut c, tsym)
                     if idx < 0 || (c.loc_flags[idx] & LF_PARAM) == 0 {
                         c_diag_error(mut c, 
@@ -3897,7 +3987,222 @@ fn chk_is_must_tnode(tnode: i64) -> bool {
     if tnode < 1 { return false }
     let decl = tnode - 1
     let dk: i64 = g_n_kind[decl]
-    (dk == NK_STRUCT || dk == NK_ENUM) && (g_n_i0[decl] & STRUCT_MUST) != 0
+    if dk != NK_STRUCT && dk != NK_ENUM { return false }
+    if (g_n_i0[decl] & STRUCT_MUST) != 0 { return true }
+    // Also detect concrete user structs with a `must` field even without monomorphization
+    if dk == NK_STRUCT {
+        var fi: i64 = 0
+        let nf = ast_clen(decl)
+        while fi < nf {
+            let f = ast_child(decl, fi)
+            let fty: i64 = g_n_i0[f]
+            if fty >= 0 && g_n_kind[fty] == NK_TY_PATH {
+                let fd = mod_resolve_local_sym(g_n_mod[decl], g_n_sym1[fty])
+                if fd >= 0 && fd != decl && (g_n_kind[fd] == NK_STRUCT || g_n_kind[fd] == NK_ENUM) && (g_n_i0[fd] & STRUCT_MUST) != 0 {
+                    return true
+                }
+            }
+            fi += 1
+        }
+    }
+    false
+}
+
+fn chk_vec_elem_tnode(mut c: ChkCtx, ty_node: i64, init_e: i64) -> i64 {
+    var ety: i64 = -1
+    if ty_node >= 0 {
+        var t = ty_node
+        if g_n_kind[t] == NK_TY_REF { t = g_n_i1[t] }
+        if t >= 0 && g_n_kind[t] == NK_TY_PATH && g_n_sym1[t] == SYM_VEC && ast_clen(t) >= 1 {
+            ety = ast_child(t, 0)
+        }
+    }
+    if ety < 0 && init_e >= 0 && g_n_kind[init_e] == NK_METHOD_CALL {
+        let r: i64 = g_n_i0[init_e]
+        if r >= 0 && g_n_kind[r] == NK_INDEX && g_n_i0[r] >= 0 && g_n_kind[g_n_i0[r]] == NK_PATH && g_n_sym0[g_n_i0[r]] == SYM_VEC {
+            let idx_n: i64 = g_n_i1[r]
+            if idx_n >= 0 && g_n_kind[idx_n] == NK_TY_PATH { ety = idx_n }
+            else if idx_n >= 0 && g_n_kind[idx_n] == NK_PATH {
+                let d = c_resolve_local_sym(mut c, c.cur_mod, g_n_sym0[idx_n])
+                if d >= 0 && (g_n_kind[d] == NK_STRUCT || g_n_kind[d] == NK_ENUM) { return d + 1 }
+            }
+        }
+    }
+    if ety >= 0 {
+        let ed = chk_resolve_type_path_def(mut c, ety)
+        if ed >= 0 && (g_n_kind[ed] == NK_STRUCT || g_n_kind[ed] == NK_ENUM) { return ed + 1 }
+    }
+    0
+}
+
+fn chk_vec_has_must_elem(mut c: ChkCtx, ty_node: i64, init_e: i64) -> bool {
+    let tn = chk_vec_elem_tnode(mut c, ty_node, init_e)
+    tn >= 1 && chk_is_must_tnode(tn)
+}
+
+fn chk_resolve_decl_prov_in_scope(mut c: ChkCtx, ty_node: i64) -> i64 {
+    if ty_node < 0 { return 0 }
+    let psym = ast_ty_prov_sym(ty_node)
+    if psym <= 0 { return 0 }
+    var res: i64 = 0
+    let parts = str.split(c_sym_str(c, psym), ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let raw = str.trim(parts.get(i))
+        if str.len(raw) > 0 {
+            if str.eq(raw, "static") {
+                res = prov_add(mut c, res, PROV_STATIC_REF)
+            } else {
+                let tsym = c_lookup_sym(raw)
+                if tsym > 0 && !g_ast_origin_params.contains(tsym) {
+                    let idx = loc_find_sym(mut c, tsym)
+                    if idx >= 0 { res = prov_add(mut c, res, idx + 1) }
+                }
+            }
+        }
+        i += 1
+    }
+    res
+}
+
+fn chk_prov_is_subset(mut c: ChkCtx, sub_p: i64, sup_p: i64) -> bool {
+    if sub_p == 0 || sup_p == 0 || sub_p == sup_p { return true }
+    if sub_p > 0 {
+        return prov_has(mut c, sup_p, sub_p)
+    }
+    let parts = str.split(chk_pool_str(mut c, sub_p), ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let s = parts.get(i)
+        if str.len(s) > 0 {
+            let v = s.parse_i64()
+            if v > 0 && !prov_has(mut c, sup_p, v) { return false }
+        }
+        i += 1
+    }
+    true
+}
+
+fn chk_check_callable_qual(mut c: ChkCtx, ty_node: i64, val_e: i64, val_prov: i64, st: i64, en: i64) {
+    if ty_node < 0 || g_n_kind[ty_node] != NK_TY_FN { return }
+    let qual: i64 = g_n_i3[ty_node]
+    if (qual & FN_QUAL_OWN) != 0 && val_e >= 0 && g_n_kind[val_e] == NK_CLOSURE && g_n_i2[val_e] == 0 && val_prov != 0 {
+        c_diag_error(mut c,
+            "own_fn_borrows_local",
+            "`own fn` callable cannot capture outer local variables by reference",
+            st, en,
+            "use a `move || ...` closure to transfer ownership of captured values"
+        )
+    }
+}
+
+fn chk_hole_add(mut c: ChkCtx, idx: i64, fsym: i64, st: i64, en: i64) {
+    var i: i64 = 0
+    while i < c.hole_loc.len() {
+        if c.hole_loc[i] == idx && c.hole_fsym[i] == fsym {
+            c_diag_error(mut c,
+                "use_after_move",
+                str.concat("field `", str.concat(c_sym_str(c, c.loc_sym[idx]), str.concat(".", str.concat(c_sym_str(c, fsym), "` was already moved out")))),
+                st, en,
+                "refill the field before moving from it again"
+            )
+            return
+        }
+        i += 1
+    }
+    c.hole_loc.push(idx)
+    c.hole_fsym.push(fsym)
+    c.hole_st.push(st)
+    c.hole_en.push(en)
+}
+
+fn chk_hole_clear(mut c: ChkCtx, idx: i64, fsym: i64) {
+    if c.hole_loc.len() == 0 { return }
+    var i: i64 = 0
+    while i < c.hole_loc.len() {
+        if c.hole_loc[i] == idx && c.hole_fsym[i] == fsym {
+            let last = c.hole_loc.len() - 1
+            if i != last {
+                c.hole_loc[i] = c.hole_loc[last]
+                c.hole_fsym[i] = c.hole_fsym[last]
+                c.hole_st[i] = c.hole_st[last]
+                c.hole_en[i] = c.hole_en[last]
+            }
+            let _ = c.hole_loc.pop()
+            let _ = c.hole_fsym.pop()
+            let _ = c.hole_st.pop()
+            let _ = c.hole_en.pop()
+            return
+        }
+        i += 1
+    }
+}
+
+fn chk_hole_check_whole(mut c: ChkCtx, idx: i64, st: i64, en: i64) {
+    if c.hole_loc.len() == 0 { return }
+    var i: i64 = 0
+    while i < c.hole_loc.len() {
+        if c.hole_loc[i] == idx {
+            c_diag_error(mut c,
+                "use_after_move",
+                str.concat("cannot use `", str.concat(c_sym_str(c, c.loc_sym[idx]), str.concat("` while moved-out field `.", str.concat(c_sym_str(c, c.hole_fsym[i]), "` is not yet refilled")))),
+                st, en,
+                str.concat("assign a new value to `", str.concat(c_sym_str(c, c.loc_sym[idx]), str.concat(".", str.concat(c_sym_str(c, c.hole_fsym[i]), "` first"))))
+            )
+            return
+        }
+        i += 1
+    }
+}
+
+fn chk_hole_check_field(mut c: ChkCtx, idx: i64, fsym: i64, st: i64, en: i64) {
+    if c.hole_loc.len() == 0 { return }
+    var i: i64 = 0
+    while i < c.hole_loc.len() {
+        if c.hole_loc[i] == idx && c.hole_fsym[i] == fsym {
+            c_diag_error(mut c,
+                "use_after_move",
+                str.concat("cannot read moved-out field `", str.concat(c_sym_str(c, c.loc_sym[idx]), str.concat(".", str.concat(c_sym_str(c, fsym), "` before refilling it")))),
+                st, en,
+                str.concat("assign a new value to `", str.concat(c_sym_str(c, c.loc_sym[idx]), str.concat(".", str.concat(c_sym_str(c, fsym), "` first"))))
+            )
+            return
+        }
+        i += 1
+    }
+}
+
+fn chk_hole_check_exit(mut c: ChkCtx, from_idx: i64, to_idx: i64, st: i64, en: i64) {
+    if c.hole_loc.len() == 0 { return }
+    var i: i64 = 0
+    while i < c.hole_loc.len() {
+        let li: i64 = c.hole_loc[i]
+        if li >= from_idx && li < to_idx {
+            let fl: i64 = c.loc_flags[li]
+            let is_mut_borrow = (fl & LF_MUT) != 0 && (((fl & LF_PARAM) != 0 && (fl & LF_TAKE_PARAM) == 0) || (fl & LF_REF) != 0)
+            if is_mut_borrow {
+                c_diag_error(mut c,
+                    "partial_move_hole",
+                    str.concat("partially moved variable `", str.concat(c_sym_str(c, c.loc_sym[li]), str.concat("` has unrefilled field hole `.", str.concat(c_sym_str(c, c.hole_fsym[i]), "` before leaving scope")))),
+                    st, en,
+                    str.concat("refill `", str.concat(c_sym_str(c, c.loc_sym[li]), str.concat(".", str.concat(c_sym_str(c, c.hole_fsym[i]), "` before exiting the scope"))))
+                )
+            }
+            let last = c.hole_loc.len() - 1
+            if i != last {
+                c.hole_loc[i] = c.hole_loc[last]
+                c.hole_fsym[i] = c.hole_fsym[last]
+                c.hole_st[i] = c.hole_st[last]
+                c.hole_en[i] = c.hole_en[last]
+            }
+            let _ = c.hole_loc.pop()
+            let _ = c.hole_fsym.pop()
+            let _ = c.hole_st.pop()
+            let _ = c.hole_en.pop()
+        } else {
+            i += 1
+        }
+    }
 }
 
 fn chk_consume_must_expr(mut c: ChkCtx, e: i64) {
@@ -3920,6 +4225,7 @@ fn chk_consume_must_expr(mut c: ChkCtx, e: i64) {
 }
 
 fn chk_check_unconsumed_must(mut c: ChkCtx, from_idx: i64, to_idx: i64, st: i64, en: i64) {
+    if c.cur_mod > 0 && g_mod_is_std[c.cur_mod] != 0 { return }
     var i: i64 = from_idx
     while i < to_idx {
         let fl: i64 = c.loc_flags[i]
@@ -3940,6 +4246,18 @@ fn chk_check_unconsumed_must(mut c: ChkCtx, from_idx: i64, to_idx: i64, st: i64,
 
 fn mark_moved(mut c: ChkCtx, e: i64, st: i64, en: i64) {
     if e < 0 { return }
+    if g_n_kind[e] == NK_FIELD_ACCESS {
+        let base: i64 = g_n_i0[e]
+        let fsym: i64 = g_n_sym0[e]
+        if base >= 0 && g_n_kind[base] == NK_PATH {
+            if c.cur_fn_is_drop != 0 && g_n_sym0[base] == SYM_SELF { return }
+            let bidx = loc_find_sym(mut c, g_n_sym0[base])
+            if bidx >= 0 && (c.loc_flags[bidx] & LF_MUT) != 0 {
+                chk_hole_add(mut c, bidx, fsym, st, en)
+                return
+            }
+        }
+    }
     if g_n_kind[e] == NK_PATH {
         let nsym: i64 = g_n_sym0[e]
         let idx = loc_find_sym(mut c, nsym)
@@ -5732,6 +6050,7 @@ fn check_block_with_void(mut c: ChkCtx, blk: i64, discard_tail: bool) -> i64 {
     }
     if !expr_always_exits(blk) {
         chk_check_unconsumed_must(mut c, mark, c.loc_flags.len(), g_n_start[blk], g_n_end[blk])
+        chk_hole_check_exit(mut c, mark, c.loc_flags.len(), g_n_start[blk], g_n_end[blk])
     }
     c.cur_blk_depth -= 1
     loc_truncate(mut c, mark)
@@ -5878,6 +6197,19 @@ fn check_stmt(mut c: ChkCtx, st_id: i64) {
                 init_ty, init_tnode, init_tup, init_ity, init_e, st_id,
                 "type mismatch: ", g_n_start[st_id], g_n_end[st_id]
             )
+            chk_check_callable_qual(mut c, ty_node, init_e, init_prov, g_n_start[st_id], g_n_end[st_id])
+            if g_n_kind[ty_node] == NK_TY_FN && (g_n_i3[ty_node] & FN_QUAL_ONCE) != 0 {
+                fl = fl | LF_ONCE_FN
+            }
+        }
+        let decl_prov = chk_resolve_decl_prov_in_scope(mut c, ty_node)
+        if decl_prov != 0 && init_prov != 0 && !chk_prov_is_subset(mut c, init_prov, decl_prov) {
+            c_diag_error(mut c,
+                "provenance_mismatch",
+                "initializer provenance does not match declared `of(...)` provenance",
+                g_n_start[st_id], g_n_end[st_id],
+                "allocate from the matching arena or widen the `of(...)` provenance clause"
+            )
         }
         let final_ty = if decl_ty != TY_ANY { decl_ty } else { init_ty }
         var final_tn = chk_tname_from_type_node(mut c, ty_node)
@@ -5990,7 +6322,9 @@ fn check_stmt(mut c: ChkCtx, st_id: i64) {
             return
         }
         let is_use_bind = g_n_sym1[st_id] == 1
-        if !is_use_bind && !decl_is_ref && (fl & LF_BORROWED) == 0 && chk_is_must_tnode(final_tnode) {
+        let is_must_vec = final_tn == SYM_VEC && chk_vec_has_must_elem(mut c, ty_node, init_e)
+        if is_must_vec { fl = fl | LF_MUST_ELEM }
+        if !is_use_bind && !decl_is_ref && (fl & LF_BORROWED) == 0 && (chk_is_must_tnode(final_tnode) || is_must_vec) {
             if bsym <= 0 || bsym == SYM_UNDERSCORE {
                 c_diag_error(mut c,
                     "unconsumed_must",
@@ -6002,7 +6336,7 @@ fn check_stmt(mut c: ChkCtx, st_id: i64) {
                 fl = fl | LF_MUST_LIVE
             }
         }
-        if init_e >= 0 && g_n_kind[init_e] == NK_PATH && chk_is_must_tnode(final_tnode) {
+        if init_e >= 0 && g_n_kind[init_e] == NK_PATH && (chk_is_must_tnode(final_tnode) || is_must_vec) {
             chk_consume_must_expr(mut c, init_e)
         }
         if pat_node >= 0 && g_n_kind[pat_node] == NK_PAT_TUPLE {
@@ -6010,6 +6344,7 @@ fn check_stmt(mut c: ChkCtx, st_id: i64) {
         } else if bsym > 0 {
             loc_push_full(mut c, bsym, fl, prov, 0, len_of, cval, final_ty, final_tn, final_tnode, final_tup, final_ity, decl_refine)
             let lidx = c.loc_flags.len() - 1
+            if decl_prov != 0 { c.loc_decl_prov[lidx] = decl_prov }
             if init_arena > 0 { c.loc_arena_src[lidx] = init_arena }
             else if c.cur_arena_depth > 0 && chk_is_arena_alloc_type(final_ty, final_tn, final_tnode, final_tup) && init_e >= 0 && g_n_kind[init_e] != NK_PATH {
                 c.loc_arena_src[lidx] = c.cur_arena_depth
@@ -6021,6 +6356,7 @@ fn check_stmt(mut c: ChkCtx, st_id: i64) {
                 var ve_ty = chk_vec_elem_ty_from_type(mut c, ty_node)
                 if ve_ty == TY_ANY { ve_ty = chk_vec_elem_ty_from_init(mut c, init_e) }
                 c.loc_velem[lidx] = ve_ty
+                c.loc_velem_tnode[lidx] = chk_vec_elem_tnode(mut c, ty_node, init_e)
                 if ve_ty != TY_ANY { c.fn_has_velem = 1 }
                 else if ty_node < 0 { c.loc_stmt_id[lidx] = st_id }
             }
@@ -6045,9 +6381,16 @@ fn check_stmt(mut c: ChkCtx, st_id: i64) {
     if k == NK_STMT_DEFER {
         let is_use_close = (g_n_i1[st_id] & 2) != 0
         let saved_uc = c.in_use_close
+        let saved_holes = c.hole_loc.len()
         if is_use_close { c.in_use_close = 1 }
         let _ = check_expr(mut c, g_n_i0[st_id], true)
         c.in_use_close = saved_uc
+        while c.hole_loc.len() > saved_holes {
+            let _ = c.hole_loc.pop()
+            let _ = c.hole_fsym.pop()
+            let _ = c.hole_st.pop()
+            let _ = c.hole_en.pop()
+        }
         return
     }
     if k == NK_STMT_CHECK {
@@ -6306,6 +6649,9 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             if (fl & LF_MOVED) != 0 {
                 c_diag_error(mut c, "use_after_move", str.concat("use of moved value `", str.concat(c_sym_str(c, nsym), "`")), g_n_start[e], g_n_end[e], "")
             }
+            if c.suppress_hole_path == 0 {
+                chk_hole_check_whole(mut c, idx, g_n_start[e], g_n_end[e])
+            }
             let lty: i64 = c.loc_ty[idx]
             let ltn: i64 = c.loc_tname[idx]
             let ltnode: i64 = c.loc_tnode[idx]
@@ -6463,8 +6809,15 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             rprov = c.last_prov
             rarena = c.last_arena
         }
+        var op_mfn: i64 = -1
+        if lt == TY_NAMED && ltn > 0 {
+            let oms = chk_op_method_sym(op)
+            if oms > 0 {
+                op_mfn = if ltnode >= 1 { chk_impl_method_by_tnode(ltnode, oms) } else { chk_impl_method(mut c, ltn, oms) }
+            }
+        }
         if op == BOP_ADD {
-            if lt != TY_ANY && rt != TY_ANY && lt != TY_SIMD && rt != TY_SIMD {
+            if op_mfn < 0 && lt != TY_ANY && rt != TY_ANY && lt != TY_SIMD && rt != TY_SIMD {
                 let both_str = lt == TY_STR && rt == TY_STR
                 let both_num = (lt == TY_INT || lt == TY_FLOAT) && (rt == TY_INT || rt == TY_FLOAT)
                 if !both_str && !both_num {
@@ -6472,16 +6825,36 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 }
             }
         } else if op == BOP_SUB || op == BOP_MUL || op == BOP_DIV || op == BOP_MOD {
-            if lt != TY_SIMD && rt != TY_SIMD &&
+            if op_mfn < 0 && lt != TY_SIMD && rt != TY_SIMD &&
                 ((lt != TY_ANY && lt != TY_INT && lt != TY_FLOAT) || (rt != TY_ANY && rt != TY_INT && rt != TY_FLOAT))
             {
                 c_diag_error(mut c, "type_mismatch", str.concat("arithmetic operator requires numeric operands, found `", str.concat(chk_ty_label(lt), str.concat("` and `", str.concat(chk_ty_label(rt), "`")))), g_n_start[e], g_n_end[e], "")
             }
-            if (op == BOP_DIV || op == BOP_MOD) && is_expr_nonzero(mut c, rhs) {
+            if op_mfn < 0 && (op == BOP_DIV || op == BOP_MOD) && is_expr_nonzero(mut c, rhs) {
                 c.out_proved_div0.push(ast_span_key(e))
             }
         }
         if op == BOP_COALESCE {
+            if ltnode >= 1 && g_n_kind[ltnode - 1] == NK_ENUM {
+                let en_n = ltnode - 1
+                if ast_clen(en_n) == 2 {
+                    let v0 = ast_child(en_n, 0)
+                    let v1 = ast_child(en_n, 1)
+                    if g_n_kind[v0] == NK_VARIANT && g_n_i0[v0] == 0 && g_n_kind[v1] == NK_VARIANT && g_n_i0[v1] == 1 && ast_clen(v1) >= 1 {
+                        let fty: i64 = g_n_i0[ast_child(v1, 0)]
+                        c.last_tn = chk_tname_from_type_node(mut c, fty)
+                        let edef = chk_resolve_type_path_def(mut c, fty)
+                        c.last_tnode = if edef >= 0 { edef + 1 } else { 0 }
+                        c.last_tup = 0
+                        c.last_ity = if fty >= 0 && g_n_kind[fty] == NK_TY_PATH { chk_ity_from_sym(g_n_sym1[fty]) } else { 0 }
+                        c.last_prov = prov_union(mut c, lprov, rprov)
+                        c.last_arena = if larena > rarena { larena } else { rarena }
+                        c.last_is_ref_val = 0
+                        c.last_is_mut = 0
+                        return chk_ty_from_type_node(mut c, fty)
+                    }
+                }
+            }
             c.last_tn = if (sym_flags(ltn) & SYMF_SIMD) != 0 { ltn } else { rtn }
             c.last_tnode = ltnode
             c.last_tup = ltup
@@ -6502,6 +6875,21 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             c.last_is_ref_val = 0
             c.last_is_mut = 0
             return TY_BOOL
+        }
+        if op_mfn >= 0 {
+            let rty_n: i64 = g_n_i1[op_mfn]
+            let ret_ty = if rty_n >= 0 { chk_ty_from_type_node(mut c, rty_n) } else { TY_NAMED }
+            let ret_tn = if rty_n >= 0 { chk_tname_from_type_node(mut c, rty_n) } else { ltn }
+            c.last_tn = if ret_tn > 0 { ret_tn } else { ltn }
+            c.last_tnode = if rty_n >= 0 { chk_resolve_type_path_def(mut c, rty_n) + 1 } else { ltnode }
+            if c.last_tnode < 1 { c.last_tnode = ltnode }
+            c.last_tup = 0
+            c.last_ity = 0
+            c.last_prov = 0
+            c.last_arena = 0
+            c.last_is_ref_val = 0
+            c.last_is_mut = 0
+            return ret_ty
         }
         c.last_tn = if (sym_flags(ltn) & SYMF_SIMD) != 0 { ltn } else { rtn }
         c.last_tnode = 0
@@ -6532,12 +6920,55 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             let _ = check_expr(mut c, idx_e, false)
             return TY_ANY
         }
-        let _ = check_expr(mut c, base, false)
+        let base_ty = check_expr(mut c, base, false)
         let b_tn = c.last_tn
+        let b_tnode = c.last_tnode
         let b_prov = c.last_prov
         let b_arena = c.last_arena
         let b_is_mut = c.last_is_mut
         let _ = check_expr(mut c, idx_e, false)
+        if idx_e >= 0 && g_n_kind[idx_e] == NK_RANGE {
+            c.last_tn = 0
+            c.last_tnode = 0
+            c.last_tup = 0
+            c.last_ity = 0
+            c.last_is_ref_val = 0
+            c.last_is_mut = 0
+            c.last_prov = 0
+            c.last_arena = 0
+            if base_ty == TY_STR { return TY_STR }
+            if b_tn == SYM_BYTES {
+                c.last_tn = SYM_BYTES
+                return TY_NAMED
+            }
+            if b_tn > 0 {
+                let sfn = if b_tnode >= 1 { chk_impl_method_by_tnode(b_tnode, SYM_SLICE) } else { chk_impl_method(mut c, b_tn, SYM_SLICE) }
+                if sfn >= 0 && g_n_i1[sfn] >= 0 {
+                    let rty_n: i64 = g_n_i1[sfn]
+                    c.last_tn = chk_tname_from_type_node(mut c, rty_n)
+                    let rdef = chk_resolve_type_path_def(mut c, rty_n)
+                    if rdef >= 0 { c.last_tnode = rdef + 1 }
+                    return chk_ty_from_type_node(mut c, rty_n)
+                }
+            }
+            return TY_ANY
+        }
+        if base_ty == TY_NAMED && b_tn > 0 {
+            let ifn = if b_tnode >= 1 { chk_impl_method_by_tnode(b_tnode, SYM_INDEX) } else { chk_impl_method(mut c, b_tn, SYM_INDEX) }
+            if ifn >= 0 {
+                let rty_n: i64 = g_n_i1[ifn]
+                c.last_tn = if rty_n >= 0 { chk_tname_from_type_node(mut c, rty_n) } else { 0 }
+                let rdef = if rty_n >= 0 { chk_resolve_type_path_def(mut c, rty_n) } else { -1 }
+                c.last_tnode = if rdef >= 0 { rdef + 1 } else { 0 }
+                c.last_tup = 0
+                c.last_ity = if rty_n >= 0 && g_n_kind[rty_n] == NK_TY_PATH { chk_ity_from_sym(g_n_sym1[rty_n]) } else { 0 }
+                c.last_is_ref_val = 0
+                c.last_is_mut = 0
+                c.last_prov = b_prov
+                c.last_arena = b_arena
+                return if rty_n >= 0 { chk_ty_from_type_node(mut c, rty_n) } else { TY_ANY }
+            }
+        }
         try_prove_index(mut c, e, base, idx_e)
         c.last_tn = 0
         c.last_tnode = 0
@@ -6642,6 +7073,15 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                             "declare the value in the outer scope or clone it"
                         )
                     } else if vprov != 0 {
+                        let dprov = c.loc_decl_prov[tidx]
+                        if dprov != 0 && !chk_prov_is_subset(mut c, vprov, dprov) {
+                            c_diag_error(mut c,
+                                "provenance_mismatch",
+                                str.concat("cannot assign value with incompatible provenance into `", str.concat(c_sym_str(c, trs), "`")),
+                                g_n_start[e], g_n_end[e],
+                                "allocate from the matching arena or declare compatible `of(...)` provenance"
+                            )
+                        }
                         c.loc_prov[tidx] = prov_union(mut c, c.loc_prov[tidx], vprov)
                         c.loc_flags[tidx] = c.loc_flags[tidx] | LF_BORROWED
                     }
@@ -6766,7 +7206,16 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 }
             }
         } else {
+            let is_field_refill = target >= 0 && g_n_kind[target] == NK_FIELD_ACCESS && aop == AOP_ASSIGN &&
+                g_n_i0[target] >= 0 && g_n_kind[g_n_i0[target]] == NK_PATH
+            let saved_shp = c.suppress_hole_path
+            if is_field_refill {
+                let bidx_r = loc_find_sym(mut c, g_n_sym0[g_n_i0[target]])
+                if bidx_r >= 0 { chk_hole_clear(mut c, bidx_r, g_n_sym0[target]) }
+                c.suppress_hole_path = 1
+            }
             let tt = check_expr(mut c, target, false)
+            c.suppress_hole_path = saved_shp
             let ttnode = c.last_tnode
             let ttup = c.last_tup
             let tity = c.last_ity
@@ -6820,6 +7269,10 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             } else if loc_find_sym(mut c, csym) >= 0 {
                 is_known_callable = true
                 let _ = check_expr(mut c, callee, false)
+                let cidx = loc_find_sym(mut c, csym)
+                if cidx >= 0 && (c.loc_flags[cidx] & LF_ONCE_FN) != 0 {
+                    c.loc_flags[cidx] = c.loc_flags[cidx] | LF_MOVED
+                }
             } else {
                 let sym = c_resolve_local_sym(mut c, c.cur_mod, csym)
                 if sym >= 0 {
@@ -6834,12 +7287,21 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 }
             }
             if !is_known_callable {
-                c_diag_error(mut c, 
-                    "undefined_function",
-                    str.concat("undefined function `", str.concat(c_sym_str(c, csym), "`")),
-                    g_n_start[e], g_n_end[e],
-                    "define it or import it with `use`"
-                )
+                if csym == SYM_RESUME {
+                    c_diag_error(mut c,
+                        "resume_outside_ctl",
+                        "`resume(...)` can only be called inside a `ctl` algebraic effect handler arm",
+                        g_n_start[e], g_n_end[e],
+                        "define a `ctl fn` operation in an `effect` and handle it with `handle { ... } with Eff { ctl fn op(...) { ... resume(val) } }`"
+                    )
+                } else {
+                    c_diag_error(mut c, 
+                        "undefined_function",
+                        str.concat("undefined function `", str.concat(c_sym_str(c, csym), "`")),
+                        g_n_start[e], g_n_end[e],
+                        "define it or import it with `use`"
+                    )
+                }
             }
         } else {
             let _ = check_expr(mut c, callee, false)
@@ -6950,6 +7412,7 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             c.cl_hint_p1_ty = sht1
             c.in_sync_lock = saved_sync_lock
             if param_ty_node >= 0 {
+                chk_check_callable_qual(mut c, param_ty_node, aval, c.last_prov, g_n_start[aval], g_n_end[aval])
                 let ptk: i64 = g_n_kind[param_ty_node]
                 let pty_c = chk_ty_from_type_node(mut c, param_ty_node)
                 let p_may_alias = g_chk_has_alias != 0 && ptk == NK_TY_PATH && (sym_flags(g_n_sym1[param_ty_node]) & SYMF_PRIM_ANY) == 0
@@ -7170,6 +7633,32 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             }
         }
 
+        // Honest lossless primitive widening: `T.from(x)` on integer/float primitive types
+        if recv >= 0 && g_n_kind[recv] == NK_PATH && loc_find_sym(mut c, g_n_sym0[recv]) < 0 && msym == SYM_FROM && nargs == 1 &&
+            ((sym_flags(g_n_sym0[recv]) & (SYMF_PRIM_INT | SYMF_PRIM_FLOAT)) != 0)
+        {
+            let p_sym: i64 = g_n_sym0[recv]
+            let a0: i64 = g_n_i0[ast_child(e, 0)]
+            let aty = check_expr(mut c, a0, false)
+            let aity = c.last_ity
+            if !chk_is_lossless_conv(p_sym, aty, aity) {
+                let ds = c_sym_str(c, p_sym)
+                c_diag_error(mut c,
+                    "lossy_conversion",
+                    str.concat("`", str.concat(ds, ".from(...)` requires a lossless widening conversion")),
+                    g_n_start[e], g_n_end[e],
+                    str.concat("use `", str.concat(ds, str.concat(".try_from(x)` for checked narrowing or `x.truncate[", str.concat(ds, "]()` for explicit truncation"))))
+                )
+            }
+            c.last_tn = 0
+            c.last_tnode = 0
+            c.last_tup = 0
+            c.last_ity = chk_ity_from_sym(p_sym)
+            c.last_prov = 0
+            c.last_arena = 0
+            return if (sym_flags(p_sym) & SYMF_PRIM_FLOAT) != 0 { TY_FLOAT } else { TY_INT }
+        }
+
         let recv_ty = check_expr(mut c, recv, false)
         let r_tn = c.last_tn
         let r_tnode = c.last_tnode
@@ -7182,6 +7671,30 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         var is_mod_call = false
         var recv_is_path = recv >= 0 && g_n_kind[recv] == NK_PATH
         var recv_sym: i64 = if recv_is_path { g_n_sym0[recv] } else { 0 }
+
+        // Explicit primitive conversion / wrapping / saturating methods
+        if (msym == SYM_TRUNCATE || msym == SYM_SATURATE || msym == SYM_BITCAST) && nargs == 0 && ast_targ_count(e) == 1 {
+            let tnode = ast_targ_at(e, 0)
+            let rty = chk_ty_from_type_node(mut c, tnode)
+            c.last_tn = 0
+            c.last_tnode = 0
+            c.last_tup = 0
+            c.last_ity = if g_n_kind[tnode] == NK_TY_PATH { chk_ity_from_sym(g_n_sym1[tnode]) } else { 0 }
+            c.last_prov = 0
+            c.last_arena = 0
+            return rty
+        }
+        if (msym == SYM_WRAPPING_ADD || msym == SYM_WRAPPING_SUB || msym == SYM_WRAPPING_MUL ||
+            msym == SYM_SATURATING_ADD || msym == SYM_SATURATING_SUB || msym == SYM_SATURATING_MUL) && nargs == 1
+        {
+            let _ = check_expr(mut c, g_n_i0[ast_child(e, 0)], false)
+            c.last_tn = 0
+            c.last_tnode = 0
+            c.last_tup = 0
+            c.last_prov = 0
+            c.last_arena = 0
+            return recv_ty
+        }
 
         // Enum variant payload construction: `E.Int(...)` or `mod.E.Int(...)`
         if recv_is_path && loc_find_sym(mut c, recv_sym) < 0 {
@@ -7369,7 +7882,19 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 dbm_invalidate_var(mut c, root_place_sym(recv))
                 mark_moved(mut c, recv, g_n_start[recv], g_n_end[recv])
             }
-        } else if !is_mod_call && !is_ui_handle && !is_readonly_overload && !is_auto_close && recv_ty != TY_SIMD &&
+        } else if !is_mod_call && r_tn == SYM_VEC && (msym == SYM_CLEAR || str.eq(c_sym_str(c, msym), "truncate")) {
+            let rrs = root_place_sym(recv)
+            let rli = if rrs > 0 { loc_find_sym(mut c, rrs) } else { -1 }
+            if rli >= 0 && (c.loc_flags[rli] & LF_MUST_ELEM) != 0 {
+                c_diag_error(mut c,
+                    "cannot_drop_must",
+                    str.concat("cannot call `.clear()` / `.truncate()` on `Vec` containing linear `must` elements (`", str.concat(c_sym_str(c, rrs), "`)")),
+                    g_n_start[e], g_n_end[e],
+                    "consume elements explicitly with `.pop()` or `for take x in vec { ... }`"
+                )
+            }
+        }
+        if !is_user_take_self && !is_mod_call && !is_ui_handle && !is_readonly_overload && !is_auto_close && recv_ty != TY_SIMD &&
             ((mfl & SYMF_MUTATING_MTH) != 0 || is_user_mut_self)
         {
             if r_is_ref != 0 && r_is_mut == 0 {
@@ -7535,6 +8060,7 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             c.cl_hint_p1_ty = sht1
             c.in_sync_lock = saved_sync_lock
             if param_ty_node >= 0 {
+                chk_check_callable_qual(mut c, param_ty_node, aval, aprov, g_n_start[aval], g_n_end[aval])
                 let ptk: i64 = g_n_kind[param_ty_node]
                 let pty_m = chk_ty_from_type_node(mut c, param_ty_node)
                 let p_may_alias = g_chk_has_alias != 0 && ptk == NK_TY_PATH && (sym_flags(g_n_sym1[param_ty_node]) & SYMF_PRIM_ANY) == 0
@@ -7851,7 +8377,7 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 c.last_is_mut = 0
                 return TY_NAMED
             }
-            if recv_sym == SYM_ARENA && msym == SYM_NEW {
+            if recv_sym == SYM_ARENA && (msym == SYM_NEW || msym == SYM_WITH_CAPACITY) {
                 c.last_tn = SYM_ARENA
                 c.last_tnode = 0 - SYM_ARENA - 100
                 c.last_prov = 0
@@ -7902,6 +8428,48 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 return TY_NAMED
             }
         }
+        if !is_mod_call && r_tn == SYM_ARENA {
+            let am = c_sym_str(c, msym)
+            if str.eq(am, "reset") {
+                check_place_mutable(mut c, recv, g_n_start[recv], g_n_end[recv])
+                check_active_borrows(mut c, recv, false, g_n_start[recv], g_n_end[recv])
+                c.last_tn = 0; c.last_tnode = 0; c.last_tup = 0; c.last_ity = 0; c.last_prov = 0; c.last_arena = 0; c.last_is_ref_val = 0; c.last_is_mut = 0
+                return TY_ANY
+            }
+            if str.eq(am, "bytes_used") {
+                c.last_tn = 0; c.last_tnode = 0; c.last_tup = 0; c.last_ity = 0; c.last_prov = 0; c.last_arena = 0; c.last_is_ref_val = 0; c.last_is_mut = 0
+                return TY_INT
+            }
+            if str.eq(am, "alloc_raw") {
+                let aprov_a = chk_arg_borrow_origin(mut c, recv, r_prov)
+                c.last_tn = 0; c.last_tnode = 0; c.last_tup = 0; c.last_ity = 0
+                c.last_prov = aprov_a
+                c.last_arena = 0
+                c.last_is_ref_val = 1
+                c.last_is_mut = 0
+                return TY_INT
+            }
+            if str.eq(am, "alloc") && nargs == 1 {
+                let aprov_a = chk_arg_borrow_origin(mut c, recv, r_prov)
+                let a0 = g_n_i0[ast_child(e, 0)]
+                let a0_ty = chk_infer_expr_ty(mut c, a0)
+                let a0_tn = chk_infer_expr_tname(mut c, a0)
+                var a0_tnode: i64 = TNODE_NONE
+                if a0_tn > 0 {
+                    let sd = chk_resolve_struct_node(mut c, a0_tn)
+                    if sd >= 0 { a0_tnode = sd + 1 }
+                }
+                c.last_tn = a0_tn
+                c.last_tnode = a0_tnode
+                c.last_tup = 0
+                c.last_ity = 0
+                c.last_prov = aprov_a
+                c.last_arena = 0
+                c.last_is_ref_val = 1
+                c.last_is_mut = 0
+                return if a0_tnode >= 1 { TY_NAMED } else { a0_ty }
+            }
+        }
         let ret_tn = chk_method_ret_tname(mut c, recv, msym, r_tn)
         c.last_tn = ret_tn
         c.last_tnode = if ret_tn > 0 && chk_is_ambient_builtin_sym(ret_tn) { 0 - ret_tn - 100 } else { TNODE_NONE }
@@ -7917,7 +8485,14 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
     if k == NK_FIELD_ACCESS {
         let base: i64 = g_n_i0[e]
         let fsym: i64 = g_n_sym0[e]
+        let saved_shp_fa = c.suppress_hole_path
+        if base >= 0 && g_n_kind[base] == NK_PATH { c.suppress_hole_path = 1 }
         let _ = check_expr(mut c, base, false)
+        c.suppress_hole_path = saved_shp_fa
+        if base >= 0 && g_n_kind[base] == NK_PATH && c.hole_loc.len() > 0 && saved_shp_fa == 0 {
+            let bidx_fa = loc_find_sym(mut c, g_n_sym0[base])
+            if bidx_fa >= 0 { chk_hole_check_field(mut c, bidx_fa, fsym, g_n_start[e], g_n_end[e]) }
+        }
         let base_tn = c.last_tn
         let base_tnode = c.last_tnode
         let base_tup = c.last_tup
@@ -8154,6 +8729,24 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             c.last_prov = if op == UOP_TAKE { 0 } else { iprov }
             c.last_arena = iarena
             c.last_is_mut = if op == UOP_MUT { 1 } else { 0 }
+        } else if op == UOP_NEG && it == TY_NAMED && itn > 0 {
+            let nfn = if itnode >= 1 { chk_impl_method_by_tnode(itnode, SYM_NEG) } else { chk_impl_method(mut c, itn, SYM_NEG) }
+            if nfn >= 0 {
+                let rty_n: i64 = g_n_i1[nfn]
+                c.last_tn = if rty_n >= 0 { chk_tname_from_type_node(mut c, rty_n) } else { itn }
+                c.last_tnode = itnode
+                c.last_tup = 0
+                c.last_ity = 0
+                c.last_prov = 0
+                c.last_arena = 0
+                return if rty_n >= 0 { chk_ty_from_type_node(mut c, rty_n) } else { TY_NAMED }
+            }
+            c.last_tn = 0
+            c.last_tnode = 0
+            c.last_tup = 0
+            c.last_ity = 0
+            c.last_prov = 0
+            c.last_arena = 0
         } else {
             c.last_tn = 0
             c.last_tnode = 0
@@ -8190,11 +8783,42 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         }
         apply_dbm_guard(mut c, cond)
         bind_condition_locals(mut c, cond)
+        // Polonius CFG-aware branch loan liveness: when active refs exist and `then_b`
+        // unconditionally exits (or is mutually exclusive with `else_e`), compute the
+        // branch-local last-use so fall-through/sibling uses do not falsely block mutations!
+        let then_exits_pre = expr_always_exits(then_b)
+        var pol_idx = Vec[i64].new()
+        var pol_old_lu = Vec[i64].new()
+        if c.active_ref_count > 0 && (then_exits_pre || else_e >= 0) {
+            var pi: i64 = 0
+            while pi < nloc {
+                if (c.loc_flags[pi] & LF_REF) != 0 {
+                    let old_lu: i64 = c.loc_last_use[pi]
+                    if then_exits_pre {
+                        pol_idx.push(pi)
+                        pol_old_lu.push(old_lu)
+                        c.loc_last_use[pi] = find_last_use_after(then_b, c.loc_sym[pi], c.loc_decl_end[pi])
+                    } else if else_e >= 0 && old_lu >= g_n_start[else_e] && old_lu <= g_n_end[else_e] {
+                        pol_idx.push(pi)
+                        pol_old_lu.push(old_lu)
+                        let lu_then = find_last_use_after(then_b, c.loc_sym[pi], c.loc_decl_end[pi])
+                        let lu_after = find_last_use_after(c.cur_fn_body, c.loc_sym[pi], g_n_end[e])
+                        c.loc_last_use[pi] = if lu_after > lu_then { lu_after } else { lu_then }
+                    }
+                }
+                pi += 1
+            }
+        }
         if else_e >= 0 {
             c.checking_tail = is_tail
             c.in_ret_pos = in_ret
         }
         let then_ty = check_block_with_void(mut c, then_b, discarded)
+        var pri: i64 = 0
+        while pri < pol_idx.len() {
+            c.loc_last_use[pol_idx[pri]] = pol_old_lu[pri]
+            pri += 1
+        }
         c.checking_tail = 0
         c.in_ret_pos = 0
         let then_tn = c.last_tn
@@ -8258,9 +8882,28 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         var else_is_mut: i64 = 0
         if else_e >= 0 {
             apply_dbm_neg_guard(mut c, cond)
+            let else_exits_pre = expr_always_exits(else_e)
+            var epol_idx = Vec[i64].new()
+            var epol_old_lu = Vec[i64].new()
+            if c.active_ref_count > 0 && else_exits_pre {
+                var epi: i64 = 0
+                while epi < nloc {
+                    if (c.loc_flags[epi] & LF_REF) != 0 {
+                        epol_idx.push(epi)
+                        epol_old_lu.push(c.loc_last_use[epi])
+                        c.loc_last_use[epi] = find_last_use_after(else_e, c.loc_sym[epi], c.loc_decl_end[epi])
+                    }
+                    epi += 1
+                }
+            }
             c.checking_tail = is_tail
             c.in_ret_pos = in_ret
             else_ty = check_expr(mut c, else_e, discarded)
+            var epri: i64 = 0
+            while epri < epol_idx.len() {
+                c.loc_last_use[epol_idx[epri]] = epol_old_lu[epri]
+                epri += 1
+            }
             c.checking_tail = 0
             c.in_ret_pos = 0
             else_tn = c.last_tn
@@ -8368,6 +9011,7 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             }
         }
         chk_check_unconsumed_must(mut c, 0, c.loc_flags.len(), g_n_start[e], g_n_end[e])
+        chk_hole_check_exit(mut c, 0, c.loc_flags.len(), g_n_start[e], g_n_end[e])
         c.last_tn = 0
         c.last_tnode = 0
         c.last_tup = 0
@@ -8453,11 +9097,17 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         let iter_e: i64 = g_n_i0[e]
         let body: i64 = g_n_i1[e]
         let vsym: i64 = g_n_sym0[e]
-        let _ = check_expr(mut c, iter_e, false)
+        let iter_ty = check_expr(mut c, iter_e, false)
+        let iter_tn = c.last_tn
+        let iter_tnode = c.last_tnode
         let mark = c.loc_flags.len()
         var fl: i64 = 0
         var lt_vec: i64 = 0
+        var elem_ty: i64 = TY_ANY
+        var elem_tn: i64 = 0
+        var elem_tnode: i64 = 0
         if iter_e >= 0 && g_n_kind[iter_e] == NK_RANGE {
+            elem_ty = TY_INT
             let rlo: i64 = g_n_i0[iter_e]
             let rhi: i64 = g_n_i1[iter_e]
             let incl: i64 = g_n_i2[iter_e]
@@ -8472,12 +9122,57 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                     fl = fl | LF_SAFE_IDX
                 }
             }
+        } else if iter_ty == TY_NAMED && iter_tn > 0 {
+            let nfn = if iter_tnode >= 1 { chk_impl_method_by_tnode(iter_tnode, SYM_NEXT) } else { chk_impl_method(mut c, iter_tn, SYM_NEXT) }
+            if nfn >= 0 && g_n_i1[nfn] >= 0 {
+                let rdef = chk_resolve_type_path_def(mut c, g_n_i1[nfn])
+                if rdef >= 0 && g_n_kind[rdef] == NK_ENUM {
+                    var vi: i64 = 0
+                    while vi < ast_clen(rdef) {
+                        let v = ast_child(rdef, vi)
+                        if g_n_kind[v] == NK_VARIANT && g_n_i0[v] == 1 && ast_clen(v) >= 1 {
+                            let fty: i64 = g_n_i0[ast_child(v, 0)]
+                            elem_ty = chk_ty_from_type_node(mut c, fty)
+                            elem_tn = chk_tname_from_type_node(mut c, fty)
+                            let edef = chk_resolve_type_path_def(mut c, fty)
+                            if edef >= 0 { elem_tnode = edef + 1 }
+                            break
+                        }
+                        vi += 1
+                    }
+                }
+            }
         }
+        let is_for_take = g_ast_for_take.contains(e)
+        var take_must_elem = false
+        if iter_e >= 0 && g_n_kind[iter_e] == NK_PATH {
+            let vidx = loc_find_sym(mut c, g_n_sym0[iter_e])
+            if vidx >= 0 {
+                if elem_ty == TY_ANY && c.loc_velem_tnode[vidx] >= 1 {
+                    elem_ty = TY_NAMED
+                    elem_tnode = c.loc_velem_tnode[vidx]
+                    elem_tn = g_n_sym0[elem_tnode - 1]
+                }
+                if is_for_take {
+                    if (c.loc_flags[vidx] & LF_MUST_ELEM) != 0 { take_must_elem = true }
+                    c.loc_flags[vidx] = (c.loc_flags[vidx] | LF_MOVED) & ~LF_MUST_LIVE
+                }
+            }
+        }
+        if take_must_elem { fl = fl | LF_MUST_LIVE }
         loc_push(mut c, vsym, fl, 0, lt_vec, 0, 0)
+        if elem_ty != TY_ANY {
+            c.loc_ty[mark] = elem_ty
+            c.loc_tname[mark] = elem_tn
+            c.loc_tnode[mark] = elem_tnode
+        }
         if dbm_has_any_facts(mut c, mark + 1) { dbm_prescan_loop_mutations(mut c, body, mark + 1) }
         c.loop_starts.push(g_n_start[e])
         let _ = check_block(mut c, body)
         let _ = c.loop_starts.pop()
+        if take_must_elem {
+            chk_check_unconsumed_must(mut c, mark, mark + 1, g_n_start[e], g_n_end[e])
+        }
         loc_truncate(mut c, mark)
         c.last_tn = 0
         return TY_ANY
@@ -8495,6 +9190,9 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         if scrut_tnode >= 1 && g_n_kind[scrut_tnode - 1] == NK_ENUM {
             scrut_en = scrut_tnode - 1
             chk_check_enum_exhaustiveness(mut c, e, scrut_en)
+            if chk_is_must_tnode(scrut_tnode) {
+                chk_consume_must_expr(mut c, g_n_i0[e])
+            }
         }
         let nloc = c.loc_flags.len()
         let pre_mark = c.snap_fl.len()
@@ -8993,7 +9691,35 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         if dbm_has_any_facts(mut c, nloc) { dbm_prescan_loop_mutations(mut c, g_n_i0[e], nloc) }
         let mark = c.loc_flags.len()
         let bsym: i64 = g_n_sym0[e]
-        if bsym > 0 { loc_push(mut c, bsym, 0, 0, 0, 0, 0) }
+        if bsym > 0 {
+            loc_push(mut c, bsym, 0, 0, 0, 0, 0)
+            // Resolve error type from throwing callee in `g_n_i0[e]` so `catch { .Variant => ... }` checks exhaustively
+            var err_ty_n: i64 = -1
+            var ce: i64 = g_n_i0[e]
+            if ce >= 0 && g_n_kind[ce] == NK_TRY { ce = g_n_i0[ce] }
+            if ce >= 0 && g_n_kind[ce] == NK_CALL {
+                let cal: i64 = g_n_i0[ce]
+                if cal >= 0 && g_n_kind[cal] == NK_PATH {
+                    let sym = c_resolve_local_sym(mut c, c.cur_mod, g_n_sym0[cal])
+                    if sym >= 0 && g_n_kind[sym] == NK_FN { err_ty_n = g_n_i3[sym] }
+                }
+            } else if ce >= 0 && g_n_kind[ce] == NK_METHOD_CALL {
+                let r: i64 = g_n_i0[ce]
+                if r >= 0 && g_n_kind[r] == NK_PATH && loc_find_sym(mut c, g_n_sym0[r]) < 0 {
+                    let tmod = mod_resolve_alias_sym(c.cur_mod, g_n_sym0[r])
+                    if tmod >= 0 {
+                        let sym = c_resolve_member_sym(mut c, tmod, g_n_sym0[ce])
+                        if sym >= 0 && g_n_kind[sym] == NK_FN { err_ty_n = g_n_i3[sym] }
+                    }
+                }
+            }
+            if err_ty_n >= 0 {
+                c.loc_ty[mark] = chk_ty_from_type_node(mut c, err_ty_n)
+                c.loc_tname[mark] = chk_tname_from_type_node(mut c, err_ty_n)
+                let edef = chk_resolve_type_path_def(mut c, err_ty_n)
+                if edef >= 0 { c.loc_tnode[mark] = edef + 1 }
+            }
+        }
         let _ = check_expr(mut c, g_n_i1[e], false)
         let c_prov = c.last_prov
         let c_arena = c.last_arena
@@ -9224,8 +9950,35 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         var i: i64 = 0
         while i < nh {
             let h = ast_child(e, i)
-            let _ = check_expr(mut c, h, false)
+            var is_att_cap_h = false
             if g_n_kind[h] == NK_METHOD_CALL {
+                let hr: i64 = g_n_i0[h]
+                if hr >= 0 && g_n_kind[hr] == NK_PATH {
+                    let hrn = c_sym_str(c, g_n_sym0[hr])
+                    let hmn = c_sym_str(c, g_n_sym0[h])
+                    if (str.eq(hrn, "env") && str.eq(hmn, "allow_keys")) ||
+                       (str.eq(hrn, "proc") && str.eq(hmn, "allow_bins")) ||
+                       (str.eq(hrn, "net") && str.eq(hmn, "allow_hosts"))
+                    {
+                        is_att_cap_h = true
+                        var ai_h: i64 = 0
+                        while ai_h < ast_clen(h) {
+                            let _ = check_expr(mut c, g_n_i0[ast_child(h, ai_h)], false)
+                            ai_h += 1
+                        }
+                        if str.eq(hrn, "env") { c.active_with_effs.push(sym_intern_str("Env")) }
+                        else if str.eq(hrn, "proc") { c.active_with_effs.push(sym_intern_str("Process")) }
+                        else {
+                            c.active_with_effs.push(CS_NET_HTTP)
+                            c.active_with_effs.push(sym_intern_str("net.Tcp"))
+                        }
+                    }
+                }
+            }
+            if !is_att_cap_h {
+                let _ = check_expr(mut c, h, false)
+            }
+            if !is_att_cap_h && g_n_kind[h] == NK_METHOD_CALL {
                 let r: i64 = g_n_i0[h]
                 if r >= 0 && g_n_kind[r] == NK_PATH {
                     let rsym: i64 = g_n_sym0[r]
@@ -9236,9 +9989,9 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                             g_n_i0[ast_child(h, 1)] >= 0 && g_n_kind[g_n_i0[ast_child(h, 1)]] == NK_LIT_BOOL &&
                             g_n_i0[g_n_i0[ast_child(h, 1)]] != 0
                         if !is_ro_sd { c.active_with_effs.push(CS_FS_WRITE) }
-                    } else if rsym == SYM_TASK && g_n_sym0[h] == SYM_DETERMINISTIC {
+                    } else if rsym == SYM_TASK && (g_n_sym0[h] == SYM_DETERMINISTIC || g_n_sym0[h] == SYM_MULTI_THREAD) {
                         c.active_with_effs.push(SYM_TASK)
-                        c.active_with_effs.push(CS_CLOCK)
+                        if g_n_sym0[h] == SYM_DETERMINISTIC { c.active_with_effs.push(CS_CLOCK) }
                     } else {
                         c.active_with_effs.push(rsym)
                     }
@@ -9522,6 +10275,11 @@ fn check_fn_node(mut c: ChkCtx, f: i64, owner_sym: i64) {
     c.arena_loc_marks.clear()
     c.fn_has_velem = 0
     c.loop_starts.clear()
+    c.hole_loc.clear()
+    c.hole_fsym.clear()
+    c.hole_st.clear()
+    c.hole_en.clear()
+    c.suppress_hole_path = 0
 
     c.cur_fn_is_main_or_test = if c.cur_mod == 0 && g_n_sym0[f] == SYM_MAIN { 1 } else { 0 }
 
@@ -9593,6 +10351,7 @@ fn check_fn_node(mut c: ChkCtx, f: i64, owner_sym: i64) {
                 }
             }
             if g_n_i0[ch] == PM_TAKE && g_n_i2[ch] == 0 && !str.eq(c_sym_str(c, psym), "__dself") && chk_is_must_tnode(ptnode) { fl = fl | LF_MUST_LIVE }
+            if pty >= 0 && g_n_kind[pty] == NK_TY_FN && (g_n_i3[pty] & FN_QUAL_ONCE) != 0 { fl = fl | LF_ONCE_FN }
             loc_push_full(mut c, psym, fl, 0, 0, 0, 0, pt, ptn, ptnode, ptup, pity, prefine)
             if prefine >= 0 {
                 apply_dbm_guard_subst(mut c, g_n_i1[prefine], g_n_sym0[prefine], psym)
@@ -9603,6 +10362,7 @@ fn check_fn_node(mut c: ChkCtx, f: i64, owner_sym: i64) {
             }
             if ptn == SYM_VEC {
                 let pve = chk_vec_elem_ty_from_type(mut c, pty)
+                c.loc_velem_tnode[c.loc_flags.len() - 1] = chk_vec_elem_tnode(mut c, pty, -1)
                 if pve != TY_ANY {
                     c.loc_velem[c.loc_flags.len() - 1] = pve
                     c.fn_has_velem = 1
@@ -9713,6 +10473,7 @@ fn check_fn_node(mut c: ChkCtx, f: i64, owner_sym: i64) {
         }
         if !expr_always_exits(body) {
             chk_check_unconsumed_must(mut c, mark, c.loc_flags.len(), g_n_start[f], g_n_end[f])
+            chk_hole_check_exit(mut c, mark, c.loc_flags.len(), g_n_start[f], g_n_end[f])
         }
     }
     loc_truncate(mut c, mark)
@@ -9905,6 +10666,35 @@ pub fn check_module(mod_node: i64) -> i64 {
         let it = ast_child(mod_node, i)
         let k: i64 = g_n_kind[it]
         if k == NK_TYPE_ALIAS { g_chk_has_alias = 1 }
+        else if k == NK_EXTERN && g_chk_pkg_ffi_pol != FFI_POL_UNSPECIFIED && g_mod_is_std[g_n_mod[it]] == 0 {
+            let tier: i64 = g_n_i0[it]
+            let lib_sym: i64 = g_n_sym1[it]
+            let lib_name = if lib_sym > 0 { sym_str(lib_sym) } else { "" }
+            if g_chk_pkg_ffi_pol == FFI_POL_DENY {
+                diag_error(
+                    "ffi_policy_denied",
+                    "package.grace sets `ffi: .Deny`, forbidding all `extern` FFI declarations",
+                    g_n_start[it], g_n_end[it],
+                    "set `ffi: .SandboxWasm` for sandboxed Wasm FFI or `ffi: .TrustedNative([...])` for native FFI"
+                )
+            } else if g_chk_pkg_ffi_pol == FFI_POL_SANDBOX_WASM && tier != EXTERN_TIER_SANDBOX_WASM {
+                diag_error(
+                    "ffi_policy_denied",
+                    "package.grace restricts FFI to `FfiGrant.SandboxWasm`, but this `extern` block is not `extern (sandbox: wasm)`",
+                    g_n_start[it], g_n_end[it],
+                    "annotate with `extern (sandbox: wasm)` or grant `ffi: .TrustedNative([...])` in package.grace"
+                )
+            } else if g_chk_pkg_ffi_pol == FFI_POL_TRUSTED_NATIVE && tier != EXTERN_TIER_SANDBOX_WASM &&
+                      g_chk_pkg_ffi_libs.len() > 0 && str.len(lib_name) > 0 && !g_chk_pkg_ffi_libs.contains(lib_name)
+            {
+                diag_error(
+                    "ffi_policy_denied",
+                    str.concat("native FFI library `", str.concat(lib_name, "` is not in package.grace `TrustedNative` allowlist")),
+                    g_n_start[it], g_n_end[it],
+                    str.concat("add `\"", str.concat(lib_name, "\"` to `ffi: .TrustedNative([...])` in package.grace"))
+                )
+            }
+        }
         else if k == NK_ENUM {
             let mid: i64 = g_n_mod[it]
             let nv = ast_clen(it)

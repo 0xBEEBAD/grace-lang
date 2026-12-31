@@ -7,6 +7,8 @@ use std.fs
 use std.sys
 use std.crypto
 use std.collections.{Dict}
+use compiler.ast.{FFI_POL_UNSPECIFIED, FFI_POL_DENY, FFI_POL_SANDBOX_WASM, FFI_POL_TRUSTED_NATIVE}
+use compiler.incr_cache.{incr_blake3_str}
 use compiler.gmeta.*
 
 // ---------------------------------------------------------------------------
@@ -27,6 +29,143 @@ pub fn pkg_find_root(start_path: str) -> str with fs.Read {
         steps += 1
     }
     ""
+}
+
+/// Discovers the nearest enclosing `workspace.grace` root directory (or `""`).
+pub fn pkg_find_workspace_root(start_path: str) -> str with fs.Read {
+    var dir: str = if str.len(start_path) == 0 { sys.cwd() } else { fs.abs_path(start_path) }
+    if fs.is_file(dir) { dir = fs.path_parent(dir) }
+    var steps: i64 = 0
+    while str.len(dir) > 0 && steps < 16 {
+        if fs.is_file(fs.path_join(dir, "workspace.grace")) { return dir }
+        let parent = fs.path_parent(dir)
+        if str.len(parent) == 0 || str.eq(parent, dir) { break }
+        dir = parent
+        steps += 1
+    }
+    ""
+}
+
+/// Reads `members: ["pkg_a", "pkg_b"]` from `<ws_root>/workspace.grace`.
+pub fn pkg_read_workspace_members(ws_root: str) -> StrVec with fs.Read {
+    var out = StrVec.new()
+    if str.len(ws_root) == 0 { return out }
+    let wpath = fs.path_join(ws_root, "workspace.grace")
+    if !fs.is_file(wpath) { return out }
+    let lines = fs.read_text(wpath).lines()
+    var in_m = false
+    for ln in lines {
+        let tr = ln.trim()
+        var scan = ""
+        if !in_m && str.starts_with(tr, "members:") {
+            let lb = str.find(tr, "[")
+            if lb >= 0 { scan = str.slice(tr, lb + 1, str.len(tr)); in_m = true }
+        } else if in_m {
+            scan = tr
+        }
+        if in_m && str.len(scan) > 0 {
+            let rb = str.find(scan, "]")
+            let chunk = if rb >= 0 { str.slice(scan, 0, rb) } else { scan }
+            var pos: i64 = 0
+            while pos < str.len(chunk) {
+                let q1 = str.find_from(chunk, "\"", pos)
+                if q1 < 0 { break }
+                let q2 = str.find_from(chunk, "\"", q1 + 1)
+                if q2 < 0 { break }
+                let m = str.slice(chunk, q1 + 1, q2)
+                if str.len(m) > 0 { out.push(m) }
+                pos = q2 + 1
+            }
+            if rb >= 0 { in_m = false }
+        }
+    }
+    out
+}
+
+/// Reads top-level `ffi: .Deny | .SandboxWasm | .TrustedNative([...])` from `<pkg_root>/package.grace`.
+pub fn pkg_read_ffi_policy(pkg_root: str, mut trusted_libs: StrVec) -> i64 with fs.Read {
+    if str.len(pkg_root) == 0 { return FFI_POL_UNSPECIFIED }
+    let mpath = fs.path_join(pkg_root, "package.grace")
+    if !fs.is_file(mpath) { return FFI_POL_UNSPECIFIED }
+    let lines = fs.read_text(mpath).lines()
+    var in_deps = false
+    for ln in lines {
+        var tr = ln.trim()
+        let cpos = str.find(tr, "//")
+        if cpos >= 0 { tr = str.trim(str.slice(tr, 0, cpos)) }
+        if str.len(tr) == 0 { continue }
+        if str.starts_with(tr, "deps:") { in_deps = true; continue }
+        if in_deps {
+            if str.eq(tr, "}") { in_deps = false }
+            continue
+        }
+        if str.starts_with(tr, "ffi:") {
+            if str.contains(tr, "Deny") { return FFI_POL_DENY }
+            if str.contains(tr, "SandboxWasm") { return FFI_POL_SANDBOX_WASM }
+            if str.contains(tr, "TrustedNative") {
+                let lb = str.find(tr, "[")
+                let rb = str.find(tr, "]")
+                if lb >= 0 && rb > lb {
+                    let chunk = str.slice(tr, lb + 1, rb)
+                    var pos: i64 = 0
+                    while pos < str.len(chunk) {
+                        let q1 = str.find_from(chunk, "\"", pos)
+                        if q1 < 0 { break }
+                        let q2 = str.find_from(chunk, "\"", q1 + 1)
+                        if q2 < 0 { break }
+                        let lb_nm = str.slice(chunk, q1 + 1, q2)
+                        if str.len(lb_nm) > 0 { trusted_libs.push(lb_nm) }
+                        pos = q2 + 1
+                    }
+                }
+                return FFI_POL_TRUSTED_NATIVE
+            }
+        }
+    }
+    FFI_POL_UNSPECIFIED
+}
+
+/// Reads per-dependency capability & FFI grants (`Dep { ..., caps: [...], ffi: ... }`).
+pub fn pkg_read_dep_grants(pkg_root: str, mut aliases: StrVec, mut caps_csv: StrVec, mut ffi_tiers: StrVec) with fs.Read {
+    if str.len(pkg_root) == 0 { return }
+    let mpath = fs.path_join(pkg_root, "package.grace")
+    if !fs.is_file(mpath) { return }
+    let lines = fs.read_text(mpath).lines()
+    var in_deps = false
+    for ln in lines {
+        let tr = ln.trim()
+        if str.starts_with(tr, "//") || str.len(tr) == 0 { continue }
+        if !in_deps {
+            if str.starts_with(tr, "deps:") && str.find(tr, "{") >= 0 { in_deps = true }
+            continue
+        }
+        if str.starts_with(tr, "}") { in_deps = false; continue }
+        if !str.starts_with(tr, "\"") { continue }
+        let q2 = str.find_from(tr, "\"", 1)
+        if q2 <= 1 { continue }
+        let al = str.slice(tr, 1, q2)
+        let bp = str.find_from(tr, "{", q2)
+        if bp < 0 { continue }
+        let body = str.slice(tr, bp, str.len(tr))
+        var cstr = ""
+        let cp = str.find(body, "caps:")
+        if cp >= 0 {
+            let lb = str.find_from(body, "[", cp)
+            let rb = if lb >= 0 { str.find_from(body, "]", lb) } else { -1 }
+            if lb >= 0 && rb > lb { cstr = str.trim(str.slice(body, lb + 1, rb)) }
+        }
+        var fstr = "Deny"
+        let fp = str.find(body, "ffi:")
+        if fp >= 0 {
+            let rest = str.slice(body, fp + 4, str.len(body))
+            if str.contains(rest, "TrustedNative") { fstr = "TrustedNative" }
+            else if str.contains(rest, "SandboxWasm") { fstr = "SandboxWasm" }
+            else if str.contains(rest, "Deny") { fstr = "Deny" }
+        }
+        aliases.push(al)
+        caps_csv.push(cstr)
+        ffi_tiers.push(fstr)
+    }
 }
 
 fn pkg_extract_quoted_field(line: str, key: str) -> str {
@@ -639,16 +778,44 @@ fn pkg_remove_manifest_dep(pkg_root: str, alias: str) -> bool with fs.Read + fs.
 pub fn cmd_pkg_new(argc: i64) -> i64 with fs.Write {
     var name: str = ""
     var is_lib = false
+    var is_ws = false
     var i: i64 = 2
     while i < argc {
         let a = sys.arg(i)
         if str.eq(a, "--lib") { is_lib = true }
+        else if str.eq(a, "--workspace") { is_ws = true }
         else if !str.starts_with(a, "-") && str.len(name) == 0 { name = a }
         i += 1
     }
     if str.len(name) == 0 {
-        io.eprintln("usage: grace new [--lib] <name>")
+        io.eprintln("usage: grace new [--lib|--workspace] <name>")
         return 1
+    }
+    if is_ws {
+        let app_src = fs.path_join(name, "crates/app/src")
+        let lib_src = fs.path_join(name, "crates/core/src")
+        if !fs.mkdir_all(app_src) || !fs.mkdir_all(lib_src) {
+            io.eprintln(str.concat("error: cannot create workspace ", name))
+            return 1
+        }
+        let ws_name = pkg_sanitize_alias(name)
+        var ws_m = StringBuilder.with_capacity(256)
+        ws_m.push_str("Workspace {\n")
+        ws_m.push_str("    name: \""); ws_m.push_str(ws_name); ws_m.push_str("\"\n")
+        ws_m.push_str("    members: [\"crates/core\", \"crates/app\"]\n")
+        ws_m.push_str("    shared_lock: true\n")
+        ws_m.push_str("}\n")
+        let _ = fs.write_text(fs.path_join(name, "workspace.grace"), ws_m.finish())
+        let _ = fs.write_text(fs.path_join(name, "crates/core/package.grace"),
+            "Package {\n    name: \"core\"\n    version: \"0.1.0\"\n    entry: \"src/lib.grace\"\n    caps: []\n    ffi: .Deny\n    deps: {\n        \"std\": Dep { source: .Std, caps: [] }\n    }\n}\n")
+        let _ = fs.write_text(fs.path_join(lib_src, "lib.grace"),
+            "pub fn greet(who: str) -> str {\n    \"hello, \" + who\n}\n")
+        let _ = fs.write_text(fs.path_join(name, "crates/app/package.grace"),
+            "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    entry: \"src/main.grace\"\n    caps: []\n    ffi: .Deny\n    deps: {\n        \"std\": Dep { source: .Std, caps: [] },\n        \"core\": Dep { path: \"../core\", caps: [], ffi: .Deny }\n    }\n}\n")
+        let _ = fs.write_text(fs.path_join(app_src, "main.grace"),
+            "use core.lib.{greet}\n\nfn main() -> i64 {\n    println(greet(\"workspace\"))\n    0\n}\n")
+        println(str.concat("created Grace workspace `", str.concat(name, "` (workspace.grace + crates/core + crates/app)")))
+        return 0
     }
     let src_dir = fs.path_join(name, "src")
     if !fs.mkdir_all(src_dir) {
@@ -865,14 +1032,95 @@ pub fn cmd_pkg_list() -> i64 with fs.Read {
     0
 }
 
+pub fn cmd_pkg_lock(cwd: str) -> i64 with fs.Read + fs.Write {
+    let pkg_root = pkg_find_root(cwd)
+    if str.len(pkg_root) == 0 {
+        io.eprintln("error: no `package.grace` found")
+        return 1
+    }
+    var aliases = StrVec.with_capacity(8)
+    var kinds = StrVec.with_capacity(8)
+    var specs = StrVec.with_capacity(8)
+    var refs = StrVec.with_capacity(8)
+    pkg_read_deps(pkg_root, mut aliases, mut kinds, mut specs, mut refs)
+    let locked = pkg_lock_read(pkg_root)
+    var sb = StringBuilder.with_capacity(256)
+    sb.push_str("# grace.lock v2 (BLAKE3 content-addressed lockfile)\n")
+    var i: i64 = 0
+    while i < aliases.len() {
+        let al = aliases.get(i)
+        let k = kinds.get(i)
+        let sp = specs.get(i)
+        let rf = refs.get(i)
+        var rev = locked.get(al)
+        if str.eq(k, "path") {
+            let pdir = pkg_dep_dir_ro(pkg_root, al, k, sp, rf, locked)
+            let pm = fs.path_join(pdir, "package.grace")
+            rev = if fs.is_file(pm) { str.concat("b3:", str.slice(incr_blake3_str(fs.read_text(pm)), 0, 16)) } else { "b3:local" }
+        } else if str.eq(k, "std") {
+            rev = "b3:embedded-std"
+        }
+        sb.push_str(al); sb.push_byte(9)
+        sb.push_str(k); sb.push_byte(9)
+        sb.push_str(sp); sb.push_byte(9)
+        sb.push_str(rf); sb.push_byte(9)
+        sb.push_str(rev); sb.push_byte(10)
+        i += 1
+    }
+    let lpath = fs.path_join(pkg_root, "grace.lock")
+    let _ = fs.write_text(lpath, sb.finish())
+    println(str.concat("locked ", str.concat(str.from_i64(aliases.len()), str.concat(" dependencies -> ", lpath))))
+    0
+}
+
+pub fn cmd_pkg_why(dep_alias: str) -> i64 with fs.Read {
+    let cwd = sys.cwd()
+    let pkg_root = pkg_find_root(cwd)
+    if str.len(pkg_root) == 0 {
+        io.eprintln("error: no `package.grace` found")
+        return 1
+    }
+    var al = StrVec.new()
+    var caps = StrVec.new()
+    var ffis = StrVec.new()
+    pkg_read_dep_grants(pkg_root, mut al, mut caps, mut ffis)
+    var i: i64 = 0
+    while i < al.len() {
+        if str.eq(al.get(i), dep_alias) {
+            println(str.concat(dep_alias, str.concat(" <- direct dependency of ", pkg_root)))
+            println(str.concat("  caps: [", str.concat(caps.get(i), "]")))
+            println(str.concat("  ffi:  ", ffis.get(i)))
+            return 0
+        }
+        i += 1
+    }
+    io.eprintln(str.concat("dependency `", str.concat(dep_alias, "` is not in package.grace")))
+    1
+}
+
 pub fn cmd_pkg(argc: i64) -> i64 with fs.Read + fs.Write {
     if argc < 3 {
-        io.eprintln("usage: grace pkg <add|install|remove|list> ...")
+        io.eprintln("usage: grace pkg <add|install|update|lock|why|remove|list> ...")
         return 1
     }
     let sub = sys.arg(2)
     if str.eq(sub, "add") { return cmd_pkg_add(argc, 3) }
     if str.eq(sub, "install") { return cmd_pkg_install(sys.cwd()) }
+    if str.eq(sub, "lock") { return cmd_pkg_lock(sys.cwd()) }
+    if str.eq(sub, "update") {
+        let root = pkg_find_root(sys.cwd())
+        if str.len(root) > 0 {
+            let lp = fs.path_join(root, "grace.lock")
+            if fs.is_file(lp) { let _ = fs.remove(lp) }
+        }
+        let rc = cmd_pkg_install(sys.cwd())
+        if rc != 0 { return rc }
+        return cmd_pkg_lock(sys.cwd())
+    }
+    if str.eq(sub, "why") {
+        if argc < 4 { io.eprintln("usage: grace pkg why <dep>"); return 1 }
+        return cmd_pkg_why(sys.arg(3))
+    }
     if str.eq(sub, "remove") || str.eq(sub, "rm") {
         if argc < 4 { io.eprintln("usage: grace pkg remove <alias>"); return 1 }
         return cmd_pkg_remove(sys.arg(3))

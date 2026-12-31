@@ -68,6 +68,9 @@ grace build examples/deterministic_sim.grace --emit-mir -o build/sim.mir
 grace build examples/deterministic_sim.grace --target windows-x64 -o build/sim.exe
 grace build tests/std_collections_ext_tests.grace --test-runner --target linux-arm64 -o build/arm64-tests
 grace build examples/wasm_math.grace --target wasm32 -o build/math.wasm
+grace build examples/wasm_math.grace --emit component -o build/math.component.wasm
+grace bench bench/grace/mandelbrot_4k.grace -n 3
+grace profile examples/deterministic_sim.grace
 ```
 
 Use `grace test` on the host. For a cross-build, run the generated test executable on the target or under an appropriate emulator. Native desktop UI uses GTK 4 on Linux and AppKit on macOS. Windows desktop UI is deferred. Browser UI uses `--target web` and a JavaScript host.
@@ -89,7 +92,7 @@ Use `grace test` on the host. For a cross-build, run the generated test executab
 | --- | --- |
 | Driver and modules | [CLI](compiler/main.grace), [target selection](compiler/native_target.grace), [package resolution](compiler/pkg.grace) and [embedded sources](compiler/embedded.grace) |
 | Front end | [Lexer](compiler/lexer.grace), [parser and module loading](compiler/parser.grace), [AST and source locations](compiler/ast.grace), [type, borrow, effect and bounds checks](compiler/checker.grace) |
-| Native compilation | [Pipeline](compiler/native.grace) and [whole-program cache](compiler/native_cache.grace). Every native build parses and checks the program before consulting the executable cache. |
+| Native compilation | [Pipeline](compiler/native.grace), [whole-program cache](compiler/native_cache.grace) and [definition-level BLAKE3 incremental cache](compiler/incr_cache.grace) |
 | Intermediate representation | [MIR](compiler/mir.grace), [lowering](compiler/mir_lower.grace), [optimization](compiler/mir_opt.grace) and [runtime symbol resolution](compiler/native_std.grace) |
 | Machine code | [x86-64](compiler/x64_isel.grace) and [ARM64](compiler/arm64_isel.grace) instruction selection, register allocation and encoding |
 | Native executable formats | [x86-64 ELF](compiler/elf_linker.grace), [ARM64 ELF](compiler/arm64_elf.grace), [Mach-O](compiler/macho_linker.grace), [x86-64 PE](compiler/pe_linker.grace) and [ARM64 PE](compiler/arm64_pe.grace) |

@@ -112,6 +112,33 @@ pub struct Set[T] {
 
 Generic open-addressed hash set `Set[T]` with 1-byte hash-tag filtering and RAII `__drop`.
 
+### `IndexMap` · [L754](https://github.com/egoist/grace/blob/master/std/collections.grace#L754)
+
+```grace
+pub struct IndexMap[K, V] {
+    ctrl: Bytes,
+    slots: Vec[i64],     // hash table slot -> entry index (0..count-1)
+    keys_buf: Vec[i64],  // dense insertion-ordered keys
+    vals_buf: Vec[i64],  // dense insertion-ordered values
+    cap: i64,
+    count: i64,
+    used: i64,
+}
+```
+
+Generic insertion-order-preserving hash map `IndexMap[K, V]` with O(1) lookup,
+O(1) index access (`key_at` / `val_at`), deterministic iteration order, and RAII `__drop`.
+
+### `IndexSet` · [L1025](https://github.com/egoist/grace/blob/master/std/collections.grace#L1025)
+
+```grace
+pub struct IndexSet[T] {
+    inner: IndexMap[T, i64],
+}
+```
+
+Generic insertion-order-preserving hash set `IndexSet[T]`.
+
 ## Functions
 
 ### `sum_i64` · [L187](https://github.com/egoist/grace/blob/master/std/collections.grace#L187)
@@ -846,4 +873,186 @@ pub fn clear(mut self)
 ```
 
 Drops and removes all elements while keeping allocated capacity.
+
+### `IndexMap.new` · [L766](https://github.com/egoist/grace/blob/master/std/collections.grace#L766)
+
+```grace
+pub fn new() -> IndexMap[K, V]
+```
+
+Creates an empty `IndexMap[K, V]`.
+
+### `IndexMap.with_capacity` · [L771](https://github.com/egoist/grace/blob/master/std/collections.grace#L771)
+
+```grace
+pub fn with_capacity(min_cap: i64) -> IndexMap[K, V]
+```
+
+Creates an empty `IndexMap[K, V]` pre-sized for `min_cap` entries.
+
+### `IndexMap.len` · [L786](https://github.com/egoist/grace/blob/master/std/collections.grace#L786)
+
+```grace
+pub fn len(self) -> i64
+```
+
+### `IndexMap.is_empty` · [L787](https://github.com/egoist/grace/blob/master/std/collections.grace#L787)
+
+```grace
+pub fn is_empty(self) -> bool
+```
+
+### `IndexMap.insert` · [L843](https://github.com/egoist/grace/blob/master/std/collections.grace#L843)
+
+```grace
+pub fn insert(mut self, key: K, take val: V)
+```
+
+Inserts or updates `key -> val`, preserving insertion order of existing keys.
+
+### `IndexMap.contains` · [L896](https://github.com/egoist/grace/blob/master/std/collections.grace#L896)
+
+```grace
+pub fn contains(self, key: K) -> bool
+```
+
+Returns `true` if `key` is present.
+
+### `IndexMap.get_index` · [L901](https://github.com/egoist/grace/blob/master/std/collections.grace#L901)
+
+```grace
+pub fn get_index(self, key: K) -> i64
+```
+
+Returns the 0-based insertion index of `key`, or `-1` if absent.
+
+### `IndexMap.get` · [L909](https://github.com/egoist/grace/blob/master/std/collections.grace#L909)
+
+```grace
+pub fn get(self, key: K) -> Option[V]
+```
+
+Returns `Option.Some(val)` if present, else `Option.None`.
+
+### `IndexMap.key_at` · [L918](https://github.com/egoist/grace/blob/master/std/collections.grace#L918)
+
+```grace
+pub fn key_at(self, idx: i64) -> K
+```
+
+Returns the key at insertion index `idx`.
+
+### `IndexMap.val_at` · [L926](https://github.com/egoist/grace/blob/master/std/collections.grace#L926)
+
+```grace
+pub fn val_at(self, idx: i64) -> V
+```
+
+Returns the value at insertion index `idx`.
+
+### `IndexMap.shift_remove` · [L934](https://github.com/egoist/grace/blob/master/std/collections.grace#L934)
+
+```grace
+pub fn shift_remove(mut self, key: K) -> Option[V]
+```
+
+Removes `key` while preserving the relative order of all remaining entries.
+
+### `IndexMap.remove` · [L959](https://github.com/egoist/grace/blob/master/std/collections.grace#L959)
+
+```grace
+pub fn remove(mut self, key: K) -> Option[V]
+```
+
+Alias for `shift_remove(key)` (preserves insertion order).
+
+### `IndexMap.for_each` · [L964](https://github.com/egoist/grace/blob/master/std/collections.grace#L964)
+
+```grace
+pub fn for_each(self, f: fn(K, V))
+```
+
+Invokes `f(key, val)` in deterministic insertion order.
+
+### `IndexMap.fold` · [L977](https://github.com/egoist/grace/blob/master/std/collections.grace#L977)
+
+```grace
+pub fn fold[A](self, take init: A, f: fn(A, K, V) -> A) -> A
+```
+
+Folds entries in deterministic insertion order.
+
+### `IndexMap.clear` · [L992](https://github.com/egoist/grace/blob/master/std/collections.grace#L992)
+
+```grace
+pub fn clear(mut self)
+```
+
+Drops all entries while keeping table capacity.
+
+### `IndexSet.new` · [L1030](https://github.com/egoist/grace/blob/master/std/collections.grace#L1030)
+
+```grace
+pub fn new() -> IndexSet[T]
+```
+
+### `IndexSet.with_capacity` · [L1034](https://github.com/egoist/grace/blob/master/std/collections.grace#L1034)
+
+```grace
+pub fn with_capacity(min_cap: i64) -> IndexSet[T]
+```
+
+### `IndexSet.len` · [L1038](https://github.com/egoist/grace/blob/master/std/collections.grace#L1038)
+
+```grace
+pub fn len(self) -> i64
+```
+
+### `IndexSet.is_empty` · [L1039](https://github.com/egoist/grace/blob/master/std/collections.grace#L1039)
+
+```grace
+pub fn is_empty(self) -> bool
+```
+
+### `IndexSet.insert` · [L1041](https://github.com/egoist/grace/blob/master/std/collections.grace#L1041)
+
+```grace
+pub fn insert(mut self, elem: T) -> bool
+```
+
+### `IndexSet.contains` · [L1047](https://github.com/egoist/grace/blob/master/std/collections.grace#L1047)
+
+```grace
+pub fn contains(self, elem: T) -> bool
+```
+
+### `IndexSet.get_index` · [L1048](https://github.com/egoist/grace/blob/master/std/collections.grace#L1048)
+
+```grace
+pub fn get_index(self, elem: T) -> i64
+```
+
+### `IndexSet.at` · [L1049](https://github.com/egoist/grace/blob/master/std/collections.grace#L1049)
+
+```grace
+pub fn at(self, idx: i64) -> T
+```
+
+### `IndexSet.remove` · [L1051](https://github.com/egoist/grace/blob/master/std/collections.grace#L1051)
+
+```grace
+pub fn remove(mut self, elem: T) -> bool
+```
+
+### `IndexSet.for_each` · [L1055](https://github.com/egoist/grace/blob/master/std/collections.grace#L1055)
+
+```grace
+pub fn for_each(self, f: fn(T))
+```
+
+### `IndexSet.clear` · [L1064](https://github.com/egoist/grace/blob/master/std/collections.grace#L1064)
+
+```grace
+pub fn clear(mut self)
+```
 

@@ -120,11 +120,14 @@ Set `GRACE_CACHE_TRACE=1` to see hits on standard error. See [Builds and caching
 
 | Command | Action |
 |---|---|
-| `grace new [--lib] <name>` | Scaffold a new app (`src/main.grace`) or library (`src/lib.grace`) with `package.grace` |
+| `grace new [--lib \| --workspace] <name>` | Scaffold a new app (`src/main.grace`), library (`src/lib.grace`), or multi-package workspace (`workspace.grace`) |
 | `grace add <spec> [--as a] [--tag t \| --branch b \| --rev sha]` | Add a path, `github:owner/repo`, or Git URL dependency, fetch it, and update `grace.lock` |
 | `grace install` | Fetch & verify all dependencies from `package.grace` honoring pinned commits in `grace.lock` |
 | `grace remove <alias>` | Remove a dependency from `package.grace` and update `grace.lock` |
 | `grace pkg list` | Display all declared dependencies, sources, refs, and pinned commit SHAs |
+| `grace pkg lock` | Regenerate `grace.lock` with BLAKE3 content hashes |
+| `grace pkg update` | Refresh dependencies and update `grace.lock` |
+| `grace pkg why <alias>` | Explain why a dependency is present in the manifest / workspace |
 
 ## Publishing Your Own Grace Package
 

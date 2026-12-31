@@ -2,6 +2,7 @@
 // pointers). Only linear-memory addresses and table indices narrow to i32.
 // Wasm locals hold SSA values. A br_table dispatcher handles arbitrary CFGs,
 // with parallel phi copies on the incoming edges.
+use compiler.ast.*
 use compiler.mir.*
 use std.str
 use std.collections.{StrMap}
@@ -2749,4 +2750,107 @@ fn vector(mut out: Bytes, mut w: Wasm, m: MirMod, ins: i64) {
         }
         part += 1
     }
+}
+
+fn comp_push_uleb(mut b: Bytes, v_in: i64) {
+    var v = v_in
+    while true {
+        var byte = v & 0x7F
+        v = v >> 7
+        if v != 0 { byte = byte | 0x80 }
+        b.push(byte)
+        if v == 0 { break }
+    }
+}
+
+fn comp_wit_ty(ty: i64) -> str {
+    if ty < 0 { return "s64" }
+    let k: i64 = g_n_kind[ty]
+    if k == NK_TY_PATH {
+        let s = sym_str(g_n_sym1[ty])
+        if str.eq(s, "i32") { return "s32" }
+        if str.eq(s, "u32") { return "u32" }
+        if str.eq(s, "i64") { return "s64" }
+        if str.eq(s, "u64") { return "u64" }
+        if str.eq(s, "f32") { return "f32" }
+        if str.eq(s, "f64") { return "f64" }
+        if str.eq(s, "bool") { return "bool" }
+        if str.eq(s, "str") { return "string" }
+        if str.eq(s, "u8") { return "u8" }
+        return s
+    }
+    "s64"
+}
+
+/// Generates a Wasm Interface Type (WIT) world description for exported functions in `mod_node`.
+pub fn wasm_generate_wit(mod_node: i64, world_name: str) -> str {
+    var sb = StringBuilder.with_capacity(256)
+    sb.push_str("package grace:")
+    sb.push_str(world_name)
+    sb.push_str("@0.5.0;\n\nworld ")
+    sb.push_str(world_name)
+    sb.push_str(" {\n")
+    if mod_node >= 0 {
+        let n = ast_clen(mod_node)
+        var i: i64 = 0
+        while i < n {
+            let it = ast_child(mod_node, i)
+            if g_n_kind[it] == NK_FN && g_n_mod[it] == 0 && (g_n_i0[it] & (FN_EXPORT | FN_PUB)) != 0 {
+                let nm = sym_str(g_n_sym0[it])
+                sb.push_str("    export ")
+                sb.push_str(nm)
+                sb.push_str(": func(")
+                var pi: i64 = 0
+                var pc: i64 = 0
+                while pi < ast_clen(it) {
+                    let ch = ast_child(it, pi)
+                    if g_n_kind[ch] == NK_PARAM {
+                        if pc > 0 { sb.push_str(", ") }
+                        sb.push_str(sym_str(g_n_sym0[ch]))
+                        sb.push_str(": ")
+                        sb.push_str(comp_wit_ty(g_n_i1[ch]))
+                        pc += 1
+                    }
+                    pi += 1
+                }
+                sb.push_str(")")
+                if g_n_i1[it] >= 0 {
+                    sb.push_str(" -> ")
+                    sb.push_str(comp_wit_ty(g_n_i1[it]))
+                }
+                sb.push_str(";\n")
+            }
+            i += 1
+        }
+    }
+    sb.push_str("}\n")
+    sb.finish()
+}
+
+/// Wraps a compiled Wasm32 core module in a Wasm Component Model binary
+/// (`\0asm\x0d\x00\x01\x00`, core module section ID 1, plus `"wit-interface"` custom section).
+pub fn wasm_wrap_component(core_wasm: Bytes, mod_node: i64, world_name: str) -> Bytes {
+    let wit = wasm_generate_wit(mod_node, world_name)
+    let wit_bytes = Bytes.from_str(wit)
+    let cname = Bytes.from_str("wit-interface")
+
+    var out = Bytes.with_capacity(core_wasm.len() + wit_bytes.len() + 64)
+    // Wasm Component Model magic + version (0x000d) + layer (0x0001)
+    out.push(0x00); out.push(0x61); out.push(0x73); out.push(0x6D)
+    out.push(0x0D); out.push(0x00); out.push(0x01); out.push(0x00)
+
+    // Section 1: Core Module section wrapping `core_wasm`
+    out.push(0x01)
+    comp_push_uleb(mut out, core_wasm.len())
+    out.push_bytes(core_wasm)
+
+    // Section 0: Custom section `"wit-interface"` containing the WIT world spec
+    var csec = Bytes.with_capacity(cname.len() + wit_bytes.len() + 8)
+    comp_push_uleb(mut csec, cname.len())
+    csec.push_bytes(cname)
+    csec.push_bytes(wit_bytes)
+    out.push(0x00)
+    comp_push_uleb(mut out, csec.len())
+    out.push_bytes(csec)
+    out
 }

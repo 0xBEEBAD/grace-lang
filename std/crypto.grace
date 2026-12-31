@@ -17,6 +17,7 @@
 use std.bits
 use std.str
 use std.enc
+use std.crypto_pure.{blake3_raw as pure_blake3_raw, blake3_bytes as pure_blake3_bytes, blake3_str as pure_blake3_str}
 
 // ===========================================================================
 // 1. OS CSPRNG, Hashing, HMAC, Constant-Time Comparison, AES-GCM & ChaCha20
@@ -36,6 +37,21 @@ pub fn fill_random(mut b: Bytes) {
 /// Computes the 64-character lowercase hex SHA-256 digest of `s`.
 pub fn sha256_str(s: str) -> str {
     __rt.crypto_sha256_str(s)
+}
+
+/// Computes the 32-byte raw BLAKE3-256 digest of `b`.
+pub fn blake3_raw(b: Bytes) -> Bytes {
+    pure_blake3_raw(b)
+}
+
+/// Computes the 64-character lowercase hex BLAKE3-256 digest of `b`.
+pub fn blake3_bytes(b: Bytes) -> str {
+    pure_blake3_bytes(b)
+}
+
+/// Computes the 64-character lowercase hex BLAKE3-256 digest of `s`.
+pub fn blake3_str(s: str) -> str {
+    pure_blake3_str(s)
 }
 
 /// Computes the 64-character lowercase hex SHA-256 digest of `b`.

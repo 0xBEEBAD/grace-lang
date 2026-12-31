@@ -8,12 +8,13 @@ use std.json
 use std.json.{JsonDoc}
 use compiler.ast.*
 use compiler.parser.*
-use compiler.derive.{expand_derives_and_comptime}
+use compiler.derive.{expand_derives_and_comptime, expand_comptime_for_post_mono}
 use compiler.mono.*
 use compiler.effects_lower.*
 use compiler.checker.*
 use compiler.build_pipe.*
 use compiler.native.*
+use compiler.pkg.{pkg_find_root, pkg_find_workspace_root, pkg_read_caps, pkg_read_ffi_policy, pkg_read_dep_grants}
 
 // ---------------------------------------------------------------------------
 // `grace fmt` — Canonical 4-Space Grace Source Formatter
@@ -82,15 +83,26 @@ pub fn cmd_fmt(path: str, check_only: bool) -> i64 with fs.Read + fs.Write {
 // ---------------------------------------------------------------------------
 // `grace lint` — Static Lints + Semantic Checks
 // ---------------------------------------------------------------------------
-pub fn cmd_lint(path: str) -> i64 with fs.Read {
+pub fn cmd_lint(path: str, fix: bool) -> i64 with fs.Read + fs.Write {
     if !fs.is_file(path) {
         io.eprintln(str.concat("error: cannot read ", path))
         return 1
     }
-    let src = fs.read_text(path)
+    var src = fs.read_text(path)
+    if fix {
+        var fixed = str.replace_all(src, " == true", "")
+        fixed = str.replace_all(fixed, " != false", "")
+        fixed = format_grace_source(fixed)
+        if !str.eq(fixed, src) {
+            let _ = fs.write_text(path, fixed)
+            src = fixed
+            println(str.concat("lint --fix: updated ", path))
+        }
+    }
     let mod_node = parse_program(path, src)
     expand_derives_and_comptime(mod_node)
     let _ = mono_module(mod_node)
+    expand_comptime_for_post_mono(mod_node)
     effects_lower_module(mod_node)
     let errs = check_module(mod_node)
 
@@ -143,6 +155,40 @@ pub fn cmd_audit(path: str) -> i64 with fs.Read {
     var ext_blocks: i64 = 0
 
     println(str.concat("Grace Capability Audit: ", path))
+    let ws_root = pkg_find_workspace_root(path)
+    if str.len(ws_root) > 0 {
+        println(str.concat("  [WORKSPACE] ", ws_root))
+    }
+    let pkg_root = pkg_find_root(path)
+    if str.len(pkg_root) > 0 {
+        var pcaps = StrVec.new()
+        var ptcaps = StrVec.new()
+        let enf = pkg_read_caps(pkg_root, mut pcaps, mut ptcaps)
+        if enf {
+            var csb = StringBuilder.with_capacity(64)
+            var ci: i64 = 0
+            while ci < pcaps.len() {
+                if ci > 0 { csb.push_str(", ") }
+                csb.push_str(pcaps.get(ci))
+                ci += 1
+            }
+            println(str.concat("  [MANIFEST] caps: [", str.concat(csb.finish(), "]")))
+        }
+        var tlibs = StrVec.new()
+        let fpol = pkg_read_ffi_policy(pkg_root, mut tlibs)
+        if fpol == FFI_POL_DENY { println("  [MANIFEST] ffi: .Deny") }
+        else if fpol == FFI_POL_SANDBOX_WASM { println("  [MANIFEST] ffi: .SandboxWasm") }
+        else if fpol == FFI_POL_TRUSTED_NATIVE { println("  [MANIFEST] ffi: .TrustedNative") }
+        var dal = StrVec.new()
+        var dcaps = StrVec.new()
+        var dffis = StrVec.new()
+        pkg_read_dep_grants(pkg_root, mut dal, mut dcaps, mut dffis)
+        var di: i64 = 0
+        while di < dal.len() {
+            println(str.concat("  [DEP] ", str.concat(dal.get(di), str.concat(" caps=[", str.concat(dcaps.get(di), str.concat("] ffi=", dffis.get(di)))))))
+            di += 1
+        }
+    }
     let n = ast_clen(mod_node)
     var i: i64 = 0
     while i < n {
@@ -175,7 +221,12 @@ pub fn cmd_audit(path: str) -> i64 with fs.Read {
             }
         } else if k == NK_EXTERN {
             ext_blocks += 1
-            println(str.concat("  [FFI] extern \"", str.concat(g_n_s0.get(it), "\" block")))
+            let tier: i64 = g_n_i0[it]
+            let tier_lbl = if tier == EXTERN_TIER_SANDBOX_WASM { "sandbox: wasm" }
+                else if tier == EXTERN_TIER_TRUSTED_NATIVE { "trusted: native" }
+                else { "C" }
+            let lib_nm = if g_n_sym1[it] > 0 { str.concat(" [", str.concat(sym_str(g_n_sym1[it]), "]")) } else { "" }
+            println(str.concat("  [FFI] extern (", str.concat(tier_lbl, str.concat(")", str.concat(lib_nm, " block")))))
         }
         i += 1
     }
@@ -273,6 +324,7 @@ fn lsp_publish_diags(uri: str, src: str) with fs.Read {
     let m = parse_program(uri, src)
     expand_derives_and_comptime(m)
     let _ = mono_module(m)
+    expand_comptime_for_post_mono(m)
     effects_lower_module(m)
     let _ = check_module(m)
     var sb = StringBuilder.with_capacity(256)

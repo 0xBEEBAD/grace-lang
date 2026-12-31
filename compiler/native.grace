@@ -15,7 +15,7 @@ use compiler.elf_direct.*
 use compiler.checker.*
 use compiler.mono.*
 use compiler.parser.*
-use compiler.derive.{expand_derives_and_comptime}
+use compiler.derive.{expand_derives_and_comptime, expand_comptime_for_post_mono}
 use compiler.effects_lower.*
 use compiler.mir.*
 use compiler.mir_lower.*
@@ -30,7 +30,7 @@ use compiler.pe_linker.*
 use compiler.arm64_pe.*
 use compiler.mir_wasm.*
 use compiler.native_cache.*
-use compiler.pkg.{pkg_find_root, pkg_read_libs, pkg_read_caps}
+use compiler.pkg.{pkg_find_root, pkg_read_libs, pkg_read_caps, pkg_read_ffi_policy}
 
 static mut g_native_link_libs: StrVec = 0
 static mut g_native_link_libs_init: i64 = 0
@@ -198,6 +198,7 @@ pub fn native_compile(
     expand_derives_and_comptime(root)
     let t_mono0 = if prof { time.now_ns() } else { 0 }
     let mono_errs = mono_module(root)
+    expand_comptime_for_post_mono(root)
     let t_eff0 = if prof { time.now_ns() } else { 0 }
     effects_lower_module(root)
     let t_chk0 = if prof { time.now_ns() } else { 0 }
@@ -206,6 +207,9 @@ pub fn native_compile(
     var pkg_tcaps = StrVec.new()
     let pkg_enforced = pkg_read_caps(pkg_root_c, mut pkg_caps, mut pkg_tcaps)
     chk_set_pkg_caps(pkg_enforced, pkg_caps, pkg_tcaps)
+    var pkg_ffi_libs = StrVec.new()
+    let pkg_ffi_pol = pkg_read_ffi_policy(pkg_root_c, mut pkg_ffi_libs)
+    chk_set_pkg_ffi_policy(pkg_ffi_pol, pkg_ffi_libs)
     let errs = if mono_errs > 0 { diag_error_count() } else { check_module(root) }
     let t_chk1 = if prof { time.now_ns() } else { 0 }
     let rendered = diag_render_all(src, path)

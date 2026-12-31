@@ -218,3 +218,26 @@ pub fn eff_rt_unhandled(op_name: str) {
     let _ = op_name
     assert(false, "unhandled algebraic effect operation")
 }
+
+/// One-shot delimited continuation (`ctl` / `resume`) runtime bridge.
+pub fn eff_rt_ctl_start(eff_id: i64, body: fn() -> i64) -> i64 {
+    __rt.ctl_start(eff_id, body as i64)
+}
+
+pub fn eff_rt_ctl_perform(eff_id: i64, op_tag: i64, a0: i64, a1: i64, a2: i64, a3: i64) -> i64 {
+    __rt.ctl_perform(eff_id, op_tag, a0, a1, a2, a3)
+}
+
+pub fn eff_rt_ctl_resume(fr: i64, val: i64) -> i64 {
+    __rt.ctl_resume(fr, val)
+}
+
+pub fn eff_rt_ctl_finish(fr: i64) {
+    __rt.ctl_finish(fr)
+}
+
+pub fn eff_rt_ctl_state(fr: i64) -> i64 { __rt.ctl_state(fr) }
+pub fn eff_rt_ctl_op(fr: i64) -> i64 { __rt.ctl_op(fr) }
+pub fn eff_rt_ctl_arg(fr: i64, idx: i64) -> i64 { __rt.ctl_arg(fr, idx) }
+pub fn eff_rt_ctl_val(fr: i64) -> i64 { __rt.ctl_val(fr) }
+pub fn eff_rt_ctl_resumed(fr: i64) -> i64 { __rt.ctl_resumed(fr) }

@@ -24,7 +24,7 @@ AVX2 8-block ChaCha20, AES-NI + PCLMULQDQ AES-GCM, OS CSPRNG) with
 
 ## Functions
 
-### `random_bytes` · [L27](https://github.com/egoist/grace/blob/master/std/crypto.grace#L27)
+### `random_bytes` · [L28](https://github.com/egoist/grace/blob/master/std/crypto.grace#L28)
 
 ```grace
 pub fn random_bytes(n: i64) -> Bytes
@@ -33,7 +33,7 @@ pub fn random_bytes(n: i64) -> Bytes
 Returns `n` cryptographically secure random bytes from the OS CSPRNG
 (`getrandom` on Linux, `arc4random_buf` on macOS/BSD, `RtlGenRandom` on Windows).
 
-### `fill_random` · [L32](https://github.com/egoist/grace/blob/master/std/crypto.grace#L32)
+### `fill_random` · [L33](https://github.com/egoist/grace/blob/master/std/crypto.grace#L33)
 
 ```grace
 pub fn fill_random(mut b: Bytes)
@@ -41,7 +41,7 @@ pub fn fill_random(mut b: Bytes)
 
 Fills `b` in place with cryptographically secure random bytes.
 
-### `sha256_str` · [L37](https://github.com/egoist/grace/blob/master/std/crypto.grace#L37)
+### `sha256_str` · [L38](https://github.com/egoist/grace/blob/master/std/crypto.grace#L38)
 
 ```grace
 pub fn sha256_str(s: str) -> str
@@ -49,7 +49,31 @@ pub fn sha256_str(s: str) -> str
 
 Computes the 64-character lowercase hex SHA-256 digest of `s`.
 
-### `sha256_bytes` · [L42](https://github.com/egoist/grace/blob/master/std/crypto.grace#L42)
+### `blake3_raw` · [L43](https://github.com/egoist/grace/blob/master/std/crypto.grace#L43)
+
+```grace
+pub fn blake3_raw(b: Bytes) -> Bytes
+```
+
+Computes the 32-byte raw BLAKE3-256 digest of `b`.
+
+### `blake3_bytes` · [L48](https://github.com/egoist/grace/blob/master/std/crypto.grace#L48)
+
+```grace
+pub fn blake3_bytes(b: Bytes) -> str
+```
+
+Computes the 64-character lowercase hex BLAKE3-256 digest of `b`.
+
+### `blake3_str` · [L53](https://github.com/egoist/grace/blob/master/std/crypto.grace#L53)
+
+```grace
+pub fn blake3_str(s: str) -> str
+```
+
+Computes the 64-character lowercase hex BLAKE3-256 digest of `s`.
+
+### `sha256_bytes` · [L58](https://github.com/egoist/grace/blob/master/std/crypto.grace#L58)
 
 ```grace
 pub fn sha256_bytes(b: Bytes) -> str
@@ -57,7 +81,7 @@ pub fn sha256_bytes(b: Bytes) -> str
 
 Computes the 64-character lowercase hex SHA-256 digest of `b`.
 
-### `sha256_raw` · [L47](https://github.com/egoist/grace/blob/master/std/crypto.grace#L47)
+### `sha256_raw` · [L63](https://github.com/egoist/grace/blob/master/std/crypto.grace#L63)
 
 ```grace
 pub fn sha256_raw(b: Bytes) -> Bytes
@@ -65,7 +89,7 @@ pub fn sha256_raw(b: Bytes) -> Bytes
 
 Computes the 32-byte raw SHA-256 digest of `b` into an owned `Bytes` buffer.
 
-### `sha384_raw` · [L52](https://github.com/egoist/grace/blob/master/std/crypto.grace#L52)
+### `sha384_raw` · [L68](https://github.com/egoist/grace/blob/master/std/crypto.grace#L68)
 
 ```grace
 pub fn sha384_raw(b: Bytes) -> Bytes
@@ -73,7 +97,7 @@ pub fn sha384_raw(b: Bytes) -> Bytes
 
 Computes the 48-byte raw SHA-384 digest of `b`.
 
-### `sha384_bytes` · [L57](https://github.com/egoist/grace/blob/master/std/crypto.grace#L57)
+### `sha384_bytes` · [L73](https://github.com/egoist/grace/blob/master/std/crypto.grace#L73)
 
 ```grace
 pub fn sha384_bytes(b: Bytes) -> str
@@ -81,7 +105,7 @@ pub fn sha384_bytes(b: Bytes) -> str
 
 Computes the 96-character lowercase hex SHA-384 digest of `b`.
 
-### `sha512_raw` · [L62](https://github.com/egoist/grace/blob/master/std/crypto.grace#L62)
+### `sha512_raw` · [L78](https://github.com/egoist/grace/blob/master/std/crypto.grace#L78)
 
 ```grace
 pub fn sha512_raw(b: Bytes) -> Bytes
@@ -89,7 +113,7 @@ pub fn sha512_raw(b: Bytes) -> Bytes
 
 Computes the 64-byte raw SHA-512 digest of `b`.
 
-### `sha512_bytes` · [L67](https://github.com/egoist/grace/blob/master/std/crypto.grace#L67)
+### `sha512_bytes` · [L83](https://github.com/egoist/grace/blob/master/std/crypto.grace#L83)
 
 ```grace
 pub fn sha512_bytes(b: Bytes) -> str
@@ -97,7 +121,7 @@ pub fn sha512_bytes(b: Bytes) -> str
 
 Computes the 128-character lowercase hex SHA-512 digest of `b`.
 
-### `sha1_raw` · [L72](https://github.com/egoist/grace/blob/master/std/crypto.grace#L72)
+### `sha1_raw` · [L88](https://github.com/egoist/grace/blob/master/std/crypto.grace#L88)
 
 ```grace
 pub fn sha1_raw(b: Bytes) -> Bytes
@@ -105,7 +129,7 @@ pub fn sha1_raw(b: Bytes) -> Bytes
 
 Computes the 20-byte raw SHA-1 digest of `b` (for RFC 6455 WebSocket `Sec-WebSocket-Accept`).
 
-### `hmac_sha256_str` · [L77](https://github.com/egoist/grace/blob/master/std/crypto.grace#L77)
+### `hmac_sha256_str` · [L93](https://github.com/egoist/grace/blob/master/std/crypto.grace#L93)
 
 ```grace
 pub fn hmac_sha256_str(key: str, msg: str) -> str
@@ -113,7 +137,7 @@ pub fn hmac_sha256_str(key: str, msg: str) -> str
 
 Computes the 64-character lowercase hex HMAC-SHA256 of `msg` with `key`.
 
-### `hmac_sha256_raw` · [L82](https://github.com/egoist/grace/blob/master/std/crypto.grace#L82)
+### `hmac_sha256_raw` · [L98](https://github.com/egoist/grace/blob/master/std/crypto.grace#L98)
 
 ```grace
 pub fn hmac_sha256_raw(key: Bytes, msg: Bytes) -> Bytes
@@ -121,7 +145,7 @@ pub fn hmac_sha256_raw(key: Bytes, msg: Bytes) -> Bytes
 
 Computes the 32-byte raw HMAC-SHA256 of `msg` with `key`.
 
-### `hmac_sha384_raw` · [L87](https://github.com/egoist/grace/blob/master/std/crypto.grace#L87)
+### `hmac_sha384_raw` · [L103](https://github.com/egoist/grace/blob/master/std/crypto.grace#L103)
 
 ```grace
 pub fn hmac_sha384_raw(key: Bytes, msg: Bytes) -> Bytes
@@ -129,7 +153,7 @@ pub fn hmac_sha384_raw(key: Bytes, msg: Bytes) -> Bytes
 
 Computes the 48-byte raw HMAC-SHA384 of `msg` with `key`.
 
-### `hmac_sha512_raw` · [L92](https://github.com/egoist/grace/blob/master/std/crypto.grace#L92)
+### `hmac_sha512_raw` · [L108](https://github.com/egoist/grace/blob/master/std/crypto.grace#L108)
 
 ```grace
 pub fn hmac_sha512_raw(key: Bytes, msg: Bytes) -> Bytes
@@ -137,7 +161,7 @@ pub fn hmac_sha512_raw(key: Bytes, msg: Bytes) -> Bytes
 
 Computes the 64-byte raw HMAC-SHA512 of `msg` with `key`.
 
-### `chacha20_block` · [L97](https://github.com/egoist/grace/blob/master/std/crypto.grace#L97)
+### `chacha20_block` · [L113](https://github.com/egoist/grace/blob/master/std/crypto.grace#L113)
 
 ```grace
 pub fn chacha20_block(key: Bytes, nonce: Bytes, counter: i64) -> Bytes
@@ -145,7 +169,7 @@ pub fn chacha20_block(key: Bytes, nonce: Bytes, counter: i64) -> Bytes
 
 Computes a single 64-byte RFC 8439 ChaCha20 keystream block.
 
-### `chacha20_xor` · [L103](https://github.com/egoist/grace/blob/master/std/crypto.grace#L103)
+### `chacha20_xor` · [L119](https://github.com/egoist/grace/blob/master/std/crypto.grace#L119)
 
 ```grace
 pub fn chacha20_xor(mut data: Bytes, key: Bytes, nonce: Bytes, counter: i64)
@@ -154,7 +178,7 @@ pub fn chacha20_xor(mut data: Bytes, key: Bytes, nonce: Bytes, counter: i64)
 Applies RFC 8439 ChaCha20 XOR stream cipher to `data` in place given
 32-byte `key`, 12-byte `nonce`, and initial 32-bit block `counter`.
 
-### `aes_gcm_seal` · [L109](https://github.com/egoist/grace/blob/master/std/crypto.grace#L109)
+### `aes_gcm_seal` · [L125](https://github.com/egoist/grace/blob/master/std/crypto.grace#L125)
 
 ```grace
 pub fn aes_gcm_seal(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes) -> Bytes
@@ -163,7 +187,7 @@ pub fn aes_gcm_seal(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes) -> Bytes
 Encrypts `pt` with AES-128-GCM (16B key) or AES-256-GCM (32B key) and 12B `nonce`,
 returning `ciphertext || tag(16)`. Uses VAES + VPCLMULQDQ / AES-NI + PCLMULQDQ when available.
 
-### `aes_gcm_seal_into` · [L114](https://github.com/egoist/grace/blob/master/std/crypto.grace#L114)
+### `aes_gcm_seal_into` · [L130](https://github.com/egoist/grace/blob/master/std/crypto.grace#L130)
 
 ```grace
 pub fn aes_gcm_seal_into(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes, mut out: Bytes)
@@ -171,7 +195,7 @@ pub fn aes_gcm_seal_into(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes, mut ou
 
 Zero-allocation AES-128/256-GCM seal into pre-allocated `out` (`ciphertext || tag(16)`).
 
-### `aes_gcm_open_into` · [L119](https://github.com/egoist/grace/blob/master/std/crypto.grace#L119)
+### `aes_gcm_open_into` · [L135](https://github.com/egoist/grace/blob/master/std/crypto.grace#L135)
 
 ```grace
 pub fn aes_gcm_open_into(key: Bytes, nonce: Bytes, aad: Bytes, ct_and_tag: Bytes, mut out: Bytes) -> bool
@@ -179,7 +203,7 @@ pub fn aes_gcm_open_into(key: Bytes, nonce: Bytes, aad: Bytes, ct_and_tag: Bytes
 
 Decrypts & verifies `ct_and_tag` with AES-128/256-GCM into `out`. Returns `true` iff valid.
 
-### `ct_eq_bytes` · [L124](https://github.com/egoist/grace/blob/master/std/crypto.grace#L124)
+### `ct_eq_bytes` · [L140](https://github.com/egoist/grace/blob/master/std/crypto.grace#L140)
 
 ```grace
 pub fn ct_eq_bytes(a: Bytes, b: Bytes) -> bool
@@ -187,7 +211,7 @@ pub fn ct_eq_bytes(a: Bytes, b: Bytes) -> bool
 
 Constant-time equality comparison over two `Bytes` buffers (no timing side channel).
 
-### `ct_eq_str` · [L129](https://github.com/egoist/grace/blob/master/std/crypto.grace#L129)
+### `ct_eq_str` · [L145](https://github.com/egoist/grace/blob/master/std/crypto.grace#L145)
 
 ```grace
 pub fn ct_eq_str(a: str, b: str) -> bool
@@ -195,7 +219,7 @@ pub fn ct_eq_str(a: str, b: str) -> bool
 
 Constant-time equality comparison over two strings.
 
-### `hkdf_extract` · [L138](https://github.com/egoist/grace/blob/master/std/crypto.grace#L138)
+### `hkdf_extract` · [L154](https://github.com/egoist/grace/blob/master/std/crypto.grace#L154)
 
 ```grace
 pub fn hkdf_extract(hash_len: i64, salt: Bytes, ikm: Bytes) -> Bytes
@@ -203,7 +227,7 @@ pub fn hkdf_extract(hash_len: i64, salt: Bytes, ikm: Bytes) -> Bytes
 
 Computes `HKDF-Extract` using SHA-256 (`hash_len = 32`) or SHA-384 (`hash_len = 48`).
 
-### `hkdf_expand` · [L149](https://github.com/egoist/grace/blob/master/std/crypto.grace#L149)
+### `hkdf_expand` · [L165](https://github.com/egoist/grace/blob/master/std/crypto.grace#L165)
 
 ```grace
 pub fn hkdf_expand(hash_len: i64, prk: Bytes, info: Bytes, out_len: i64) -> Bytes
@@ -211,7 +235,7 @@ pub fn hkdf_expand(hash_len: i64, prk: Bytes, info: Bytes, out_len: i64) -> Byte
 
 Computes `HKDF-Expand` using SHA-256 (`hash_len = 32`) or SHA-384 (`hash_len = 48`).
 
-### `hkdf_expand_label` · [L173](https://github.com/egoist/grace/blob/master/std/crypto.grace#L173)
+### `hkdf_expand_label` · [L189](https://github.com/egoist/grace/blob/master/std/crypto.grace#L189)
 
 ```grace
 pub fn hkdf_expand_label(hash_len: i64, secret: Bytes, label: str, context: Bytes, out_len: i64) -> Bytes
@@ -219,7 +243,7 @@ pub fn hkdf_expand_label(hash_len: i64, secret: Bytes, label: str, context: Byte
 
 Computes TLS 1.3 `HKDF-Expand-Label(Secret, "tls13 " + label, Context, Length)`.
 
-### `poly1305_mac` · [L214](https://github.com/egoist/grace/blob/master/std/crypto.grace#L214)
+### `poly1305_mac` · [L230](https://github.com/egoist/grace/blob/master/std/crypto.grace#L230)
 
 ```grace
 pub fn poly1305_mac(key: Bytes, msg: Bytes) -> Bytes
@@ -227,7 +251,7 @@ pub fn poly1305_mac(key: Bytes, msg: Bytes) -> Bytes
 
 Computes the 16-byte RFC 8439 Poly1305 MAC over `msg` using 32-byte one-time `key`.
 
-### `chacha20_poly1305_seal` · [L359](https://github.com/egoist/grace/blob/master/std/crypto.grace#L359)
+### `chacha20_poly1305_seal` · [L375](https://github.com/egoist/grace/blob/master/std/crypto.grace#L375)
 
 ```grace
 pub fn chacha20_poly1305_seal(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes) -> Bytes
@@ -235,7 +259,7 @@ pub fn chacha20_poly1305_seal(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes) -
 
 Encrypts `pt` using RFC 8439 ChaCha20-Poly1305 AEAD, returning `ciphertext || tag(16)`.
 
-### `chacha20_poly1305_seal_into` · [L364](https://github.com/egoist/grace/blob/master/std/crypto.grace#L364)
+### `chacha20_poly1305_seal_into` · [L380](https://github.com/egoist/grace/blob/master/std/crypto.grace#L380)
 
 ```grace
 pub fn chacha20_poly1305_seal_into(key: Bytes, nonce: Bytes, aad: Bytes, pt: Bytes, mut out: Bytes)
@@ -243,7 +267,7 @@ pub fn chacha20_poly1305_seal_into(key: Bytes, nonce: Bytes, aad: Bytes, pt: Byt
 
 Zero-allocation RFC 8439 ChaCha20-Poly1305 seal into `out` (`ciphertext || tag(16)`).
 
-### `chacha20_poly1305_open_into` · [L370](https://github.com/egoist/grace/blob/master/std/crypto.grace#L370)
+### `chacha20_poly1305_open_into` · [L386](https://github.com/egoist/grace/blob/master/std/crypto.grace#L386)
 
 ```grace
 pub fn chacha20_poly1305_open_into(key: Bytes, nonce: Bytes, aad: Bytes, ct_and_tag: Bytes, mut out: Bytes) -> bool
@@ -252,7 +276,7 @@ pub fn chacha20_poly1305_open_into(key: Bytes, nonce: Bytes, aad: Bytes, ct_and_
 Decrypts & verifies `ct_and_tag` using RFC 8439 ChaCha20-Poly1305 AEAD into `out`.
 Returns `true` iff authentication tag verifies in constant time.
 
-### `x25519` · [L697](https://github.com/egoist/grace/blob/master/std/crypto.grace#L697)
+### `x25519` · [L713](https://github.com/egoist/grace/blob/master/std/crypto.grace#L713)
 
 ```grace
 pub fn x25519(scalar: Bytes, u_coord: Bytes) -> Bytes
@@ -261,7 +285,7 @@ pub fn x25519(scalar: Bytes, u_coord: Bytes) -> Bytes
 Computes RFC 7748 X25519 scalar multiplication `scalar * u_coord` (both 32 bytes)
 in constant time using a 5x51-bit Montgomery ladder.
 
-### `x25519_public_key` · [L702](https://github.com/egoist/grace/blob/master/std/crypto.grace#L702)
+### `x25519_public_key` · [L718](https://github.com/egoist/grace/blob/master/std/crypto.grace#L718)
 
 ```grace
 pub fn x25519_public_key(scalar: Bytes) -> Bytes
@@ -269,7 +293,7 @@ pub fn x25519_public_key(scalar: Bytes) -> Bytes
 
 Derives the 32-byte X25519 public key for 32-byte private key `scalar`.
 
-### `ed25519_public_key` · [L707](https://github.com/egoist/grace/blob/master/std/crypto.grace#L707)
+### `ed25519_public_key` · [L723](https://github.com/egoist/grace/blob/master/std/crypto.grace#L723)
 
 ```grace
 pub fn ed25519_public_key(seed: Bytes) -> Bytes
@@ -277,7 +301,7 @@ pub fn ed25519_public_key(seed: Bytes) -> Bytes
 
 Derives the 32-byte Ed25519 public key from a 32-byte private `seed`.
 
-### `ed25519_sign` · [L712](https://github.com/egoist/grace/blob/master/std/crypto.grace#L712)
+### `ed25519_sign` · [L728](https://github.com/egoist/grace/blob/master/std/crypto.grace#L728)
 
 ```grace
 pub fn ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
@@ -285,7 +309,7 @@ pub fn ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
 
 Signs `msg` with 32-byte Ed25519 private `seed` (RFC 8032), returning 64-byte signature.
 
-### `ed25519_verify` · [L717](https://github.com/egoist/grace/blob/master/std/crypto.grace#L717)
+### `ed25519_verify` · [L733](https://github.com/egoist/grace/blob/master/std/crypto.grace#L733)
 
 ```grace
 pub fn ed25519_verify(pubkey: Bytes, msg: Bytes, sig: Bytes) -> bool
@@ -293,7 +317,7 @@ pub fn ed25519_verify(pubkey: Bytes, msg: Bytes, sig: Bytes) -> bool
 
 Verifies a 64-byte Ed25519 `sig` over `msg` against 32-byte `pubkey` (RFC 8032).
 
-### `p256_public_key` · [L1316](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1316)
+### `p256_public_key` · [L1332](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1332)
 
 ```grace
 pub fn p256_public_key(priv_be: Bytes) -> Bytes
@@ -301,7 +325,7 @@ pub fn p256_public_key(priv_be: Bytes) -> Bytes
 
 Derives the 65-byte uncompressed SEC1 public key (`0x04 || x || y`) for a 32-byte P-256 private key.
 
-### `p256_ecdhe` · [L1340](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1340)
+### `p256_ecdhe` · [L1356](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1356)
 
 ```grace
 pub fn p256_ecdhe(priv_be: Bytes, peer_pub: Bytes) -> Bytes
@@ -309,7 +333,7 @@ pub fn p256_ecdhe(priv_be: Bytes, peer_pub: Bytes) -> Bytes
 
 Computes the 32-byte P-256 ECDHE shared secret (`x` coordinate) from 32B `priv_be` and 65B `peer_pub`.
 
-### `p256_ecdsa_verify` · [L1360](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1360)
+### `p256_ecdsa_verify` · [L1376](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1376)
 
 ```grace
 pub fn p256_ecdsa_verify(pub_sec1: Bytes, hash_be: Bytes, r_be: Bytes, s_be: Bytes) -> bool
@@ -317,7 +341,7 @@ pub fn p256_ecdsa_verify(pub_sec1: Bytes, hash_be: Bytes, r_be: Bytes, s_be: Byt
 
 Verifies an ECDSA P-256 signature (`r_be`, `s_be`) over `hash_be` (SHA-256) against 65B `pub_sec1`.
 
-### `p256_ecdsa_sign_der` · [L1368](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1368)
+### `p256_ecdsa_sign_der` · [L1384](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1384)
 
 ```grace
 pub fn p256_ecdsa_sign_der(priv_be: Bytes, hash_be: Bytes) -> Bytes
@@ -325,7 +349,7 @@ pub fn p256_ecdsa_sign_der(priv_be: Bytes, hash_be: Bytes) -> Bytes
 
 Signs 32-byte `hash_be` using 32-byte P-256 private key `priv_be`, returning ASN.1 DER `SEQUENCE { r, s }`.
 
-### `p384_ecdsa_verify` · [L1457](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1457)
+### `p384_ecdsa_verify` · [L1473](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1473)
 
 ```grace
 pub fn p384_ecdsa_verify(pub_sec1: Bytes, hash_be: Bytes, r_be: Bytes, s_be: Bytes) -> bool
@@ -333,7 +357,7 @@ pub fn p384_ecdsa_verify(pub_sec1: Bytes, hash_be: Bytes, r_be: Bytes, s_be: Byt
 
 Verifies an ECDSA P-384 signature (`r_be`, `s_be`) over `hash_be` (SHA-384) against 97B `pub_sec1`.
 
-### `rsa_verify_pkcs1` · [L1513](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1513)
+### `rsa_verify_pkcs1` · [L1529](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1529)
 
 ```grace
 pub fn rsa_verify_pkcs1(n_be: Bytes, e_be: Bytes, hash_len: i64, digest: Bytes, sig_be: Bytes) -> bool
@@ -341,7 +365,7 @@ pub fn rsa_verify_pkcs1(n_be: Bytes, e_be: Bytes, hash_len: i64, digest: Bytes, 
 
 Verifies an RSASSA-PKCS1-v1_5 signature (`hash_len`: 32=SHA-256, 48=SHA-384, 64=SHA-512).
 
-### `rsa_verify_pss` · [L1581](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1581)
+### `rsa_verify_pss` · [L1597](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1597)
 
 ```grace
 pub fn rsa_verify_pss(n_be_raw: Bytes, e_be: Bytes, hash_len: i64, digest: Bytes, sig_be: Bytes) -> bool
@@ -350,7 +374,7 @@ pub fn rsa_verify_pss(n_be_raw: Bytes, e_be: Bytes, hash_len: i64, digest: Bytes
 Verifies an RSASSA-PSS signature (`hash_len`: 32=SHA-256, 48=SHA-384, 64=SHA-512)
 as required by TLS 1.3 `CertificateVerify` (`rsa_pss_rsae_*`).
 
-### `md5_raw` · [L1638](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1638)
+### `md5_raw` · [L1654](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1654)
 
 ```grace
 pub fn md5_raw(msg: Bytes) -> Bytes
@@ -358,7 +382,7 @@ pub fn md5_raw(msg: Bytes) -> Bytes
 
 Computes the 16-byte raw RFC 1321 MD5 digest of `msg` (for legacy protocol interop such as PostgreSQL MD5 auth).
 
-### `md5_bytes` · [L1722](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1722)
+### `md5_bytes` · [L1738](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1738)
 
 ```grace
 pub fn md5_bytes(b: Bytes) -> str
@@ -366,7 +390,7 @@ pub fn md5_bytes(b: Bytes) -> str
 
 Computes the 32-character lowercase hex RFC 1321 MD5 digest of `b`.
 
-### `md5_str` · [L1727](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1727)
+### `md5_str` · [L1743](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1743)
 
 ```grace
 pub fn md5_str(s: str) -> str
@@ -374,7 +398,7 @@ pub fn md5_str(s: str) -> str
 
 Computes the 32-character lowercase hex RFC 1321 MD5 digest of `s`.
 
-### `pbkdf2_hmac_sha256` · [L1732](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1732)
+### `pbkdf2_hmac_sha256` · [L1748](https://github.com/egoist/grace/blob/master/std/crypto.grace#L1748)
 
 ```grace
 pub fn pbkdf2_hmac_sha256(password: Bytes, salt: Bytes, iterations: i64, dk_len: i64) -> Bytes

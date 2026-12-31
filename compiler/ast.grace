@@ -55,6 +55,22 @@ pub const FN_ABORT: i64      = 8192
 pub const FN_VARIADIC: i64   = 16384
 pub const FN_CTL: i64        = 32768
 
+// Callable type qualifier bitmask (NK_TY_FN.i3)
+pub const FN_QUAL_OWN: i64   = 1
+pub const FN_QUAL_REF: i64   = 2
+pub const FN_QUAL_ONCE: i64  = 4
+
+// Two-tier FFI isolation tier (NK_EXTERN.i0)
+pub const EXTERN_TIER_DEFAULT: i64        = 0
+pub const EXTERN_TIER_SANDBOX_WASM: i64   = 1
+pub const EXTERN_TIER_TRUSTED_NATIVE: i64 = 2
+
+// Manifest FFI policy (package.grace `ffi:`)
+pub const FFI_POL_UNSPECIFIED: i64    = 0
+pub const FFI_POL_DENY: i64           = 1
+pub const FFI_POL_SANDBOX_WASM: i64   = 2
+pub const FFI_POL_TRUSTED_NATIVE: i64 = 3
+
 // Struct / Enum flags (bitmask in NK_STRUCT.i0 / NK_ENUM.i0; bit 0 remains is_pub)
 pub const STRUCT_PUB: i64    = 1
 pub const STRUCT_PACKED: i64 = 2
@@ -155,6 +171,7 @@ pub const NK_TY_UNIT: i64       = 136
 pub const NK_TY_NEVER: i64      = 137
 pub const NK_TY_FN: i64         = 138 // i0=ret_ty; children=[param_tys...]
 pub const NK_TY_REFINED: i64    = 139 // s0=bind_name, i0=base_ty, i1=pred_expr
+pub const NK_TY_UNION: i64      = 140 // structural error union `E1 | E2`; children=[member_tys...]
 
 // Patterns (150..165)
 pub const NK_PAT_WILD: i64      = 150
@@ -244,6 +261,16 @@ pub static mut g_ast_tail_fns: HashMap = 0
 pub static mut g_ast_has_derive: i64 = 0
 pub static mut g_ast_has_derive_json: i64 = 0
 pub static mut g_ast_has_comptime_for: i64 = 0
+pub static mut g_ast_has_checked_conv: i64 = 0
+pub static mut g_ast_has_err_union: i64 = 0
+pub static mut g_ast_has_tag_lit: i64 = 0
+pub static mut g_ast_eff_params: HashSet = 0    // generic param syms declared via `effect e`
+pub static mut g_ast_origin_params: HashSet = 0 // generic param syms declared via `origin a`
+pub static mut g_ast_for_take: HashSet = 0      // NK_FOR nodes declared with `for take x in v`
+pub static mut g_ast_fn_ty_eff: HashMap = 0     // NK_TY_FN node -> effect row sym (e.g. `e` or `Log`)
+pub static mut g_fn_budget_steps: HashMap = 0   // NK_FN node -> @budget(max_steps: N)
+pub static mut g_fn_budget_allocs: HashMap = 0  // NK_FN node -> @budget(max_allocs: N)
+pub static mut g_tag_literal_fns: StrMap = 0    // tag -> NK_FN node for @tag_literal("tag")
 pub static mut g_derive_map: HashMap = 0    // item_node_id -> start index in g_derive_*
 pub static mut g_derive_len: HashMap = 0    // item_node_id -> trait count
 pub static mut g_derive_syms: Vec    = 0    // trait SymIds
@@ -492,6 +519,40 @@ pub static mut SYM_CTL: i64 = 0
 pub static mut SYM_MEMFS: i64 = 0
 pub static mut SYM_MEMORY: i64 = 0
 pub static mut SYM_NEVER_UPPER: i64 = 0
+pub static mut SYM_NEXT: i64 = 0
+pub static mut SYM_SLICE: i64 = 0
+pub static mut SYM_ADD: i64 = 0
+pub static mut SYM_SUB: i64 = 0
+pub static mut SYM_MUL: i64 = 0
+pub static mut SYM_REM: i64 = 0
+pub static mut SYM_NEG: i64 = 0
+pub static mut SYM_BITAND: i64 = 0
+pub static mut SYM_BITOR: i64 = 0
+pub static mut SYM_BITXOR: i64 = 0
+pub static mut SYM_SHL: i64 = 0
+pub static mut SYM_SHR: i64 = 0
+pub static mut SYM_INDEX: i64 = 0
+pub static mut SYM_CMP: i64 = 0
+pub static mut SYM_FROM: i64 = 0
+pub static mut SYM_TRY_FROM: i64 = 0
+pub static mut SYM_TRUNCATE: i64 = 0
+pub static mut SYM_SATURATE: i64 = 0
+pub static mut SYM_BITCAST: i64 = 0
+pub static mut SYM_WRAPPING_ADD: i64 = 0
+pub static mut SYM_WRAPPING_SUB: i64 = 0
+pub static mut SYM_WRAPPING_MUL: i64 = 0
+pub static mut SYM_SATURATING_ADD: i64 = 0
+pub static mut SYM_SATURATING_SUB: i64 = 0
+pub static mut SYM_SATURATING_MUL: i64 = 0
+pub static mut SYM_CHECKED_ADD: i64 = 0
+pub static mut SYM_CHECKED_SUB: i64 = 0
+pub static mut SYM_CHECKED_MUL: i64 = 0
+pub static mut SYM_ORDERING: i64 = 0
+pub static mut SYM_RESUME: i64 = 0
+pub static mut SYM_RETURN_ARM: i64 = 0
+pub static mut SYM_MULTI_THREAD: i64 = 0
+pub static mut SYM_RACE_OK: i64 = 0
+pub static mut SYM_SCOPE: i64 = 0
 
 // Real Namespaced Module Registry & Per-Module Symbol Tables (shared by parser, checker, codegen, gmeta)
 pub static mut g_mod_count: i64           = 0
@@ -1124,6 +1185,40 @@ pub fn sym_init() {
     SYM_MEMFS = sym_intern_str("MemFs")
     SYM_MEMORY = sym_intern_str("memory")
     SYM_NEVER_UPPER = sym_intern_str("Never")
+    SYM_NEXT = sym_intern_str("next")
+    SYM_SLICE = sym_intern_str("slice")
+    SYM_ADD = sym_intern_str("add")
+    SYM_SUB = sym_intern_str("sub")
+    SYM_MUL = sym_intern_str("mul")
+    SYM_REM = sym_intern_str("rem")
+    SYM_NEG = sym_intern_str("neg")
+    SYM_BITAND = sym_intern_str("bitand")
+    SYM_BITOR = sym_intern_str("bitor")
+    SYM_BITXOR = sym_intern_str("bitxor")
+    SYM_SHL = sym_intern_str("shl")
+    SYM_SHR = sym_intern_str("shr")
+    SYM_INDEX = sym_intern_str("index")
+    SYM_CMP = sym_intern_str("cmp")
+    SYM_FROM = sym_intern_str("from")
+    SYM_TRY_FROM = sym_intern_str("try_from")
+    SYM_TRUNCATE = sym_intern_str("truncate")
+    SYM_SATURATE = sym_intern_str("saturate")
+    SYM_BITCAST = sym_intern_str("bitcast")
+    SYM_WRAPPING_ADD = sym_intern_str("wrapping_add")
+    SYM_WRAPPING_SUB = sym_intern_str("wrapping_sub")
+    SYM_WRAPPING_MUL = sym_intern_str("wrapping_mul")
+    SYM_SATURATING_ADD = sym_intern_str("saturating_add")
+    SYM_SATURATING_SUB = sym_intern_str("saturating_sub")
+    SYM_SATURATING_MUL = sym_intern_str("saturating_mul")
+    SYM_CHECKED_ADD = sym_intern_str("checked_add")
+    SYM_CHECKED_SUB = sym_intern_str("checked_sub")
+    SYM_CHECKED_MUL = sym_intern_str("checked_mul")
+    SYM_ORDERING = sym_intern_str("Ordering")
+    SYM_RESUME = sym_intern_str("resume")
+    SYM_RETURN_ARM = sym_intern_str("__return_arm")
+    SYM_MULTI_THREAD = sym_intern_str("multi_thread")
+    SYM_RACE_OK = sym_intern_str("race_ok")
+    SYM_SCOPE = sym_intern_str("scope")
 
     // Primitive types
     let _ = sym_add_flag("i64", SYMF_PRIM_INT | SYMF_TYPE_TOK)
@@ -1594,6 +1689,16 @@ pub fn ast_init() {
         g_ast_has_derive = 0
         g_ast_has_derive_json = 0
         g_ast_has_comptime_for = 0
+        g_ast_has_checked_conv = 0
+        g_ast_has_err_union = 0
+        g_ast_has_tag_lit = 0
+        g_ast_eff_params.clear()
+        g_ast_origin_params.clear()
+        g_ast_for_take.clear()
+        g_ast_fn_ty_eff.clear()
+        g_fn_budget_steps.clear()
+        g_fn_budget_allocs.clear()
+        g_tag_literal_fns.clear()
         g_gp_map.clear()
         g_gp_name.clear()
         g_gp_bstart.clear()
@@ -1723,6 +1828,16 @@ pub fn ast_init() {
     g_ast_has_derive       = 0
     g_ast_has_derive_json  = 0
     g_ast_has_comptime_for = 0
+    g_ast_has_checked_conv = 0
+    g_ast_has_err_union    = 0
+    g_ast_has_tag_lit      = 0
+    g_ast_eff_params       = HashSet.with_capacity(8)
+    g_ast_origin_params    = HashSet.with_capacity(8)
+    g_ast_for_take         = HashSet.with_capacity(8)
+    g_ast_fn_ty_eff        = HashMap.with_capacity(8)
+    g_fn_budget_steps      = HashMap.with_capacity(8)
+    g_fn_budget_allocs     = HashMap.with_capacity(8)
+    g_tag_literal_fns      = StrMap.with_capacity(8)
     g_derive_map       = HashMap.with_capacity(4)
     g_derive_len       = HashMap.with_capacity(4)
     g_derive_syms      = Vec.with_capacity(4)

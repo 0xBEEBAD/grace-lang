@@ -148,36 +148,36 @@ When standard error is empty and the exit status is between 0 and 125, the compi
 
 See [Builds, Caching, Supercompile & Cross-Compilation](./guide-build.html#effect-verified-supercompiler-supercompile).
 
-## 6. Full Language Spec: Staged Reflection, `@derive` & `@tag_literal`
+## 6. Staged Reflection, `@derive`, `@tag_literal` & `@budget`
 
-The [Grace Language Specification](../grammar.html) (Section 10) and [Architecture Spec](../spec.html) (Pillar 8) define the full staged metaprogramming model that builds on top of `comptime`:
+Grace supports pure staged metaprogramming built on top of `comptime`:
 
-- **Compile-time type reflection (`comptime for` & `val.(field)`):** Unroll struct fields at monomorphization time to write zero-overhead generic encoders, ORM mappers, CLI parsers, and SoA layouts in plain Grace:
+- **Post-monomorphization generic type reflection (`comptime for` & `val.(field)`):** Unroll struct fields at monomorphization time across generic type parameters `[T]` to write zero-overhead encoders, serializers, and mappers in plain Grace:
   ```grace
-  // Spec syntax (GRACE.md Section 10 — planned full staged CTFE evaluator)
-  pub fn encode_json_object[T](val: T, mut out: Bytes) {
-      out.push_byte(b'{')
-      comptime for i, field in Type.fields(T) {
-          comptime if i > 0 { out.push_byte(b',') }
-          out.push_str(comptime "\"${field.name}\":")
-          std.json.encode_into(val.(field), mut out)
+  pub fn count_fields[T](val: T) -> i64 {
+      var n: i64 = 0
+      comptime for f in Type.fields(T) {
+          let _ = val.(f)
+          n += 1
       }
-      out.push_byte(b'}')
+      n
   }
   ```
-- **Declarative `@derive(...)`:** Built-in and library derives for `Eq`, `Ord`, `Hash`, `Clone`, `Display`, `Default`, `Json`, `Pack`, `Sql.Row`, `Http.Api`, `Cli`, `SoA`, and `Abi.C`.
-- **User-defined hygienic `@tag_literal("...")`:** Custom compile-time string parsers (`@tag_literal("re") pub comptime fn compile_regex(...)`) with resource budgets (`@budget(max_steps: ..., max_allocs: ...)`).
+- **Declarative `@derive(...)`:** Built-in derives for `Eq`, `Ord`, `Hash`, `Clone`, `Debug`, `Display`, `Default`, `Json`, `Pack`, `SoA` (synthesizing columnar `<Name>SoA` structs), and `Abi.C`.
+- **User-defined `@tag_literal("...")` & `.rodata` regex bytecode:** Custom compile-time tagged string handlers plus zero-alloc `.rodata` regex bytecode matching for `re"...".is_match(s)`.
+- **Bounded execution (`@budget(max_steps: N, max_allocs: M)`):** Enforce compile-time/runtime loop step budgets (trapping `budget_exceeded` on overrun).
 
-### Current Implementation Status
+### Current Implementation Status (v0.5.0)
 
 | Feature | Status |
 |---|---|
 | `const` integer and string folding | Implemented in the compiler |
-| `include_str("path")` | Embedded during parsing and tracked in both whole-program caches |
-| `re"..."` and `sql"..."` | Implemented with `invalid_regex` and `sql_injection` checks |
+| `include_str("path")` | Embedded during parsing and tracked in caches |
+| `re"..."` (`.rodata` bytecode `.is_match`) and `sql"..."` | Implemented with `invalid_regex` and `sql_injection` checks |
 | Fully static `html { ... }` | Folded to a literal during lowering |
 | `--supercompile` | Available on Linux x86-64 for eligible programs |
-| `comptime fn` and `comptime { ... }` | Parsed, checked and optimized through MIR |
-| Dedicated CTFE interpreter, `Type.fields(T)` reflection, `val.(field)`, `@derive`, custom `@tag_literal` | Specified in [GRACE.md](../grammar.html) (roadmap) |
+| `comptime for Type.fields(T)` & `val.(field)` | Implemented for both concrete and post-monomorphization generic types |
+| `@derive(Eq, Ord, Hash, Clone, Debug, Display, Default, Json, Pack, SoA, Abi.C)` | Implemented in `compiler/derive.grace` |
+| `@tag_literal("tag")` & `@budget(max_steps: N, max_allocs: M)` | Implemented in parser, derive expander, and MIR lowering |
 
 Next: dive into Grace's zero-GC memory model in [Ownership, Borrows, Arenas & Resource Tiers](./ownership.html).

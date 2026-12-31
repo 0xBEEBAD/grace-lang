@@ -12,6 +12,38 @@ for zero-churn string assembly.
 
 [View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/str.grace)
 
+## Types & Structs
+
+### `StrSlice` · [L184](https://github.com/egoist/grace/blob/master/std/str.grace#L184)
+
+```grace
+pub copy struct StrSlice {
+    pub ptr: i64,
+    pub len: i64,
+}
+```
+
+Zero-copy 16-byte UTF-8 slice (`{ ptr, len }`) supporting O(1) slicing, trimming,
+and interior NUL bytes without heap allocation.
+
+### `Str` · [L312](https://github.com/egoist/grace/blob/master/std/str.grace#L312)
+
+```grace
+pub struct Str {
+    w0: i64,
+    w1: i64,
+    w2: i64,
+}
+```
+
+Owned 24-byte UTF-8 string with 23-byte Small String Optimization (SSO),
+O(1) `.len()`, interior-NUL safety, zero-copy `.as_slice()`, and deterministic RAII `__drop`.
+
+Layout (24 bytes, little-endian):
+- Inline (`len <= 23`): bytes `[0..len)` hold UTF-8 inline; byte `[23] = 23 - len` (bit 7 = 0).
+  When `len == 23`, byte `[23]` is `0`, serving as both tag and NUL terminator.
+- Heap (`len > 23`): `w0 = heap_ptr`, `w1 = len`, `w2 = cap | (1 << 63)` (bit 7 of byte `[23]` = 1).
+
 ## Functions
 
 ### `len` · [L8](https://github.com/egoist/grace/blob/master/std/str.grace#L8)
@@ -293,4 +325,282 @@ pub fn strip_suffix(s: str, suffix: str) -> str
 ```
 
 Strips `suffix` from `s` if present, otherwise returns a copy of `s`.
+
+### `as_slice` · [L190](https://github.com/egoist/grace/blob/master/std/str.grace#L190)
+
+```grace
+pub fn as_slice(s: str) -> StrSlice
+```
+
+Returns a zero-copy `StrSlice` covering the entire UTF-8 string `s`.
+
+### `view` · [L195](https://github.com/egoist/grace/blob/master/std/str.grace#L195)
+
+```grace
+pub fn view(s: str, start: i64, end: i64) -> StrSlice
+```
+
+Returns a zero-copy `StrSlice` covering byte range `[start..end)` of `s`.
+
+### `trim_view` · [L203](https://github.com/egoist/grace/blob/master/std/str.grace#L203)
+
+```grace
+pub fn trim_view(s: str) -> StrSlice
+```
+
+Returns a zero-copy `StrSlice` of `s` with leading and trailing ASCII whitespace trimmed.
+
+### `slice_from_raw` · [L208](https://github.com/egoist/grace/blob/master/std/str.grace#L208)
+
+```grace
+pub fn slice_from_raw(ptr: i64, len: i64) -> StrSlice
+```
+
+Constructs a `StrSlice` from raw pointer and byte length (may contain interior `\0`).
+
+### `slice_from_bytes` · [L213](https://github.com/egoist/grace/blob/master/std/str.grace#L213)
+
+```grace
+pub fn slice_from_bytes(b: Bytes) -> StrSlice
+```
+
+Constructs a zero-copy `StrSlice` over a `Bytes` buffer (may contain interior `\0`).
+
+## Methods
+
+### `StrSlice.len` · [L219](https://github.com/egoist/grace/blob/master/std/str.grace#L219)
+
+```grace
+pub fn len(self) -> i64
+```
+
+### `StrSlice.is_empty` · [L220](https://github.com/egoist/grace/blob/master/std/str.grace#L220)
+
+```grace
+pub fn is_empty(self) -> bool
+```
+
+### `StrSlice.byte_at` · [L222](https://github.com/egoist/grace/blob/master/std/str.grace#L222)
+
+```grace
+pub fn byte_at(self, idx: i64) -> i64
+```
+
+### `StrSlice.slice` · [L227](https://github.com/egoist/grace/blob/master/std/str.grace#L227)
+
+```grace
+pub fn slice(self, start: i64, end: i64) -> StrSlice
+```
+
+### `StrSlice.trim` · [L233](https://github.com/egoist/grace/blob/master/std/str.grace#L233)
+
+```grace
+pub fn trim(self) -> StrSlice
+```
+
+### `StrSlice.eq` · [L247](https://github.com/egoist/grace/blob/master/std/str.grace#L247)
+
+```grace
+pub fn eq(self, other: StrSlice) -> bool
+```
+
+### `StrSlice.eq_str` · [L253](https://github.com/egoist/grace/blob/master/std/str.grace#L253)
+
+```grace
+pub fn eq_str(self, other: str) -> bool
+```
+
+### `StrSlice.cmp` · [L260](https://github.com/egoist/grace/blob/master/std/str.grace#L260)
+
+```grace
+pub fn cmp(self, other: StrSlice) -> i64
+```
+
+### `StrSlice.starts_with` · [L271](https://github.com/egoist/grace/blob/master/std/str.grace#L271)
+
+```grace
+pub fn starts_with(self, prefix: str) -> bool
+```
+
+### `StrSlice.ends_with` · [L278](https://github.com/egoist/grace/blob/master/std/str.grace#L278)
+
+```grace
+pub fn ends_with(self, suffix: str) -> bool
+```
+
+### `StrSlice.find` · [L285](https://github.com/egoist/grace/blob/master/std/str.grace#L285)
+
+```grace
+pub fn find(self, needle: str) -> i64
+```
+
+### `StrSlice.count_byte` · [L292](https://github.com/egoist/grace/blob/master/std/str.grace#L292)
+
+```grace
+pub fn count_byte(self, ch: i64) -> i64
+```
+
+### `StrSlice.is_valid_utf8` · [L296](https://github.com/egoist/grace/blob/master/std/str.grace#L296)
+
+```grace
+pub fn is_valid_utf8(self) -> bool
+```
+
+### `StrSlice.to_str` · [L300](https://github.com/egoist/grace/blob/master/std/str.grace#L300)
+
+```grace
+pub fn to_str(self) -> str
+```
+
+### `Str.new` · [L323](https://github.com/egoist/grace/blob/master/std/str.grace#L323)
+
+```grace
+pub fn new() -> Str
+```
+
+Creates an empty inline `Str` (zero heap allocation).
+
+### `Str.from_raw` · [L328](https://github.com/egoist/grace/blob/master/std/str.grace#L328)
+
+```grace
+pub fn from_raw(ptr: i64, len0: i64) -> Str
+```
+
+Creates a `Str` from raw bytes `[ptr..ptr+len)` (inline if `len <= 23`, heap otherwise; NUL-safe).
+
+### `Str.from` · [L345](https://github.com/egoist/grace/blob/master/std/str.grace#L345)
+
+```grace
+pub fn from(s: str) -> Str
+```
+
+Creates a `Str` from a UTF-8 `str` (zero heap allocation for strings up to 23 bytes).
+
+### `Str.from_bytes` · [L350](https://github.com/egoist/grace/blob/master/std/str.grace#L350)
+
+```grace
+pub fn from_bytes(b: Bytes) -> Str
+```
+
+Creates a `Str` from a `Bytes` buffer (preserving any interior NUL bytes).
+
+### `Str.is_inline` · [L356](https://github.com/egoist/grace/blob/master/std/str.grace#L356)
+
+```grace
+pub fn is_inline(self) -> bool
+```
+
+Returns `true` if stored inline within the 24-byte SSO header (no heap buffer).
+
+### `Str.len` · [L361](https://github.com/egoist/grace/blob/master/std/str.grace#L361)
+
+```grace
+pub fn len(self) -> i64
+```
+
+Returns exact byte length in O(1) without scanning.
+
+### `Str.is_empty` · [L369](https://github.com/egoist/grace/blob/master/std/str.grace#L369)
+
+```grace
+pub fn is_empty(self) -> bool
+```
+
+Returns `true` if byte length is 0.
+
+### `Str.data_ptr` · [L374](https://github.com/egoist/grace/blob/master/std/str.grace#L374)
+
+```grace
+pub fn data_ptr(self) -> i64
+```
+
+Returns raw pointer to the UTF-8 byte storage (inline or heap).
+
+### `Str.as_slice` · [L382](https://github.com/egoist/grace/blob/master/std/str.grace#L382)
+
+```grace
+pub fn as_slice(self) -> StrSlice
+```
+
+Returns a zero-copy `StrSlice` borrowing `self`.
+
+### `Str.slice` · [L387](https://github.com/egoist/grace/blob/master/std/str.grace#L387)
+
+```grace
+pub fn slice(self, start: i64, end: i64) -> StrSlice
+```
+
+Returns a zero-copy `StrSlice` covering `[start..end)`.
+
+### `Str.trim` · [L392](https://github.com/egoist/grace/blob/master/std/str.grace#L392)
+
+```grace
+pub fn trim(self) -> StrSlice
+```
+
+Returns a zero-copy trimmed `StrSlice`.
+
+### `Str.byte_at` · [L397](https://github.com/egoist/grace/blob/master/std/str.grace#L397)
+
+```grace
+pub fn byte_at(self, idx: i64) -> i64
+```
+
+Returns byte at `idx` (`0..255`), or `-1` if out of bounds.
+
+### `Str.push_raw` · [L404](https://github.com/egoist/grace/blob/master/std/str.grace#L404)
+
+```grace
+pub fn push_raw(mut self, src: i64, add: i64)
+```
+
+Appends raw bytes `[src..src+add)` in place, promoting inline -> heap automatically past 23 bytes.
+
+### `Str.push_str` · [L441](https://github.com/egoist/grace/blob/master/std/str.grace#L441)
+
+```grace
+pub fn push_str(mut self, s: str)
+```
+
+Appends UTF-8 string `s` in place.
+
+### `Str.push_byte` · [L446](https://github.com/egoist/grace/blob/master/std/str.grace#L446)
+
+```grace
+pub fn push_byte(mut self, b: i64)
+```
+
+Appends a single byte `b` in place.
+
+### `Str.eq` · [L462](https://github.com/egoist/grace/blob/master/std/str.grace#L462)
+
+```grace
+pub fn eq(self, other: Str) -> bool
+```
+
+Byte-wise equality with another `Str`.
+
+### `Str.eq_str` · [L467](https://github.com/egoist/grace/blob/master/std/str.grace#L467)
+
+```grace
+pub fn eq_str(self, other: str) -> bool
+```
+
+Byte-wise equality with a `str`.
+
+### `Str.clone` · [L472](https://github.com/egoist/grace/blob/master/std/str.grace#L472)
+
+```grace
+pub fn clone(self) -> Str
+```
+
+Explicit deep clone (inline strings clone without heap allocation).
+
+### `Str.to_str` · [L477](https://github.com/egoist/grace/blob/master/std/str.grace#L477)
+
+```grace
+pub fn to_str(self) -> str
+```
+
+Copies contents into a NUL-terminated `str`.
 

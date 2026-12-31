@@ -6,6 +6,7 @@
 
 use std.str
 use std.rt_alloc.*
+use std.rt_core.{grace_cap_env_check, grace_cap_proc_check}
 use std.rt_linux.*
 use std.rt_linux_abi.*
 use std.rt_posix_paths.*
@@ -1956,6 +1957,9 @@ fn env_find_raw_val_addr(name: str) -> i64 {
 /// Returns value of environment variable `name`, or `""` if unset (zero libc).
 pub fn grace_sys_env(name: str) -> str {
     if str.len(name) == 0 || str.find(name, "=") >= 0 { return dup_str("") }
+    if grace_cap_env_check(name as i64) == 0 {
+        grace_trap("capability_denied" as i64, "environment variable key blocked by env.allow_keys" as i64)
+    }
     let oi = env_find_overlay(name)
     if oi >= 0 {
         if g_env_state[oi] == 0 { return dup_str("") }
@@ -1969,6 +1973,9 @@ pub fn grace_sys_env(name: str) -> str {
 /// Returns `1` if environment variable `name` is set, `0` otherwise.
 pub fn grace_sys_has_env(name: str) -> i64 {
     if str.len(name) == 0 || str.find(name, "=") >= 0 { return 0 }
+    if grace_cap_env_check(name as i64) == 0 {
+        grace_trap("capability_denied" as i64, "environment variable key blocked by env.allow_keys" as i64)
+    }
     let oi = env_find_overlay(name)
     if oi >= 0 {
         return g_env_state[oi]
@@ -2771,6 +2778,9 @@ impl Command {
 /// Executes child process `argv` inheriting stdio and returns its exit code.
 pub fn grace_sys_exec_argv(argv: StrVec) -> i64 {
     if argv.len() <= 0 { return -1 }
+    if grace_cap_proc_check(argv.get(0) as i64) == 0 {
+        grace_trap("capability_denied" as i64, "process binary blocked by proc.allow_bins" as i64)
+    }
     let exe = resolve_exec_path(argv.get(0))
     if str.len(exe) == 0 { return 127 }
 
@@ -2802,6 +2812,9 @@ pub fn grace_sys_exec_capture_stdin(argv: StrVec, stdin_data: str) -> i64 {
     g_last_stdout = ""
     g_last_stderr = ""
     if argv.len() <= 0 { return -1 }
+    if grace_cap_proc_check(argv.get(0) as i64) == 0 {
+        grace_trap("capability_denied" as i64, "process binary blocked by proc.allow_bins" as i64)
+    }
     var in_buf = Bytes.with_capacity(str.len(stdin_data))
     in_buf.push_str(stdin_data)
     let empty_k = StrVec.new()
@@ -2817,6 +2830,9 @@ pub fn grace_sys_exec_capture(argv: StrVec) -> i64 {
     g_last_stdout = ""
     g_last_stderr = ""
     if argv.len() <= 0 { return -1 }
+    if grace_cap_proc_check(argv.get(0) as i64) == 0 {
+        grace_trap("capability_denied" as i64, "process binary blocked by proc.allow_bins" as i64)
+    }
     let empty_in = Bytes.new()
     let empty_k = StrVec.new()
     let empty_v = StrVec.new()

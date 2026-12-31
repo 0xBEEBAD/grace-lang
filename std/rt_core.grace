@@ -3498,3 +3498,625 @@ fn rt_fiber_drop(f: i64) {
     }
     rt_fiber_put_stack(__mem.load_i64(f, 64))
 }
+
+// ===========================================================================
+// 11. One-Shot Delimited Continuation Fibers (`ctl` / `resume`) & Multi-Thread Scope
+// ===========================================================================
+//
+// CtlFrame layout (144 bytes):
+//   [0]   fiber_sp
+//   [8]   handler_sp
+//   [16]  stack_base
+//   [24]  body_fn_ptr
+//   [32]  body_env_ptr
+//   [40]  state        (0=running, 1=suspended_op, 2=done, 3=cancelled)
+//   [48]  op_tag
+//   [56]  arg0
+//   [64]  arg1
+//   [72]  arg2
+//   [80]  arg3
+//   [88]  val          (return value when done, or resume payload when resuming)
+//   [96]  resumed_flag (0=fresh, 1=already_resumed)
+//   [104] prev_ctl     (enclosing CtlFrame* on this thread)
+//   [112] eff_id
+//   [120] owner_tls
+//   [128] prev_fiber   (saved RT_CUR_FIBER)
+//   [136] reserved
+
+const CTL_FRAME_SZ: i64 = 144
+
+// Per-thread active CtlFrame head table (lock-free fast path for thread 0)
+static mut g_ctl_lock: i64    = 0
+static mut g_ctl_t0_tls: i64  = 0
+static mut g_ctl_t0_head: i64 = 0
+static mut g_ctl_t0_mt: i64   = 0
+static mut g_ctl_tbl: i64     = 0
+static mut g_ctl_cap: i64     = 0
+static mut g_ctl_cnt: i64     = 0
+
+fn rt_ctl_lock_acq() {
+    while __atomic.xchg(__mem.addr_of(g_ctl_lock), 1) != 0 {
+        __atomic.pause()
+    }
+}
+
+fn rt_ctl_lock_rel() {
+    __atomic.store(__mem.addr_of(g_ctl_lock), 0, 3)
+}
+
+fn rt_ctl_slot_for(tls: i64) -> i64 {
+    rt_ctl_lock_acq()
+    if g_ctl_t0_tls == 0 {
+        g_ctl_t0_tls = tls
+        rt_ctl_lock_rel()
+        return 0
+    }
+    if g_ctl_t0_tls == tls {
+        rt_ctl_lock_rel()
+        return 0
+    }
+    var i: i64 = 0
+    while i < g_ctl_cnt {
+        let p = g_ctl_tbl + i * 24
+        if __mem.load_i64(p, 0) == tls {
+            rt_ctl_lock_rel()
+            return p
+        }
+        i += 1
+    }
+    if g_ctl_cnt >= g_ctl_cap {
+        let ncap = if g_ctl_cap == 0 { 16 } else { g_ctl_cap * 2 }
+        let ntbl = grace_calloc(ncap, 24)
+        if g_ctl_tbl != 0 {
+            __mem.memcpy(ntbl, g_ctl_tbl, g_ctl_cnt * 24)
+            grace_free(g_ctl_tbl)
+        }
+        g_ctl_tbl = ntbl
+        g_ctl_cap = ncap
+    }
+    let p = g_ctl_tbl + g_ctl_cnt * 24
+    __mem.store_i64(p, 0, tls)
+    __mem.store_i64(p, 8, 0)
+    __mem.store_i64(p, 16, 0)
+    g_ctl_cnt += 1
+    rt_ctl_lock_rel()
+    p
+}
+
+fn rt_ctl_head_get(tls: i64) -> i64 {
+    if g_ctl_t0_tls != 0 && tls == g_ctl_t0_tls { return g_ctl_t0_head }
+    let p = rt_ctl_slot_for(tls)
+    if p == 0 { return g_ctl_t0_head }
+    __mem.load_i64(p, 8)
+}
+
+fn rt_ctl_head_set(tls: i64, head: i64) {
+    if g_ctl_t0_tls == 0 || tls == g_ctl_t0_tls {
+        if g_ctl_t0_tls == 0 { let _ = rt_ctl_slot_for(tls) }
+        if tls == g_ctl_t0_tls { g_ctl_t0_head = head; return }
+    }
+    let p = rt_ctl_slot_for(tls)
+    if p == 0 { g_ctl_t0_head = head } else { __mem.store_i64(p, 8, head) }
+}
+
+pub fn grace_mt_enter() {
+    let tls = __cpu.thread_ptr()
+    let p = rt_ctl_slot_for(tls)
+    if p == 0 { g_ctl_t0_mt += 1 }
+    else { __mem.store_i64(p, 16, __mem.load_i64(p, 16) + 1) }
+}
+
+pub fn grace_mt_leave() {
+    let tls = __cpu.thread_ptr()
+    let p = rt_ctl_slot_for(tls)
+    if p == 0 {
+        if g_ctl_t0_mt > 0 { g_ctl_t0_mt -= 1 }
+    } else {
+        let cur = __mem.load_i64(p, 16)
+        if cur > 0 { __mem.store_i64(p, 16, cur - 1) }
+    }
+}
+
+pub fn grace_mt_is_active() -> i64 {
+    let tls = __cpu.thread_ptr()
+    if g_ctl_t0_tls != 0 && tls == g_ctl_t0_tls { return if g_ctl_t0_mt > 0 { 1 } else { 0 } }
+    let p = rt_ctl_slot_for(tls)
+    if p == 0 { return if g_ctl_t0_mt > 0 { 1 } else { 0 } }
+    if __mem.load_i64(p, 16) > 0 { 1 } else { 0 }
+}
+
+pub fn grace_sim_is_active() -> i64 {
+    let tls = __cpu.thread_ptr()
+    if __mem.load_i64(tls, RT_SIM_ACTIVE) != 0 { 1 } else { 0 }
+}
+
+fn rt_ctl_trampoline() {
+    let tls = __cpu.thread_ptr()
+    let fr = rt_ctl_head_get(tls)
+    var res: i64 = 0
+    if __mem.load_i64(fr, 24) != 0 {
+        res = __mem.call_closure0(fr + 24)
+    }
+    __mem.store_i64(fr, 88, res)
+    __mem.store_i64(fr, 40, 2) // done
+    __cpu.fiber_swap(fr, __mem.load_i64(fr, 8))
+}
+
+/// Starts a `ctl`-handled body closure on a pooled fiber stack and runs until
+/// either normal completion (`state == 2`) or the first `ctl` operation (`state == 1`).
+pub fn grace_ctl_start(eff_id: i64, body_closure: i64) -> i64 {
+    let tls = __cpu.thread_ptr()
+    let fr = grace_calloc(1, CTL_FRAME_SZ)
+    let stack = rt_fiber_take_stack()
+    let top = stack + OS_PAGE_SIZE + FIBER_STACK_BYTES
+    __mem.memset(top - FIBER_INIT_ZERO, 0, FIBER_INIT_ZERO)
+    let sp_init = os_fiber_init(top, __mem.addr_of(rt_ctl_trampoline))
+
+    __mem.store_i64(fr, 0, sp_init)
+    __mem.store_i64(fr, 16, stack)
+    if body_closure != 0 {
+        __mem.store_i64(fr, 24, __mem.load_i64(body_closure, 0))
+        __mem.store_i64(fr, 32, __mem.load_i64(body_closure, 8))
+    }
+    __mem.store_i64(fr, 40, 0)
+    __mem.store_i64(fr, 96, 0)
+    let prev = rt_ctl_head_get(tls)
+    __mem.store_i64(fr, 104, prev)
+    __mem.store_i64(fr, 112, eff_id)
+    __mem.store_i64(fr, 120, tls)
+    rt_ctl_head_set(tls, fr)
+
+    __cpu.fiber_swap(fr + 8, __mem.load_i64(fr, 0))
+    fr
+}
+
+/// Suspends the current fiber at a `ctl` effect operation, transferring control to
+/// the nearest enclosing handler for `eff_id`. Returns the value passed to `resume(v)`.
+pub fn grace_ctl_perform(eff_id: i64, op_tag: i64, a0: i64, a1: i64, a2: i64, a3: i64) -> i64 {
+    let tls = __cpu.thread_ptr()
+    var fr = rt_ctl_head_get(tls)
+    while fr != 0 && __mem.load_i64(fr, 112) != eff_id {
+        fr = __mem.load_i64(fr, 104)
+    }
+    if fr == 0 {
+        grace_trap(__mem.ptr_of("unhandled_effect"), __mem.ptr_of("unhandled `ctl` algebraic effect operation"))
+    }
+    __mem.store_i64(fr, 48, op_tag)
+    __mem.store_i64(fr, 56, a0)
+    __mem.store_i64(fr, 64, a1)
+    __mem.store_i64(fr, 72, a2)
+    __mem.store_i64(fr, 80, a3)
+    __mem.store_i64(fr, 96, 0)
+    __mem.store_i64(fr, 40, 1) // suspended_op
+    __cpu.fiber_swap(fr, __mem.load_i64(fr, 8))
+    __mem.load_i64(fr, 88)
+}
+
+/// Resumes a suspended one-shot continuation with `val`. Traps if resumed twice!
+pub fn grace_ctl_resume(fr: i64, val: i64) -> i64 {
+    if fr == 0 {
+        grace_trap(__mem.ptr_of("continuation_already_resumed"), __mem.ptr_of("attempted to resume null continuation"))
+    }
+    if __mem.load_i64(fr, 96) != 0 || __mem.load_i64(fr, 40) != 1 {
+        grace_trap(__mem.ptr_of("continuation_already_resumed"), __mem.ptr_of("one-shot continuation was already resumed"))
+    }
+    __mem.store_i64(fr, 96, 1)
+    __mem.store_i64(fr, 88, val)
+    __mem.store_i64(fr, 40, 0)
+    __cpu.fiber_swap(fr + 8, __mem.load_i64(fr, 0))
+    __mem.load_i64(fr, 40)
+}
+
+/// Cleans up a completed or cancelled `ctl` frame, popping it from the thread stack
+/// and returning its fiber stack to the global pool.
+pub fn grace_ctl_finish(fr: i64) {
+    if fr == 0 { return }
+    let tls = __mem.load_i64(fr, 120)
+    let prev = __mem.load_i64(fr, 104)
+    let head = rt_ctl_head_get(tls)
+    if head == fr {
+        rt_ctl_head_set(tls, prev)
+    } else {
+        var cur = head
+        while cur != 0 {
+            let nxt = __mem.load_i64(cur, 104)
+            if nxt == fr {
+                __mem.store_i64(cur, 104, prev)
+                break
+            }
+            cur = nxt
+        }
+    }
+    let stack = __mem.load_i64(fr, 16)
+    if stack != 0 { rt_fiber_put_stack(stack) }
+    grace_free(fr)
+}
+
+pub fn grace_ctl_state(fr: i64) -> i64 { __mem.load_i64(fr, 40) }
+pub fn grace_ctl_op(fr: i64) -> i64 { __mem.load_i64(fr, 48) }
+pub fn grace_ctl_arg(fr: i64, idx: i64) -> i64 { __mem.load_i64(fr, 56 + idx * 8) }
+pub fn grace_ctl_val(fr: i64) -> i64 { __mem.load_i64(fr, 88) }
+pub fn grace_ctl_resumed(fr: i64) -> i64 { __mem.load_i64(fr, 96) }
+
+/// Races two closures returning `(ok: 0|1, val: i64)` (where `ok == 1` means Ok and `ok == 0` means Err).
+/// Returns the FIRST `Ok` value (`out_pair = (1, val)`), waiting for the second if the first fails!
+/// If both return `Err`, stores `(0, last_err)`.
+pub fn grace_sim_race_ok2(fn0: i64, fn1: i64, out_pair: i64) {
+    var sched_sp: i64 = 0
+    let sched_sp_ptr = __mem.addr_of(sched_sp)
+    let tls = __cpu.thread_ptr()
+    let fibers = __mem.stack_alloc(2 * FIBER_STRUCT_SZ + 32)
+    let caller = fibers + 2 * FIBER_STRUCT_SZ
+    rt_copy32(caller, tls + RT_ARENA_CUR)
+    let sim_active = __mem.load_i64(tls, RT_SIM_ACTIVE)
+    let now_ns = if sim_active != 0 { __mem.load_i64(tls, RT_SIM_NOW) } else { os_monotonic_ns() }
+    if sim_active == 0 { __mem.store_i64(tls, RT_SIM_NOW, now_ns) }
+    let f0 = fibers
+    let f1 = fibers + FIBER_STRUCT_SZ
+    rt_fiber_init(f0, sched_sp_ptr, fn0, now_ns, fibers, 2)
+    rt_fiber_init(f1, sched_sp_ptr, fn1, now_ns, fibers, 2)
+
+    let prev_fiber = __mem.load_i64(tls, RT_CUR_FIBER)
+    var done_cnt: i64 = 0
+    var got_ok: i64 = 0
+    var res_val: i64 = 0
+
+    while done_cnt < 2 && got_ok == 0 {
+        var stepped: i64 = 0
+        var i: i64 = 0
+        while i < 2 {
+            let fi = fibers + i * FIBER_STRUCT_SZ
+            if __mem.load_i64(fi, 48) == 0 && __mem.load_i64(fi, 56) == 0 {
+                __mem.store_i64(tls, RT_CUR_FIBER, fi)
+                rt_copy32(tls + RT_ARENA_CUR, fi + 72)
+                __cpu.fiber_swap(sched_sp_ptr, __mem.load_i64(fi, 0))
+                rt_copy32(fi + 72, tls + RT_ARENA_CUR)
+                stepped = 1
+                if __mem.load_i64(fi, 48) != 0 {
+                    done_cnt += 1
+                    let rpair = __mem.load_i64(fi, 40)
+                    if rpair != 0 && __mem.load_i64(rpair, 0) != 0 {
+                        got_ok = 1
+                        res_val = __mem.load_i64(rpair, 8)
+                        break
+                    } else if rpair != 0 {
+                        res_val = __mem.load_i64(rpair, 8)
+                    }
+                }
+            }
+            i += 1
+        }
+        if got_ok != 0 || done_cnt >= 2 { break }
+        if stepped == 0 {
+            var best: i64 = 0
+            var best_w: i64 = 0
+            var j: i64 = 0
+            while j < 2 {
+                let fj = fibers + j * FIBER_STRUCT_SZ
+                let sl = __mem.load_i64(fj, 56)
+                if __mem.load_i64(fj, 48) == 0 && (sl == 1 || sl == 3) {
+                    let wj = __mem.load_i64(fj, 32)
+                    if best == 0 || wj < best_w { best = fj; best_w = wj }
+                }
+                j += 1
+            }
+            if best == 0 { break }
+            let cur_now = __mem.load_i64(tls, RT_SIM_NOW)
+            if best_w > cur_now {
+                if sim_active == 0 { let _ = os_sleep_ns(best_w - cur_now) }
+                __mem.store_i64(tls, RT_SIM_NOW, best_w)
+            }
+            __mem.store_i64(best, 56, 0)
+        }
+    }
+
+    __mem.store_i64(out_pair, 0, got_ok)
+    __mem.store_i64(out_pair, 8, res_val)
+    __mem.store_i64(tls, RT_CUR_FIBER, prev_fiber)
+    rt_copy32(tls + RT_ARENA_CUR, caller)
+    rt_fiber_drop(f0)
+    rt_fiber_drop(f1)
+}
+
+// ===========================================================================
+// 19. Zero-Allocation `.rodata` Precompiled Regex Bytecode Matcher (`re"..."`)
+// ===========================================================================
+// Header (4B): [flags (bit0=^, bit1=$), n_ops_lo, n_ops_hi, 0]
+// Ops (4B each): [op, a, b, 0]
+//   1=CHAR(a)  2=ANY  3=RANGE(a..b)  4=SPLIT(pc+1, (a<<8)|b)  5=JMP((a<<8)|b)
+//   6=MATCH    7=BUILTIN_CLASS(a: 1=\d 2=\w 3=\s 4=\D 5=\W 6=\S)
+//   8=CCLASS(neg=a, nranges=b) followed by b slots of [9, lo, hi, 0]
+
+fn rt_re_match_builtin(cls: i64, ch: i64) -> i64 {
+    if cls == 1 { return if ch >= 48 && ch <= 57 { 1 } else { 0 } }
+    if cls == 2 { return if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95 { 1 } else { 0 } }
+    if cls == 3 { return if ch == 32 || ch == 9 || ch == 10 || ch == 13 { 1 } else { 0 } }
+    if cls == 4 { return if ch >= 48 && ch <= 57 { 0 } else { 1 } }
+    if cls == 5 { return if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95 { 0 } else { 1 } }
+    if cls == 6 { return if ch == 32 || ch == 9 || ch == 10 || ch == 13 { 0 } else { 1 } }
+    0
+}
+
+fn rt_re_set_has(b0: i64, b1: i64, b2: i64, b3: i64, pc: i64) -> i64 {
+    if pc < 0 || pc >= 256 { return 0 }
+    if pc < 64 { return if (b0 & (1 << pc)) != 0 { 1 } else { 0 } }
+    if pc < 128 { return if (b1 & (1 << (pc - 64))) != 0 { 1 } else { 0 } }
+    if pc < 192 { return if (b2 & (1 << (pc - 128))) != 0 { 1 } else { 0 } }
+    if (b3 & (1 << (pc - 192))) != 0 { 1 } else { 0 }
+}
+
+pub fn grace_regex_ro_is_match(bc_ptr: i64, bc_len: i64, s: i64) -> i64 {
+    if bc_ptr == 0 || bc_len < 4 || s == 0 { return 0 }
+    let flags = __mem.load_u8(bc_ptr, 0)
+    let n_ops = __mem.load_u8(bc_ptr, 1) | (__mem.load_u8(bc_ptr, 2) << 8)
+    if n_ops <= 0 || n_ops > 256 { return 0 }
+    let anch_start = (flags & 1) != 0
+    let anch_end = (flags & 2) != 0
+    let slen = rt_cstr_len(s)
+
+    var start: i64 = 0
+    let max_start = if anch_start { 0 } else { slen }
+    while start <= max_start {
+        var c0: i64 = 1
+        var c1: i64 = 0
+        var c2: i64 = 0
+        var c3: i64 = 0
+        // Epsilon closure on initial state 0
+        var changed: i64 = 1
+        while changed != 0 {
+            changed = 0
+            var pc: i64 = 0
+            while pc < n_ops {
+                if rt_re_set_has(c0, c1, c2, c3, pc) != 0 {
+                    let off = 4 + pc * 4
+                    let op = __mem.load_u8(bc_ptr, off)
+                    if op == 4 || op == 5 {
+                        let a = __mem.load_u8(bc_ptr, off + 1)
+                        let b = __mem.load_u8(bc_ptr, off + 2)
+                        let tgt = (a << 8) | b
+                        if tgt >= 0 && tgt < n_ops && rt_re_set_has(c0, c1, c2, c3, tgt) == 0 {
+                            if tgt < 64 { c0 = c0 | (1 << tgt) }
+                            else if tgt < 128 { c1 = c1 | (1 << (tgt - 64)) }
+                            else if tgt < 192 { c2 = c2 | (1 << (tgt - 128)) }
+                            else { c3 = c3 | (1 << (tgt - 192)) }
+                            changed = 1
+                        }
+                        if op == 4 && pc + 1 < n_ops && rt_re_set_has(c0, c1, c2, c3, pc + 1) == 0 {
+                            let np = pc + 1
+                            if np < 64 { c0 = c0 | (1 << np) }
+                            else if np < 128 { c1 = c1 | (1 << (np - 64)) }
+                            else if np < 192 { c2 = c2 | (1 << (np - 128)) }
+                            else { c3 = c3 | (1 << (np - 192)) }
+                            changed = 1
+                        }
+                    }
+                }
+                pc += 1
+            }
+        }
+        var pos = start
+        while true {
+            // Check accept state
+            var pc_chk: i64 = 0
+            while pc_chk < n_ops {
+                if rt_re_set_has(c0, c1, c2, c3, pc_chk) != 0 && __mem.load_u8(bc_ptr, 4 + pc_chk * 4) == 6 {
+                    if !anch_end || pos == slen { return 1 }
+                }
+                pc_chk += 1
+            }
+            if pos >= slen { break }
+            let ch = __mem.load_u8(s, pos)
+            var n0: i64 = 0
+            var n1: i64 = 0
+            var n2: i64 = 0
+            var n3: i64 = 0
+            var pc: i64 = 0
+            while pc < n_ops {
+                if rt_re_set_has(c0, c1, c2, c3, pc) != 0 {
+                    let off = 4 + pc * 4
+                    let op = __mem.load_u8(bc_ptr, off)
+                    var hit: i64 = 0
+                    var next_pc = pc + 1
+                    if op == 1 {
+                        if ch == __mem.load_u8(bc_ptr, off + 1) { hit = 1 }
+                    } else if op == 2 {
+                        if ch != 10 { hit = 1 }
+                    } else if op == 3 {
+                        if ch >= __mem.load_u8(bc_ptr, off + 1) && ch <= __mem.load_u8(bc_ptr, off + 2) { hit = 1 }
+                    } else if op == 7 {
+                        hit = rt_re_match_builtin(__mem.load_u8(bc_ptr, off + 1), ch)
+                    } else if op == 8 {
+                        let neg = __mem.load_u8(bc_ptr, off + 1)
+                        let nr = __mem.load_u8(bc_ptr, off + 2)
+                        var matched_r: i64 = 0
+                        var ri: i64 = 0
+                        while ri < nr {
+                            let roff = 4 + (pc + 1 + ri) * 4
+                            if ch >= __mem.load_u8(bc_ptr, roff + 1) && ch <= __mem.load_u8(bc_ptr, roff + 2) {
+                                matched_r = 1
+                                break
+                            }
+                            ri += 1
+                        }
+                        hit = if neg != 0 { 1 - matched_r } else { matched_r }
+                        next_pc = pc + 1 + nr
+                    }
+                    if hit != 0 && next_pc < n_ops {
+                        if next_pc < 64 { n0 = n0 | (1 << next_pc) }
+                        else if next_pc < 128 { n1 = n1 | (1 << (next_pc - 64)) }
+                        else if next_pc < 192 { n2 = n2 | (1 << (next_pc - 128)) }
+                        else { n3 = n3 | (1 << (next_pc - 192)) }
+                    }
+                }
+                pc += 1
+            }
+            if n0 == 0 && n1 == 0 && n2 == 0 && n3 == 0 { break }
+            c0 = n0; c1 = n1; c2 = n2; c3 = n3
+            // Epsilon closure on next state set
+            changed = 1
+            while changed != 0 {
+                changed = 0
+                pc = 0
+                while pc < n_ops {
+                    if rt_re_set_has(c0, c1, c2, c3, pc) != 0 {
+                        let off = 4 + pc * 4
+                        let op = __mem.load_u8(bc_ptr, off)
+                        if op == 4 || op == 5 {
+                            let a = __mem.load_u8(bc_ptr, off + 1)
+                            let b = __mem.load_u8(bc_ptr, off + 2)
+                            let tgt = (a << 8) | b
+                            if tgt >= 0 && tgt < n_ops && rt_re_set_has(c0, c1, c2, c3, tgt) == 0 {
+                                if tgt < 64 { c0 = c0 | (1 << tgt) }
+                                else if tgt < 128 { c1 = c1 | (1 << (tgt - 64)) }
+                                else if tgt < 192 { c2 = c2 | (1 << (tgt - 128)) }
+                                else { c3 = c3 | (1 << (tgt - 192)) }
+                                changed = 1
+                            }
+                            if op == 4 && pc + 1 < n_ops && rt_re_set_has(c0, c1, c2, c3, pc + 1) == 0 {
+                                let np = pc + 1
+                                if np < 64 { c0 = c0 | (1 << np) }
+                                else if np < 128 { c1 = c1 | (1 << (np - 64)) }
+                                else if np < 192 { c2 = c2 | (1 << (np - 128)) }
+                                else { c3 = c3 | (1 << (np - 192)) }
+                                changed = 1
+                            }
+                        }
+                    }
+                    pc += 1
+                }
+            }
+            pos += 1
+        }
+        start += 1
+    }
+    0
+}
+
+// ===========================================================================
+// 20. Attenuated Capability Allowlist Stacks (`env.allow_keys`, `proc.allow_bins`, `net.allow_hosts`)
+// ===========================================================================
+// Non-escalatable intersection stack: a key/bin/host is permitted ONLY if it
+// appears in EVERY active enclosing frame (child scopes can only narrow!).
+// Zero cost when inactive (single integer check `depth == 0`).
+
+static mut g_cap_env_depth: i64  = 0
+static mut g_cap_env_stk: i64    = 0 // GraceStrVec handle
+static mut g_cap_proc_depth: i64 = 0
+static mut g_cap_proc_stk: i64   = 0
+static mut g_cap_net_depth: i64  = 0
+static mut g_cap_net_stk: i64    = 0
+
+fn rt_cap_csv_contains(csv_ptr: i64, item_ptr: i64) -> i64 {
+    if csv_ptr == 0 || item_ptr == 0 { return 0 }
+    let clen = rt_cstr_len(csv_ptr)
+    let ilen = rt_cstr_len(item_ptr)
+    if clen == 0 || ilen == 0 { return 0 }
+    var pos: i64 = 0
+    while pos <= clen {
+        var end = pos
+        while end < clen && __mem.load_u8(csv_ptr, end) != 44 { end += 1 }
+        // Trim leading/trailing spaces
+        var s = pos
+        var e = end
+        while s < e && __mem.load_u8(csv_ptr, s) == 32 { s += 1 }
+        while e > s && __mem.load_u8(csv_ptr, e - 1) == 32 { e -= 1 }
+        let tlen = e - s
+        if tlen == 1 && __mem.load_u8(csv_ptr, s) == 42 { return 1 } // "*" wildcard
+        if tlen == ilen {
+            var eq: i64 = 1
+            var k: i64 = 0
+            while k < ilen {
+                if __mem.load_u8(csv_ptr, s + k) != __mem.load_u8(item_ptr, k) { eq = 0; break }
+                k += 1
+            }
+            if eq != 0 { return 1 }
+        }
+        pos = end + 1
+    }
+    0
+}
+
+fn rt_cap_dup_cstr(p: i64) -> i64 {
+    if p == 0 { return 0 }
+    let n = rt_cstr_len(p)
+    let dst = grace_alloc(n + 1)
+    var i: i64 = 0
+    while i < n {
+        __mem.store_u8(dst, i, __mem.load_u8(p, i))
+        i += 1
+    }
+    __mem.store_u8(dst, n, 0)
+    dst
+}
+
+pub fn grace_cap_env_push(keys_csv: i64) {
+    if g_cap_env_stk == 0 { g_cap_env_stk = grace_vec_new() }
+    grace_vec_push(g_cap_env_stk, rt_cap_dup_cstr(keys_csv))
+    g_cap_env_depth += 1
+}
+
+pub fn grace_cap_env_pop() {
+    if g_cap_env_depth <= 0 || g_cap_env_stk == 0 { return }
+    g_cap_env_depth -= 1
+    let s = grace_vec_pop(g_cap_env_stk)
+    if s != 0 { grace_free(s) }
+}
+
+pub fn grace_cap_env_check(key_ptr: i64) -> i64 {
+    if g_cap_env_depth == 0 { return 1 }
+    var i: i64 = 0
+    while i < g_cap_env_depth {
+        let csv = grace_vec_get_unchecked(g_cap_env_stk, i)
+        if rt_cap_csv_contains(csv, key_ptr) == 0 { return 0 }
+        i += 1
+    }
+    1
+}
+
+pub fn grace_cap_proc_push(bins_csv: i64) {
+    if g_cap_proc_stk == 0 { g_cap_proc_stk = grace_vec_new() }
+    grace_vec_push(g_cap_proc_stk, rt_cap_dup_cstr(bins_csv))
+    g_cap_proc_depth += 1
+}
+
+pub fn grace_cap_proc_pop() {
+    if g_cap_proc_depth <= 0 || g_cap_proc_stk == 0 { return }
+    g_cap_proc_depth -= 1
+    let s = grace_vec_pop(g_cap_proc_stk)
+    if s != 0 { grace_free(s) }
+}
+
+pub fn grace_cap_proc_check(bin_ptr: i64) -> i64 {
+    if g_cap_proc_depth == 0 { return 1 }
+    var i: i64 = 0
+    while i < g_cap_proc_depth {
+        let csv = grace_vec_get_unchecked(g_cap_proc_stk, i)
+        if rt_cap_csv_contains(csv, bin_ptr) == 0 { return 0 }
+        i += 1
+    }
+    1
+}
+
+pub fn grace_cap_net_push(hosts_csv: i64) {
+    if g_cap_net_stk == 0 { g_cap_net_stk = grace_vec_new() }
+    grace_vec_push(g_cap_net_stk, rt_cap_dup_cstr(hosts_csv))
+    g_cap_net_depth += 1
+}
+
+pub fn grace_cap_net_pop() {
+    if g_cap_net_depth <= 0 || g_cap_net_stk == 0 { return }
+    g_cap_net_depth -= 1
+    let s = grace_vec_pop(g_cap_net_stk)
+    if s != 0 { grace_free(s) }
+}
+
+pub fn grace_cap_net_check(host_ptr: i64) -> i64 {
+    if g_cap_net_depth == 0 { return 1 }
+    var i: i64 = 0
+    while i < g_cap_net_depth {
+        let csv = grace_vec_get_unchecked(g_cap_net_stk, i)
+        if rt_cap_csv_contains(csv, host_ptr) == 0 { return 0 }
+        i += 1
+    }
+    1
+}

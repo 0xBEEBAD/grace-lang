@@ -9,8 +9,8 @@ use std.rt_common.{RT_I64_MAX, RT_THREAD_ID, rt_memcmp, rt_memchr}
 use std.rt_os.{os_monotonic_ns, os_thread_id, os_getrandom, os_write_all}
 use std.rt_net_os.*
 use std.rt_str.{rt_fmt_i64_buf}
-use std.rt_alloc.{grace_calloc, grace_free, grace_realloc}
-use std.rt_core.{grace_mutex_lock, grace_mutex_unlock, grace_thread_spawn, grace_thread_join}
+use std.rt_alloc.{grace_calloc, grace_free, grace_realloc, grace_trap}
+use std.rt_core.{grace_mutex_lock, grace_mutex_unlock, grace_thread_spawn, grace_thread_join, grace_cap_net_check}
 
 // Socket readiness and DNS constants
 pub const NET_READABLE: i64   = 1
@@ -1026,6 +1026,9 @@ fn net_tcp6(host: str, port: i64, timeout_ms: i64, listen: bool, reuseport: i64)
 /// Connects to `host:port` with dual-stack IPv4/IPv6 DNS resolution and timeout.
 pub fn grace_net_tcp_connect_raw(host: str, port: i64, timeout_ms: i64) -> i64 {
     if str.len(host) == 0 || port <= 0 || port > 65535 { return -1 }
+    if grace_cap_net_check(host as i64) == 0 {
+        grace_trap("capability_denied" as i64, "network host blocked by net.allow_hosts" as i64)
+    }
     if str.contains(host, ":") || host[0] == 91 { return net_tcp6(host, port, timeout_ms, false, 0) }
     let lit4 = net_parse_ipv4(host)
     if lit4 >= 0 { return net_tcp_connect_ipv4(lit4, port, timeout_ms) }

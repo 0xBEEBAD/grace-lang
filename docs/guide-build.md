@@ -111,10 +111,22 @@ Run these examples from the repository root.
 
 ```sh
 grace build examples/wasm_math.grace --target wasm32 -o build/math.wasm
+grace build examples/wasm_math.grace --emit component -o build/math.component.wasm
 grace build examples/fullstack_app.grace --target web --release -o build/web-app
 ```
 
-`wasm32` emits a standalone module for supported code such as exported numeric functions. `web` packages a browser application with a JavaScript host and can build a native server for `@server` functions. Use `--no-ssr` to skip prerendering or `--server` to request a server with a directory bundle. Neither target supports `--test-runner` or `--supercompile`.
+`wasm32` emits a standalone module for supported code such as exported numeric functions. `--emit component` wraps the module in a Wasm Component Model v13 binary with an embedded WIT interface custom section. `web` packages a browser application with a JavaScript host and can build a native server for `@server` functions. Use `--no-ssr` to skip prerendering or `--server` to request a server with a directory bundle. Neither target supports `--test-runner` or `--supercompile`.
+
+## Benchmarking and profiling (`grace bench`, `grace profile`)
+
+```sh
+grace bench bench/grace/mandelbrot_4k.grace -n 3
+grace profile examples/deterministic_sim.grace
+grace test tests/v050_wave1_tests.grace -k "IndexMap" --seed 42
+grace lint --fix src/main.grace
+```
+
+`grace bench` builds at `-O3`, runs warmup + measured iterations, and reports timing. `grace profile` breaks down every compiler phase (`parse`, `derive`, `mono`, `eff`, `check`, `lower`, `own`, `opt`, `cg`) alongside binary runtime.
 
 ## Effect-verified supercompiler (`--supercompile`)
 

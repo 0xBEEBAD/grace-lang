@@ -5,14 +5,18 @@
 
 use std.str
 
-pub const GRACE_VERSION: str = "0.4.4"
+pub const GRACE_VERSION: str = "0.5.0"
 
 pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "prelude")     { return include_str("std/prelude.grace") }
+    if str.eq(name, "ops")         { return include_str("std/ops.grace") }
+    if str.eq(name, "iter")        { return include_str("std/iter.grace") }
     if str.eq(name, "effects")     { return include_str("std/effects.grace") }
     if str.eq(name, "effects_rt")  { return include_str("std/effects_rt.grace") }
     if str.eq(name, "memfs")       { return include_str("std/memfs.grace") }
     if str.eq(name, "mem")         { return include_str("std/mem.grace") }
+    if str.eq(name, "ffi")         { return include_str("std/ffi.grace") }
+    if str.eq(name, "wasm_sandbox") { return include_str("std/wasm_sandbox.grace") }
     if str.eq(name, "hint")        { return include_str("std/hint.grace") }
     if str.eq(name, "simd")        { return include_str("std/simd.grace") }
     if str.eq(name, "math")        { return include_str("std/math.grace") }
@@ -32,6 +36,7 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "time")        { return include_str("std/time.grace") }
     if str.eq(name, "rand")        { return include_str("std/rand.grace") }
     if str.eq(name, "sync")        { return include_str("std/sync.grace") }
+    if str.eq(name, "task")        { return include_str("std/task.grace") }
     if str.eq(name, "thread")      { return include_str("std/thread.grace") }
     if str.eq(name, "test")        { return include_str("std/test.grace") }
     if str.eq(name, "prop")        { return include_str("std/prop.grace") }

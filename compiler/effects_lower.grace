@@ -31,6 +31,7 @@ static mut g_eff_mod: Vec = 0
 static mut g_eff_sym: Vec = 0
 static mut g_eff_frame_sym: Vec = 0
 static mut g_eff_can_abort: Vec = 0
+static mut g_eff_has_ctl: Vec = 0
 static mut g_eff_op_start: Vec = 0
 static mut g_eff_op_len: Vec = 0
 static mut g_eff_by_key: HashMap = 0
@@ -44,6 +45,7 @@ static mut g_op_field_sym: Vec = 0
 static mut g_op_disp_sym: Vec = 0
 static mut g_op_is_abort: Vec = 0
 static mut g_op_can_abort: Vec = 0
+static mut g_op_is_ctl: Vec = 0
 
 // Named handlers table
 static mut g_hnd_node: Vec = 0
@@ -82,6 +84,15 @@ static mut ES_EFF_TAKE_BOOL: i64 = 0
 static mut ES_EFF_TAKE_F64: i64 = 0
 static mut ES_EFF_UNHANDLED: i64 = 0
 static mut ES_EFF_SCOPE: i64 = 0
+static mut ES_CTL_START: i64 = 0
+static mut ES_CTL_PERFORM: i64 = 0
+static mut ES_CTL_RESUME: i64 = 0
+static mut ES_CTL_FINISH: i64 = 0
+static mut ES_CTL_STATE: i64 = 0
+static mut ES_CTL_OP: i64 = 0
+static mut ES_CTL_ARG: i64 = 0
+static mut ES_CTL_VAL: i64 = 0
+static mut ES_CTL_RESUMED: i64 = 0
 static mut ES_MFS_NEW: i64 = 0
 static mut ES_MFS_SCOPED_DIR: i64 = 0
 static mut ES_MFS_SCOPED_DIR_RO: i64 = 0
@@ -111,6 +122,7 @@ fn el_init() {
         g_eff_sym.clear()
         g_eff_frame_sym.clear()
         g_eff_can_abort.clear()
+        g_eff_has_ctl.clear()
         g_eff_op_start.clear()
         g_eff_op_len.clear()
         g_eff_by_key.clear()
@@ -122,6 +134,7 @@ fn el_init() {
         g_op_disp_sym.clear()
         g_op_is_abort.clear()
         g_op_can_abort.clear()
+        g_op_is_ctl.clear()
         g_hnd_node.clear()
         g_hnd_mod.clear()
         g_hnd_sym.clear()
@@ -147,6 +160,7 @@ fn el_init() {
         g_eff_sym = Vec.with_capacity(16)
         g_eff_frame_sym = Vec.with_capacity(16)
         g_eff_can_abort = Vec.with_capacity(16)
+        g_eff_has_ctl = Vec.with_capacity(16)
         g_eff_op_start = Vec.with_capacity(16)
         g_eff_op_len = Vec.with_capacity(16)
         g_eff_by_key = HashMap.with_capacity(32)
@@ -158,6 +172,7 @@ fn el_init() {
         g_op_disp_sym = Vec.with_capacity(32)
         g_op_is_abort = Vec.with_capacity(32)
         g_op_can_abort = Vec.with_capacity(32)
+        g_op_is_ctl = Vec.with_capacity(32)
         g_hnd_node = Vec.with_capacity(16)
         g_hnd_mod = Vec.with_capacity(16)
         g_hnd_sym = Vec.with_capacity(16)
@@ -192,6 +207,15 @@ fn el_init() {
     ES_EFF_TAKE_F64 = sym_intern_str("eff_rt_take_abort_val_f64")
     ES_EFF_UNHANDLED = sym_intern_str("eff_rt_unhandled")
     ES_EFF_SCOPE = sym_intern_str("eff_rt_scope_marker")
+    ES_CTL_START = sym_intern_str("eff_rt_ctl_start")
+    ES_CTL_PERFORM = sym_intern_str("eff_rt_ctl_perform")
+    ES_CTL_RESUME = sym_intern_str("eff_rt_ctl_resume")
+    ES_CTL_FINISH = sym_intern_str("eff_rt_ctl_finish")
+    ES_CTL_STATE = sym_intern_str("eff_rt_ctl_state")
+    ES_CTL_OP = sym_intern_str("eff_rt_ctl_op")
+    ES_CTL_ARG = sym_intern_str("eff_rt_ctl_arg")
+    ES_CTL_VAL = sym_intern_str("eff_rt_ctl_val")
+    ES_CTL_RESUMED = sym_intern_str("eff_rt_ctl_resumed")
     ES_MFS_NEW = sym_intern_str("memfs_new")
     ES_MFS_SCOPED_DIR = sym_intern_str("memfs_scoped_dir")
     ES_MFS_SCOPED_DIR_RO = sym_intern_str("memfs_scoped_dir_ro")
@@ -413,6 +437,15 @@ fn el_ensure_rt_imports(mid: i64) {
     mod_add_sym_import_sym(mid, ES_EFF_POP, r, ES_EFF_POP)
     mod_add_sym_import_sym(mid, ES_EFF_GET, r, ES_EFF_GET)
     mod_add_sym_import_sym(mid, ES_EFF_NEXT_TOK, r, ES_EFF_NEXT_TOK)
+    mod_add_sym_import_sym(mid, ES_CTL_START, r, ES_CTL_START)
+    mod_add_sym_import_sym(mid, ES_CTL_PERFORM, r, ES_CTL_PERFORM)
+    mod_add_sym_import_sym(mid, ES_CTL_RESUME, r, ES_CTL_RESUME)
+    mod_add_sym_import_sym(mid, ES_CTL_FINISH, r, ES_CTL_FINISH)
+    mod_add_sym_import_sym(mid, ES_CTL_STATE, r, ES_CTL_STATE)
+    mod_add_sym_import_sym(mid, ES_CTL_OP, r, ES_CTL_OP)
+    mod_add_sym_import_sym(mid, ES_CTL_ARG, r, ES_CTL_ARG)
+    mod_add_sym_import_sym(mid, ES_CTL_VAL, r, ES_CTL_VAL)
+    mod_add_sym_import_sym(mid, ES_CTL_RESUMED, r, ES_CTL_RESUMED)
     mod_add_sym_import_sym(mid, ES_EFF_SET_ABORT, r, ES_EFF_SET_ABORT)
     mod_add_sym_import_sym(mid, ES_EFF_SET_ABORT_STR, r, ES_EFF_SET_ABORT_STR)
     mod_add_sym_import_sym(mid, ES_EFF_SET_ABORT_BOOL, r, ES_EFF_SET_ABORT_BOOL)
@@ -1223,6 +1256,7 @@ fn el_generate_effect_items(eid: i64) {
         let f_field_sym: i64 = g_op_field_sym[oidx]
         let op_is_ab: bool = g_op_is_abort[oidx] != 0
         let op_can_ab: bool = g_op_can_abort[oidx] != 0
+        let op_is_ctl: bool = g_op_is_ctl[oidx] != 0
         let orig_ret: i64 = g_n_i1[op_fn]
         let ret_k = el_ty_kind(orig_ret)
 
@@ -1246,6 +1280,42 @@ fn el_generate_effect_items(eid: i64) {
         }
         // Attach `with <Eff>` clause so checker enforces effect discipline at all call sites!
         fn_kids.push(ast_new_sym(NK_CLAUSE_EFF, st, en, el_mk_ty_path(esym, st, en), 0, 0, 0, esym, 0))
+
+        if op_is_ctl {
+            // One-shot delimited continuation suspend: `eff_rt_ctl_perform(eid, oi, a0, a1, a2, a3)`
+            var pargs = Vec.with_capacity(6)
+            pargs.push(el_mk_arg(el_mk_int(eid, st, en), st, en))
+            pargs.push(el_mk_arg(el_mk_int(oi, st, en), st, en))
+            var ai: i64 = 0
+            while ai < 4 {
+                if ai < call_args.len() {
+                    let av: i64 = g_n_i0[call_args[ai]]
+                    pargs.push(el_mk_arg(el_mk_cast(av, el_mk_ty_path(ES_I64, st, en), st, en), st, en))
+                } else {
+                    pargs.push(el_mk_arg(el_mk_int(0, st, en), st, en))
+                }
+                ai += 1
+            }
+            let pcall = el_mk_call(ES_CTL_PERFORM, pargs, st, en)
+            var cstmts = Vec.with_capacity(2)
+            var ctail: i64 = -1
+            var cret: i64 = -1
+            if ret_k == 0 {
+                cstmts.push(el_mk_let(SYM_UNDERSCORE, -1, pcall, false, st, en))
+            } else {
+                cret = el_clone_type(orig_ret, st, en)
+                if ret_k == 1 { ctail = pcall }
+                else if ret_k == 3 { ctail = el_mk_binary(BOP_NE, pcall, el_mk_int(0, st, en), st, en) }
+                else { ctail = el_mk_cast(pcall, el_clone_type(orig_ret, st, en), st, en) }
+            }
+            let cblk = el_mk_block(cstmts, ctail, st, en)
+            let cfn = ast_new_sym(NK_FN, st, en, FN_PUB | FN_CTL, cret, cblk, -1, dsym, 0)
+            ast_set_children(cfn, fn_kids)
+            mod_register_def_sym(emod, dsym, cfn, 1)
+            g_el_extra_items.push(cfn)
+            oi += 1
+            continue
+        }
 
         let raw_sym = sym_intern_str("__eff_raw")
         let fr_sym = sym_intern_str("__eff_fr")
@@ -2651,6 +2721,231 @@ fn el_lower_inline_handler_wrap(hnode: i64, body_expr: i64, cur_mod: i64, st: i6
         }
     }
 
+    // Check if handler defines a `return x => expr` value-transform arm
+    var ret_arm_fn: i64 = -1
+    i = 0
+    while i < h_methods.len() {
+        let mf: i64 = h_methods[i]
+        if g_n_sym0[mf] == SYM_RETURN_ARM {
+            ret_arm_fn = mf
+            break
+        }
+        i += 1
+    }
+
+    // One-shot delimited continuation (`ctl` / `resume`) lowering!
+    if g_eff_has_ctl[eid] != 0 {
+        // Static linearity check: reject sequential double-resume inside any handler arm
+        i = 0
+        while i < h_methods.len() {
+            let mf: i64 = h_methods[i]
+            if g_n_sym0[mf] != SYM_RETURN_ARM {
+                let _ = el_check_resume_linear(g_n_i2[mf], false)
+            }
+            i += 1
+        }
+
+        // Determine return type of the `handle` expression
+        var h_ret_ty: i64 = -1
+        if ret_arm_fn >= 0 {
+            h_ret_ty = el_infer_expr_ty(g_n_i2[ret_arm_fn], cur_mod)
+        }
+        if h_ret_ty < 0 { h_ret_ty = el_infer_expr_ty(inner_body, cur_mod) }
+        var hi_t: i64 = 0
+        while h_ret_ty < 0 && hi_t < h_methods.len() {
+            let mf: i64 = h_methods[hi_t]
+            if g_n_sym0[mf] != SYM_RETURN_ARM {
+                if g_n_i1[mf] >= 0 && el_ty_kind(g_n_i1[mf]) != 0 { h_ret_ty = g_n_i1[mf] }
+            }
+            hi_t += 1
+        }
+        let h_rk = el_ty_kind(h_ret_ty)
+        let disp_ret_ty = if h_rk == 0 { el_mk_ty_path(ES_I64, st, en) } else { el_clone_type(h_ret_ty, st, en) }
+        let body_ty = el_infer_expr_ty(inner_body, cur_mod)
+        let body_rk = el_ty_kind(body_ty)
+
+        // Collect outer locals referenced by handler methods (boxed vars, handler state, read-only captures)
+        var cap_syms = Vec.with_capacity(8)
+        var cap_tys = Vec.with_capacity(8)
+        var cap_muts = Vec.with_capacity(8)
+        var cap_seen = HashMap.with_capacity(8)
+        var li_c: i64 = 0
+        while li_c < g_loc_sym.len() {
+            let lsym: i64 = g_loc_sym[li_c]
+            if lsym > 0 && !cap_seen.contains(lsym) {
+                var used_in_h = false
+                var mi_c: i64 = 0
+                while mi_c < h_methods.len() {
+                    if el_node_mentions_sym(g_n_i2[h_methods[mi_c]], lsym) { used_in_h = true; break }
+                    mi_c += 1
+                }
+                if used_in_h {
+                    cap_seen.insert(lsym, 1)
+                    cap_syms.push(lsym)
+                    let lty: i64 = g_loc_ty[li_c]
+                    cap_tys.push(if lty >= 0 { el_clone_type(lty, st, en) } else { el_mk_ty_path(ES_I64, st, en) })
+                    cap_muts.push(g_loc_mut[li_c])
+                }
+            }
+            li_c += 1
+        }
+
+        // Build top-level recursive dispatcher: `fn __ctl_disp_N(__fr: i64, cap0: T0, ...) -> RetTy`
+        let disp_sym = el_fresh_sym("__ctl_disp_")
+        let fr_psym = sym_intern_str("__ctl_fr")
+        let did_res_sym = sym_intern_str("__ctl_did_res")
+        var disp_params = Vec.with_capacity(cap_syms.len() + 1)
+        disp_params.push(ast_new_sym(NK_PARAM, st, en, PM_READ, el_mk_ty_path(ES_I64, st, en), 0, 0, fr_psym, 0))
+        var ci: i64 = 0
+        while ci < cap_syms.len() {
+            let cmode = if cap_muts[ci] != 0 { PM_MUT } else { PM_READ }
+            disp_params.push(ast_new_sym(NK_PARAM, st, en, cmode, el_clone_type(cap_tys[ci], st, en), 0, 0, cap_syms[ci], 0))
+            ci += 1
+        }
+
+        var d_stmts = Vec.with_capacity(12)
+        // if eff_rt_ctl_state(__ctl_fr) == 2 { let __rv = eff_rt_ctl_val(__ctl_fr); eff_rt_ctl_finish(__ctl_fr); return <return_arm or rv> }
+        let rv_sym = el_fresh_sym("__ctl_rv_")
+        var done_stmts = Vec.with_capacity(4)
+        done_stmts.push(el_mk_let(rv_sym, el_mk_ty_path(ES_I64, st, en), el_mk_call1(ES_CTL_VAL, el_mk_path(fr_psym, st, en), st, en), false, st, en))
+        done_stmts.push(el_mk_stmt_expr(el_mk_call1(ES_CTL_FINISH, el_mk_path(fr_psym, st, en), st, en), st, en))
+        var done_ret_e: i64 = el_mk_path(rv_sym, st, en)
+        if body_rk == 3 {
+            done_ret_e = el_mk_binary(BOP_NE, done_ret_e, el_mk_int(0, st, en), st, en)
+        } else if body_rk != 0 && body_rk != 1 && body_ty >= 0 {
+            done_ret_e = el_mk_cast(done_ret_e, el_clone_type(body_ty, st, en), st, en)
+        }
+        if ret_arm_fn >= 0 {
+            var r_psym = sym_intern_str("__ctl_ret_x")
+            if ast_clen(ret_arm_fn) >= 1 && g_n_kind[ast_child(ret_arm_fn, 0)] == NK_PARAM {
+                r_psym = g_n_sym0[ast_child(ret_arm_fn, 0)]
+            }
+            done_stmts.push(el_mk_let(r_psym, -1, done_ret_e, false, st, en))
+            let r_body = el_lower_expr(g_n_i2[ret_arm_fn], cur_mod)
+            done_stmts.push(el_mk_stmt_expr(el_mk_return(r_body, st, en), st, en))
+        } else {
+            if h_rk == 0 {
+                done_stmts.push(el_mk_stmt_expr(el_mk_return(el_mk_int(0, st, en), st, en), st, en))
+            } else {
+                done_stmts.push(el_mk_stmt_expr(el_mk_return(done_ret_e, st, en), st, en))
+            }
+        }
+        let done_if = el_mk_if(
+            el_mk_binary(BOP_EQ, el_mk_call1(ES_CTL_STATE, el_mk_path(fr_psym, st, en), st, en), el_mk_int(2, st, en), st, en),
+            el_mk_block(done_stmts, -1, st, en), -1, st, en
+        )
+        d_stmts.push(el_mk_stmt_expr(done_if, st, en))
+
+        // var __ctl_did_res: i64 = 0
+        // defer { if __ctl_did_res == 0 { eff_rt_ctl_finish(__ctl_fr) } }
+        d_stmts.push(el_mk_let(did_res_sym, el_mk_ty_path(ES_I64, st, en), el_mk_int(0, st, en), true, st, en))
+        var cancel_stmts = Vec.with_capacity(1)
+        cancel_stmts.push(el_mk_stmt_expr(el_mk_call1(ES_CTL_FINISH, el_mk_path(fr_psym, st, en), st, en), st, en))
+        let cancel_if = el_mk_if(
+            el_mk_binary(BOP_EQ, el_mk_path(did_res_sym, st, en), el_mk_int(0, st, en), st, en),
+            el_mk_block(cancel_stmts, -1, st, en), -1, st, en
+        )
+        d_stmts.push(el_mk_defer(cancel_if, st, en))
+
+        let op_sym_v = el_fresh_sym("__ctl_op_")
+        d_stmts.push(el_mk_let(op_sym_v, el_mk_ty_path(ES_I64, st, en), el_mk_call1(ES_CTL_OP, el_mk_path(fr_psym, st, en), st, en), false, st, en))
+
+        let ost: i64 = g_eff_op_start[eid]
+        let olen: i64 = g_eff_op_len[eid]
+        var oi: i64 = 0
+        while oi < olen {
+            let op_fn: i64 = g_op_node[ost + oi]
+            let op_name_sym: i64 = g_op_sym[ost + oi]
+            var found_m: i64 = -1
+            var mi: i64 = 0
+            while mi < h_methods.len() {
+                let mf: i64 = h_methods[mi]
+                if g_n_sym0[mf] == op_name_sym { found_m = mf; break }
+                mi += 1
+            }
+            if found_m >= 0 {
+                var arm_stmts = Vec.with_capacity(8)
+                var pi: i64 = 0
+                var p_idx: i64 = 0
+                while pi < ast_clen(found_m) {
+                    let ch = ast_child(found_m, pi)
+                    if g_n_kind[ch] == NK_PARAM {
+                        let psym: i64 = g_n_sym0[ch]
+                        var pty: i64 = g_n_i1[ch]
+                        if pty < 0 {
+                            // Fall back to effect declaration param type
+                            var epi: i64 = 0
+                            var ep_n: i64 = 0
+                            while epi < ast_clen(op_fn) {
+                                let ech = ast_child(op_fn, epi)
+                                if g_n_kind[ech] == NK_PARAM {
+                                    if ep_n == p_idx { pty = g_n_i1[ech]; break }
+                                    ep_n += 1
+                                }
+                                epi += 1
+                            }
+                        }
+                        let raw_arg = el_mk_call2(ES_CTL_ARG, el_mk_path(fr_psym, st, en), el_mk_int(p_idx, st, en), st, en)
+                        let pk = el_ty_kind(pty)
+                        var arg_e = raw_arg
+                        if pk == 3 { arg_e = el_mk_binary(BOP_NE, raw_arg, el_mk_int(0, st, en), st, en) }
+                        else if pk != 0 && pk != 1 && pty >= 0 { arg_e = el_mk_cast(raw_arg, el_clone_type(pty, st, en), st, en) }
+                        arm_stmts.push(el_mk_let(psym, if pty >= 0 { el_clone_type(pty, st, en) } else { el_mk_ty_path(ES_I64, st, en) }, arg_e, false, st, en))
+                        p_idx += 1
+                    }
+                    pi += 1
+                }
+                var arm_body = el_lower_expr(g_n_i2[found_m], cur_mod)
+                arm_body = el_rewrite_resume_calls(arm_body, fr_psym, did_res_sym, disp_sym, cap_syms, cap_muts)
+                if h_rk == 0 {
+                    arm_stmts.push(el_mk_stmt_expr(arm_body, st, en))
+                    arm_stmts.push(el_mk_stmt_expr(el_mk_return(el_mk_int(0, st, en), st, en), st, en))
+                } else {
+                    arm_stmts.push(el_mk_stmt_expr(el_mk_return(arm_body, st, en), st, en))
+                }
+                let arm_if = el_mk_if(
+                    el_mk_binary(BOP_EQ, el_mk_path(op_sym_v, st, en), el_mk_int(oi, st, en), st, en),
+                    el_mk_block(arm_stmts, -1, st, en), -1, st, en
+                )
+                d_stmts.push(el_mk_stmt_expr(arm_if, st, en))
+            }
+            oi += 1
+        }
+        let disp_blk = el_mk_block(d_stmts, el_zero_for_ty(disp_ret_ty, st, en), st, en)
+        let disp_fn = ast_new_sym(NK_FN, st, en, FN_PUB, disp_ret_ty, disp_blk, -1, disp_sym, 0)
+        ast_set_children(disp_fn, disp_params)
+        let saved_m = g_cur_parse_mod
+        g_cur_parse_mod = cur_mod
+        mod_register_def_sym(cur_mod, disp_sym, disp_fn, 1)
+        g_el_extra_items.push(disp_fn)
+        g_cur_parse_mod = saved_m
+
+        // Wrap `inner_body` in `|| -> i64 { ... }` and invoke `eff_rt_ctl_start` + `__ctl_disp_N`
+        var cl_stmts = Vec.with_capacity(2)
+        var cl_tail: i64 = -1
+        if body_rk == 0 {
+            cl_stmts.push(el_mk_stmt_expr(inner_body, st, en))
+            cl_tail = el_mk_int(0, st, en)
+        } else {
+            cl_tail = el_mk_cast(inner_body, el_mk_ty_path(ES_I64, st, en), st, en)
+        }
+        let body_cl = ast_new_sym(NK_CLOSURE, st, en, el_mk_block(cl_stmts, cl_tail, st, en), 0, 0, 0, 0, 0)
+        let fr_loc_sym = el_fresh_sym("__ctl_fr0_")
+        stmts.push(el_mk_let(fr_loc_sym, el_mk_ty_path(ES_I64, st, en),
+            el_mk_call2(ES_CTL_START, el_mk_int(eid, st, en), body_cl, st, en), false, st, en))
+        var d_args = Vec.with_capacity(cap_syms.len() + 1)
+        d_args.push(el_mk_arg(el_mk_path(fr_loc_sym, st, en), st, en))
+        ci = 0
+        while ci < cap_syms.len() {
+            let cmode = if cap_muts[ci] != 0 { PM_MUT } else { PM_READ }
+            d_args.push(ast_new_sym(NK_ARG, st, en, el_mk_path(cap_syms[ci], st, en), cmode, 0, 0, 0, 0))
+            ci += 1
+        }
+        let call_disp = el_mk_call(disp_sym, d_args, st, en)
+        el_loc_truncate(loc_mark)
+        return el_wrap_scope_marker(el_mk_block(stmts, call_disp, st, en), st, en)
+    }
+
     let ab_info = el_handler_abort_info(hnode, eid, cur_mod)
     let has_ab = ab_info != -1
     let ab_ty = if ab_info >= 0 { ab_info } else { -1 }
@@ -2682,7 +2977,288 @@ fn el_lower_inline_handler_wrap(hnode: i64, body_expr: i64, cur_mod: i64, st: i6
     if has_ab {
         inner_body = el_wrap_body_with_abort_catch(inner_body, tok_sym, ab_ty, cur_mod, st, en)
     }
+    if ret_arm_fn >= 0 {
+        var r_psym = sym_intern_str("__eff_ret_x")
+        if ast_clen(ret_arm_fn) >= 1 && g_n_kind[ast_child(ret_arm_fn, 0)] == NK_PARAM {
+            r_psym = g_n_sym0[ast_child(ret_arm_fn, 0)]
+        }
+        var rstmts = Vec.with_capacity(1)
+        rstmts.push(el_mk_let(r_psym, -1, inner_body, false, st, en))
+        let rbody = el_lower_expr(g_n_i2[ret_arm_fn], cur_mod)
+        inner_body = el_mk_block(rstmts, rbody, st, en)
+    }
     el_wrap_scope_marker(el_mk_block(stmts, inner_body, st, en), st, en)
+}
+
+// Static linearity verification for `resume(...)` inside a `ctl` handler arm.
+// Returns `true` if `node` definitely consumes `resume` on all non-diverging paths.
+fn el_check_resume_linear(node: i64, already_used: bool) -> bool {
+    if node < 0 { return already_used }
+    let k: i64 = g_n_kind[node]
+    if k == NK_CLOSURE || k == NK_FN || k == NK_HANDLER { return already_used }
+    if k == NK_CALL {
+        var used = already_used
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            used = el_check_resume_linear(g_n_i0[ast_child(node, i)], used)
+            i += 1
+        }
+        let cal: i64 = g_n_i0[node]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH && g_n_sym0[cal] == SYM_RESUME {
+            if used {
+                diag_error(
+                    "continuation_already_resumed",
+                    "one-shot `ctl` continuation `resume` cannot be called more than once",
+                    g_n_start[node], g_n_end[node],
+                    "each `ctl` handler invocation captures a linear one-shot continuation that may be resumed at most once"
+                )
+            }
+            return true
+        }
+        return el_check_resume_linear(cal, used)
+    }
+    if k == NK_BLOCK {
+        var used = already_used
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            used = el_check_resume_linear(ast_child(node, i), used)
+            i += 1
+        }
+        return el_check_resume_linear(g_n_i0[node], used)
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR { return el_check_resume_linear(g_n_i1[node], already_used) }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_RETURN || k == NK_THROW || k == NK_TRY || k == NK_CAST {
+        return el_check_resume_linear(g_n_i0[node], already_used)
+    }
+    if k == NK_UNARY { return el_check_resume_linear(g_n_i1[node], already_used) }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        let u1 = el_check_resume_linear(g_n_i1[node], already_used)
+        return el_check_resume_linear(g_n_i2[node], u1)
+    }
+    if k == NK_IF {
+        let uc = el_check_resume_linear(g_n_i0[node], already_used)
+        let ut = el_check_resume_linear(g_n_i1[node], uc)
+        let ue = if g_n_i2[node] >= 0 { el_check_resume_linear(g_n_i2[node], uc) } else { uc }
+        return ut && ue
+    }
+    if k == NK_MATCH {
+        let us = el_check_resume_linear(g_n_i0[node], already_used)
+        var all_used = ast_clen(node) > 0
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let arm = ast_child(node, i)
+            let ua = el_check_resume_linear(g_n_i2[arm], us)
+            if !ua { all_used = false }
+            i += 1
+        }
+        return all_used
+    }
+    if k == NK_WHILE || k == NK_FOR {
+        let u0 = el_check_resume_linear(g_n_i0[node], already_used)
+        let _ = el_check_resume_linear(g_n_i1[node], u0)
+        return u0
+    }
+    already_used
+}
+
+fn el_node_mentions_sym(node: i64, target: i64) -> bool {
+    if node < 0 { return false }
+    let k: i64 = g_n_kind[node]
+    if k == NK_PATH { return g_n_sym0[node] == target }
+    if k == NK_BLOCK {
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            if el_node_mentions_sym(ast_child(node, i), target) { return true }
+            i += 1
+        }
+        return el_node_mentions_sym(g_n_i0[node], target)
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR { return el_node_mentions_sym(g_n_i1[node], target) }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_RETURN || k == NK_THROW ||
+       k == NK_BREAK || k == NK_TRY || k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS ||
+       k == NK_LOOP || k == NK_CLOSURE
+    {
+        return el_node_mentions_sym(g_n_i0[node], target)
+    }
+    if k == NK_UNARY { return el_node_mentions_sym(g_n_i1[node], target) }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        return el_node_mentions_sym(g_n_i1[node], target) || el_node_mentions_sym(g_n_i2[node], target)
+    }
+    if k == NK_IF {
+        return el_node_mentions_sym(g_n_i0[node], target) || el_node_mentions_sym(g_n_i1[node], target) || el_node_mentions_sym(g_n_i2[node], target)
+    }
+    if k == NK_WHILE || k == NK_FOR || k == NK_INDEX || k == NK_RANGE || k == NK_CATCH || k == NK_STMT_ASSERT || k == NK_STMT_CHECK {
+        return el_node_mentions_sym(g_n_i0[node], target) || el_node_mentions_sym(g_n_i1[node], target)
+    }
+    if k == NK_CALL || k == NK_METHOD_CALL {
+        if el_node_mentions_sym(g_n_i0[node], target) { return true }
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            if el_node_mentions_sym(g_n_i0[ast_child(node, i)], target) { return true }
+            i += 1
+        }
+        return false
+    }
+    if k == NK_MATCH {
+        if el_node_mentions_sym(g_n_i0[node], target) { return true }
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let arm = ast_child(node, i)
+            if el_node_mentions_sym(g_n_i1[arm], target) || el_node_mentions_sym(g_n_i2[arm], target) { return true }
+            i += 1
+        }
+        return false
+    }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_INTERP_STR {
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let ch = ast_child(node, i)
+            let ev = if g_n_kind[ch] == NK_ARG { g_n_i0[ch] } else { ch }
+            if el_node_mentions_sym(ev, target) { return true }
+            i += 1
+        }
+    }
+    false
+}
+
+fn el_rewrite_resume_calls(node: i64, fr_sym: i64, did_res_sym: i64, disp_sym: i64, cap_syms: Vec, cap_muts: Vec) -> i64 {
+    if node < 0 { return -1 }
+    let k: i64 = g_n_kind[node]
+    let st: i64 = g_n_start[node]
+    let en: i64 = g_n_end[node]
+    if k == NK_FN || k == NK_HANDLER { return node }
+    if k == NK_CALL {
+        let cal: i64 = g_n_i0[node]
+        if cal >= 0 && g_n_kind[cal] == NK_PATH && g_n_sym0[cal] == SYM_RESUME {
+            var val_e = el_mk_int(0, st, en)
+            if ast_clen(node) >= 1 {
+                val_e = el_rewrite_resume_calls(g_n_i0[ast_child(node, 0)], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+                val_e = el_mk_cast(val_e, el_mk_ty_path(ES_I64, st, en), st, en)
+            }
+            var rstmts = Vec.with_capacity(2)
+            let set_res = ast_new_sym(NK_ASSIGN, st, en, AOP_ASSIGN, el_mk_path(did_res_sym, st, en), el_mk_int(1, st, en), 0, 0, 0)
+            rstmts.push(el_mk_stmt_expr(set_res, st, en))
+            rstmts.push(el_mk_let(SYM_UNDERSCORE, -1, el_mk_call2(ES_CTL_RESUME, el_mk_path(fr_sym, st, en), val_e, st, en), false, st, en))
+            var dargs = Vec.with_capacity(cap_syms.len() + 1)
+            dargs.push(el_mk_arg(el_mk_path(fr_sym, st, en), st, en))
+            var ci: i64 = 0
+            while ci < cap_syms.len() {
+                let cmode = if cap_muts[ci] != 0 { PM_MUT } else { PM_READ }
+                dargs.push(ast_new_sym(NK_ARG, st, en, el_mk_path(cap_syms[ci], st, en), cmode, 0, 0, 0, 0))
+                ci += 1
+            }
+            return el_mk_block(rstmts, el_mk_call(disp_sym, dargs, st, en), st, en)
+        }
+        g_n_i0[node] = el_rewrite_resume_calls(cal, fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let arg = ast_child(node, i)
+            g_n_i0[arg] = el_rewrite_resume_calls(g_n_i0[arg], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+            i += 1
+        }
+        return node
+    }
+    if k == NK_METHOD_CALL {
+        g_n_i0[node] = el_rewrite_resume_calls(g_n_i0[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let arg = ast_child(node, i)
+            g_n_i0[arg] = el_rewrite_resume_calls(g_n_i0[arg], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+            i += 1
+        }
+        return node
+    }
+    if k == NK_BLOCK {
+        let cs: i64 = g_n_cstart[node]
+        let n: i64 = g_n_clen[node]
+        var i: i64 = 0
+        while i < n {
+            g_ch[cs + i] = el_rewrite_resume_calls(g_ch[cs + i], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+            i += 1
+        }
+        g_n_i0[node] = el_rewrite_resume_calls(g_n_i0[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        return node
+    }
+    if k == NK_STMT_LET || k == NK_STMT_VAR {
+        g_n_i1[node] = el_rewrite_resume_calls(g_n_i1[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        return node
+    }
+    if k == NK_STMT_EXPR || k == NK_STMT_DEFER || k == NK_RETURN || k == NK_THROW ||
+       k == NK_BREAK || k == NK_TRY || k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS ||
+       k == NK_LOOP || k == NK_CLOSURE
+    {
+        g_n_i0[node] = el_rewrite_resume_calls(g_n_i0[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        return node
+    }
+    if k == NK_UNARY {
+        g_n_i1[node] = el_rewrite_resume_calls(g_n_i1[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        return node
+    }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        g_n_i1[node] = el_rewrite_resume_calls(g_n_i1[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        g_n_i2[node] = el_rewrite_resume_calls(g_n_i2[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        return node
+    }
+    if k == NK_IF {
+        g_n_i0[node] = el_rewrite_resume_calls(g_n_i0[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        g_n_i1[node] = el_rewrite_resume_calls(g_n_i1[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        g_n_i2[node] = el_rewrite_resume_calls(g_n_i2[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        return node
+    }
+    if k == NK_WHILE || k == NK_FOR || k == NK_INDEX || k == NK_RANGE || k == NK_CATCH || k == NK_STMT_ASSERT || k == NK_STMT_CHECK {
+        g_n_i0[node] = el_rewrite_resume_calls(g_n_i0[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        g_n_i1[node] = el_rewrite_resume_calls(g_n_i1[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        return node
+    }
+    if k == NK_MATCH {
+        g_n_i0[node] = el_rewrite_resume_calls(g_n_i0[node], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let arm = ast_child(node, i)
+            g_n_i1[arm] = el_rewrite_resume_calls(g_n_i1[arm], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+            g_n_i2[arm] = el_rewrite_resume_calls(g_n_i2[arm], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+            i += 1
+        }
+        return node
+    }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_INTERP_STR {
+        let cs: i64 = g_n_cstart[node]
+        let n: i64 = g_n_clen[node]
+        var i: i64 = 0
+        while i < n {
+            let ch = g_ch[cs + i]
+            if k == NK_STRUCT_LIT && g_n_kind[ch] == NK_ARG {
+                g_n_i0[ch] = el_rewrite_resume_calls(g_n_i0[ch], fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+            } else {
+                g_ch[cs + i] = el_rewrite_resume_calls(ch, fr_sym, did_res_sym, disp_sym, cap_syms, cap_muts)
+            }
+            i += 1
+        }
+    }
+    node
+}
+
+fn el_handler_depends_on_eff(hid: i64, target_eid: i64) -> bool {
+    if hid < 0 || target_eid < 0 { return false }
+    if g_hnd_eff_id[hid] == target_eid { return false }
+    let hnode: i64 = g_hnd_node[hid]
+    let target_esym: i64 = g_eff_sym[target_eid]
+    var i: i64 = 0
+    while i < ast_clen(hnode) {
+        let ch = ast_child(hnode, i)
+        if g_n_kind[ch] == NK_FN {
+            if el_node_mentions_sym(g_n_i2[ch], target_esym) { return true }
+            let ost: i64 = g_eff_op_start[target_eid]
+            let olen: i64 = g_eff_op_len[target_eid]
+            var oi: i64 = 0
+            while oi < olen {
+                if el_node_mentions_sym(g_n_i2[ch], g_op_disp_sym[ost + oi]) { return true }
+                oi += 1
+            }
+        }
+        i += 1
+    }
+    false
 }
 
 fn el_is_builtin_with_h(h: i64) -> bool {
@@ -2691,7 +3267,15 @@ fn el_is_builtin_with_h(h: i64) -> bool {
     if r < 0 || g_n_kind[r] != NK_PATH { return false }
     let rsym: i64 = g_n_sym0[r]
     if rsym == SYM_ARENA || rsym == SYM_SIM { return true }
-    if rsym == SYM_TASK && g_n_sym0[h] == SYM_DETERMINISTIC { return true }
+    if rsym == SYM_TASK && (g_n_sym0[h] == SYM_DETERMINISTIC || g_n_sym0[h] == SYM_MULTI_THREAD) { return true }
+    let rn = sym_str(rsym)
+    let mn = sym_str(g_n_sym0[h])
+    if (str.eq(rn, "env") && str.eq(mn, "allow_keys")) ||
+       (str.eq(rn, "proc") && str.eq(mn, "allow_bins")) ||
+       (str.eq(rn, "net") && str.eq(mn, "allow_hosts"))
+    {
+        return true
+    }
     false
 }
 
@@ -2789,6 +3373,35 @@ fn el_lower_expr(node: i64, cur_mod: i64) -> i64 {
             }
             g_n_i0[node] = cur
             return node
+        }
+
+        // Topological dependency ordering for distinct-effect named handlers in `with H1, H2`:
+        // If `H_i` depends on effect `Eff_j` handled by `H_j` (`Eff_i != Eff_j`), install `H_j`
+        // outer to `H_i` while preserving left-to-right stacking for same-effect middleware!
+        if user_hs.len() >= 2 {
+            var pass: i64 = 0
+            while pass < user_hs.len() {
+                var swapped = false
+                var si: i64 = 0
+                while si + 1 < user_hs.len() {
+                    let h_a: i64 = user_hs[si]
+                    let h_b: i64 = user_hs[si + 1]
+                    let hid_a = el_match_named_with_expr(h_a, cur_mod)
+                    let hid_b = el_match_named_with_expr(h_b, cur_mod)
+                    if hid_a >= 0 && hid_b >= 0 && g_hnd_eff_id[hid_a] != g_hnd_eff_id[hid_b] {
+                        if el_handler_depends_on_eff(hid_a, g_hnd_eff_id[hid_b]) &&
+                           !el_handler_depends_on_eff(hid_b, g_hnd_eff_id[hid_a])
+                        {
+                            user_hs[si] = h_b
+                            user_hs[si + 1] = h_a
+                            swapped = true
+                        }
+                    }
+                    si += 1
+                }
+                if !swapped { break }
+                pass += 1
+            }
         }
 
         // Stack user handlers left-to-right (rightmost is innermost!)
@@ -3100,13 +3713,16 @@ pub fn effects_lower_module(mod_node: i64) {
             let fsym = sym_intern_str(str.concat("__EffFrame_", str.concat(str.from_i64(eid), str.concat("_", el_safe_ident(sym_str(esym))))))
             let ost = g_op_node.len()
             var has_ab: i64 = 0
+            var has_ctl: i64 = 0
             var oi: i64 = 0
             while oi < ast_clen(it) {
                 let op = ast_child(it, oi)
                 if g_n_kind[op] == NK_FN {
                     let osym: i64 = g_n_sym0[op]
                     let is_ab = if (g_n_i0[op] & FN_ABORT) != 0 { 1 } else { 0 }
+                    let is_ctl = if (g_n_i0[op] & FN_CTL) != 0 { 1 } else { 0 }
                     if is_ab != 0 { has_ab = 1; g_el_any_abort = 1 }
+                    if is_ctl != 0 { has_ctl = 1 }
                     g_op_eff.push(eid)
                     g_op_node.push(op)
                     g_op_sym.push(osym)
@@ -3114,6 +3730,7 @@ pub fn effects_lower_module(mod_node: i64) {
                     g_op_disp_sym.push(sym_intern_str(str.concat("__eff_disp_", str.concat(str.from_i64(eid), str.concat("_", sym_str(osym))))))
                     g_op_is_abort.push(is_ab)
                     g_op_can_abort.push(is_ab)
+                    g_op_is_ctl.push(is_ctl)
                 }
                 oi += 1
             }
@@ -3124,6 +3741,7 @@ pub fn effects_lower_module(mod_node: i64) {
                 g_eff_sym.push(esym)
                 g_eff_frame_sym.push(fsym)
                 g_eff_can_abort.push(has_ab)
+                g_eff_has_ctl.push(has_ctl)
                 g_eff_op_start.push(ost)
                 g_eff_op_len.push(olen)
                 g_eff_by_key.insert((mid << 32) | (esym & 0xFFFFFFFF), eid)

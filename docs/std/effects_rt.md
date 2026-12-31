@@ -168,3 +168,59 @@ pub fn eff_rt_unhandled(op_name: str)
 
 Traps cleanly when an effect operation is invoked with no installed handler.
 
+### `eff_rt_ctl_start` · [L223](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L223)
+
+```grace
+pub fn eff_rt_ctl_start(eff_id: i64, body: fn() -> i64) -> i64
+```
+
+One-shot delimited continuation (`ctl` / `resume`) runtime bridge.
+
+### `eff_rt_ctl_perform` · [L227](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L227)
+
+```grace
+pub fn eff_rt_ctl_perform(eff_id: i64, op_tag: i64, a0: i64, a1: i64, a2: i64, a3: i64) -> i64
+```
+
+### `eff_rt_ctl_resume` · [L231](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L231)
+
+```grace
+pub fn eff_rt_ctl_resume(fr: i64, val: i64) -> i64
+```
+
+### `eff_rt_ctl_finish` · [L235](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L235)
+
+```grace
+pub fn eff_rt_ctl_finish(fr: i64)
+```
+
+### `eff_rt_ctl_state` · [L239](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L239)
+
+```grace
+pub fn eff_rt_ctl_state(fr: i64) -> i64
+```
+
+### `eff_rt_ctl_op` · [L240](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L240)
+
+```grace
+pub fn eff_rt_ctl_op(fr: i64) -> i64
+```
+
+### `eff_rt_ctl_arg` · [L241](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L241)
+
+```grace
+pub fn eff_rt_ctl_arg(fr: i64, idx: i64) -> i64
+```
+
+### `eff_rt_ctl_val` · [L242](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L242)
+
+```grace
+pub fn eff_rt_ctl_val(fr: i64) -> i64
+```
+
+### `eff_rt_ctl_resumed` · [L243](https://github.com/egoist/grace/blob/master/std/effects_rt.grace#L243)
+
+```grace
+pub fn eff_rt_ctl_resumed(fr: i64) -> i64
+```
+

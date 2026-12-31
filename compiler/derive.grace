@@ -20,6 +20,12 @@ const DRV_CLONE: i64   = 2
 const DRV_DEBUG: i64   = 4
 const DRV_DEFAULT: i64 = 8
 const DRV_JSON: i64    = 16
+const DRV_ORD: i64     = 32
+const DRV_HASH: i64    = 64
+const DRV_DISPLAY: i64 = 128
+const DRV_PACK: i64    = 256
+const DRV_ABI_C: i64   = 512
+const DRV_SOA: i64     = 1024
 
 // Field type classification tags
 const FTK_INT: i64     = 1
@@ -44,8 +50,17 @@ static mut DS_CLONE_TRAIT: i64   = 0
 static mut DS_DEBUG_TRAIT: i64   = 0
 static mut DS_DEFAULT_TRAIT: i64 = 0
 static mut DS_JSON_TRAIT: i64    = 0
+static mut DS_ORD_TRAIT: i64     = 0
+static mut DS_HASH_TRAIT: i64    = 0
+static mut DS_DISPLAY_TRAIT: i64 = 0
+static mut DS_PACK_TRAIT: i64    = 0
+static mut DS_ABI_C_TRAIT: i64   = 0
+static mut DS_SOA_TRAIT: i64     = 0
 
 static mut DS_EQ: i64            = 0
+static mut DS_CMP: i64           = 0
+static mut DS_HASH: i64          = 0
+static mut DS_U64_TY: i64        = 0
 static mut DS_CLONE: i64         = 0
 static mut DS_DEBUG: i64         = 0
 static mut DS_TO_STR: i64        = 0
@@ -152,8 +167,17 @@ fn drv_init() {
     DS_DEBUG_TRAIT   = sym_intern_str("Debug")
     DS_DEFAULT_TRAIT = sym_intern_str("Default")
     DS_JSON_TRAIT    = sym_intern_str("Json")
+    DS_ORD_TRAIT     = sym_intern_str("Ord")
+    DS_HASH_TRAIT    = sym_intern_str("Hash")
+    DS_DISPLAY_TRAIT = sym_intern_str("Display")
+    DS_PACK_TRAIT    = sym_intern_str("Pack")
+    DS_ABI_C_TRAIT   = sym_intern_str("Abi.C")
+    DS_SOA_TRAIT     = sym_intern_str("SoA")
 
     DS_EQ            = SYM_EQ
+    DS_CMP           = sym_intern_str("cmp")
+    DS_HASH          = sym_intern_str("hash")
+    DS_U64_TY        = sym_intern_str("u64")
     DS_CLONE         = sym_intern_str("clone")
     DS_DEBUG         = sym_intern_str("debug")
     DS_TO_STR        = SYM_TO_STR
@@ -1201,6 +1225,23 @@ fn cf_expand_in_place(id: i64) -> i64 {
         return id
     }
 
+    if k == NK_LIT_TAGSTR && g_tag_literal_fns.len() > 0 {
+        let tag_s = sym_str(g_n_sym1[id])
+        let fn_node = g_tag_literal_fns.get_or(tag_s, -1)
+        if fn_node >= 0 && g_n_kind[fn_node] == NK_FN {
+            let st: i64 = g_n_start[id]
+            let en: i64 = g_n_end[id]
+            let fn_sym: i64 = g_n_sym0[fn_node]
+            let fn_mid: i64 = g_n_mod[fn_node]
+            if fn_mid != g_cf_cur_mod {
+                mod_add_sym_import_sym(g_cf_cur_mod, fn_sym, fn_mid, fn_sym)
+            }
+            var args = Vec.with_capacity(1)
+            args.push(d_arg(ast_new_sym(NK_LIT_STR, st, en, 0, 0, 0, 0, g_n_sym0[id], 0), st, en))
+            return d_call_vec(d_path(fn_sym, st, en), args, st, en)
+        }
+    }
+
     if k == NK_METHOD_CALL && g_n_sym0[id] == SYM_LEN && ast_clen(id) == 0 {
         let sn = cf_resolve_fields_iter(g_n_i0[id], g_cf_cur_mod)
         if sn >= 0 { return d_lit_int(ast_clen(sn), g_n_start[id], g_n_end[id]) }
@@ -1250,7 +1291,7 @@ fn cf_expand_in_place(id: i64) -> i64 {
     id
 }
 
-fn cf_expand_module(mod_node: i64) {
+fn cf_expand_module(mod_node: i64, skip_generic: bool) {
     let saved_mod = g_cur_parse_mod
     let n = ast_clen(mod_node)
     var i: i64 = 0
@@ -1259,20 +1300,24 @@ fn cf_expand_module(mod_node: i64) {
         let k: i64 = g_n_kind[it]
         let mid: i64 = g_n_mod[it]
         if k == NK_FN {
-            if g_n_i2[it] >= 0 {
+            if g_n_i2[it] >= 0 && (!skip_generic || ast_gparam_count(it) == 0) {
                 g_cur_parse_mod = mid
                 g_cf_cur_mod = mid
                 g_n_i2[it] = cf_expand_in_place(g_n_i2[it])
             }
         } else if k == NK_IMPL {
-            g_cur_parse_mod = mid
-            g_cf_cur_mod = mid
-            let mn = ast_clen(it)
-            var j: i64 = 0
-            while j < mn {
-                let mf = ast_child(it, j)
-                if g_n_i2[mf] >= 0 { g_n_i2[mf] = cf_expand_in_place(g_n_i2[mf]) }
-                j += 1
+            if !skip_generic || ast_gparam_count(it) == 0 {
+                g_cur_parse_mod = mid
+                g_cf_cur_mod = mid
+                let mn = ast_clen(it)
+                var j: i64 = 0
+                while j < mn {
+                    let mf = ast_child(it, j)
+                    if g_n_i2[mf] >= 0 && (!skip_generic || ast_gparam_count(mf) == 0) {
+                        g_n_i2[mf] = cf_expand_in_place(g_n_i2[mf])
+                    }
+                    j += 1
+                }
             }
         } else if k == NK_TEST {
             if g_n_i0[it] >= 0 {
@@ -1734,6 +1779,195 @@ fn drv_gen_struct_eq(snode: i64, mid: i64) -> i64 {
     }
     let body = d_block(stmts, d_lit_bool(1, st, en), st, en)
     d_fn(DS_EQ, ssym, params, d_ty_path(DS_BOOL_TY, DS_BOOL_TY, st, en), body, st, en)
+}
+
+fn drv_gen_struct_ord(snode: i64, mid: i64) -> i64 {
+    let st: i64 = g_n_start[snode]
+    let en: i64 = g_n_end[snode]
+    let ssym: i64 = g_n_sym0[snode]
+    var params = Vec.with_capacity(2)
+    params.push(d_param(SYM_SELF, -1, 1, st, en))
+    params.push(d_param(DS_OTHER, d_ty_path(ssym, ssym, st, en), 0, st, en))
+    let nf = ast_clen(snode)
+    var stmts = Vec.with_capacity(nf * 2 + 1)
+    let str_mod_sym = sym_intern_str("__drv_str")
+    let str_mid = g_mod_by_key.get_or("std.str", -1)
+    var i: i64 = 0
+    while i < nf {
+        let f = ast_child(snode, i)
+        let fsym: i64 = g_n_sym0[f]
+        let fty: i64 = g_n_i0[f]
+        drv_classify_type(fty, mid, 0)
+        let fk = g_ft_kind
+        let lhs = d_field(d_path(SYM_SELF, st, en), fsym, st, en)
+        let rhs = d_field(d_path(DS_OTHER, st, en), fsym, st, en)
+        if fk == FTK_STR && str_mid >= 0 {
+            mod_add_alias_sym(mid, str_mod_sym, str_mid)
+            let cvar = d_fresh_sym("__drv_oc_")
+            let sc = d_mcall2(d_path(str_mod_sym, st, en), DS_CMP, lhs, rhs, st, en)
+            stmts.push(d_stmt_let(cvar, -1, sc, false, st, en))
+            var rb = Vec.with_capacity(1)
+            rb.push(d_stmt_expr(d_return(d_path(cvar, st, en), st, en), st, en))
+            stmts.push(d_stmt_expr(d_if(d_bin(BOP_NE, d_path(cvar, st, en), d_lit_int(0, st, en), st, en), d_block(rb, -1, st, en), -1, st, en), st, en))
+        } else if fk == FTK_STRUCT && drv_type_has_method(g_ft_node, DRV_ORD, DS_CMP) {
+            let cvar = d_fresh_sym("__drv_oc_")
+            let sc = d_mcall1(lhs, DS_CMP, rhs, st, en)
+            stmts.push(d_stmt_let(cvar, -1, sc, false, st, en))
+            var rb = Vec.with_capacity(1)
+            rb.push(d_stmt_expr(d_return(d_path(cvar, st, en), st, en), st, en))
+            stmts.push(d_stmt_expr(d_if(d_bin(BOP_NE, d_path(cvar, st, en), d_lit_int(0, st, en), st, en), d_block(rb, -1, st, en), -1, st, en), st, en))
+        } else {
+            var r_lt = Vec.with_capacity(1)
+            r_lt.push(d_stmt_expr(d_return(d_lit_int(-1, st, en), st, en), st, en))
+            stmts.push(d_stmt_expr(d_if(d_bin(BOP_LT, lhs, rhs, st, en), d_block(r_lt, -1, st, en), -1, st, en), st, en))
+            var r_gt = Vec.with_capacity(1)
+            r_gt.push(d_stmt_expr(d_return(d_lit_int(1, st, en), st, en), st, en))
+            stmts.push(d_stmt_expr(d_if(d_bin(BOP_GT, d_field(d_path(SYM_SELF, st, en), fsym, st, en), d_field(d_path(DS_OTHER, st, en), fsym, st, en), st, en), d_block(r_gt, -1, st, en), -1, st, en), st, en))
+        }
+        i += 1
+    }
+    let body = d_block(stmts, d_lit_int(0, st, en), st, en)
+    d_fn(DS_CMP, ssym, params, d_ty_path(DS_I64_TY, DS_I64_TY, st, en), body, st, en)
+}
+
+fn drv_gen_struct_hash(snode: i64, mid: i64) -> i64 {
+    let st: i64 = g_n_start[snode]
+    let en: i64 = g_n_end[snode]
+    let ssym: i64 = g_n_sym0[snode]
+    var params = Vec.with_capacity(1)
+    params.push(d_param(SYM_SELF, -1, 1, st, en))
+    let hsym = d_fresh_sym("__drv_h_")
+    let nf = ast_clen(snode)
+    var stmts = Vec.with_capacity(nf * 2 + 2)
+    // FNV-1a 64-bit offset basis
+    stmts.push(d_stmt_let(hsym, d_ty_path(DS_U64_TY, DS_U64_TY, st, en), d_lit_int(1469598103934665603, st, en), true, st, en))
+    let prime = 1099511628211
+    var i: i64 = 0
+    while i < nf {
+        let f = ast_child(snode, i)
+        let fsym: i64 = g_n_sym0[f]
+        let fty: i64 = g_n_i0[f]
+        drv_classify_type(fty, mid, 0)
+        let fk = g_ft_kind
+        let fval = d_field(d_path(SYM_SELF, st, en), fsym, st, en)
+        var fv_u64: i64 = d_lit_int(0, st, en)
+        if fk == FTK_INT {
+            fv_u64 = ast_new_sym(NK_CAST, st, en, fval, d_ty_path(DS_U64_TY, DS_U64_TY, st, en), 0, 0, 0, 0)
+        } else if fk == FTK_BOOL {
+            fv_u64 = d_if(fval, d_lit_int(1, st, en), d_lit_int(0, st, en), st, en)
+            fv_u64 = ast_new_sym(NK_CAST, st, en, fv_u64, d_ty_path(DS_U64_TY, DS_U64_TY, st, en), 0, 0, 0, 0)
+        } else if fk == FTK_FLOAT {
+            fv_u64 = d_mcall0(fval, sym_intern_str("bitcast"), st, en)
+            let ta_st = g_targ_nodes.len()
+            g_targ_nodes.push(d_ty_path(DS_U64_TY, DS_U64_TY, st, en))
+            ast_set_targs(fv_u64, ta_st, 1)
+        } else if fk == FTK_STR {
+            let bs = d_mcall1(d_path(SYM_BYTES, st, en), sym_intern_str("from_str"), fval, st, en)
+            let bhash = d_mcall0(bs, sym_intern_str("hash"), st, en)
+            fv_u64 = ast_new_sym(NK_CAST, st, en, bhash, d_ty_path(DS_U64_TY, DS_U64_TY, st, en), 0, 0, 0, 0)
+        } else if fk == FTK_STRUCT && drv_type_has_method(g_ft_node, DRV_HASH, DS_HASH) {
+            fv_u64 = d_mcall0(fval, DS_HASH, st, en)
+        } else {
+            fv_u64 = ast_new_sym(NK_CAST, st, en, d_lit_int(i + 1, st, en), d_ty_path(DS_U64_TY, DS_U64_TY, st, en), 0, 0, 0, 0)
+        }
+        let xored = d_bin(BOP_BITXOR, d_path(hsym, st, en), fv_u64, st, en)
+        let mul = d_mcall1(xored, sym_intern_str("wrapping_mul"), ast_new_sym(NK_CAST, st, en, d_lit_int(prime, st, en), d_ty_path(DS_U64_TY, DS_U64_TY, st, en), 0, 0, 0, 0), st, en)
+        stmts.push(d_stmt_expr(ast_new_sym(NK_ASSIGN, st, en, AOP_ASSIGN, d_path(hsym, st, en), mul, 0, 0, 0), st, en))
+        i += 1
+    }
+    let body = d_block(stmts, d_path(hsym, st, en), st, en)
+    d_fn(DS_HASH, ssym, params, d_ty_path(DS_U64_TY, DS_U64_TY, st, en), body, st, en)
+}
+
+fn drv_gen_struct_soa(snode: i64, mid: i64, mut new_items: Vec) {
+    let st: i64 = g_n_start[snode]
+    let en: i64 = g_n_end[snode]
+    let ssym: i64 = g_n_sym0[snode]
+    let soa_sym = sym_intern_str(str.concat(sym_str(ssym), "SoA"))
+    let nf = ast_clen(snode)
+    var sfkids = Vec.with_capacity(nf)
+    var new_fargs = Vec.with_capacity(nf)
+    var cap_fargs = Vec.with_capacity(nf)
+    var push_stmts = Vec.with_capacity(nf)
+    var get_fargs = Vec.with_capacity(nf)
+    let item_sym = sym_intern_str("item")
+    let cap_sym = sym_intern_str("cap")
+    let idx_sym = sym_intern_str("idx")
+    let push_sym = SYM_PUSH
+    let get_sym = sym_intern_str("get")
+    var i: i64 = 0
+    while i < nf {
+        let f = ast_child(snode, i)
+        let fsym: i64 = g_n_sym0[f]
+        let fty: i64 = g_n_i0[f]
+        drv_classify_type(fty, mid, 0)
+        let fk = g_ft_kind
+        var col_ty: i64 = -1
+        var col_new: i64 = -1
+        var col_cap: i64 = -1
+        var col_get: i64 = -1
+        if fk == FTK_STR {
+            col_ty = d_ty_path(SYM_STRVEC, SYM_STRVEC, st, en)
+            col_new = d_mcall0(d_path(SYM_STRVEC, st, en), SYM_NEW, st, en)
+            col_cap = d_mcall1(d_path(SYM_STRVEC, st, en), SYM_WITH_CAPACITY, d_path(cap_sym, st, en), st, en)
+            col_get = d_mcall1(d_field(d_path(SYM_SELF, st, en), fsym, st, en), get_sym, d_path(idx_sym, st, en), st, en)
+        } else {
+            let vty = d_ty_path(SYM_VEC, SYM_VEC, st, en)
+            var vk = Vec.with_capacity(1)
+            vk.push(fty)
+            ast_set_children(vty, vk)
+            col_ty = vty
+            let vrecv_n = ast_new_sym(NK_INDEX, st, en, d_path(SYM_VEC, st, en), fty, 0, 0, 0, 0)
+            col_new = d_mcall0(vrecv_n, SYM_NEW, st, en)
+            let vrecv_c = ast_new_sym(NK_INDEX, st, en, d_path(SYM_VEC, st, en), fty, 0, 0, 0, 0)
+            col_cap = d_mcall1(vrecv_c, SYM_WITH_CAPACITY, d_path(cap_sym, st, en), st, en)
+            col_get = ast_new_sym(NK_INDEX, st, en, d_field(d_path(SYM_SELF, st, en), fsym, st, en), d_path(idx_sym, st, en), 0, 0, 0, 0)
+        }
+        sfkids.push(ast_new_sym(NK_FIELD, st, en, col_ty, FIELD_PUB, 0, 0, fsym, 0))
+        new_fargs.push(d_named_arg(fsym, col_new, st, en))
+        cap_fargs.push(d_named_arg(fsym, col_cap, st, en))
+        let push_call = d_mcall1(d_field(d_path(SYM_SELF, st, en), fsym, st, en), push_sym, d_field(d_path(item_sym, st, en), fsym, st, en), st, en)
+        push_stmts.push(d_stmt_expr(push_call, st, en))
+        get_fargs.push(d_named_arg(fsym, col_get, st, en))
+        i += 1
+    }
+    let soa_s = ast_new_sym(NK_STRUCT, st, en, STRUCT_PUB, 0, 0, 0, soa_sym, 0)
+    ast_set_children(soa_s, sfkids)
+    mod_register_def_sym(mid, soa_sym, soa_s, 1)
+    new_items.push(soa_s)
+
+    var mths = Vec.with_capacity(5)
+    // new()
+    let slit_new = ast_new_sym(NK_STRUCT_LIT, st, en, 0, 0, 0, 0, soa_sym, 0)
+    ast_set_children(slit_new, new_fargs)
+    mths.push(d_fn(SYM_NEW, soa_sym, Vec.new(), d_ty_path(soa_sym, soa_sym, st, en), d_block(Vec.new(), slit_new, st, en), st, en))
+    // with_capacity(cap: i64)
+    var p_cap = Vec.with_capacity(1)
+    p_cap.push(d_param(cap_sym, d_ty_path(DS_I64_TY, DS_I64_TY, st, en), 0, st, en))
+    let slit_cap = ast_new_sym(NK_STRUCT_LIT, st, en, 0, 0, 0, 0, soa_sym, 0)
+    ast_set_children(slit_cap, cap_fargs)
+    mths.push(d_fn(SYM_WITH_CAPACITY, soa_sym, p_cap, d_ty_path(soa_sym, soa_sym, st, en), d_block(Vec.new(), slit_cap, st, en), st, en))
+    // len(self)
+    var p_len = Vec.with_capacity(1)
+    p_len.push(d_param(SYM_SELF, -1, 1, st, en))
+    let len_expr = if nf > 0 { d_mcall0(d_field(d_path(SYM_SELF, st, en), g_n_sym0[ast_child(snode, 0)], st, en), SYM_LEN, st, en) } else { d_lit_int(0, st, en) }
+    mths.push(d_fn(SYM_LEN, soa_sym, p_len, d_ty_path(DS_I64_TY, DS_I64_TY, st, en), d_block(Vec.new(), len_expr, st, en), st, en))
+    // push(mut self, item: S)
+    var p_push = Vec.with_capacity(2)
+    p_push.push(ast_new_sym(NK_PARAM, st, en, PM_MUT, -1, 1, 0, SYM_SELF, 0))
+    p_push.push(d_param(item_sym, d_ty_path(ssym, ssym, st, en), 0, st, en))
+    mths.push(d_fn(push_sym, soa_sym, p_push, -1, d_block(push_stmts, -1, st, en), st, en))
+    // get(self, idx: i64) -> S
+    var p_get = Vec.with_capacity(2)
+    p_get.push(d_param(SYM_SELF, -1, 1, st, en))
+    p_get.push(d_param(idx_sym, d_ty_path(DS_I64_TY, DS_I64_TY, st, en), 0, st, en))
+    let slit_get = ast_new_sym(NK_STRUCT_LIT, st, en, 0, 0, 0, 0, ssym, 0)
+    ast_set_children(slit_get, get_fargs)
+    mths.push(d_fn(get_sym, soa_sym, p_get, d_ty_path(ssym, ssym, st, en), d_block(Vec.new(), slit_get, st, en), st, en))
+
+    let imp = ast_new_sym(NK_IMPL, st, en, 0, 0, 0, 0, soa_sym, 0)
+    ast_set_children(imp, mths)
+    new_items.push(imp)
 }
 
 fn drv_gen_struct_clone(snode: i64, mid: i64) -> i64 {
@@ -2622,15 +2856,23 @@ fn er_rewrite_module(mod_node: i64) {
 // Public Entry Point
 // ---------------------------------------------------------------------------
 
+pub fn expand_comptime_for_post_mono(mod_node: i64) {
+    if g_ast_has_comptime_for == 0 && g_ast_has_tag_lit == 0 { return }
+    if mod_node < 0 { return }
+    drv_init()
+    cf_expand_module(mod_node, false)
+}
+
 pub fn expand_derives_and_comptime(mod_node: i64) {
     // Fast-path O(1) exit: zero compile-time overhead when unused!
-    if g_ast_has_derive == 0 && g_ast_has_comptime_for == 0 { return }
+    if g_ast_has_derive == 0 && g_ast_has_comptime_for == 0 && g_ast_has_tag_lit == 0 { return }
     if mod_node < 0 { return }
     drv_init()
 
-    // 1. Expand `comptime for` struct-field reflection across all existing items
-    if g_ast_has_comptime_for != 0 {
-        cf_expand_module(mod_node)
+    // 1. Expand `comptime for` struct-field reflection & `@tag_literal` across concrete items
+    //    (generic templates are expanded after monomorphization in `expand_comptime_for_post_mono`)
+    if g_ast_has_comptime_for != 0 || g_ast_has_tag_lit != 0 {
+        cf_expand_module(mod_node, true)
     }
 
     if g_ast_has_derive == 0 { return }
@@ -2677,12 +2919,18 @@ pub fn expand_derives_and_comptime(mod_node: i64) {
                 else if dsym == DS_DEBUG_TRAIT { mask = mask | DRV_DEBUG }
                 else if dsym == DS_DEFAULT_TRAIT { mask = mask | DRV_DEFAULT }
                 else if dsym == DS_JSON_TRAIT { mask = mask | DRV_JSON }
+                else if dsym == DS_ORD_TRAIT { mask = mask | DRV_ORD }
+                else if dsym == DS_HASH_TRAIT { mask = mask | DRV_HASH }
+                else if dsym == DS_DISPLAY_TRAIT { mask = mask | DRV_DISPLAY }
+                else if dsym == DS_PACK_TRAIT { mask = mask | DRV_PACK; g_n_i0[it] = g_n_i0[it] | STRUCT_PACKED }
+                else if dsym == DS_ABI_C_TRAIT { mask = mask | DRV_ABI_C; g_n_i0[it] = g_n_i0[it] | STRUCT_VALUE }
+                else if dsym == DS_SOA_TRAIT { mask = mask | DRV_SOA }
                 else {
                     diag_error(
                         "unknown_derive",
                         str.concat("unknown derive trait `", str.concat(sym_str(dsym), "`")),
                         g_derive_st[st_idx + di], g_derive_en[st_idx + di],
-                        "supported derives: Eq, Clone, Debug, Default, Json"
+                        "supported derives: Eq, Ord, Hash, Clone, Debug, Display, Default, Json, Pack, SoA, Abi.C"
                     )
                 }
                 di += 1
@@ -2744,6 +2992,12 @@ pub fn expand_derives_and_comptime(mod_node: i64) {
             if (mask & DRV_EQ) != 0 && !drv_has_user_mth(mid, tsym, DS_EQ) {
                 mths.push(drv_gen_struct_eq(it, mid))
             }
+            if (mask & DRV_ORD) != 0 && !drv_has_user_mth(mid, tsym, DS_CMP) {
+                mths.push(drv_gen_struct_ord(it, mid))
+            }
+            if (mask & DRV_HASH) != 0 && !drv_has_user_mth(mid, tsym, DS_HASH) {
+                mths.push(drv_gen_struct_hash(it, mid))
+            }
             if (mask & DRV_CLONE) != 0 && !drv_has_user_mth(mid, tsym, DS_CLONE) {
                 mths.push(drv_gen_struct_clone(it, mid))
             }
@@ -2752,6 +3006,13 @@ pub fn expand_derives_and_comptime(mod_node: i64) {
                 if !drv_has_user_mth(mid, tsym, DS_TO_STR) {
                     mths.push(drv_gen_struct_to_str(it))
                 }
+            } else if (mask & DRV_DISPLAY) != 0 && !drv_has_user_mth(mid, tsym, DS_TO_STR) {
+                let dfn = drv_gen_struct_debug(it, mid)
+                g_n_sym0[dfn] = DS_TO_STR
+                mths.push(dfn)
+            }
+            if (mask & DRV_SOA) != 0 {
+                drv_gen_struct_soa(it, mid, mut new_items)
             }
             if (mask & DRV_DEFAULT) != 0 && !drv_has_user_mth(mid, tsym, DS_DEFAULT) {
                 mths.push(drv_gen_struct_default(it, mid))

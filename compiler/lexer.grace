@@ -704,17 +704,35 @@ pub fn lex_source(source: str) {
             pos += 1
             while pos < len && is_ident_cont(src[pos]) { pos += 1 }
             let wlen = pos - start
-            // Tagged string literal e.g. `re"..."` or `sql"..."`
-            if pos < len && src[pos] == 34 {
-                if (wlen == 2 && c == 114 && src[start + 1] == 101) ||
-                   (wlen == 3 && c == 115 && src[start + 1] == 113 && src[start + 2] == 108)
-                {
-                    let tag_sym = if wlen == 2 { SYM_RE } else { SYM_SQL }
-                    let s = lex_string(src, len, pos + 1, true)
+            // Tagged string literal e.g. `re"..."`, `sql"..."`, or user `@tag_literal("tag")` `tag"..."`
+            if pos < len && src[pos] == 34 && wlen >= 2 && c >= 97 && c <= 122 && lex_match_kw(src, start, wlen) == TK_IDENT {
+                let tag_sym = if wlen == 2 && c == 114 && src[start + 1] == 101 { SYM_RE }
+                    else if wlen == 3 && c == 115 && src[start + 1] == 113 && src[start + 2] == 108 { SYM_SQL }
+                    else { sym_intern_bytes(src, start, wlen) }
+                var s = ""
+                if tag_sym == SYM_RE {
+                    var rp = pos + 1
+                    var rsb = StringBuilder.with_capacity(32)
+                    while rp < len && src[rp] != 34 {
+                        if src[rp] == 92 && rp + 1 < len {
+                            if src[rp + 1] == 34 { rsb.push_byte(34) }
+                            else { rsb.push_byte(92); rsb.push_byte(src[rp + 1]) }
+                            rp += 2
+                        } else {
+                            rsb.push_byte(src[rp])
+                            rp += 1
+                        }
+                    }
+                    if rp < len && src[rp] == 34 { rp += 1 }
+                    pos = rp
+                    g_lex_has_interp = 0
+                    s = rsb.finish()
+                } else {
+                    s = lex_string(src, len, pos + 1, true)
                     pos = g_lex_pos
-                    lex_push(TK_TAGSTR, start, pos, cur_nl, g_lex_has_interp, lex_lit_put(s), tag_sym)
-                    continue
                 }
+                lex_push(TK_TAGSTR, start, pos, cur_nl, g_lex_has_interp, lex_lit_put(s), tag_sym)
+                continue
             }
             let kw = lex_match_kw(src, start, wlen)
             if kw != TK_IDENT {
@@ -1440,17 +1458,36 @@ pub fn lex_source_range_into(src: Bytes, r_start: i64, r_end: i64, mut lx: LexBu
             pos += 1
             while pos < len && (lut[src[pos]] & CC_IDENT_CONT) != 0 { pos += 1 }
             let wlen = pos - start
-            if pos < len && src[pos] == 34 {
-                if (wlen == 2 && c == 114 && src[start + 1] == 101) ||
-                   (wlen == 3 && c == 115 && src[start + 1] == 113 && src[start + 2] == 108)
-                {
-                    let tag_sym = if wlen == 2 { SYM_RE } else { SYM_SQL }
-                    let s = lx_string(mut lx, src, len, pos + 1, true, lut)
+            if pos < len && src[pos] == 34 && wlen >= 2 && c >= 97 && c <= 122 && lex_match_kw(src, start, wlen) == TK_IDENT {
+                let tag_sym = if wlen == 2 && c == 114 && src[start + 1] == 101 { SYM_RE }
+                    else if wlen == 3 && c == 115 && src[start + 1] == 113 && src[start + 2] == 108 { SYM_SQL }
+                    else { lx_intern_bytes(mut lx, src, start, wlen) }
+                if tag_sym >= LEX_LOCAL_SYM_BIT { lx.has_local_tag_sym = 1 }
+                var s = ""
+                if tag_sym == SYM_RE {
+                    var rp = pos + 1
+                    var rsb = StringBuilder.with_capacity(32)
+                    while rp < len && src[rp] != 34 {
+                        if src[rp] == 92 && rp + 1 < len {
+                            if src[rp + 1] == 34 { rsb.push_byte(34) }
+                            else { rsb.push_byte(92); rsb.push_byte(src[rp + 1]) }
+                            rp += 2
+                        } else {
+                            rsb.push_byte(src[rp])
+                            rp += 1
+                        }
+                    }
+                    if rp < len && src[rp] == 34 { rp += 1 }
+                    pos = rp
+                    lx.has_interp = 0
+                    s = rsb.finish()
+                } else {
+                    s = lx_string(mut lx, src, len, pos + 1, true, lut)
                     pos = lx.cur_pos
-                    let lit = lx_lit_put(mut lx, s)
-                    lx_push(mut lx, TK_TAGSTR, start, pos, cur_nl, lx.has_interp, lit, tag_sym)
-                    continue
                 }
+                let lit = lx_lit_put(mut lx, s)
+                lx_push(mut lx, TK_TAGSTR, start, pos, cur_nl, lx.has_interp, lit, tag_sym)
+                continue
             }
             let kw = lex_match_kw(src, start, wlen)
             if kw != TK_IDENT {

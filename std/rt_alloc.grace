@@ -1281,6 +1281,58 @@ pub fn grace_arena_new() -> i64 {
     a
 }
 
+/// Allocates a fresh chained-slab bump arena with an initial slab capacity hint.
+pub fn grace_arena_with_capacity(cap: i64) -> i64 {
+    let a = grace_calloc(1, ARENA_HDR_SZ)
+    var init_cap = cap
+    if init_cap < 256 { init_cap = 256 }
+    if init_cap > ARENA_MAX_SLAB_CAP { init_cap = ARENA_MAX_SLAB_CAP }
+    __mem.store_i64(a, 32, init_cap)
+    a
+}
+
+/// Resets an explicit arena handle in O(1), keeping its first slab warm for reuse
+/// and releasing any secondary chained slabs back to the slab recycler.
+pub fn grace_arena_reset(a: i64) {
+    if a == 0 { return }
+    let head = __mem.load_i64(a, 8)
+    if head == 0 {
+        __mem.store_i64(a, 40, 0)
+        __mem.store_i64(a, 48, 0)
+        return
+    }
+    var s: i64 = __mem.load_i64(head, 0)
+    while s != 0 {
+        let nxt = __mem.load_i64(s, 0)
+        let buf = __mem.load_i64(s, 8)
+        let cap = __mem.load_i64(s, 16)
+        if buf != 0 { rt_arena_put_slab(buf, cap) }
+        grace_free(s)
+        s = nxt
+    }
+    __mem.store_i64(head, 0, 0)
+    let hbuf = __mem.load_i64(head, 8)
+    let hcap = __mem.load_i64(head, 16)
+    __mem.store_i64(a, 40, hbuf)
+    __mem.store_i64(a, 48, hbuf + hcap)
+}
+
+/// Returns total bytes currently allocated across slabs of arena `a`.
+pub fn grace_arena_bytes_used(a: i64) -> i64 {
+    if a == 0 { return 0 }
+    let head = __mem.load_i64(a, 8)
+    if head == 0 { return 0 }
+    let hbuf = __mem.load_i64(head, 8)
+    let cur = __mem.load_i64(a, 40)
+    var total: i64 = if cur >= hbuf { cur - hbuf } else { 0 }
+    var s: i64 = __mem.load_i64(head, 0)
+    while s != 0 {
+        total += __mem.load_i64(s, 16)
+        s = __mem.load_i64(s, 0)
+    }
+    total
+}
+
 // Tiny lock-protected recycling cache for large arena slabs (32 KiB .. 4 MiB)
 // so scoped bump arenas (`arena { ... }`) avoid repeated mmap/munmap page faults.
 static mut g_arena_rec_lock: i64 = 0

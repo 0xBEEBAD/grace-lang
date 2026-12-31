@@ -176,9 +176,18 @@ fn read_plugin_config(dir: str) -> str with fs.Read {
 }
 ```
 
-## 6. Auditing Capabilities & FFI (`grace audit`)
+Grace v0.5.0 also ships non-escalatable intersection allowlist handlers for environment variables (`with env.allow_keys(["PATH"])`), child processes (`with proc.allow_bins(["/bin/true"])`), and outbound sockets (`with net.allow_hosts(["127.0.0.1"])`)—any nested handler can only narrow permissions, and violations trap with `capability_denied`.
 
-Run `grace audit` on any file to inspect every custom `effect`, every function declaring `with` capabilities, and every `extern` FFI block in one glance:
+## 6. One-Shot Continuations (`ctl`/`resume`), Structural Multi-Errors & `std.task`
+
+- **One-shot delimited continuations (`ctl fn` + linear `resume(val)` + `return x => expr`):** Generators, coroutines, and custom schedulers suspend via `ctl` operations and resume at most once (`double_resume` and `resume_outside_ctl` are compile errors; dropping a continuation runs inner `defer`s LIFO).
+- **Effect polymorphism & topological `with`:** Generic functions quantify over effects (`fn map[T, U, effect e](...) with e`), and `with H1, H2 { ... }` topologically orders handler stacks.
+- **Structural error unions (`throws E1 | E2`):** `throw` and `?` auto-widen into unions; `try expr` yields `Result[T, E]`; `catch { ... }` checks exhaustiveness across variants; `??` coalesces `Option[T]` and `throws` expressions.
+- **Library-level structured concurrency (`std.task`):** `task.scope`, `s.spawn -> must Task[T]`, `task.race`, `task.race_ok`, `task.all`, `task.timeout`, `with task.deterministic(seed)`, and `with task.multi_thread()`.
+
+## 7. Auditing Capabilities & FFI (`grace audit`)
+
+Run `grace audit` on any file to inspect enclosing `workspace.grace`, `package.grace` capabilities and FFI policy, every custom `effect`, every function declaring `with` capabilities, and every `extern` FFI block (`sandbox: wasm` vs `trusted: native`) in one glance:
 
 ```bash
 grace audit src/main.grace

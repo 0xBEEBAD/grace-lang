@@ -273,4 +273,12 @@ fn main() -> i64 {
 }
 ```
 
+## 9. Caller-Passed Arenas, Polonius Loans, `mut` Holes, Callables & Conditional Linearity (v0.5.0)
+
+- **First-class caller-passed arenas:** Accept `mut arena: Arena`, allocate with `arena.alloc(val)` / `arena.alloc_raw(n)` (plus `Arena.with_capacity`, `.reset()`, `.bytes_used()`), and tie returned references to the caller's arena via `ref T of(arena)` and `[origin a]`.
+- **Polonius CFG-aware branch loans:** Early-returning `if` branches and mutually exclusive `if`/`else` branches release loans locally so sibling paths can mutate freely.
+- **Temporary `mut` holes:** Move a field out of a `mut` binding with `take x.field` while reading sibling fields, then refill with `x.field = new_val` before leaving scope (unrefilled holes fail with `error[partial_move_hole]`).
+- **Storable callable qualifiers:** `own fn(...) -> R` (rejects local borrows via `own_fn_borrows_local`), `ref fn(...) -> R of(x)` (region-bound), and linear single-shot `once fn(...) -> R` (`use_after_move` on second call).
+- **Conditional-`Drop` linearity:** Generic wrappers (`Option[Must]`, `Wrapper[Must]`) and `Vec[Must]` inherit linearity automatically, rejecting `.clear()`/`.truncate()` with `error[cannot_drop_must]` and supporting consuming `for take item in vec`.
+
 Next: see how Grace proves bounds, divisors, and contracts statically in [Static Verification, DBM Prover & Contracts](./verification.html).

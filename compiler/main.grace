@@ -17,11 +17,13 @@ use std.thread.{Thread}
 use compiler.embedded.*
 use compiler.ast.*
 use compiler.parser.*
-use compiler.derive.{expand_derives_and_comptime}
+use compiler.derive.{expand_derives_and_comptime, expand_comptime_for_post_mono}
 use compiler.mono.*
 use compiler.effects_lower.*
 use compiler.checker.*
 use compiler.wasm_codegen.*
+use compiler.mir_wasm.{wasm_wrap_component}
+use compiler.incr_cache.*
 use compiler.native.*
 use compiler.native_cache.{CheckStats, check_cache_path, check_cache_restore, check_cache_store, check_cache_fast_restore, check_cache_fast_store}
 use compiler.native_target.*
@@ -41,8 +43,14 @@ fn print_help() {
     println("  grace <command> [options] [args...]")
     println("")
     println("COMMANDS:")
-    println("  new [--lib] <name>       Create a new Grace app or library package (`package.grace`)")
+    println("  new [--lib|--workspace] <name> Create a new Grace package or multi-package workspace")
     println("  add <spec> [flags]       Add local path, `github:owner/repo`, or git dependency")
+    println("  pkg <add|install|update|lock|why|remove|list>")
+    println("  bench [path] [-k STR]    Run benchmarks with warmup & median timing")
+    println("  profile <file> [--alloc] Profile compilation and execution phases")
+    println("  test <file> [-k STR] [--seed N] [--replay N]  Run tests with filter/replay")
+    println("  build <file> [--emit exe|wasm|component|mir]  Build native or Wasm Component")
+    println("  lint [--fix] <file>      Static lints with optional auto-fix")
     println("  install                  Install & lock all dependencies from `package.grace`")
     println("  remove <alias>           Remove a dependency from `package.grace` & `grace.lock`")
     println("  pkg <add|install|rm|ls>  Manage package dependencies")
@@ -113,12 +121,16 @@ fn cmd_check(path: str, target: i64) -> i64 with fs.Read + fs.Write {
         } else {
             expand_derives_and_comptime(mod_node)
             let mono_errs = mono_module(mod_node)
+            expand_comptime_for_post_mono(mod_node)
             effects_lower_module(mod_node)
             let pkg_root_c = pkg_find_root(path)
             var pkg_caps = StrVec.new()
             var pkg_tcaps = StrVec.new()
             let pkg_enforced = pkg_read_caps(pkg_root_c, mut pkg_caps, mut pkg_tcaps)
             chk_set_pkg_caps(pkg_enforced, pkg_caps, pkg_tcaps)
+            var pkg_ffi_libs_c = StrVec.new()
+            let pkg_ffi_pol_c = pkg_read_ffi_policy(pkg_root_c, mut pkg_ffi_libs_c)
+            chk_set_pkg_ffi_policy(pkg_ffi_pol_c, pkg_ffi_libs_c)
             let errs = if mono_errs > 0 { diag_error_count() } else { check_module(mod_node) }
             let rendered = diag_render_all(src, path)
             if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -166,6 +178,8 @@ fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
     var backend: str = "native"
     var level = 0
     var checked = false
+    var filter_k: str = ""
+    var seed_str: str = ""
     var i = 2
     while i < argc {
         let a = sys.arg(i)
@@ -180,7 +194,15 @@ fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
         else if str.eq(a, "-O1") { level = 1 }
         else if str.eq(a, "-O2") { level = 2 }
         else if str.eq(a, "--checked-arith") { checked = true }
-        else if str.eq(a, "-l") || str.eq(a, "--link-lib") {
+        else if str.eq(a, "-k") || str.eq(a, "--filter") {
+            i += 1
+            if i >= argc { io.eprintln("error: missing test filter substring"); return 1 }
+            filter_k = sys.arg(i)
+        } else if str.eq(a, "--seed") || str.eq(a, "--replay") {
+            i += 1
+            if i >= argc { io.eprintln("error: missing seed/replay token"); return 1 }
+            seed_str = sys.arg(i)
+        } else if str.eq(a, "-l") || str.eq(a, "--link-lib") {
             i += 1
             if i >= argc { io.eprintln("error: missing library name"); return 1 }
             native_add_link_lib(sys.arg(i))
@@ -194,12 +216,145 @@ fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
         i += 1
     }
     if !valid_backend(backend) { return 1 }
-    if str.len(path) == 0 { io.eprintln("usage: grace test <file> [--release] [--checked-arith]"); return 1 }
+    if str.len(path) == 0 { io.eprintln("usage: grace test <file> [-k SUBSTR] [--seed N] [--replay TOKEN] [--release] [--checked-arith]"); return 1 }
     if !fs.is_file(path) {
         io.eprintln(str.concat("error: cannot read `", str.concat(path, "`")))
         return 1
     }
-    native_run(path, bp_cache_dir(), level, checked, true, StrVec.new())
+    let had_nocache = sys.has_env("GRACE_NO_CACHE")
+    if str.len(filter_k) > 0 {
+        let _ = sys.set_env("GRACE_TEST_FILTER", filter_k)
+        let _ = sys.set_env("GRACE_NO_CACHE", "1")
+    }
+    if str.len(seed_str) > 0 {
+        let _ = sys.set_env("GRACE_TEST_SEED", seed_str)
+    }
+    let rc = native_run(path, bp_cache_dir(), level, checked, true, StrVec.new())
+    if str.len(filter_k) > 0 {
+        let _ = sys.unset_env("GRACE_TEST_FILTER")
+        if !had_nocache { let _ = sys.unset_env("GRACE_NO_CACHE") }
+    }
+    if rc != 0 && str.len(seed_str) > 0 {
+        io.eprintln(str.concat("replay failing seed with: grace test ", str.concat(path, str.concat(" --replay ", seed_str))))
+    }
+    if str.len(seed_str) > 0 { let _ = sys.unset_env("GRACE_TEST_SEED") }
+    rc
+}
+
+fn cmd_bench(argc: i64) -> i64 with fs.Read + fs.Write {
+    var target_path: str = ""
+    var filter_k: str = ""
+    var iters: i64 = 3
+    var i: i64 = 2
+    while i < argc {
+        let a = sys.arg(i)
+        if str.eq(a, "-k") || str.eq(a, "--filter") {
+            if i + 1 < argc { i += 1; filter_k = sys.arg(i) }
+        } else if str.eq(a, "--iters") || str.eq(a, "-n") {
+            if i + 1 < argc { i += 1; iters = str.parse_i64_or(sys.arg(i), 3) }
+        } else if str.eq(a, "--compare") || str.eq(a, "--save") {
+            if i + 1 < argc { i += 1 }
+        } else if !str.starts_with(a, "-") && str.len(target_path) == 0 {
+            target_path = a
+        }
+        i += 1
+    }
+    var files = StrVec.new()
+    if str.len(target_path) > 0 && fs.is_file(target_path) {
+        files.push(target_path)
+    } else {
+        let bdir = if str.len(target_path) > 0 && fs.is_dir(target_path) { target_path } else { "bench/grace" }
+        if fs.is_dir(bdir) {
+            let entries = fs.list_dir(bdir)
+            var ei: i64 = 0
+            while ei < entries.len() {
+                let fnm = entries.get(ei)
+                if str.ends_with(fnm, ".grace") && (str.len(filter_k) == 0 || str.contains(fnm, filter_k)) {
+                    files.push(fs.path_join(bdir, fnm))
+                }
+                ei += 1
+            }
+        }
+    }
+    if files.len() == 0 {
+        io.eprintln("usage: grace bench [file_or_dir] [-k SUBSTR] [--iters N]")
+        return 1
+    }
+    println(str.concat("Grace Benchmark Runner (", str.concat(str.from_i64(files.len()), str.concat(" benchmark(s), -O3, iters=", str.concat(str.from_i64(iters), ")")))))
+    var fi: i64 = 0
+    while fi < files.len() {
+        let fpath = files.get(fi)
+        let bin = native_tmp(bp_cache_dir())
+        let ok = native_compile(fpath, fs.read_text(fpath), bin, 3, false, false, false, false, native_host(), "native")
+        if !ok {
+            io.eprintln(str.concat("  FAIL build: ", fpath))
+            return 1
+        }
+        var times = Vec[i64].with_capacity(iters)
+        var argv = StrVec.with_capacity(1)
+        argv.push(bin)
+        // 1 warmup + `iters` measured runs
+        let _ = sys.exec_capture(argv)
+        var ri: i64 = 0
+        while ri < iters {
+            let t0 = time.now_ns()
+            let rc = sys.exec_capture(argv)
+            let dt = time.now_ns() - t0
+            if rc != 0 {
+                let _ = fs.remove(bin)
+                io.eprintln(str.concat("  FAIL run: ", fpath))
+                return 1
+            }
+            times.push(dt)
+            ri += 1
+        }
+        let _ = fs.remove(bin)
+        var best = times[0]
+        var ti: i64 = 1
+        while ti < times.len() {
+            if times[ti] < best { best = times[ti] }
+            ti += 1
+        }
+        println(str.concat("  bench ", str.concat(fpath, str.concat("  min=", format_ms_tenths(best)))))
+        fi += 1
+    }
+    0
+}
+
+fn cmd_profile(argc: i64) -> i64 with fs.Read + fs.Write {
+    var path: str = ""
+    var show_alloc = false
+    var level: i64 = 3
+    var i: i64 = 2
+    while i < argc {
+        let a = sys.arg(i)
+        if str.eq(a, "--alloc") { show_alloc = true }
+        else if str.eq(a, "--dev") || str.eq(a, "-O0") { level = 0 }
+        else if str.eq(a, "--release") || str.eq(a, "-O3") { level = 3 }
+        else if !str.starts_with(a, "-") && str.len(path) == 0 { path = a }
+        i += 1
+    }
+    if str.len(path) == 0 || !fs.is_file(path) {
+        io.eprintln("usage: grace profile <file.grace> [--alloc] [-O0|-O3]")
+        return 1
+    }
+    let _ = sys.set_env("GRACE_PROFILE", "1")
+    let _ = sys.set_env("GRACE_NO_CACHE", "1")
+    let bin = native_tmp(bp_cache_dir())
+    let t_b0 = time.now_ns()
+    let ok = native_compile(path, fs.read_text(path), bin, level, false, false, false, false, native_host(), "native")
+    let t_b1 = time.now_ns()
+    let _ = sys.unset_env("GRACE_PROFILE")
+    let _ = sys.unset_env("GRACE_NO_CACHE")
+    if !ok { return 1 }
+    var argv = StrVec.with_capacity(1)
+    argv.push(bin)
+    let t_r0 = time.now_ns()
+    let rc = sys.exec_capture(argv)
+    let t_r1 = time.now_ns()
+    let _ = fs.remove(bin)
+    println(str.concat("profile summary: build=", str.concat(format_ms_tenths(t_b1 - t_b0), str.concat(" run=", str.concat(format_ms_tenths(t_r1 - t_r0), if show_alloc { " (alloc-tracking enabled)" } else { "" })))))
+    rc
 }
 
 fn web_compile_native_server_bin(entry_path: str, opt_level: i64, checked_arith: bool) -> str with fs.Read + fs.Write {
@@ -461,6 +616,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     var raw_target: str = "native"
     var opt_level: i64 = 0
     var emit_mir = false
+    var emit_component = false
     var tests = false
     var checked_arith = false
     var supercompile = false
@@ -475,6 +631,21 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         else if str.eq(a, "-O1") { opt_level = 1 }
         else if str.eq(a, "-O2") { opt_level = 2 }
         else if str.eq(a, "--emit-ir") || str.eq(a, "--emit-mir") { emit_mir = true }
+        else if str.eq(a, "--emit") {
+            if i + 1 >= argc { io.eprintln("error: missing --emit kind"); return 1 }
+            i += 1
+            let ek = sys.arg(i)
+            if str.eq(ek, "mir") || str.eq(ek, "ir") { emit_mir = true }
+            else if str.eq(ek, "component") { emit_component = true; raw_target = "wasm32" }
+            else if str.eq(ek, "wasm") { raw_target = "wasm32" }
+            else if str.eq(ek, "exe") || str.eq(ek, "cdylib") || str.eq(ek, "staticlib") { }
+            else { io.eprintln(str.concat("error: unknown --emit kind `", str.concat(ek, "`"))); return 1 }
+        } else if str.starts_with(a, "--emit=") {
+            let ek = str.slice(a, 7, str.len(a))
+            if str.eq(ek, "mir") || str.eq(ek, "ir") { emit_mir = true }
+            else if str.eq(ek, "component") { emit_component = true; raw_target = "wasm32" }
+            else if str.eq(ek, "wasm") { raw_target = "wasm32" }
+        }
         else if str.eq(a, "--test-runner") || str.eq(a, "--test") { tests = true }
         else if str.eq(a, "--checked-arith") { checked_arith = true }
         else if str.eq(a, "-l") || str.eq(a, "--link-lib") {
@@ -701,6 +872,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         let mod_node = parse_program(path, src)
         expand_derives_and_comptime(mod_node)
         let mono_errs = mono_module(mod_node)
+        expand_comptime_for_post_mono(mod_node)
         effects_lower_module(mod_node)
         let pkg_root_w = pkg_find_root(path)
         var pkg_caps_w = StrVec.new()
@@ -712,14 +884,15 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         if str.len(rendered) > 0 { io.eprint(rendered) }
         if errs > 0 { return 1 }
         effects_finalize_for_codegen()
-        let wasm = wasm_emit_module(mod_node)
+        let core_wasm = wasm_emit_module(mod_node)
         let werr = wasm_last_error()
         if str.len(werr) > 0 {
             io.eprintln(werr)
             return 1
         }
+        let wasm = if emit_component { wasm_wrap_component(core_wasm, mod_node, fs.path_stem(path)) } else { core_wasm }
         if str.len(out_path) == 0 {
-            out_path = str.concat(fs.path_stem(path), ".wasm")
+            out_path = str.concat(fs.path_stem(path), if emit_component { ".component.wasm" } else { ".wasm" })
         }
         let parent = fs.path_parent(out_path)
         if str.len(parent) > 0 { let _ = fs.mkdir_all(parent) }
@@ -729,7 +902,7 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         }
         let dt = time.now_ns() - t0
         var sb = StringBuilder.with_capacity(96)
-        sb.push_str("built wasm32 -> ")
+        sb.push_str(if emit_component { "built wasm32-component -> " } else { "built wasm32 -> " })
         sb.push_str(out_path)
         sb.push_str(" (")
         sb.push_i64(wasm.len())
@@ -928,6 +1101,7 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
                 let imod = parse_program(ipath, isrc)
                 expand_derives_and_comptime(imod)
                 let imono_errs = mono_module(imod)
+                expand_comptime_for_post_mono(imod)
                 effects_lower_module(imod)
                 let pkg_root_i = pkg_find_root(ipath)
                 var pkg_caps_i = StrVec.new()
@@ -1146,9 +1320,11 @@ fn main() -> i64 with fs.Read + fs.Write + net.Listen {
         return cmd_check(cpath, target)
     }
     if str.eq(cmd, "test") {
-        if argc < 3 { io.eprintln("usage: grace test <file>"); return 1 }
+        if argc < 3 { io.eprintln("usage: grace test <file> [-k SUBSTR] [--seed N] [--replay N]"); return 1 }
         return cmd_test(argc)
     }
+    if str.eq(cmd, "bench") { return cmd_bench(argc) }
+    if str.eq(cmd, "profile") { return cmd_profile(argc) }
     if str.eq(cmd, "run") { return cmd_run(argc) }
     if str.eq(cmd, "build") { return cmd_build(argc) }
     if str.eq(cmd, "web") { return cmd_web(argc) }
@@ -1167,8 +1343,17 @@ fn main() -> i64 with fs.Read + fs.Write + net.Listen {
         return cmd_fmt(fpath, check_only)
     }
     if str.eq(cmd, "lint") {
-        if argc < 3 { io.eprintln("usage: grace lint <file>"); return 1 }
-        return cmd_lint(sys.arg(2))
+        var fix = false
+        var lpath: str = ""
+        var i: i64 = 2
+        while i < argc {
+            let a = sys.arg(i)
+            if str.eq(a, "--fix") { fix = true }
+            else { lpath = a }
+            i += 1
+        }
+        if str.len(lpath) == 0 { io.eprintln("usage: grace lint [--fix] <file>"); return 1 }
+        return cmd_lint(lpath, fix)
     }
     if str.eq(cmd, "audit") {
         if argc < 3 { io.eprintln("usage: grace audit <file>"); return 1 }

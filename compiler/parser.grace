@@ -47,6 +47,12 @@ struct ParseCtx {
     has_trait: i64,
     has_derive_json: i64,
     has_comptime_for: i64,
+    has_checked_conv: i64,
+    has_err_union: i64,
+    has_tag_lit: i64,
+    pending_budget_steps: i64,
+    pending_budget_allocs: i64,
+    pending_tag_lit: str,
     become_cnt: i64,
     last_link_lib_sym: i64,
     pending_defer: i64,
@@ -82,6 +88,14 @@ struct ParseCtx {
     drv_syms: Vec[i64],
     drv_st: Vec[i64],
     drv_en: Vec[i64],
+    eff_params: Vec[i64],
+    origin_params: Vec[i64],
+    for_take_nodes: Vec[i64],
+    budget_fn: Vec[i64],
+    budget_steps: Vec[i64],
+    budget_allocs: Vec[i64],
+    tag_lit_fn: Vec[i64],
+    tag_lit_tag: StrVec,
     drv_nid: Vec[i64],
     drv_idx: Vec[i64],
     drv_cnt: Vec[i64],
@@ -146,6 +160,12 @@ fn p_ctx_new_empty(span_base: i64, cur_mod: i64, is_std_mod: i64) -> ParseCtx {
         has_trait: 0,
         has_derive_json: 0,
         has_comptime_for: 0,
+        has_checked_conv: 0,
+        has_err_union: 0,
+        has_tag_lit: 0,
+        pending_budget_steps: 0,
+        pending_budget_allocs: 0,
+        pending_tag_lit: "",
         become_cnt: 0,
         last_link_lib_sym: 0,
         pending_defer: -1,
@@ -174,6 +194,14 @@ fn p_ctx_new_empty(span_base: i64, cur_mod: i64, is_std_mod: i64) -> ParseCtx {
         drv_syms: Vec[i64].new(),
         drv_st: Vec[i64].new(),
         drv_en: Vec[i64].new(),
+        eff_params: Vec[i64].new(),
+        origin_params: Vec[i64].new(),
+        for_take_nodes: Vec[i64].new(),
+        budget_fn: Vec[i64].new(),
+        budget_steps: Vec[i64].new(),
+        budget_allocs: Vec[i64].new(),
+        tag_lit_fn: Vec[i64].new(),
+        tag_lit_tag: StrVec.new(),
         drv_nid: Vec[i64].new(),
         drv_idx: Vec[i64].new(),
         drv_cnt: Vec[i64].new(),
@@ -212,6 +240,12 @@ fn p_ctx_new(est_toks: i64, span_base: i64, cur_mod: i64, is_std_mod: i64) -> Pa
         has_trait: 0,
         has_derive_json: 0,
         has_comptime_for: 0,
+        has_checked_conv: 0,
+        has_err_union: 0,
+        has_tag_lit: 0,
+        pending_budget_steps: 0,
+        pending_budget_allocs: 0,
+        pending_tag_lit: "",
         become_cnt: 0,
         last_link_lib_sym: 0,
         pending_defer: -1,
@@ -240,6 +274,14 @@ fn p_ctx_new(est_toks: i64, span_base: i64, cur_mod: i64, is_std_mod: i64) -> Pa
         drv_syms: Vec[i64].new(),
         drv_st: Vec[i64].new(),
         drv_en: Vec[i64].new(),
+        eff_params: Vec[i64].new(),
+        origin_params: Vec[i64].new(),
+        for_take_nodes: Vec[i64].new(),
+        budget_fn: Vec[i64].new(),
+        budget_steps: Vec[i64].new(),
+        budget_allocs: Vec[i64].new(),
+        tag_lit_fn: Vec[i64].new(),
+        tag_lit_tag: StrVec.new(),
         drv_nid: Vec[i64].new(),
         drv_idx: Vec[i64].new(),
         drv_cnt: Vec[i64].new(),
@@ -273,6 +315,12 @@ fn p_ctx_reset_for_seq_reparse(mut p: ParseCtx) {
     p.has_trait = 0
     p.has_derive_json = 0
     p.has_comptime_for = 0
+    p.has_checked_conv = 0
+    p.has_err_union = 0
+    p.has_tag_lit = 0
+    p.pending_budget_steps = 0
+    p.pending_budget_allocs = 0
+    p.pending_tag_lit = ""
     p.become_cnt = 0
     p.node_base = 0
     p.node_cur = 0
@@ -299,6 +347,14 @@ fn p_ctx_reset_for_seq_reparse(mut p: ParseCtx) {
     p.drv_syms.clear()
     p.drv_st.clear()
     p.drv_en.clear()
+    p.eff_params.clear()
+    p.origin_params.clear()
+    p.for_take_nodes.clear()
+    p.budget_fn.clear()
+    p.budget_steps.clear()
+    p.budget_allocs.clear()
+    p.tag_lit_fn.clear()
+    p.tag_lit_tag.clear()
     p.drv_nid.clear()
     p.drv_idx.clear()
     p.drv_cnt.clear()
@@ -523,6 +579,46 @@ fn p_merge_ctx_into_globals(p: ParseCtx) {
     if p.has_trait != 0 { g_ast_has_trait = 1 }
     if p.has_derive_json != 0 { g_ast_has_derive_json = 1 }
     if p.has_comptime_for != 0 { g_ast_has_comptime_for = 1 }
+    if p.has_checked_conv != 0 { g_ast_has_checked_conv = 1 }
+    if p.has_err_union != 0 { g_ast_has_err_union = 1 }
+    if p.has_tag_lit != 0 { g_ast_has_tag_lit = 1 }
+    let n_ep = p.eff_params.len()
+    i = 0
+    while i < n_ep {
+        var ep = p.eff_params[i]
+        if ep >= P_EXTRA_SYM_BIT { ep = es_map[ep & (P_EXTRA_SYM_BIT - 1)] }
+        g_ast_eff_params.insert(ep)
+        i += 1
+    }
+    let n_op = p.origin_params.len()
+    i = 0
+    while i < n_op {
+        var op = p.origin_params[i]
+        if op >= P_EXTRA_SYM_BIT { op = es_map[op & (P_EXTRA_SYM_BIT - 1)] }
+        g_ast_origin_params.insert(op)
+        i += 1
+    }
+    let n_ft = p.for_take_nodes.len()
+    i = 0
+    while i < n_ft {
+        g_ast_for_take.insert(p.for_take_nodes[i])
+        i += 1
+    }
+    let n_bg = p.budget_fn.len()
+    i = 0
+    while i < n_bg {
+        let bfn: i64 = p.budget_fn[i]
+        if p.budget_steps[i] > 0 { g_fn_budget_steps.insert(bfn, p.budget_steps[i]) }
+        if p.budget_allocs[i] > 0 { g_fn_budget_allocs.insert(bfn, p.budget_allocs[i]) }
+        i += 1
+    }
+    let n_tl = p.tag_lit_fn.len()
+    i = 0
+    while i < n_tl {
+        g_tag_literal_fns.insert(p.tag_lit_tag.get(i), p.tag_lit_fn[i])
+        g_ast_has_tag_lit = 1
+        i += 1
+    }
     g_ast_become_cnt += p.become_cnt
 
     // 3. Merge generic params
@@ -779,6 +875,21 @@ fn parse_generic_params(mut p: ParseCtx) -> i64 {
     var cnt: i64 = 0
     while !p_at(p, TK_RBRACKET) && !p_eof(p) {
         let loop_pos = p.pos
+        if p_eat(mut p, TK_EFFECT) {
+            let esym = p_ident_sym(mut p)
+            if esym > 0 { p.eff_params.push(esym) }
+            if !p_eat(mut p, TK_COMMA) { break }
+            if p.pos == loop_pos { p_bump(mut p) }
+            continue
+        }
+        if p_peek_kind(p, 1) == TK_IDENT && p_at(p, TK_IDENT) && str.eq(p_sym_str(p, p.lx.tok_sym[p.pos]), "origin") {
+            p.pos += 1
+            let osym = p_ident_sym(mut p)
+            if osym > 0 { p.origin_params.push(osym) }
+            if !p_eat(mut p, TK_COMMA) { break }
+            if p.pos == loop_pos { p_bump(mut p) }
+            continue
+        }
         let is_const = p_eat(mut p, TK_CONST)
         let psym = p_ident_sym(mut p)
         let bst = p.gp_bounds.len()
@@ -909,10 +1020,21 @@ fn parse_type(mut p: ParseCtx) -> i64 {
         let ps = parse_of_prov_clause(mut p)
         if ps > 0 { p_set_ty_prov(mut p, base, ps) }
     }
-    // Optional union `A | B` (suppressed inside `|param: Ty|` closure param lists)
-    while p.no_pipe_type == 0 && p_at(p, TK_PIPE) {
-        p_bump(mut p)
-        let _rhs = parse_base_type(mut p)
+    // Optional structural union `A | B` (suppressed inside `|param: Ty|` closure param lists)
+    if p.no_pipe_type == 0 && p_at(p, TK_PIPE) {
+        let mark = p.kid_stk.len()
+        p.kid_stk.push(base)
+        while p_eat(mut p, TK_PIPE) {
+            var rhs = parse_base_type(mut p)
+            while p_eat(mut p, TK_QUESTION) {
+                rhs = p_new_sym(mut p, NK_TY_OPT, st, p_prev_end(p), rhs, 0, 0, 0, 0, 0)
+            }
+            p.kid_stk.push(rhs)
+        }
+        p.has_err_union = 1
+        let uid = p_new_sym(mut p, NK_TY_UNION, st, p_prev_end(p), 0, 0, 0, 0, 0, 0)
+        p_commit_kids(mut p, uid, mark)
+        return uid
     }
     base
 }
@@ -924,6 +1046,12 @@ fn parse_base_type(mut p: ParseCtx) -> i64 {
     if k0 == TK_IDENT {
         let s0: i64 = p.lx.tok_sym[p.pos]
         if s0 == SYM_REF {
+            if p_peek_kind(p, 1) == TK_FN {
+                p.pos += 1
+                let fn_ty = parse_base_type(mut p)
+                if g_n_kind[fn_ty] == NK_TY_FN { g_n_i3[fn_ty] = g_n_i3[fn_ty] | FN_QUAL_REF }
+                return fn_ty
+            }
             p.pos += 1
             var is_mut: i64 = 0
             if p_eat(mut p, TK_MUT) { is_mut = 1 }
@@ -958,7 +1086,15 @@ fn parse_base_type(mut p: ParseCtx) -> i64 {
         if s0 == SYM_OWN {
             p.pos += 1
             let _ = p_eat(mut p, TK_MUT)
-            return parse_base_type(mut p)
+            let inner = parse_base_type(mut p)
+            if g_n_kind[inner] == NK_TY_FN { g_n_i3[inner] = g_n_i3[inner] | FN_QUAL_OWN }
+            return inner
+        }
+        if p_peek_kind(p, 1) == TK_FN && str.eq(p_sym_str(p, s0), "once") {
+            p.pos += 1
+            let inner = parse_base_type(mut p)
+            if g_n_kind[inner] == NK_TY_FN { g_n_i3[inner] = g_n_i3[inner] | FN_QUAL_ONCE }
+            return inner
         }
         p.pos += 1
         var full_sym = s0
@@ -1107,10 +1243,16 @@ fn parse_base_type(mut p: ParseCtx) -> i64 {
         }
         p_expect(mut p, TK_RPAREN, "`)`")
         var rty: i64 = -1
-        if p_eat(mut p, TK_ARROW) { rty = parse_type(mut p) }
-        if p_eat(mut p, TK_THROWS) { let _ = parse_type(mut p) }
-        if p_eat(mut p, TK_WITH) { let _ = parse_effect_row_skip(mut p) }
-        let id = p_new_sym(mut p, NK_TY_FN, st, p_prev_end(p), rty, is_cfn, is_var, 0, 0, 0)
+        if p_eat(mut p, TK_ARROW) {
+            rty = parse_base_type(mut p)
+            while p_eat(mut p, TK_QUESTION) {
+                rty = p_new_sym(mut p, NK_TY_OPT, st, p_prev_end(p), rty, 0, 0, 0, 0, 0)
+            }
+        }
+        if p_eat(mut p, TK_THROWS) { let _ = parse_type_or_union(mut p) }
+        var fn_eff_sym: i64 = 0
+        if p_eat(mut p, TK_WITH) { fn_eff_sym = parse_effect_row_skip(mut p) }
+        let id = p_new_sym(mut p, NK_TY_FN, st, p_prev_end(p), rty, is_cfn, is_var, 0, fn_eff_sym, 0)
         p_commit_kids(mut p, id, mark)
         return id
     }
@@ -1132,7 +1274,7 @@ fn parse_base_type(mut p: ParseCtx) -> i64 {
         p.pos += 1
         let mark = p.kid_stk.len()
         while !p_at(p, TK_RBRACKET) && !p_eof(p) {
-            let _pk = parse_type(mut p)
+            let _pk = parse_type_or_union(mut p)
             p.kid_stk.push(_pk)
             if !p_eat(mut p, TK_COMMA) { break }
         }
@@ -1144,20 +1286,49 @@ fn parse_base_type(mut p: ParseCtx) -> i64 {
     p_new_sym(mut p, NK_TY_PATH, st, p_prev_end(p), 0, 0, 0, 0, full_sym, last_sym)
 }
 
+fn parse_type_or_union(mut p: ParseCtx) -> i64 {
+    let st = p_start(p)
+    let first = parse_type(mut p)
+    if !p_at(p, TK_PIPE) { return first }
+    let mark = p.kid_stk.len()
+    p.kid_stk.push(first)
+    while p_eat(mut p, TK_PIPE) {
+        let _pk = parse_type(mut p)
+        p.kid_stk.push(_pk)
+    }
+    p.has_err_union = 1
+    let id = p_new_sym(mut p, NK_TY_UNION, st, p_prev_end(p), 0, 0, 0, 0, 0, 0)
+    p_commit_kids(mut p, id, mark)
+    id
+}
+
 fn parse_effect_row_skip(mut p: ParseCtx) -> i64 {
+    if p_eat(mut p, TK_LBRACE) {
+        var first_sym: i64 = 0
+        while !p_at(p, TK_RBRACE) && !p_eof(p) {
+            let et = parse_type(mut p)
+            if first_sym == 0 { first_sym = g_n_sym0[et] }
+            if !p_eat(mut p, TK_COMMA) && !p_eat(mut p, TK_PLUS) { break }
+        }
+        p_expect(mut p, TK_RBRACE, "`}`")
+        return first_sym
+    }
     if p_eat(mut p, TK_LPAREN) {
+        var first_sym: i64 = 0
         while !p_at(p, TK_RPAREN) && !p_eof(p) {
-            let _ = parse_type(mut p)
+            let et = parse_type(mut p)
+            if first_sym == 0 { first_sym = g_n_sym0[et] }
             if !p_eat(mut p, TK_COMMA) && !p_eat(mut p, TK_PLUS) { break }
         }
         p_expect(mut p, TK_RPAREN, "`)`")
-        return 0
+        return first_sym
     }
-    let _ = parse_type(mut p)
+    let et0 = parse_type(mut p)
+    let first_sym: i64 = g_n_sym0[et0]
     while p_eat(mut p, TK_PLUS) {
         let _ = parse_type(mut p)
     }
-    0
+    first_sym
 }
 
 // ---------------------------------------------------------------------------
@@ -1883,6 +2054,9 @@ fn parse_postfix(mut p: ParseCtx) -> i64 {
                 let id = p_new_sym(mut p, NK_METHOD_CALL, st, p_prev_end(p), expr, 0, 0, 0, mem_sym, 0)
                 p_commit_kids(mut p, id, mark)
                 if m_targs != 0 { p_set_targs(mut p, id, m_targs >> 16, m_targs & 0xFFFF) }
+                if mem_sym == SYM_TRY_FROM || mem_sym == SYM_CHECKED_ADD || mem_sym == SYM_CHECKED_SUB || mem_sym == SYM_CHECKED_MUL {
+                    p.has_checked_conv = 1
+                }
                 expr = id
             } else if p.no_struct == 0 && ak == TK_LBRACE && p.lx.tok_nl[p.pos] == 0 && is_trailing_closure_ahead(p) {
                 let cl = parse_trailing_closure_block(mut p)
@@ -1892,6 +2066,9 @@ fn parse_postfix(mut p: ParseCtx) -> i64 {
                 let id = p_new_sym(mut p, NK_METHOD_CALL, st, p_prev_end(p), expr, 0, 0, 0, mem_sym, 0)
                 p_commit_kids(mut p, id, mark)
                 if m_targs != 0 { p_set_targs(mut p, id, m_targs >> 16, m_targs & 0xFFFF) }
+                if mem_sym == SYM_TRY_FROM || mem_sym == SYM_CHECKED_ADD || mem_sym == SYM_CHECKED_SUB || mem_sym == SYM_CHECKED_MUL {
+                    p.has_checked_conv = 1
+                }
                 expr = id
             } else if p.no_struct == 0 && ak == TK_LBRACE && p.lx.tok_nl[p.pos] == 0 && is_struct_lit_ahead(p) && g_n_kind[expr] == NK_PATH {
                 let mod_alias_sym: i64 = g_n_sym0[expr]
@@ -1980,7 +2157,33 @@ fn parse_postfix(mut p: ParseCtx) -> i64 {
         }
         if k == TK_CATCH {
             p.pos += 1
+            if g_n_kind[expr] == NK_TRY && g_n_i1[expr] == 1 { g_n_i1[expr] = 0 }
             var bsym: i64 = 0
+            if p.lx.tok_kind[p.pos] == TK_LBRACE && is_catch_match_arms(p) {
+                let mst = p_start(p)
+                p.pos += 1
+                let err_sym = p_intern_str(mut p, "__catch_err")
+                let mark = p.kid_stk.len()
+                while !p_at(p, TK_RBRACE) && !p_eof(p) {
+                    let loop_pos = p.pos
+                    let ast = p_start(p)
+                    let pat = parse_pattern(mut p)
+                    var guard: i64 = -1
+                    if p_eat(mut p, TK_IF) { guard = parse_expr(mut p) }
+                    p_expect(mut p, TK_FATARROW, "`=>`")
+                    let body = parse_expr(mut p)
+                    let arm = p_new_sym(mut p, NK_MATCH_ARM, ast, p_prev_end(p), pat, guard, body, 0, 0, 0)
+                    p.kid_stk.push(arm)
+                    let _ = p_eat(mut p, TK_COMMA)
+                    if p.pos == loop_pos { p_bump(mut p) }
+                }
+                let men = p_expect(mut p, TK_RBRACE, "`}`")
+                let scrut = p_new_sym(mut p, NK_PATH, mst, men, 0, 0, 0, 0, err_sym, err_sym)
+                let match_e = p_new_sym(mut p, NK_MATCH, mst, men, scrut, 0, 0, 0, 0, 0)
+                p_commit_kids(mut p, match_e, mark)
+                expr = p_new_sym(mut p, NK_CATCH, st, men, expr, match_e, 0, 0, err_sym, 0)
+                continue
+            }
             if p.lx.tok_kind[p.pos] == TK_IDENT && (p_peek_kind(p, 1) == TK_FATARROW || p_peek_kind(p, 1) == TK_LBRACE) {
                 bsym = p.lx.tok_sym[p.pos]
                 p.pos += 1
@@ -1993,6 +2196,23 @@ fn parse_postfix(mut p: ParseCtx) -> i64 {
         break
     }
     expr
+}
+
+fn is_catch_match_arms(p: ParseCtx) -> bool {
+    if !p_at(p, TK_LBRACE) { return false }
+    var depth: i64 = 0
+    var i: i64 = 1
+    var limit: i64 = 0
+    while limit < 24 {
+        let k = p_peek_kind(p, i)
+        if k == TK_EOF || (depth == 0 && (k == TK_RBRACE || k == TK_SEMI)) { return false }
+        if k == TK_LPAREN || k == TK_LBRACKET || k == TK_LBRACE { depth += 1 }
+        else if k == TK_RPAREN || k == TK_RBRACKET || k == TK_RBRACE { depth -= 1 }
+        else if depth == 0 && k == TK_FATARROW { return true }
+        i += 1
+        limit += 1
+    }
+    false
 }
 
 fn p_is_type_tok_sym(p: ParseCtx, sym: i64) -> bool {
@@ -2511,6 +2731,7 @@ fn parse_primary(mut p: ParseCtx) -> i64 {
         let tag_sym = p.lx.tok_tag_sym[p.pos]
         let has_i = p.lx.tok_int[p.pos]
         p.pos += 1
+        p.has_tag_lit = 1
         return p_new_sym(mut p, NK_LIT_TAGSTR, st, p_prev_end(p), has_i, 0, 0, 0, lit, tag_sym)
     }
 
@@ -2579,7 +2800,8 @@ fn parse_primary(mut p: ParseCtx) -> i64 {
     if k == TK_TRY {
         p.pos += 1
         let inner = parse_expr(mut p)
-        return p_new_sym(mut p, NK_TRY, st, p_prev_end(p), inner, 0, 0, 0, 0, 0)
+        p.has_err_union = 1
+        return p_new_sym(mut p, NK_TRY, st, p_prev_end(p), inner, 1, 0, 0, 0, 0)
     }
     if k == TK_COMPTIME {
         p.pos += 1
@@ -2589,6 +2811,26 @@ fn parse_primary(mut p: ParseCtx) -> i64 {
     }
     if k == TK_WITH { return parse_with_expr(mut p) }
     if k == TK_HANDLE { return parse_handle_expr(mut p) }
+    if k == TK_AT {
+        // Scoped expression attributes: `@overflow(wrap) { ... }` / `@overflow(trap) { ... }`
+        if p_peek_kind(p, 1) == TK_IDENT && str.eq(p_sym_str(p, p_peek_sym(p, 1)), "overflow") {
+            p.pos += 2
+            var omode: i64 = 1
+            if p_eat(mut p, TK_LPAREN) {
+                let ms = p_ident_sym(mut p)
+                if str.eq(p_sym_str(p, ms), "trap") || str.eq(p_sym_str(p, ms), "checked") {
+                    omode = 2
+                } else {
+                    omode = 1
+                }
+                p_expect(mut p, TK_RPAREN, "`)`")
+            }
+            let blk = parse_block(mut p)
+            g_n_i1[blk] = omode
+            g_n_start[blk] = st
+            return blk
+        }
+    }
 
     // Closure `|a, b| body` or `|| body`
     if k == TK_PIPE || k == TK_PIPEPIPE {
@@ -2753,7 +2995,7 @@ fn parse_while_expr(mut p: ParseCtx) -> i64 {
 fn parse_for_expr(mut p: ParseCtx) -> i64 {
     let st = p_start(p)
     p_expect(mut p, TK_FOR, "`for`")
-    let _ = p_eat(mut p, TK_TAKE)
+    let is_take = p_eat(mut p, TK_TAKE)
     let pat = parse_pattern(mut p)
     var vsym: i64 = SYM_UNDERSCORE
     if g_n_kind[pat] == NK_PAT_IDENT { vsym = g_n_sym0[pat] }
@@ -2769,7 +3011,9 @@ fn parse_for_expr(mut p: ParseCtx) -> i64 {
     let iter = parse_expr(mut p)
     p.no_struct = saved
     let body = parse_block(mut p)
-    p_new_sym(mut p, NK_FOR, st, p_prev_end(p), iter, body, pat, pat2, vsym, vsym2)
+    let fid = p_new_sym(mut p, NK_FOR, st, p_prev_end(p), iter, body, pat, pat2, vsym, vsym2)
+    if is_take { p.for_take_nodes.push(fid) }
+    fid
 }
 
 fn is_builtin_with_handler(h: i64) -> bool {
@@ -2778,7 +3022,15 @@ fn is_builtin_with_handler(h: i64) -> bool {
     if r < 0 || g_n_kind[r] != NK_PATH { return false }
     let rsym: i64 = g_n_sym0[r]
     if rsym == SYM_ARENA || rsym == SYM_SIM { return true }
-    if rsym == SYM_TASK && g_n_sym0[h] == SYM_DETERMINISTIC { return true }
+    if rsym == SYM_TASK && (g_n_sym0[h] == SYM_DETERMINISTIC || g_n_sym0[h] == SYM_MULTI_THREAD) { return true }
+    let mn = sym_str(g_n_sym0[h])
+    let rn = sym_str(rsym)
+    if (str.eq(rn, "env") && str.eq(mn, "allow_keys")) ||
+       (str.eq(rn, "proc") && str.eq(mn, "allow_bins")) ||
+       (str.eq(rn, "net") && str.eq(mn, "allow_hosts"))
+    {
+        return true
+    }
     false
 }
 
@@ -2911,12 +3163,33 @@ fn parse_handler_body_into(mut p: ParseCtx, owner_sym: i64) {
             let _ = p_eat(mut p, TK_SEMI)
             continue
         }
+        if k == TK_RETURN {
+            // Optional value-transform arm: `return x => expr`
+            let rst = p_start(p)
+            p.pos += 1
+            let psym = p_ident_sym(mut p)
+            var pty: i64 = -1
+            if p_eat(mut p, TK_COLON) { pty = parse_type(mut p) }
+            p_expect(mut p, TK_FATARROW, "`=>`")
+            let rbody = parse_expr(mut p)
+            let ren = p_prev_end(p)
+            let rmark = p.kid_stk.len()
+            let rpar = p_new_sym(mut p, NK_PARAM, rst, ren, PM_READ, pty, 0, 0, psym, 0)
+            p.kid_stk.push(rpar)
+            let rfn = p_new_sym(mut p, NK_FN, rst, ren, FN_EXPR_BODY, -1, rbody, -1, SYM_RETURN_ARM, owner_sym)
+            p_commit_kids(mut p, rfn, rmark)
+            p.kid_stk.push(rfn)
+            let _ = p_eat(mut p, TK_COMMA)
+            let _ = p_eat(mut p, TK_SEMI)
+            continue
+        }
         var mflags: i64 = parse_item_attrs(mut p) & 0xFFFF
         if p_eat(mut p, TK_PUB) { mflags = mflags | FN_PUB }
         while p_at_sym(p, SYM_ABORT) || p_at_sym(p, SYM_SYNC) || p_at_sym(p, SYM_CTL) ||
               p_at_sym(p, SYM_ONCE) || p_at_sym(p, SYM_MULTI) || p_at_sym(p, SYM_TAIL)
         {
             if p_at_sym(p, SYM_ABORT) { mflags = mflags | FN_ABORT }
+            if p_at_sym(p, SYM_CTL) { mflags = mflags | FN_CTL }
             p.pos += 1
         }
         if p_at(p, TK_FN) {
@@ -3312,6 +3585,9 @@ fn parse_view_element(mut p: ParseCtx) -> i64 {
 fn parse_item_attrs(mut p: ParseCtx) -> i64 {
     var mask: i64 = 0
     p.last_link_lib_sym = 0
+    p.pending_budget_steps = 0
+    p.pending_budget_allocs = 0
+    p.pending_tag_lit = ""
     while p_at(p, TK_AT) || p_at(p, TK_ATBANG) {
         p.pos += 1
         let asym = p_ident_sym(mut p)
@@ -3366,7 +3642,13 @@ fn parse_item_attrs(mut p: ParseCtx) -> i64 {
             p.pos += 1
             while !p_at(p, TK_RPAREN) && !p_eof(p) {
                 let dst = p_start(p)
-                let dsym = p_ident_sym(mut p)
+                var dsym = p_ident_sym(mut p)
+                if p_eat(mut p, TK_DOT) {
+                    let sub = p_ident_sym(mut p)
+                    if dsym > 0 && sub > 0 {
+                        dsym = p_intern_str(mut p, str.concat(p_sym_str(p, dsym), str.concat(".", p_sym_str(p, sub))))
+                    }
+                }
                 let den = p_prev_end(p)
                 if dsym > 0 {
                     p.drv_syms.push(dsym)
@@ -3375,6 +3657,37 @@ fn parse_item_attrs(mut p: ParseCtx) -> i64 {
                     if dsym == SYM_JSON_CAP { p.has_derive_json = 1 }
                 }
                 if !p_eat(mut p, TK_COMMA) { break }
+            }
+            while !p_at(p, TK_RPAREN) && !p_eof(p) { p_bump(mut p) }
+            let _ = p_eat(mut p, TK_RPAREN)
+            continue
+        } else if str.eq(p_sym_str(p, asym), "budget") && p_at(p, TK_LPAREN) {
+            p.pos += 1
+            while !p_at(p, TK_RPAREN) && !p_eof(p) {
+                let ksym = p_ident_sym(mut p)
+                let kstr = p_sym_str(p, ksym)
+                if p_eat(mut p, TK_COLON) || p_eat(mut p, TK_EQ) {
+                    if p_at(p, TK_INT) {
+                        let bv = p_int(p)
+                        p.pos += 1
+                        if str.eq(kstr, "max_steps") { p.pending_budget_steps = bv }
+                        else if str.eq(kstr, "max_allocs") { p.pending_budget_allocs = bv }
+                    } else {
+                        p_bump(mut p)
+                    }
+                }
+                if !p_eat(mut p, TK_COMMA) { break }
+            }
+            while !p_at(p, TK_RPAREN) && !p_eof(p) { p_bump(mut p) }
+            let _ = p_eat(mut p, TK_RPAREN)
+            continue
+        } else if str.eq(p_sym_str(p, asym), "tag_literal") && p_at(p, TK_LPAREN) {
+            p.pos += 1
+            if p_at(p, TK_STR) {
+                p.pending_tag_lit = p_text(p)
+                p.pos += 1
+            } else if p_at(p, TK_IDENT) {
+                p.pending_tag_lit = p_sym_str(p, p_ident_sym(mut p))
             }
             while !p_at(p, TK_RPAREN) && !p_eof(p) { p_bump(mut p) }
             let _ = p_eat(mut p, TK_RPAREN)
@@ -3500,9 +3813,18 @@ fn parse_fn_item(mut p: ParseCtx, flags_in: i64, owner_sym: i64) -> i64 {
     var throws_ty: i64 = -1
     loop {
         if p_eat(mut p, TK_THROWS) {
-            throws_ty = parse_type(mut p)
+            throws_ty = parse_type_or_union(mut p)
         } else if p_eat(mut p, TK_WITH) {
-            if p_eat(mut p, TK_LPAREN) {
+            if p_eat(mut p, TK_LBRACE) {
+                while !p_at(p, TK_RBRACE) && !p_eof(p) {
+                    let est = p_start(p)
+                    let et = parse_type(mut p)
+                    let _pk = p_new_sym(mut p, NK_CLAUSE_EFF, est, p_prev_end(p), et, 0, 0, 0, g_n_sym0[et], 0)
+                    p.kid_stk.push(_pk)
+                    if !p_eat(mut p, TK_COMMA) && !p_eat(mut p, TK_PLUS) { break }
+                }
+                p_expect(mut p, TK_RBRACE, "`}`")
+            } else if p_eat(mut p, TK_LPAREN) {
                 while !p_at(p, TK_RPAREN) && !p_eof(p) {
                     let est = p_start(p)
                     let et = parse_type(mut p)
@@ -3717,7 +4039,23 @@ fn parse_item(mut p: ParseCtx) -> i64 {
             "attach `@derive(...)` to a `struct` or `enum`"
         )
     }
-    if k == TK_FN { return parse_fn_item(mut p, flags, 0) }
+    if k == TK_FN {
+        let bs = p.pending_budget_steps
+        let ba = p.pending_budget_allocs
+        let tl = p.pending_tag_lit
+        let fn_id = parse_fn_item(mut p, flags, 0)
+        if bs > 0 || ba > 0 {
+            p.budget_fn.push(fn_id)
+            p.budget_steps.push(bs)
+            p.budget_allocs.push(ba)
+        }
+        if str.len(tl) > 0 {
+            p.tag_lit_fn.push(fn_id)
+            p.tag_lit_tag.push(tl)
+            p.has_tag_lit = 1
+        }
+        return fn_id
+    }
     if k == TK_UNION {
         p.pos += 1
         let nsym = p_ident_sym(mut p)
@@ -3904,11 +4242,39 @@ fn parse_item(mut p: ParseCtx) -> i64 {
         return id
     }
     if k == TK_EXTERN {
-        let link_sym = p.last_link_lib_sym
+        var link_sym = p.last_link_lib_sym
         p.last_link_lib_sym = 0
+        p.pending_budget_steps = 0
+        p.pending_budget_allocs = 0
+        p.pending_tag_lit = ""
         p.pos += 1
+        var ext_tier: i64 = EXTERN_TIER_DEFAULT
+        // Two-tier FFI isolation header: `extern (sandbox: wasm)` or `extern (trusted: native)`
+        if p_eat(mut p, TK_LPAREN) {
+            let ksym = p_ident_sym(mut p)
+            let kstr = p_sym_str(p, ksym)
+            let _ = p_eat(mut p, TK_COLON)
+            var vstr = ""
+            if p_at(p, TK_IDENT) { vstr = p_sym_str(p, p_ident_sym(mut p)) }
+            while !p_at(p, TK_RPAREN) && !p_eof(p) { p_bump(mut p) }
+            let _ = p_eat(mut p, TK_RPAREN)
+            if str.eq(kstr, "sandbox") || str.eq(vstr, "wasm") { ext_tier = EXTERN_TIER_SANDBOX_WASM }
+            else if str.eq(kstr, "trusted") || str.eq(vstr, "native") { ext_tier = EXTERN_TIER_TRUSTED_NATIVE }
+        }
+        // Optional library target `[Lib]` or `"lib"`
+        if p_eat(mut p, TK_LBRACKET) {
+            if p_at(p, TK_STR) { link_sym = p_intern_str(mut p, p_text(p)); p.pos += 1 }
+            else if p_at(p, TK_IDENT) { link_sym = p_ident_sym(mut p) }
+            while !p_at(p, TK_RBRACKET) && !p_eof(p) { p_bump(mut p) }
+            let _ = p_eat(mut p, TK_RBRACKET)
+        }
         var abi_sym: i64 = SYM_C_UPPER
-        if p_at(p, TK_STR) { abi_sym = p_intern_str(mut p, p_text(p)); p.pos += 1 }
+        if p_at(p, TK_STR) {
+            let s_val = p_intern_str(mut p, p_text(p))
+            if ext_tier != EXTERN_TIER_DEFAULT && link_sym == 0 { link_sym = s_val }
+            else { abi_sym = s_val }
+            p.pos += 1
+        }
         // `extern struct Foo { ... }` or `extern "C" struct Foo { ... }`
         if p_at(p, TK_STRUCT) {
             let sid = parse_struct_item(mut p, is_pub | sflags | STRUCT_VALUE)
@@ -3929,7 +4295,7 @@ fn parse_item(mut p: ParseCtx) -> i64 {
             let _pk = parse_fn_item(mut p, FN_EXTERN | is_pub, 0)
             p.kid_stk.push(_pk)
         }
-        let id = p_new_sym(mut p, NK_EXTERN, st, p_prev_end(p), 0, 0, 0, 0, abi_sym, link_sym)
+        let id = p_new_sym(mut p, NK_EXTERN, st, p_prev_end(p), ext_tier, 0, 0, 0, abi_sym, link_sym)
         p_commit_kids(mut p, id, mark)
         return id
     }
