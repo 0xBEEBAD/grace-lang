@@ -613,6 +613,101 @@ fn hex_digit_val(ch: i64) -> i64 {
     -1
 }
 
+fn push_dec_chunk_padded(mut sb: StringBuilder, v: i64) {
+    var place = DEC_CHUNK_BASE / 10
+    while place > 1 && v < place {
+        sb.push_byte(48)
+        place /= 10
+    }
+    sb.push_i64(v)
+}
+
+fn append_dec_small(limbs: Vec[i64], pad_chunks: i64, mut sb: StringBuilder) {
+    let n = limbs.len()
+    if n == 0 {
+        var zi: i64 = 0
+        while zi < pad_chunks {
+            sb.push_str("000000000")
+            zi += 1
+        }
+        return
+    }
+    var tmp = Vec.with_capacity(n)
+    vec_copy_into(limbs, mut tmp)
+    var chunks = Vec.with_capacity(n + 2)
+    while tmp.len() > 0 {
+        var rem: i64 = 0
+        var i = tmp.len() - 1
+        while i >= 0 {
+            let cur = (rem << 30) | tmp[i]
+            let q = cur / DEC_CHUNK_BASE
+            rem = cur - q * DEC_CHUNK_BASE
+            tmp[i] = q
+            i -= 1
+        }
+        vec_trim(mut tmp)
+        chunks.push(rem)
+    }
+    let nc = chunks.len()
+    if pad_chunks > 0 {
+        var zi: i64 = nc
+        while zi < pad_chunks {
+            sb.push_str("000000000")
+            zi += 1
+        }
+        var ci = nc - 1
+        while ci >= 0 {
+            push_dec_chunk_padded(mut sb, chunks[ci])
+            ci -= 1
+        }
+    } else {
+        sb.push_i64(chunks[nc - 1])
+        var ci = nc - 2
+        while ci >= 0 {
+            push_dec_chunk_padded(mut sb, chunks[ci])
+            ci -= 1
+        }
+    }
+}
+
+fn append_dec_dc(
+    limbs: Vec[i64],
+    level: i64,
+    pow_data: Vec[i64],
+    pow_off: Vec[i64],
+    pow_len: Vec[i64],
+    pad_chunks: i64,
+    mut sb: StringBuilder
+) {
+    if limbs.len() <= 32 || level < 0 {
+        append_dec_small(limbs, pad_chunks, mut sb)
+        return
+    }
+    let poff = pow_off[level]
+    let plen = pow_len[level]
+    let half_chunks = 1 << level
+    if limbs.len() < plen {
+        append_dec_dc(limbs, level - 1, pow_data, pow_off, pow_len, pad_chunks, mut sb)
+        return
+    }
+    var div_limbs = Vec.with_capacity(plen)
+    var pi: i64 = 0
+    while pi < plen {
+        div_limbs.push(pow_data[poff + pi])
+        pi += 1
+    }
+    if cmp_mag(limbs, div_limbs) < 0 {
+        append_dec_dc(limbs, level - 1, pow_data, pow_off, pow_len, pad_chunks, mut sb)
+        return
+    }
+    var q = Vec.with_capacity(limbs.len() - plen + 1)
+    var r = Vec.with_capacity(plen)
+    div_rem_mag_into(limbs, div_limbs, mut q, mut r)
+    let hi_pad = if pad_chunks > half_chunks { pad_chunks - half_chunks } else { 0 }
+    append_dec_dc(q, level - 1, pow_data, pow_off, pow_len, hi_pad, mut sb)
+    append_dec_dc(r, level - 1, pow_data, pow_off, pow_len, half_chunks, mut sb)
+}
+
 // ===========================================================================
 // `BigInt` Public API
 // ===========================================================================
@@ -885,45 +980,37 @@ impl BigInt {
     /// Formats `self` as a base-10 decimal string using fast chunked base-`10^9` conversion.
     pub fn to_str(self) -> str {
         let n = self.limbs.len()
-        if n == 0 { return "0" }
-
-        var tmp = Vec.with_capacity(n)
-        vec_copy_into(self.limbs, mut tmp)
-        var chunks = Vec.with_capacity(n + 2)
-
-        while tmp.len() > 0 {
-            var rem: i64 = 0
-            var i = tmp.len() - 1
-            while i >= 0 {
-                let cur = (rem << 30) | tmp[i]
-                let q = cur / DEC_CHUNK_BASE
-                rem = cur - q * DEC_CHUNK_BASE
-                tmp[i] = q
-                i -= 1
-            }
-            vec_trim(mut tmp)
-            chunks.push(rem)
-        }
-
-        let nc = chunks.len()
-        var sb = StringBuilder.with_capacity(nc * 9 + 2)
+        if n == 0 { return str.slice("0", 0, 1) }
+        var sb = StringBuilder.with_capacity(n * 10 + 2)
         if self.neg {
             sb.push_byte(45)
         }
-        sb.push_i64(chunks[nc - 1])
-
-        // Emit remaining base-10^9 chunks zero-padded to exactly 9 digits
-        var ci = nc - 2
-        while ci >= 0 {
-            let v = chunks[ci]
-            var place = DEC_CHUNK_BASE / 10
-            while place > 1 && v < place {
-                sb.push_byte(48)
-                place /= 10
-            }
-            sb.push_i64(v)
-            ci -= 1
+        if n < 48 {
+            append_dec_small(self.limbs, 0, mut sb)
+            return sb.finish()
         }
+        var pow_data = Vec.with_capacity(n * 2)
+        var pow_off = Vec.with_capacity(16)
+        var pow_len = Vec.with_capacity(16)
+        pow_off.push(0)
+        pow_data.push(DEC_CHUNK_BASE)
+        pow_len.push(1)
+        var sq = Vec.with_capacity(n)
+        while pow_len[pow_len.len() - 1] * 2 <= n {
+            let last = pow_len.len() - 1
+            let loff = pow_off[last]
+            let llen = pow_len[last]
+            mul_mag_slice(pow_data, loff, llen, pow_data, loff, llen, mut sq)
+            pow_off.push(pow_data.len())
+            let slen = sq.len()
+            var si: i64 = 0
+            while si < slen {
+                pow_data.push(sq[si])
+                si += 1
+            }
+            pow_len.push(slen)
+        }
+        append_dec_dc(self.limbs, pow_len.len() - 1, pow_data, pow_off, pow_len, 0, mut sb)
         sb.finish()
     }
 

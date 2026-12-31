@@ -27,6 +27,10 @@ impl Regex {
     pub fn group_count(self) -> i64
     /// Returns all non-overlapping matched substrings in `s` as a `StrVec`.
     pub fn find_all(self, s: str) -> StrVec
+    /// Returns 0-based start byte offsets of all non-overlapping matches in `s`.
+    pub fn find_all_starts(self, s: str) -> Vec[i64]
+    /// Returns exclusive end byte offsets of all non-overlapping matches in `s`.
+    pub fn find_all_ends(self, s: str) -> Vec[i64]
     /// Replaces every non-overlapping match in `s` with `repl`.
     pub fn replace_all(self, s: str, repl: str) -> str
     /// Splits `s` by every non-overlapping match of this regex into a `StrVec`.

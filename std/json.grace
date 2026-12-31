@@ -42,6 +42,34 @@ impl JsonDoc {
     pub fn at_bool(self, idx: i64) -> bool
     /// Returns string element at index `idx` of a root JSON array.
     pub fn at_str(self, idx: i64) -> str
+    /// Returns JSON kind tag at tape node index `idx` (`0=null..6=object`, or `-1`).
+    pub fn node_kind(self, idx: i64) -> i64
+    /// Returns child count of the array or object at tape node index `idx` (or `0`).
+    pub fn node_len(self, idx: i64) -> i64
+    /// Returns exclusive end tape index of the container at `idx` (or `idx + 1` for scalars).
+    pub fn node_end(self, idx: i64) -> i64
+    /// Returns next sibling tape index after node `idx` in O(1).
+    pub fn node_next(self, idx: i64) -> i64
+    /// Returns integer value at tape node index `idx` (or `0`).
+    pub fn node_i64(self, idx: i64) -> i64
+    /// Returns floating-point value at tape node index `idx` (or `0.0`).
+    pub fn node_f64(self, idx: i64) -> f64
+    /// Returns boolean value at tape node index `idx`.
+    pub fn node_bool(self, idx: i64) -> bool
+    /// Returns unescaped string value at tape node index `idx` (or `""`).
+    pub fn node_str(self, idx: i64) -> str
+    /// Returns UTF-8 byte length of the JSON string at tape node index `idx` without allocating.
+    pub fn node_str_len(self, idx: i64) -> i64
+    /// Finds value tape index for `key` inside object at `obj_idx` (or `-1`).
+    pub fn obj_find(self, obj_idx: i64, key: str) -> i64
+    /// Returns integer value for `key` inside object at `obj_idx` (or `0`).
+    pub fn obj_get_i64(self, obj_idx: i64, key: str) -> i64
+    /// Returns floating-point value for `key` inside object at `obj_idx` (or `0.0`).
+    pub fn obj_get_f64(self, obj_idx: i64, key: str) -> f64
+    /// Returns boolean value for `key` inside object at `obj_idx`.
+    pub fn obj_get_bool(self, obj_idx: i64, key: str) -> bool
+    /// Returns unescaped string value for `key` inside object at `obj_idx` (or `""`).
+    pub fn obj_get_str(self, obj_idx: i64, key: str) -> str
 }
 
 /// Streaming RFC 8259 JSON serializer with automatic string escaping (RAII-freed at scope exit).

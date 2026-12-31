@@ -781,3 +781,21 @@ test "std.url: builder preserves component boundaries, escaping and query key or
     assert params.is_empty()
     assert str.eq(built.with_query_params(params).query, "")
 }
+
+test "v0.5.2: BigInt divide-and-conquer to_str with zero-gap chunks and signs" {
+    let ten = BigInt.from_i64(10)
+    let p600 = ten.pow(600)
+    let s600 = p600.to_str()
+    assert str.len(s600) == 601 && s600[0] == 49 && s600[600] == 48
+    let gap = p600.add(BigInt.from_i64(42))
+    let sgap = gap.to_str()
+    assert str.len(sgap) == 601 && sgap[0] == 49 && sgap[598] == 48 && sgap[599] == 52 && sgap[600] == 50
+    let neg_gap = gap.negate()
+    let sneg = neg_gap.to_str()
+    assert str.len(sneg) == 602 && sneg[0] == 45 && sneg[1] == 49 && sneg[600] == 52 && sneg[601] == 50
+    let parsed = BigInt.from_str(sgap)
+    assert parsed.eq(gap)
+    let m1 = p600.sub(BigInt.one())
+    let sm1 = m1.to_str()
+    assert str.len(sm1) == 600 && sm1[0] == 57 && sm1[599] == 57
+}

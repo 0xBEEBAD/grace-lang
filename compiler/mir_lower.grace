@@ -630,6 +630,8 @@ fn ml_init_syms() {
     ml_reg_mfl("finish", MF_OWNED_STR_MTH)
     ml_reg_mfl("get_str", MF_OWNED_STR_MTH)
     ml_reg_mfl("at_str", MF_OWNED_STR_MTH)
+    ml_reg_mfl("node_str", MF_OWNED_STR_MTH)
+    ml_reg_mfl("obj_get_str", MF_OWNED_STR_MTH)
     ml_reg_mfl("get_path", MF_OWNED_STR_MTH)
     ml_reg_mfl("to_str", MF_OWNED_STR_MTH)
     ml_reg_mfl("tag", MF_OWNED_STR_MTH)
@@ -652,6 +654,8 @@ fn ml_init_syms() {
     ml_reg_mfl("has", MF_BOOL_MTH)
     ml_reg_mfl("ok", MF_BOOL_MTH)
     ml_reg_mfl("get_bool", MF_BOOL_MTH)
+    ml_reg_mfl("node_bool", MF_BOOL_MTH)
+    ml_reg_mfl("obj_get_bool", MF_BOOL_MTH)
     ml_reg_mfl("test", MF_BOOL_MTH)
 
     ml_reg_mfl("to_lower", MF_STR_OWNED_MTH)
@@ -5471,6 +5475,10 @@ pub fn ml_infer_expr_kind(mut ml: MlCtx, e: i64) -> i64 {
                 return LK_BOOL
             }
         }
+        if rk == LK_REGEX && (str.eq(ml_sym_str(ml, msym), "find_all_ends") || str.eq(ml_sym_str(ml, msym), "find_all_starts")) {
+            ml.infer_owned = 1
+            return LK_VEC
+        }
         if (lk_is_str(rk) && (msym == SYM_SPLIT || msym == SYM_LINES)) ||
             (rk == LK_DICT && msym == SYM_KEYS) ||
             (rk == LK_REGEX && (msym == SYM_FIND_ALL || msym == SYM_SPLIT || str.eq(ml_sym_str(ml, msym), "groups")))
@@ -5479,7 +5487,7 @@ pub fn ml_infer_expr_kind(mut ml: MlCtx, e: i64) -> i64 {
             return LK_STRVEC
         }
         if (lk_is_str(rk) && (msym == SYM_PARSE_F64 || msym == SYM_PARSE_F64_OR)) ||
-            (rk == LK_JSON && (msym == SYM_GET_F64 || msym == SYM_AT_F64 || str.eq(ml_sym_str(ml, msym), "get_path_f64"))) ||
+            (rk == LK_JSON && (msym == SYM_GET_F64 || msym == SYM_AT_F64 || str.eq(ml_sym_str(ml, msym), "get_path_f64") || str.eq(ml_sym_str(ml, msym), "node_f64") || str.eq(ml_sym_str(ml, msym), "obj_get_f64"))) ||
             (rk == LK_CLI && msym == SYM_GET_F64)
         {
             ml.infer_owned = 0
@@ -8908,10 +8916,11 @@ fn ml_emit_instance_stdlib_sym(mut ml: MlCtx, mut m: MirMod, rk: i64, rv: i64, m
         return ml_emit_rt_call_sym(mut ml, mut m, rsym, MT_PTR, ml.tmp_args)
     } else if rk == LK_JSON {
         let rsym = ml_inst_rt_sym(mut ml, rk, "grace_json_", msym)
-        if msym == SYM_GET_STR || msym == SYM_GET_PATH || msym == SYM_AT_STR {
+        let jm = ml_sym_str(ml, msym)
+        if msym == SYM_GET_STR || msym == SYM_GET_PATH || msym == SYM_AT_STR || str.eq(jm, "node_str") || str.eq(jm, "obj_get_str") {
             return ml_emit_rt_call_sym(mut ml, mut m, rsym, MT_PTR, ml.tmp_args)
         }
-        if msym == SYM_GET_F64 || msym == SYM_AT_F64 || str.eq(ml_sym_str(ml, msym), "get_path_f64") {
+        if msym == SYM_GET_F64 || msym == SYM_AT_F64 || str.eq(jm, "get_path_f64") || str.eq(jm, "node_f64") || str.eq(jm, "obj_get_f64") {
             return ml_emit_rt_call_sym(mut ml, mut m, rsym, MT_F64, ml.tmp_args)
         }
         return ml_emit_rt_call_sym(mut ml, mut m, rsym, MT_I64, ml.tmp_args)
@@ -8921,8 +8930,9 @@ fn ml_emit_instance_stdlib_sym(mut ml: MlCtx, mut m: MirMod, rk: i64, rv: i64, m
         return ml_const_i64(mut ml, mut m, 0)
     } else if rk == LK_REGEX {
         let rsym = ml_inst_rt_sym(mut ml, rk, "grace_regex_", msym)
+        let rm = ml_sym_str(ml, msym)
         if msym == SYM_FIND || msym == SYM_GROUP || msym == SYM_FIND_ALL || msym == SYM_REPLACE_ALL ||
-            msym == SYM_SPLIT || str.eq(ml_sym_str(ml, msym), "groups")
+            msym == SYM_SPLIT || str.eq(rm, "groups") || str.eq(rm, "find_all_ends") || str.eq(rm, "find_all_starts")
         {
             return ml_emit_rt_call_sym(mut ml, mut m, rsym, MT_PTR, ml.tmp_args)
         }

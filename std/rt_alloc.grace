@@ -421,10 +421,10 @@ fn rt_alloc_unlock(lock_ptr: i64) {
 // 64-slot lock-protected global cache for recently freed large mmap blocks (<= 32 MiB + 4 KiB)
 // stored in the upper half of `g_alloc_meta` (offset 2048..3071: 64 * 16B pairs).
 // Acts as overflow behind each thread's lock-free 64-slot large cache in `tc`.
-const LARGE_CACHE_MAX:     i64 = 33558528 // 32 MiB + 4 KiB
+const LARGE_CACHE_MAX:     i64 = 8388608 // 8 MiB
 const LARGE_CACHE_SLOTS:   i64 = 64
 const LARGE_CACHE_OFF:     i64 = 2048
-const LARGE_CACHE_MAX_MEM: i64 = 134217728 // 128 MiB global cap
+const LARGE_CACHE_MAX_MEM: i64 = 16777216 // 16 MiB global cap
 
 static mut g_large_rec_lock:  i64 = 0
 static mut g_large_rec_cnt:   i64 = 0
@@ -436,7 +436,7 @@ fn rt_large_cache_take(map_size: i64) -> i64 {
     let meta = __atomic.load(__mem.addr_of(g_alloc_meta))
     if meta == 0 { return 0 }
     if __atomic.xchg(__mem.addr_of(g_large_rec_lock), 1) != 0 { return 0 }
-    let max_ok = map_size + (map_size >> 2)
+    let max_ok = map_size << 1
     let base_tbl = meta + LARGE_CACHE_OFF
     var hit: i64 = 0
     var best_i: i64 = -1
@@ -512,7 +512,7 @@ fn rt_large_cache_put(base: i64, map_size: i64) -> bool {
 const TC_LARGE_BYTES_OFF: i64 = 480
 const TC_LARGE_TBL_OFF:   i64 = 512
 const TC_LARGE_MAX_BLOCK: i64 = 8388608  // 8 MiB
-const TC_LARGE_MAX_TOTAL: i64 = 25165824 // 24 MiB per thread
+const TC_LARGE_MAX_TOTAL: i64 = 8388608  // 8 MiB per thread
 
 @inline
 fn rt_large_bucket(map_size: i64) -> i64 {
@@ -551,29 +551,38 @@ fn rt_large_bucket(map_size: i64) -> i64 {
 fn rt_tc_large_take(tc: i64, map_size: i64) -> i64 {
     if tc == 0 || map_size > TC_LARGE_MAX_BLOCK { return 0 }
     if __mem.load_i64(tc, TC_LARGE_BYTES_OFF) < map_size { return 0 }
-    let b = rt_large_bucket(map_size)
-    let row = tc + TC_LARGE_TBL_OFF + (b << 6)
+    let b0 = rt_large_bucket(map_size)
+    let b_end = if b0 + 2 <= 15 { b0 + 2 } else { 15 }
+    let max_ok = map_size << 1
+    var best_row: i64 = 0
     var best_k: i64 = -1
-    var best_s: i64 = 0
-    var k: i64 = 0
-    while k < 4 {
-        let off = k << 4
-        let p = __mem.load_i64(row, off)
-        if p != 0 {
-            let s = __mem.load_i64(row, off + 8)
-            if s >= map_size && (best_k < 0 || s < best_s) {
-                best_k = k
-                best_s = s
-                if s == map_size { break }
+    var best_s: i64 = max_ok + 1
+    var b = b0
+    while b <= b_end {
+        let row = tc + TC_LARGE_TBL_OFF + (b << 6)
+        var k: i64 = 0
+        while k < 4 {
+            let off = k << 4
+            let p = __mem.load_i64(row, off)
+            if p != 0 {
+                let s = __mem.load_i64(row, off + 8)
+                if s >= map_size && s < best_s {
+                    best_row = row
+                    best_k = k
+                    best_s = s
+                    if s == map_size { break }
+                }
             }
+            k += 1
         }
-        k += 1
+        if best_k >= 0 { break }
+        b += 1
     }
     if best_k < 0 { return 0 }
     let off = best_k << 4
-    let hit = __mem.load_i64(row, off)
-    __mem.store_i64(row, off, 0)
-    __mem.store_i64(row, off + 8, 0)
+    let hit = __mem.load_i64(best_row, off)
+    __mem.store_i64(best_row, off, 0)
+    __mem.store_i64(best_row, off + 8, 0)
     __mem.store_i64(tc, TC_LARGE_BYTES_OFF, __mem.load_i64(tc, TC_LARGE_BYTES_OFF) - best_s)
     hit
 }

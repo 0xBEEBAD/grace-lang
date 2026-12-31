@@ -44,12 +44,12 @@ Save the example as `inventory.grace` and run `grace run inventory.grace`. It pr
 
 | Module | Main interfaces |
 | --- | --- |
-| `std.json` | `JsonDoc` and `JsonBuilder`, validation, minification and path queries |
+| `std.json` | `JsonDoc` and `JsonBuilder`, validation, minification, path queries and O(1) flat-tape node cursors (`node_*`, `obj_find`, `obj_get_*`) |
 | `std.toml`, `std.yaml` | `TomlDoc`, `YamlDoc`, builders, path lookup and JSON conversion |
 | `std.csv` | `CsvDoc` and `CsvWriter` with headers, custom delimiters and TSV support |
 | `std.enc` | Hex, Base32, Base64 and Base64URL. The Base64 decoder accepts either alphabet. The URL decoder rejects standard-only characters. Invalid input yields an empty buffer. |
 | `std.compress` | DEFLATE, zlib, gzip, LZ4 blocks and frames, CRC-32, Adler-32 and xxHash32. The checked decoders return `DecompressResult`. |
-| `std.regex` | `Regex.compile`, matching, captures, search and replacement |
+| `std.regex` | `Regex.compile`, matching, captures, offset scanning (`find_all_starts`/`find_all_ends`), search and replacement |
 | `std.url`, `std.uuid` | `Url`, `QueryParams`, percent and form encoding, UUID v4 and v7, and ULIDs |
 | `std.time`, `std.datetime` | Monotonic and wall clocks, sleeping, `Instant`, `Duration`, `DateTime`, UTC offsets, ISO 8601 and HTTP dates |
 

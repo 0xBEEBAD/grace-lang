@@ -40,6 +40,7 @@ const FOP_ASSERT: i64    = 6
 const FOP_REP_CHAR: i64  = 7
 const FOP_REP_CLASS: i64 = 8
 const FOP_REP_ANY: i64   = 9
+const FOP_ALT_LIT: i64   = 10
 
 // ---------------------------------------------------------------------------
 // VM Instruction Opcodes & 64-Bit Packing
@@ -1352,7 +1353,48 @@ fn ast_first_bytes(p: ReParser, classes: Vec, nid: i64, mut bm: Vec) -> bool {
     false
 }
 
-fn emit_fast_ast(p: ReParser, nid: i64, mut ops: Vec) -> bool {
+fn extract_lit_bytes(p: ReParser, nid: i64, mut out: Bytes) -> bool {
+    let k = p.ast_kind[nid]
+    if k == AST_EMPTY { return true }
+    if k == AST_CHAR {
+        if p.ast_a1[nid] != 0 { return false }
+        out.push(p.ast_a0[nid])
+        return true
+    }
+    if k == AST_GROUP {
+        if p.ast_a1[nid] != 0 { return false }
+        return extract_lit_bytes(p, p.ast_a0[nid], mut out)
+    }
+    if k == AST_CONCAT {
+        let st = p.ast_a0[nid]
+        let cnt = p.ast_a1[nid]
+        var i: i64 = 0
+        while i < cnt {
+            if !extract_lit_bytes(p, p.ast_ch[st + i], mut out) { return false }
+            i += 1
+        }
+        return true
+    }
+    false
+}
+
+fn collect_alt_nodes(p: ReParser, nid: i64, mut out: Vec) -> bool {
+    if p.ast_kind[nid] == AST_ALT {
+        let st = p.ast_a0[nid]
+        let cnt = p.ast_a1[nid]
+        var i: i64 = 0
+        while i < cnt {
+            if !collect_alt_nodes(p, p.ast_ch[st + i], mut out) { return false }
+            i += 1
+        }
+        return true
+    }
+    if out.len() >= 16 { return false }
+    out.push(nid)
+    true
+}
+
+fn emit_fast_ast(p: ReParser, nid: i64, mut ops: Vec, mut fast_lits: Bytes) -> bool {
     let k = p.ast_kind[nid]
     if k == AST_EMPTY { return true }
     if k == AST_CHAR {
@@ -1375,7 +1417,7 @@ fn emit_fast_ast(p: ReParser, nid: i64, mut ops: Vec) -> bool {
         let child = p.ast_a0[nid]
         let gid = p.ast_a1[nid]
         if gid > 0 { ops.push(pack_inst(FOP_SAVE, gid * 2, 0)) }
-        if !emit_fast_ast(p, child, mut ops) { return false }
+        if !emit_fast_ast(p, child, mut ops, mut fast_lits) { return false }
         if gid > 0 { ops.push(pack_inst(FOP_SAVE, gid * 2 + 1, 0)) }
         return true
     }
@@ -1384,9 +1426,38 @@ fn emit_fast_ast(p: ReParser, nid: i64, mut ops: Vec) -> bool {
         let cnt = p.ast_a1[nid]
         var i: i64 = 0
         while i < cnt {
-            if !emit_fast_ast(p, p.ast_ch[st + i], mut ops) { return false }
+            if !emit_fast_ast(p, p.ast_ch[st + i], mut ops, mut fast_lits) { return false }
             i += 1
         }
+        return true
+    }
+    if k == AST_ALT {
+        var branches = Vec.with_capacity(8)
+        if !collect_alt_nodes(p, nid, mut branches) { return false }
+        let nb = branches.len()
+        if nb < 2 || nb > 16 { return false }
+        let off = fast_lits.len()
+        fast_lits.push(nb)
+        var first_len: i64 = -1
+        var uniform: i64 = 1
+        var tmp = Bytes.with_capacity(16)
+        var bi: i64 = 0
+        while bi < nb {
+            tmp.clear()
+            if !extract_lit_bytes(p, branches[bi], mut tmp) { return false }
+            let blen = tmp.len()
+            if blen <= 0 || blen > 255 { return false }
+            if first_len < 0 { first_len = blen }
+            else if blen != first_len { uniform = 0 }
+            fast_lits.push(blen)
+            var ci: i64 = 0
+            while ci < blen {
+                fast_lits.push(tmp[ci])
+                ci += 1
+            }
+            bi += 1
+        }
+        ops.push(pack_inst(FOP_ALT_LIT, off, uniform))
         return true
     }
     if k == AST_QUANT {
@@ -1418,7 +1489,10 @@ fn emit_fast_ast(p: ReParser, nid: i64, mut ops: Vec) -> bool {
 fn compile_fast_ops(p: ReParser, classes: Vec, root: i64, mut fast_ops: Vec, mut fast_lits: Bytes) -> bool {
     var raw = Vec.with_capacity(32)
     raw.push(pack_inst(FOP_SAVE, 0, 0))
-    if !emit_fast_ast(p, root, mut raw) { return false }
+    if !emit_fast_ast(p, root, mut raw, mut fast_lits) {
+        fast_lits.clear()
+        return false
+    }
     raw.push(pack_inst(FOP_SAVE, 1, 0))
 
     // Coalesce consecutive case-sensitive FOP_CHARs into bulk FOP_LIT slices
@@ -1491,6 +1565,25 @@ fn compile_fast_ops(p: ReParser, classes: Vec, root: i64, mut fast_ops: Vec, mut
                     nbm[1] = classes[(cid << 2) + 1]
                     nbm[2] = classes[(cid << 2) + 2]
                     nbm[3] = classes[(cid << 2) + 3]
+                } else if nop == FOP_REP_CHAR && (inst_a2(nw) & 4095) >= 1 {
+                    bitmap_set_bit(mut nbm, inst_a1(nw))
+                } else if nop == FOP_REP_CLASS && (inst_a2(nw) & 4095) >= 1 {
+                    let cid = inst_a1(nw)
+                    nbm[0] = classes[cid << 2]
+                    nbm[1] = classes[(cid << 2) + 1]
+                    nbm[2] = classes[(cid << 2) + 2]
+                    nbm[3] = classes[(cid << 2) + 3]
+                } else if nop == FOP_ALT_LIT {
+                    let off = inst_a1(nw)
+                    let cnt = fast_lits[off]
+                    var lp = off + 1
+                    var bi: i64 = 0
+                    while bi < cnt {
+                        let blen = fast_lits[lp]
+                        bitmap_set_bit(mut nbm, fast_lits[lp + 1])
+                        lp += 1 + blen
+                        bi += 1
+                    }
                 } else {
                     fast_ops.clear()
                     return false
@@ -1501,6 +1594,13 @@ fn compile_fast_ops(p: ReParser, classes: Vec, root: i64, mut fast_ops: Vec, mut
                     fast_ops.clear()
                     return false
                 }
+            }
+        } else if op == FOP_ALT_LIT && inst_a2(w) == 0 {
+            var j = i + 1
+            while j < fn_len && inst_op(fast_ops[j]) == FOP_SAVE { j += 1 }
+            if j < fn_len {
+                fast_ops.clear()
+                return false
             }
         }
         i += 1
@@ -1627,6 +1727,24 @@ fn fast_match_at_bool(re: PureRegex, src_ptr: i64, n: i64, sp0: i64) -> bool {
             if sp - start < qmin { return false }
         } else if op == FOP_ASSERT {
             if !assert_holds_raw(inst_a1(w), inst_a2(w), src_ptr, n, sp) { return false }
+        } else if op == FOP_ALT_LIT {
+            let off = inst_a1(w)
+            let cnt = __mem.load_u8(lits_ptr, off)
+            var lp = off + 1
+            var matched_len: i64 = -1
+            var bi: i64 = 0
+            while bi < cnt {
+                let blen = __mem.load_u8(lits_ptr, lp)
+                lp += 1
+                if sp + blen <= n && rt_memcmp(src_ptr + sp, lits_ptr + lp, blen) == 0 {
+                    matched_len = blen
+                    break
+                }
+                lp += blen
+                bi += 1
+            }
+            if matched_len < 0 { return false }
+            sp += matched_len
         }
         i += 1
     }
@@ -1721,6 +1839,24 @@ fn fast_match_at_slots(re: PureRegex, src_ptr: i64, n: i64, sp0: i64, nslots: i6
             if sp - start < qmin { return false }
         } else if op == FOP_ASSERT {
             if !assert_holds_raw(inst_a1(w), inst_a2(w), src_ptr, n, sp) { return false }
+        } else if op == FOP_ALT_LIT {
+            let off = inst_a1(w)
+            let cnt = __mem.load_u8(lits_ptr, off)
+            var lp = off + 1
+            var matched_len: i64 = -1
+            var bi: i64 = 0
+            while bi < cnt {
+                let blen = __mem.load_u8(lits_ptr, lp)
+                lp += 1
+                if sp + blen <= n && rt_memcmp(src_ptr + sp, lits_ptr + lp, blen) == 0 {
+                    matched_len = blen
+                    break
+                }
+                lp += blen
+                bi += 1
+            }
+            if matched_len < 0 { return false }
+            sp += matched_len
         }
         i += 1
     }
@@ -2162,11 +2298,25 @@ fn pikevm_find_raw(
         while k < next_slots.len() { curr_slots.push(next_slots[k]); k += 1 }
 
         if !found && re.anchored == 0 {
-            if curr_pc.len() == 0 && plen > 0 {
-                let hit = find_lit_raw(src_ptr, n, pfx_ptr, plen, sp)
-                if hit < 0 { break }
-                sp = hit
-                gen += 1
+            if curr_pc.len() == 0 {
+                if plen > 0 {
+                    let hit = find_lit_raw(src_ptr, n, pfx_ptr, plen, sp)
+                    if hit < 0 { break }
+                    sp = hit
+                    gen += 1
+                } else if re.inner_lit.len() > 0 {
+                    let ilen = re.inner_lit.len()
+                    let ilit_ptr = __mem.load_i64(__mem.ptr_of(re.inner_lit), 0)
+                    let hit = find_lit_raw(src_ptr, n, ilit_ptr, ilen, sp + re.inner_min_off)
+                    if hit < 0 { break }
+                    var back = hit
+                    let bbm = re.before_bm
+                    while back > sp && bm4_has(bbm, __mem.load_u8(src_ptr, back - 1)) {
+                        back -= 1
+                    }
+                    sp = back
+                    gen += 1
+                }
             }
             var s: i64 = 0
             while s < nslots { tmp_slots[s] = -1; s += 1 }
@@ -2228,6 +2378,9 @@ fn fast_find_raw(
         let lit_ptr = __mem.load_i64(__mem.ptr_of(re.inner_lit), 0)
         let bbm = re.before_bm
         let w0 = bbm[0]; let w1 = bbm[1]; let w2 = bbm[2]; let w3 = bbm[3]
+        let has_sbm = re.has_start_bm != 0
+        let sbm = re.start_bm
+        let sw0 = sbm[0]; let sw1 = sbm[1]; let sw2 = sbm[2]; let sw3 = sbm[3]
         var lit_pos = search_from + re.inner_min_off
         while lit_pos <= n - ilen {
             let hit = find_lit_raw(src_ptr, n, lit_ptr, ilen, lit_pos)
@@ -2241,17 +2394,19 @@ fn fast_find_raw(
                 back -= 1
             }
             if hit - back > 256 {
-                return pikevm_find_raw(re, src_ptr, n, search_from, want_all_groups, mut slots, mut ws)
+                return pikevm_find_raw(re, src_ptr, n, back, want_all_groups, mut slots, mut ws)
             }
             var cand = back
             let cend = hit - re.inner_min_off
-            var tries: i64 = 0
             while cand <= cend {
-                if fast_match_at_slots(re, src_ptr, n, cand, nslots, mut slots) { return true }
-                tries += 1
-                if tries > 4 {
-                    return pikevm_find_raw(re, src_ptr, n, search_from, want_all_groups, mut slots, mut ws)
+                var ok_start = true
+                if has_sbm {
+                    let cb = __mem.load_u8(src_ptr, cand)
+                    let cwi = bits.lshr(cb, 6)
+                    let sword = if cwi == 0 { sw0 } else if cwi == 1 { sw1 } else if cwi == 2 { sw2 } else { sw3 }
+                    ok_start = (bits.lshr(sword, cb & 63) & 1) != 0
                 }
+                if ok_start && fast_match_at_slots(re, src_ptr, n, cand, nslots, mut slots) { return true }
                 cand += 1
             }
             lit_pos = hit + 1
@@ -2552,11 +2707,10 @@ impl PureRegex {
             let min_off = ast_extract_inner_lit(p, classes, root, mut ilit, mut bbm)
             if min_off >= 0 && ilit.len() > 0 {
                 re.inner_min_off = min_off
-            } else {
-                var sbm = re.start_bm
-                if ast_first_bytes(p, classes, root, mut sbm) {
-                    re.has_start_bm = 1
-                }
+            }
+            var sbm = re.start_bm
+            if ast_first_bytes(p, classes, root, mut sbm) {
+                re.has_start_bm = 1
             }
         }
 
@@ -2730,6 +2884,56 @@ impl PureRegex {
             let me = slots[1]
             if ms < 0 || me < ms { break }
             out.push(raw_slice_str(src_ptr, ms, me - ms))
+            if me > ms {
+                pos = me
+            } else {
+                if me >= n { break }
+                pos = me + 1
+            }
+        }
+        out
+    }
+
+    /// Returns 0-based start byte offsets of all non-overlapping matches in `s`.
+    pub fn find_all_starts(self, s: str) -> Vec[i64] {
+        var out = Vec[i64].new()
+        if self.valid == 0 { return out }
+        let src_ptr = __mem.ptr_of(s)
+        let n = str.len(s)
+        var slots = Vec.with_capacity(2)
+        var ws = pike_work_empty()
+        var pos: i64 = 0
+        while pos <= n {
+            if !re_exec_find(self, src_ptr, n, pos, false, mut slots, mut ws) { break }
+            let ms = slots[0]
+            let me = slots[1]
+            if ms < 0 || me < ms { break }
+            out.push(ms)
+            if me > ms {
+                pos = me
+            } else {
+                if me >= n { break }
+                pos = me + 1
+            }
+        }
+        out
+    }
+
+    /// Returns exclusive end byte offsets of all non-overlapping matches in `s`.
+    pub fn find_all_ends(self, s: str) -> Vec[i64] {
+        var out = Vec[i64].new()
+        if self.valid == 0 { return out }
+        let src_ptr = __mem.ptr_of(s)
+        let n = str.len(s)
+        var slots = Vec.with_capacity(2)
+        var ws = pike_work_empty()
+        var pos: i64 = 0
+        while pos <= n {
+            if !re_exec_find(self, src_ptr, n, pos, false, mut slots, mut ws) { break }
+            let ms = slots[0]
+            let me = slots[1]
+            if ms < 0 || me < ms { break }
+            out.push(me)
             if me > ms {
                 pos = me
             } else {

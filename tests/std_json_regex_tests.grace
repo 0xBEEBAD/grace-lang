@@ -810,3 +810,55 @@ test "std.regex & std.json: non-matching owned strings, inner-literal fast path,
     assert(str.len(bad.get_str("x")) == 0)
     assert(str.len(bad.at_str(0)) == 0)
 }
+
+test "v0.5.2: JsonDoc flat-tape cursor and Regex find_all_ends + literal alt fast path" {
+    let payload = "[{\"id\":10,\"name\":\"alice\",\"score\":9.5,\"good\":true,\"tags\":[\"a\",\"b\"]},{\"id\":20,\"name\":\"bo\\nb\",\"score\":3,\"good\":false,\"tags\":[]}]"
+    let doc = JsonDoc.parse(payload)
+    assert(doc.is_valid())
+    assert(doc.node_kind(0) == 5)
+    assert(doc.node_len(0) == 2)
+    let end = doc.node_end(0)
+    var idx: i64 = 1
+    var count: i64 = 0
+    var sum_id: i64 = 0
+    var sum_tags: i64 = 0
+    var sum_name_len: i64 = 0
+    while idx < end {
+        assert(doc.node_kind(idx) == 6)
+        sum_id += doc.obj_get_i64(idx, "id")
+        let name_idx = doc.obj_find(idx, "name")
+        let name_s = doc.obj_get_str(idx, "name")
+        assert(doc.node_str_len(name_idx) == str.len(name_s))
+        sum_name_len += doc.node_str_len(name_idx)
+        sum_tags += doc.node_len(doc.obj_find(idx, "tags"))
+        if count == 0 {
+            assert(doc.obj_get_bool(idx, "good"))
+            assert(doc.obj_get_f64(idx, "score") > 9.4 && doc.obj_get_f64(idx, "score") < 9.6)
+            assert(str.eq(doc.node_str(name_idx), "alice"))
+        } else {
+            assert(!doc.obj_get_bool(idx, "good"))
+            assert(doc.node_i64(doc.obj_find(idx, "score")) == 3)
+            assert(doc.node_str_len(name_idx) == 4)
+        }
+        count += 1
+        idx = doc.node_next(idx)
+    }
+    assert(count == 2 && sum_id == 30 && sum_tags == 2 && sum_name_len == 9)
+
+    let re_email = Regex.compile("[a-z]+[0-9]+@[a-z]+\\.(com|org|net)")
+    assert(re_email.is_valid())
+    let sample = "bad@x.com ok12@foo.net nope9@bar.xyz yes7@baz.org"
+    let starts = re_email.find_all_starts(sample)
+    let ends = re_email.find_all_ends(sample)
+    assert(starts.len() == 2 && ends.len() == 2)
+    assert(str.eq(str.slice(sample, starts[0], ends[0]), "ok12@foo.net"))
+    assert(str.eq(str.slice(sample, starts[1], ends[1]), "yes7@baz.org"))
+
+    // Variable-length literal alternation in middle must still match accurately (falls back cleanly)
+    let re_mid = Regex.compile("(a|ab)c")
+    assert(re_mid.is_match("abc"))
+    assert(str.eq(re_mid.find("xxabcyy"), "abc"))
+    let re_end = Regex.compile("id=(foo|foobar|x)")
+    assert(str.eq(re_end.find("id=foobar"), "id=foo"))
+    assert(str.eq(re_end.find("id=x!"), "id=x"))
+}

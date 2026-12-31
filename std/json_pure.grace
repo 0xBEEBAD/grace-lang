@@ -2727,6 +2727,117 @@ impl PureJsonDoc {
         node_str_val(self, n)
     }
 
+    /// Returns JSON kind tag at tape node index `idx` (`0=null..6=object`, or `-1`).
+    pub fn node_kind(self, idx: i64) -> i64 {
+        if self.valid == 0 || idx < 0 { return -1 }
+        ensure_tape(self)
+        if idx >= self.tape.len() { return -1 }
+        jt_pub_kind(jt_tag(self.tape[idx]))
+    }
+
+    /// Returns child count of the array or object at tape node index `idx` (or `0`).
+    pub fn node_len(self, idx: i64) -> i64 {
+        if self.valid == 0 || idx < 0 { return 0 }
+        ensure_tape(self)
+        if idx >= self.tape.len() { return 0 }
+        let w = self.tape[idx]
+        let tag = jt_tag(w)
+        if tag == T_ARRAY || tag == T_OBJECT { return jt_cont_len(w) }
+        0
+    }
+
+    /// Returns exclusive end tape index of the container at `idx` (or `idx + 1` for scalars).
+    pub fn node_end(self, idx: i64) -> i64 {
+        if self.valid == 0 || idx < 0 { return 0 }
+        ensure_tape(self)
+        if idx >= self.tape.len() { return 0 }
+        jt_next_of(self.tape, idx)
+    }
+
+    /// Returns next sibling tape index after node `idx` in O(1).
+    pub fn node_next(self, idx: i64) -> i64 {
+        self.node_end(idx)
+    }
+
+    /// Returns integer value at tape node index `idx` (or `0`).
+    pub fn node_i64(self, idx: i64) -> i64 {
+        if self.valid == 0 || idx < 0 { return 0 }
+        ensure_tape(self)
+        if idx >= self.tape.len() { return 0 }
+        node_i64_val(self, idx)
+    }
+
+    /// Returns floating-point value at tape node index `idx` (or `0.0`).
+    pub fn node_f64(self, idx: i64) -> f64 {
+        if self.valid == 0 || idx < 0 { return 0.0 }
+        ensure_tape(self)
+        if idx >= self.tape.len() { return 0.0 }
+        node_f64_val(self, idx)
+    }
+
+    /// Returns boolean value at tape node index `idx`.
+    pub fn node_bool(self, idx: i64) -> bool {
+        if self.valid == 0 || idx < 0 { return false }
+        ensure_tape(self)
+        if idx >= self.tape.len() { return false }
+        node_bool_val(self, idx)
+    }
+
+    /// Returns unescaped string value at tape node index `idx` (or `""`).
+    pub fn node_str(self, idx: i64) -> str {
+        if self.valid == 0 || idx < 0 { return str.slice("", 0, 0) }
+        ensure_tape(self)
+        if idx >= self.tape.len() { return str.slice("", 0, 0) }
+        node_str_val(self, idx)
+    }
+
+    /// Returns UTF-8 byte length of the JSON string at tape node index `idx` without allocating (or `0`).
+    pub fn node_str_len(self, idx: i64) -> i64 {
+        if self.valid == 0 || idx < 0 { return 0 }
+        ensure_tape(self)
+        if idx >= self.tape.len() { return 0 }
+        let w = self.tape[idx]
+        let tag = jt_tag(w)
+        if tag == T_STR || tag == T_STR_SLAB { return jt_str_len(w) }
+        0
+    }
+
+    /// Finds value tape index for `key` inside object at `obj_idx` (or `-1`).
+    pub fn obj_find(self, obj_idx: i64, key: str) -> i64 {
+        if self.valid == 0 || obj_idx < 0 { return -1 }
+        ensure_tape(self)
+        if obj_idx >= self.tape.len() { return -1 }
+        obj_find_val_seg(self, obj_idx, key, 0, str.len(key))
+    }
+
+    /// Returns integer value for `key` inside object at `obj_idx` (or `0`).
+    pub fn obj_get_i64(self, obj_idx: i64, key: str) -> i64 {
+        let idx = self.obj_find(obj_idx, key)
+        if idx < 0 { return 0 }
+        node_i64_val(self, idx)
+    }
+
+    /// Returns floating-point value for `key` inside object at `obj_idx` (or `0.0`).
+    pub fn obj_get_f64(self, obj_idx: i64, key: str) -> f64 {
+        let idx = self.obj_find(obj_idx, key)
+        if idx < 0 { return 0.0 }
+        node_f64_val(self, idx)
+    }
+
+    /// Returns boolean value for `key` inside object at `obj_idx`.
+    pub fn obj_get_bool(self, obj_idx: i64, key: str) -> bool {
+        let idx = self.obj_find(obj_idx, key)
+        if idx < 0 { return false }
+        node_bool_val(self, idx)
+    }
+
+    /// Returns unescaped string value for `key` inside object at `obj_idx` (or `""`).
+    pub fn obj_get_str(self, obj_idx: i64, key: str) -> str {
+        let idx = self.obj_find(obj_idx, key)
+        if idx < 0 { return str.slice("", 0, 0) }
+        node_str_val(self, idx)
+    }
+
     /// Serializes this parsed document back into compact RFC 8259 JSON.
     pub fn to_json(self) -> str {
         serialize_tape(self, 0)
