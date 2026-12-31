@@ -96,7 +96,7 @@ pub fn find_doc_index(slug: str) -> i64 {
 }
 
 // Public module routes are shared by the API sidebar, prerenderer and sitemap.
-pub const STD_COUNT: i64 = 48
+pub const STD_COUNT: i64 = 47
 
 pub fn std_slug(idx: i64) -> str {
     if idx == 0  { return "ann" }
@@ -134,19 +134,18 @@ pub fn std_slug(idx: i64) -> str {
     if idx == 32 { return "sse" }
     if idx == 33 { return "str" }
     if idx == 34 { return "sync" }
-    if idx == 35 { return "sync_ext" }
-    if idx == 36 { return "sys" }
-    if idx == 37 { return "test" }
-    if idx == 38 { return "thread" }
-    if idx == 39 { return "time" }
-    if idx == 40 { return "tls" }
-    if idx == 41 { return "toml" }
-    if idx == 42 { return "ui" }
-    if idx == 43 { return "url" }
-    if idx == 44 { return "uuid" }
-    if idx == 45 { return "web" }
-    if idx == 46 { return "ws" }
-    if idx == 47 { return "yaml" }
+    if idx == 35 { return "sys" }
+    if idx == 36 { return "test" }
+    if idx == 37 { return "thread" }
+    if idx == 38 { return "time" }
+    if idx == 39 { return "tls" }
+    if idx == 40 { return "toml" }
+    if idx == 41 { return "ui" }
+    if idx == 42 { return "url" }
+    if idx == 43 { return "uuid" }
+    if idx == 44 { return "web" }
+    if idx == 45 { return "ws" }
+    if idx == 46 { return "yaml" }
     ""
 }
 

@@ -3013,6 +3013,7 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64
     }
 
     if op == MOP_ATOMIC_STORE {
+        let ord = m.in_sub[iid]
         let aloc = ra.vreg_loc[va]
         let bloc = ra.vreg_loc[vb]
         if aloc >= 0 && bloc >= 0 {
@@ -3030,7 +3031,9 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64
             mov_mr(mut a, SCRATCH_GPR, 0, RAX)
             pop_r(mut a, RAX)
         }
-        mfence(mut a)
+        // Under x86-64 TSO, aligned stores already have release semantics.
+        // Only seq_cst (ord == 0) requires a full store-load fence.
+        if ord == 0 { mfence(mut a) }
         return
     }
 
@@ -3140,7 +3143,7 @@ fn isel_sys_atomic_hw(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64
     }
 
     if op == MOP_FENCE {
-        mfence(mut a)
+        if m.in_sub[iid] == 0 { mfence(mut a) }
         return
     }
 

@@ -5,7 +5,7 @@
 
 use std.str
 
-pub const GRACE_VERSION: str = "0.4.2"
+pub const GRACE_VERSION: str = "0.4.3"
 
 pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "prelude")     { return include_str("std/prelude.grace") }
@@ -32,7 +32,6 @@ pub fn embedded_std_source(name: str) -> str {
     if str.eq(name, "time")        { return include_str("std/time.grace") }
     if str.eq(name, "rand")        { return include_str("std/rand.grace") }
     if str.eq(name, "sync")        { return include_str("std/sync.grace") }
-    if str.eq(name, "sync_ext")    { return include_str("std/sync_ext.grace") }
     if str.eq(name, "thread")      { return include_str("std/thread.grace") }
     if str.eq(name, "test")        { return include_str("std/test.grace") }
     if str.eq(name, "prop")        { return include_str("std/prop.grace") }

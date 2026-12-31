@@ -326,14 +326,14 @@ pub struct PgPool {
     pub max_lifetime_ms: i64,
     pub reset_on_release: bool,
     pub closed: bool,
-    pub mu: Mutex,
+    pub mu: RawMutex,
     pub idle: Vec[PgConnSlot],
     leased: HashSet,
     leased_created: Vec[i64], // pairs of (conn_ptr, created_ns)
 }
 ```
 
-Thread-safe (`Mutex`-protected) unlimited-capacity PostgreSQL connection pool reusing
+Thread-safe (`RawMutex`-protected) unlimited-capacity PostgreSQL connection pool reusing
 authenticated connections and warm server-side prepared statement caches across requests.
 
 ## Constants

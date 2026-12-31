@@ -442,6 +442,18 @@ pub fn os_futex_wait(ptr: i64, expected: i64) -> i64 {
     linux_futex_wait(ptr, expected, 0)
 }
 
+/// Sleeps up to `timeout_ns` nanoseconds if `*(u32 *)ptr == expected`.
+/// Returns `1` if the wait timed out, `0` if woken/changed/interrupted.
+pub fn os_futex_wait_ns(ptr: i64, expected: i64, timeout_ns: i64) -> i64 {
+    if timeout_ns <= 0 { return 1 }
+    let ts = __mem.stack_alloc(16)
+    __mem.store_i64(ts, 0, timeout_ns / 1000000000)
+    __mem.store_i64(ts, 8, timeout_ns % 1000000000)
+    let rc = linux_futex_wait(ptr, expected, ts)
+    if rc == 0 - ETIMEDOUT { return 1 }
+    0
+}
+
 pub fn os_futex_wake(ptr: i64, count: i64) -> i64 {
     linux_futex_wake(ptr, count)
 }

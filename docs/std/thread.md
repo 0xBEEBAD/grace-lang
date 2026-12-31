@@ -32,7 +32,21 @@ pub struct Thread {
 
 A single-owner join handle. Dropping the handle joins a live child.
 
-### `ThreadPool` · [L115](https://github.com/egoist/grace/blob/master/std/thread.grace#L115)
+### `Scope` · [L94](https://github.com/egoist/grace/blob/master/std/thread.grace#L94)
+
+```grace
+pub struct Scope {
+    lock: i64,
+    handles: Vec[i64],
+    callbacks: Vec[i64],
+}
+```
+
+Scoped thread spawner created by `thread.scope`. Every thread spawned on a
+`Scope` is guaranteed to be joined before `thread.scope` returns, making it
+safe to share stack-allocated `Mutex[T]`, `RwLock[T]`, or borrowed data.
+
+### `ThreadPool` · [L177](https://github.com/egoist/grace/blob/master/std/thread.grace#L177)
 
 ```grace
 pub struct ThreadPool {
@@ -84,6 +98,15 @@ pub fn spawn(body: fn() -> i64) -> Thread
 
 Starts `body` on a new OS thread. Check `is_valid()` for creation failure.
 
+### `scope` · [L144](https://github.com/egoist/grace/blob/master/std/thread.grace#L144)
+
+```grace
+pub fn scope(body: fn(Scope))
+```
+
+Executes `body` with a thread `Scope` and joins all threads spawned on it
+before returning (including on early exit / throw).
+
 ## Methods
 
 ### `Thread.is_valid` · [L70](https://github.com/egoist/grace/blob/master/std/thread.grace#L70)
@@ -103,7 +126,16 @@ pub fn join(mut self) -> i64
 Waits for completion and releases the stack. Repeated calls return the
 cached result. An unsuccessful spawn returns zero.
 
-### `ThreadPool.new` · [L128](https://github.com/egoist/grace/blob/master/std/thread.grace#L128)
+### `Scope.spawn` · [L103](https://github.com/egoist/grace/blob/master/std/thread.grace#L103)
+
+```grace
+pub fn spawn(self, body: fn()) -> bool
+```
+
+Spawns a scoped thread running `body` that is automatically joined when
+the enclosing `thread.scope` exits. Returns `true` if started.
+
+### `ThreadPool.new` · [L190](https://github.com/egoist/grace/blob/master/std/thread.grace#L190)
 
 ```grace
 pub fn new(workers: i64) -> ThreadPool
@@ -112,7 +144,7 @@ pub fn new(workers: i64) -> ThreadPool
 Starts a pool with room for 64 queued jobs. Nonpositive `workers`
 selects the available CPU count.
 
-### `ThreadPool.with_capacity` · [L134](https://github.com/egoist/grace/blob/master/std/thread.grace#L134)
+### `ThreadPool.with_capacity` · [L196](https://github.com/egoist/grace/blob/master/std/thread.grace#L196)
 
 ```grace
 pub fn with_capacity(workers: i64, capacity: i64) -> ThreadPool
@@ -121,13 +153,13 @@ pub fn with_capacity(workers: i64, capacity: i64) -> ThreadPool
 Starts up to `workers` threads. If none can start, submissions fail
 immediately. Use `size()` to check the actual number started.
 
-### `ThreadPool.size` · [L154](https://github.com/egoist/grace/blob/master/std/thread.grace#L154)
+### `ThreadPool.size` · [L216](https://github.com/egoist/grace/blob/master/std/thread.grace#L216)
 
 ```grace
 pub fn size(self) -> i64
 ```
 
-### `ThreadPool.submit` · [L175](https://github.com/egoist/grace/blob/master/std/thread.grace#L175)
+### `ThreadPool.submit` · [L237](https://github.com/egoist/grace/blob/master/std/thread.grace#L237)
 
 ```grace
 pub fn submit(self, job: fn()) -> bool
@@ -135,7 +167,7 @@ pub fn submit(self, job: fn()) -> bool
 
 Waits for queue space. Returns false after shutdown.
 
-### `ThreadPool.try_submit` · [L181](https://github.com/egoist/grace/blob/master/std/thread.grace#L181)
+### `ThreadPool.try_submit` · [L243](https://github.com/egoist/grace/blob/master/std/thread.grace#L243)
 
 ```grace
 pub fn try_submit(self, job: fn()) -> bool
@@ -144,7 +176,7 @@ pub fn try_submit(self, job: fn()) -> bool
 Returns false if full or closed. Use this for nested submissions so
 workers never all block on a full queue.
 
-### `ThreadPool.wait` · [L186](https://github.com/egoist/grace/blob/master/std/thread.grace#L186)
+### `ThreadPool.wait` · [L248](https://github.com/egoist/grace/blob/master/std/thread.grace#L248)
 
 ```grace
 pub fn wait(self)
@@ -152,7 +184,7 @@ pub fn wait(self)
 
 Waits until no queued or running jobs remain. Workers stay available.
 
-### `ThreadPool.shutdown` · [L203](https://github.com/egoist/grace/blob/master/std/thread.grace#L203)
+### `ThreadPool.shutdown` · [L265](https://github.com/egoist/grace/blob/master/std/thread.grace#L265)
 
 ```grace
 pub fn shutdown(mut self)

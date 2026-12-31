@@ -88,6 +88,68 @@ impl Thread {
     }
 }
 
+/// Scoped thread spawner created by `thread.scope`. Every thread spawned on a
+/// `Scope` is guaranteed to be joined before `thread.scope` returns, making it
+/// safe to share stack-allocated `Mutex[T]`, `RwLock[T]`, or borrowed data.
+pub struct Scope {
+    lock: i64,
+    handles: Vec[i64],
+    callbacks: Vec[i64],
+}
+
+impl Scope {
+    /// Spawns a scoped thread running `body` that is automatically joined when
+    /// the enclosing `thread.scope` exits. Returns `true` if started.
+    pub fn spawn(self, body: fn()) -> bool {
+        let cb = snapshot_callback(__mem.ptr_of(body))
+        let raw = rt_core.grace_thread_spawn(cb)
+        if raw == 0 {
+            release_callback(cb)
+            return false
+        }
+        var s = __mem.ptr_of(self) as Scope
+        let lp = __mem.addr_of(s.lock)
+        rt_core.grace_mutex_lock(lp)
+        s.handles.push(raw)
+        s.callbacks.push(cb)
+        rt_core.grace_mutex_unlock(lp)
+        true
+    }
+
+    fn join_all(mut self) {
+        let lp = __mem.addr_of(self.lock)
+        while true {
+            rt_core.grace_mutex_lock(lp)
+            if self.handles.len() == 0 {
+                rt_core.grace_mutex_unlock(lp)
+                break
+            }
+            let h = self.handles.pop()
+            let cb = self.callbacks.pop()
+            rt_core.grace_mutex_unlock(lp)
+            let _ = rt_core.grace_thread_join(h)
+            release_callback(cb)
+        }
+    }
+
+    fn __drop(mut self) {
+        self.join_all()
+        __rt.vec_free(self.handles)
+        __rt.vec_free(self.callbacks)
+    }
+}
+
+/// Executes `body` with a thread `Scope` and joins all threads spawned on it
+/// before returning (including on early exit / throw).
+pub fn scope(body: fn(Scope)) {
+    let s = Scope {
+        lock: 0,
+        handles: Vec[i64].with_capacity(8),
+        callbacks: Vec[i64].with_capacity(8),
+    }
+    body(s)
+}
+
 // Count queued and running jobs together. Publish each increment before
 // enqueueing so even a job that completes inside send() is accounted for.
 fn job_finished(pending: i64) {

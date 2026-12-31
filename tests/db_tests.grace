@@ -7,7 +7,7 @@ use std.fs
 use std.sys
 use std.crypto
 use std.enc
-use std.sync.{Mutex}
+use std.sync.{RawMutex}
 use std.net
 use std.net.{TcpListener, TcpStream}
 use std.tls.{TlsStream, TlsConfig}
@@ -20,7 +20,7 @@ use std.postgres
 use std.postgres.{PgConfig, PgConn, PgStmt, PgRows, PgPipeline, PgCursor, PgPool, PgNotify}
 
 // ===========================================================================
-// 1. Core Stdlib Additions (`std.crypto` MD5/PBKDF2, `std.sync.Mutex`, `std.net`)
+// 1. Core Stdlib Additions (`std.crypto` MD5/PBKDF2, `std.sync.RawMutex`, `std.net`)
 // ===========================================================================
 
 test "std.crypto: RFC 1321 MD5 & PBKDF2-HMAC-SHA256 vectors" {
@@ -43,9 +43,9 @@ test "std.crypto: RFC 1321 MD5 & PBKDF2-HMAC-SHA256 vectors" {
     )
 }
 
-test "std.sync.Mutex & std.net.TcpStream.poll_readable" {
-    let mu = Mutex.new()
-    assert(mu.try_lock(), "Mutex try_lock uncontended")
+test "std.sync.RawMutex & std.net.TcpStream.poll_readable" {
+    let mu = RawMutex.new()
+    assert(mu.try_lock(), "RawMutex try_lock uncontended")
     mu.unlock()
     mu.lock()
     mu.unlock()

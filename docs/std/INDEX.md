@@ -1,7 +1,5 @@
 # Grace Standard Library
 
-Zero-dependency standard library embedded directly in the Grace compiler.
-
 | Module | Items | Summary |
 |---|---:|---|
 | [`std.ann`](ann.md) | 48 | Grace Pure-Grace SIMD Approximate Nearest Neighbor & Vector Search Engine (`std.ann`). |
@@ -41,11 +39,10 @@ Zero-dependency standard library embedded directly in the Grace compiler.
 | [`std.sqlite`](sqlite.md) | 159 | In-memory relational engine with SQLite SQL and binary file I/O. |
 | [`std.sse`](sse.md) | 31 | Pure-Grace WHATWG Server-Sent Events (`std.sse`) — Streaming Client & Server. |
 | [`std.str`](str.md) | 35 | Grace UTF-8 Strings & Zero-Copy Text Utilities (`std.str`). |
-| [`std.sync`](sync.md) | 14 | Grace Structured Concurrency & Atomic Primitives (`std.sync`). |
-| [`std.sync_ext`](sync_ext.md) | 34 | Linux synchronization for native threads. These types own their runtime |
+| [`std.sync`](sync.md) | 132 | Grace Synchronization, Atomics & Shared Concurrency Primitives (`std.sync`). |
 | [`std.sys`](sys.md) | 26 | Grace OS, CLI Arguments, Environment, Process & Stdio (`std.sys`). |
 | [`std.test`](test.md) | 13 | Grace Testing & Assertion Utilities (`std.test`). |
-| [`std.thread`](thread.md) | 15 | Native threads and a bounded worker pool. |
+| [`std.thread`](thread.md) | 18 | Native threads and a bounded worker pool. |
 | [`std.time`](time.md) | 10 | Grace Monotonic & Virtual Time (`std.time`). |
 | [`std.tls`](tls.md) | 48 | Grace 100% Pure-Grace TLS 1.3 (RFC 8446) & X.509 v3 PKI (`std.tls`). |
 | [`std.toml`](toml.md) | 37 | Grace Pure-Grace Zero-Copy SIMD TOML v1.0.0 Parser & Serializer (`std.toml`). |

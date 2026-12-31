@@ -33,7 +33,7 @@ fn eff_lock_acquire() {
 }
 
 fn eff_lock_release() {
-    __atomic.store(__mem.addr_of(g_eff_lock), 0)
+    __atomic.store(__mem.addr_of(g_eff_lock), 0, 3)
 }
 
 fn eff_get_state_slow(tls: i64) -> EffThreadState {

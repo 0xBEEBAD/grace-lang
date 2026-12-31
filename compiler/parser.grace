@@ -3668,6 +3668,7 @@ fn parse_item(mut p: ParseCtx) -> i64 {
                       p_at_sym(p, SYM_ABORT) || p_at_sym(p, SYM_SYNC) || p_at_sym(p, SYM_CTL)
                 {
                     if p_at_sym(p, SYM_ABORT) { op_flags = op_flags | FN_ABORT }
+                    if p_at_sym(p, SYM_CTL) { op_flags = op_flags | FN_CTL }
                     p.pos += 1
                 }
                 if p_at(p, TK_FN) {

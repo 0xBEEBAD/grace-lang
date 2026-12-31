@@ -24,7 +24,7 @@ use std.crypto
 use std.sys
 use std.time
 use std.datetime.{DateTime}
-use std.sync.{Mutex}
+use std.sync.{RawMutex}
 use std.net
 use std.net.{TcpStream}
 use std.tls
@@ -7792,7 +7792,7 @@ fn pg_transfer(mut source: PgConn) -> PgConn {
     next
 }
 
-/// Thread-safe (`Mutex`-protected) unlimited-capacity PostgreSQL connection pool reusing
+/// Thread-safe (`RawMutex`-protected) unlimited-capacity PostgreSQL connection pool reusing
 /// authenticated connections and warm server-side prepared statement caches across requests.
 pub struct PgPool {
     pub cfg: PgConfig,
@@ -7802,7 +7802,7 @@ pub struct PgPool {
     pub max_lifetime_ms: i64,
     pub reset_on_release: bool,
     pub closed: bool,
-    pub mu: Mutex,
+    pub mu: RawMutex,
     pub idle: Vec[PgConnSlot],
     leased: HashSet,
     leased_created: Vec[i64], // pairs of (conn_ptr, created_ns)
@@ -7869,7 +7869,7 @@ impl PgPool {
             max_lifetime_ms: 0,
             reset_on_release: false,
             closed: false,
-            mu: Mutex.new(),
+            mu: RawMutex.new(),
             leased: HashSet.new(),
             leased_created: Vec.with_capacity(if cap < 16 { cap * 2 } else { 32 }),
             idle: Vec[PgConnSlot].with_capacity(if cap < 16 { cap } else { 16 }),

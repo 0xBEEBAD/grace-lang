@@ -159,6 +159,12 @@ pub fn os_futex_wait(ptr: i64, expected: i64) -> i64 {
     grace_trap(__mem.ptr_of("deadlock"), __mem.ptr_of("cannot block the browser main thread"))
     -1
 }
+pub fn os_futex_wait_ns(ptr: i64, expected: i64, timeout_ns: i64) -> i64 {
+    if __mem.load_u32(ptr) != (expected & 0xffffffff) { return 0 }
+    if timeout_ns <= 0 { return 1 }
+    grace_trap(__mem.ptr_of("deadlock"), __mem.ptr_of("cannot block the browser main thread"))
+    1
+}
 pub fn os_futex_wake(ptr: i64, count: i64) -> i64 { 0 }
 pub fn os_sleep_ns(ns: i64) -> i64 {
     if ns <= 0 { return 0 }

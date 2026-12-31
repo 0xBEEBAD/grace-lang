@@ -59,10 +59,10 @@ Save the example as `inventory.grace` and run `grace run inventory.grace`. It pr
 | `std.io`, `std.fs` | Standard streams, text and binary file I/O, directory traversal, path helpers and file operations |
 | `std.sys`, `std.cli` | Arguments, environment, process execution, captured output, CLI parsing, prompts and terminal styling |
 | `std.log`, `std.test` | Text and JSON logging with levels, assertion helpers for strings, bytes, numbers and approximate float comparisons |
-| `std.thread` | `thread.spawn`, `Thread.join`, thread IDs, yielding, sleeping and a bounded `ThreadPool` |
-| `std.sync`, `std.sync_ext` | `AtomicI64`, `Mutex`, atomic bitwise operations, `RwLock`, `Condvar`, `Barrier`, `Once`, `Semaphore` and `Channel` |
+| `std.thread` | `thread.scope` structured scoped threads (`Scope`), `thread.spawn`, `Thread.join`, thread IDs, yielding, sleeping and a bounded `ThreadPool` |
+| `std.sync` | Data-protecting `Mutex[T]`, `RwLock[T]` (with atomic `downgrade()`), lexical `must` guards (`LockGuard[T]`, `ReadGuard[T]`, `WriteGuard[T]`), `Shared[T]`, generic `Channel[T]` (`RecvError`), `Condvar`, `Barrier`, `Once`, `Semaphore`, ordered `AtomicI64`, `AtomicBool`, `RawMutex` and `RawRwLock` |
 
-Filesystem APIs declare their capabilities. For example, a function that reads and writes a file declares `with fs.Read + fs.Write`. When using native threads, keep shared handles alive through `join()` or `pool.wait()` and synchronize concurrent mutations. Check `worker.is_valid()` after spawning and the return value of `pool.submit(...)`.
+Filesystem APIs declare their capabilities. For example, a function that reads and writes a file declares `with fs.Read + fs.Write`. Prefer `thread.scope` when borrowing stack-allocated `Mutex[T]` or `RwLock[T]` across worker threads, or wrap shared state in `Shared[T]` for detached threads (`thread.spawn`) and `ThreadPool` jobs (the checker rejects `!Send` lock guards, `Scope` handles, and borrowed local references in non-scoped thread closures). Blocking primitives in `std.sync` also yield cooperatively in virtual time under `with task.deterministic(seed)`. Check `worker.is_valid()` after spawning and the return value of `pool.submit(...)`.
 
 ## Databases
 
@@ -97,6 +97,7 @@ grace doc std/csv.grace --prefix std. -o build/csv-api
 grace test tests/std_collections_ext_tests.grace
 grace test tests/std_new_primitives_tests.grace
 grace test tests/native_thread_tests.grace
+grace test tests/sync_concurrency_tests.grace
 grace test tests/toml_yaml_tests.grace
 grace test tests/db_tests.grace
 grace test tests/sqlite_integrity_tests.grace

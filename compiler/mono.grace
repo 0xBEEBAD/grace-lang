@@ -648,6 +648,7 @@ fn mono_save_subst(snames: Vec, stys: Vec) -> i64 {
 
 fn mono_clone_ty_exact(ty: i64) -> i64 {
     let res = mono_clone_ty_exact_inner(ty)
+    if res >= 0 && ty >= 0 { g_n_mod[res] = g_n_mod[ty] }
     ast_copy_ty_prov(ty, res)
     res
 }
@@ -689,7 +690,7 @@ fn mono_clone_ty_exact_inner(ty: i64) -> i64 {
         return id
     }
     if k == NK_TY_FN {
-        let id = ast_new_sym(NK_TY_FN, st, en, mono_clone_ty_exact(g_n_i0[ty]), 0, 0, 0, 0, 0)
+        let id = ast_new_sym(NK_TY_FN, st, en, mono_clone_ty_exact(g_n_i0[ty]), g_n_i1[ty], g_n_i2[ty], 0, 0, 0)
         let n = ast_clen(ty)
         var kids = Vec.with_capacity(n)
         var i: i64 = 0
@@ -1346,6 +1347,7 @@ fn mono_subst_ty_inner(ty: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
 
         // Plain concrete type path
         let id = ast_new_sym(NK_TY_PATH, st, en, 0, 0, 0, 0, full_sym, last_sym)
+        g_n_mod[id] = g_n_mod[ty]
         if n > 0 {
             var kids = Vec.with_capacity(n)
             var i: i64 = 0
@@ -1383,7 +1385,7 @@ fn mono_subst_ty_inner(ty: i64, cur_mod: i64, snames: Vec, stys: Vec) -> i64 {
     if k == NK_TY_FN {
         let n = ast_clen(ty)
         let rty = mono_subst_ty(g_n_i0[ty], cur_mod, snames, stys)
-        let id = ast_new_sym(NK_TY_FN, st, en, rty, 0, 0, 0, 0, 0)
+        let id = ast_new_sym(NK_TY_FN, st, en, rty, g_n_i1[ty], g_n_i2[ty], 0, 0, 0)
         var kids = Vec.with_capacity(n)
         var i: i64 = 0
         while i < n { kids.push(mono_subst_ty(ast_child(ty, i), cur_mod, snames, stys)); i += 1 }
@@ -2066,7 +2068,30 @@ fn mono_infer_expr_ty(e: i64, cur_mod: i64) -> i64 {
     if k == NK_IS { return g_m_ty_bool }
     if k == NK_TRY || k == NK_CATCH || k == NK_COMPTIME { return mono_infer_expr_ty(g_n_i0[e], cur_mod) }
 
-    if k == NK_BLOCK { return mono_infer_expr_ty(g_n_i0[e], cur_mod) }
+    if k == NK_BLOCK {
+        let tail = g_n_i0[e]
+        if tail < 0 { return g_m_ty_unit }
+        let nst = ast_clen(e)
+        if nst == 0 { return mono_infer_expr_ty(tail, cur_mod) }
+        let mark = g_m_loc_sym.len()
+        var si: i64 = 0
+        while si < nst {
+            let st = ast_child(e, si)
+            let sk: i64 = g_n_kind[st]
+            if sk == NK_STMT_LET || sk == NK_STMT_VAR {
+                var lty: i64 = g_n_i0[st]
+                if lty < 0 { lty = mono_infer_expr_ty(g_n_i1[st], cur_mod) }
+                mono_loc_push(g_n_sym0[st], lty)
+            }
+            si += 1
+        }
+        let rty = mono_infer_expr_ty(tail, cur_mod)
+        mono_loc_truncate(mark)
+        return rty
+    }
+    if k == NK_ASSIGN || k == NK_WHILE || k == NK_FOR || k == NK_STMT_DEFER {
+        return g_m_ty_unit
+    }
     if k == NK_IF {
         let tt = mono_infer_expr_ty(g_n_i1[e], cur_mod)
         if tt >= 0 { return tt }
@@ -2692,7 +2717,7 @@ fn mono_rewrite_gen_method_call(
             arg_is_cl.push(1)
         } else {
             let raw_pty = mono_get_fn_param_ty(tmpl_fn, i, true)
-            let pty = if raw_pty >= 0 { mono_subst_ty(raw_pty, mmod, enc_names, enc_tys) } else { -1 }
+            let pty = if raw_pty >= 0 && enc_names.len() > 0 { mono_subst_ty(raw_pty, mmod, enc_names, enc_tys) } else { raw_pty }
             let nav = mono_clone_expr(av, cur_mod, snames, stys, -1)
             new_arg_vals.push(nav)
             arg_is_cl.push(0)
@@ -2738,7 +2763,7 @@ fn mono_rewrite_gen_method_call(
             let nav = mono_clone_expr(av, cur_mod, snames, stys, exp_cl)
             new_arg_vals[i] = nav
             if raw_pty >= 0 {
-                let pty = mono_subst_ty(raw_pty, mmod, enc_names, enc_tys)
+                let pty = if enc_names.len() > 0 { mono_subst_ty(raw_pty, mmod, enc_names, enc_tys) } else { raw_pty }
                 let aty = mono_infer_expr_ty(nav, cur_mod)
                 if aty >= 0 {
                     let _ = mono_unify_ty(pty, aty, mmod, cur_mod, pnames, mut bound)
@@ -4136,6 +4161,9 @@ pub fn mono_module(mod_node: i64) -> i64 {
     var conc_impls   = Vec.with_capacity(32)
     var conc_globals = Vec.with_capacity(32)
     var conc_tests   = Vec.with_capacity(16)
+    var has_nonstd_gen = false
+    var std_gen_mods = HashSet.with_capacity(8)
+    var std_gen_keys = HashSet.with_capacity(32)
 
     // =========================================================================
     // Pass 1: Catalog all templates, traits, trait impls, and concrete items
@@ -4146,40 +4174,56 @@ pub fn mono_module(mod_node: i64) -> i64 {
         let k: i64 = g_n_kind[it]
         let mid: i64 = g_n_mod[it]
         let sym: i64 = g_n_sym0[it]
+        let is_std = g_mod_is_std[mid] != 0
 
         if k == NK_STRUCT {
             if ast_gparam_count(it) > 0 && sym != SYM_VEC {
-                g_m_gen_structs.insert(mono_key(mid, sym), it)
+                let mk = mono_key(mid, sym)
+                g_m_gen_structs.insert(mk, it)
                 g_m_is_gen_tmpl.insert(it)
+                if is_std { std_gen_mods.insert(mid); std_gen_keys.insert(mk) }
+                else { has_nonstd_gen = true }
             } else {
                 conc_structs.push(it)
                 g_m_struct_by_sym.insert(sym, it)
             }
         } else if k == NK_ENUM {
             if ast_gparam_count(it) > 0 {
-                g_m_gen_enums.insert(mono_key(mid, sym), it)
+                let mk = mono_key(mid, sym)
+                g_m_gen_enums.insert(mk, it)
                 g_m_is_gen_tmpl.insert(it)
+                if is_std { std_gen_mods.insert(mid); std_gen_keys.insert(mk) }
+                else { has_nonstd_gen = true }
             } else {
                 conc_enums.push(it)
                 g_m_enum_by_sym.insert(sym, it)
             }
         } else if k == NK_FN {
             if ast_gparam_count(it) > 0 {
-                g_m_gen_fns.insert(mono_key(mid, sym), it)
+                let mk = mono_key(mid, sym)
+                g_m_gen_fns.insert(mk, it)
                 g_m_is_gen_tmpl.insert(it)
+                if is_std { std_gen_mods.insert(mid); std_gen_keys.insert(mk) }
+                else { has_nonstd_gen = true }
             } else {
                 conc_fns.push(it)
                 g_m_fn_by_sym.insert(sym, it)
             }
         } else if k == NK_TYPE_ALIAS {
             if ast_gparam_count(it) > 0 {
-                g_m_gen_aliases.insert(mono_key(mid, sym), it)
+                let mk = mono_key(mid, sym)
+                g_m_gen_aliases.insert(mk, it)
                 g_m_is_gen_tmpl.insert(it)
+                if is_std { std_gen_mods.insert(mid); std_gen_keys.insert(mk) }
+                else { has_nonstd_gen = true }
             } else {
                 g_m_conc_aliases.insert(mono_key(mid, sym), it)
             }
         } else if k == NK_TRAIT {
-            g_m_traits.insert(mono_key(mid, sym), it)
+            let mk = mono_key(mid, sym)
+            g_m_traits.insert(mk, it)
+            if is_std { std_gen_mods.insert(mid); std_gen_keys.insert(mk) }
+            else { has_nonstd_gen = true }
         } else if k == NK_IMPL {
             let tgt_ty = g_impl_target_ty.get_or(it, -1)
             var is_gen_impl = ast_gparam_count(it) > 0
@@ -4193,6 +4237,8 @@ pub fn mono_module(mod_node: i64) -> i64 {
             if is_gen_impl {
                 g_m_gen_impls.push(it)
                 g_m_is_gen_tmpl.insert(it)
+                if is_std { std_gen_mods.insert(mid); std_gen_keys.insert(mono_key(mid, sym)) }
+                else { has_nonstd_gen = true }
             } else {
                 conc_impls.push(it)
                 // Check for generic methods inside a non-generic `impl Foo { fn m[U](...) }`
@@ -4215,6 +4261,8 @@ pub fn mono_module(mod_node: i64) -> i64 {
                     mi += 1
                 }
                 if has_gm {
+                    if is_std { std_gen_mods.insert(mid); std_gen_keys.insert(mono_key(mid, sym)) }
+                    else { has_nonstd_gen = true }
                     var kept = Vec.with_capacity(nm)
                     mi = 0
                     while mi < nm {
@@ -4227,6 +4275,7 @@ pub fn mono_module(mod_node: i64) -> i64 {
                 // Record concrete trait impl `impl Trait for ConcreteType`
                 let tr_ty = g_impl_trait_ty.get_or(it, -1)
                 if tr_ty >= 0 {
+                    if !is_std { has_nonstd_gen = true }
                     let tn = mono_resolve_trait_in(mid, g_n_sym0[tr_ty])
                     if tn >= 0 {
                         let cty = if tgt_ty >= 0 { tgt_ty } else { mono_make_ty_path(sym, g_n_start[it], g_n_end[it]) }
@@ -4241,6 +4290,43 @@ pub fn mono_module(mod_node: i64) -> i64 {
             conc_tests.push(it)
         }
         i += 1
+    }
+
+    // Fast path: if only stdlib modules declared generic templates/traits and no
+    // consumer imported any of them (e.g., compiler importing only `std.sync.AtomicI64`),
+    // strip unused templates in O(top-level decls) without touching any function body!
+    if !has_nonstd_gen && g_dyn_ty_set.len() == 0 && std_gen_mods.len() > 0 {
+        var std_gen_used = false
+        var ai: i64 = 0
+        while ai < g_mod_alias_tgt.len() {
+            let tgt = g_mod_alias_tgt[ai]
+            if g_mod_alias_cur[ai] != tgt && std_gen_mods.contains(tgt) {
+                std_gen_used = true
+                break
+            }
+            ai += 1
+        }
+        if !std_gen_used {
+            var ii: i64 = 0
+            while ii < g_mod_imp_src.len() {
+                if std_gen_keys.contains(mono_key(g_mod_imp_src[ii], g_mod_imp_sym[ii])) {
+                    std_gen_used = true
+                    break
+                }
+                ii += 1
+            }
+        }
+        if !std_gen_used {
+            var kept_items = Vec.with_capacity(n)
+            var ki: i64 = 0
+            while ki < n {
+                let it = ast_child(mod_node, ki)
+                if !g_m_is_gen_tmpl.contains(it) { kept_items.push(it) }
+                ki += 1
+            }
+            ast_set_children(mod_node, kept_items)
+            return 0
+        }
     }
 
     // =========================================================================

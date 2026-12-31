@@ -19,6 +19,7 @@ use compiler.view_dsl.*
 static mut g_chk_inited: i64 = 0
 
 static mut g_eff_map: HashMap    = 0 // eff_sym -> 1
+static mut g_ctl_ops: HashSet    = 0 // sym_concat_dot(eff_sym, op_sym) -> 1 for ctl effect ops
 static mut g_global_mut: HashMap = 0 // (mid << 32) | sym -> 1 (const/static) | 2 (static mut)
 static mut g_global_ty: HashMap  = 0 // (mid << 32) | sym -> TY_*
 static mut g_global_tn: HashMap  = 0 // (mid << 32) | sym -> tname SymId
@@ -365,6 +366,9 @@ struct ChkCtx {
     cl_hint_p0: i64,
     cl_hint_p1: i64,
     cl_hint_tn0: i64,
+    cl_hint_p0_ty: i64,
+    cl_hint_p1_ty: i64,
+    in_sync_lock: i64,
     last_tn: i64,
     last_tnode: i64,
     last_tup: i64,
@@ -485,6 +489,9 @@ fn chk_ctx_new(is_par: i64) -> ChkCtx {
         cl_hint_p0: TY_ANY,
         cl_hint_p1: TY_ANY,
         cl_hint_tn0: 0,
+        cl_hint_p0_ty: -1,
+        cl_hint_p1_ty: -1,
+        in_sync_lock: 0,
         last_tn: 0,
         last_tnode: 0,
         last_tup: 0,
@@ -621,6 +628,7 @@ fn chk_init() {
     g_chk_mod_std_ui = g_mod_by_key.get_or("std.ui", -1)
     if g_chk_inited == 1 {
         g_eff_map.clear()
+        g_ctl_ops.clear()
         g_global_mut.clear()
         g_global_ty.clear()
         g_global_tn.clear()
@@ -636,6 +644,7 @@ fn chk_init() {
         return
     }
     g_eff_map      = HashMap.with_capacity(32)
+    g_ctl_ops      = HashSet.with_capacity(16)
     g_global_mut   = HashMap.with_capacity(256)
     g_global_ty    = HashMap.with_capacity(256)
     g_global_tn    = HashMap.with_capacity(256)
@@ -1808,7 +1817,7 @@ fn root_place_sym(e: i64) -> i64 {
     if e < 0 { return 0 }
     let k: i64 = g_n_kind[e]
     if k == NK_PATH { return g_n_sym0[e] }
-    if k == NK_FIELD_ACCESS || k == NK_INDEX { return root_place_sym(g_n_i0[e]) }
+    if k == NK_FIELD_ACCESS || k == NK_INDEX || k == NK_CAST { return root_place_sym(g_n_i0[e]) }
     if k == NK_UNARY && (g_n_i0[e] == UOP_MUT || g_n_i0[e] == UOP_TAKE) {
         return root_place_sym(g_n_i1[e])
     }
@@ -2197,7 +2206,7 @@ fn chk_is_droppable_builtin_sym(sym: i64) -> bool {
         str.eq(s, "Dict") || str.eq(s, "Html") || str.eq(s, "UiNode") ||
         str.eq(s, "HttpServer") || str.eq(s, "HttpResponse") || str.eq(s, "HttpClientResp") ||
         str.eq(s, "JsonDoc") || str.eq(s, "JsonBuilder") || str.eq(s, "Rng") ||
-        str.eq(s, "Atomic") || str.eq(s, "Mutex") || str.eq(s, "Regex") ||
+        str.eq(s, "Atomic") || str.eq(s, "Regex") ||
         str.eq(s, "Cli") || str.eq(s, "EventLoop")
 }
 
@@ -2920,6 +2929,154 @@ fn chk_scan_closure_free_prov(mut c: ChkCtx, node: i64, param_mark: i64) -> i64 
     }
     if k == NK_CLOSURE { return chk_scan_closure_free_prov(mut c, g_n_i0[node], param_mark) }
     0
+}
+
+fn chk_is_non_send_type_name(name: str) -> bool {
+    str.eq(name, "Scope") ||
+    str.starts_with(name, "LockGuard") || str.starts_with(name, "__mono_LockGuard") || str.starts_with(name, "__mono_gm_std_sync__LockGuard__") ||
+    str.starts_with(name, "ReadGuard") || str.starts_with(name, "__mono_ReadGuard") || str.starts_with(name, "__mono_gm_std_sync__ReadGuard__") ||
+    str.starts_with(name, "WriteGuard") || str.starts_with(name, "__mono_WriteGuard") || str.starts_with(name, "__mono_gm_std_sync__WriteGuard__")
+}
+
+fn chk_sym_in_vec(v: Vec[i64], sym: i64) -> bool {
+    var i: i64 = 0
+    while i < v.len() {
+        if v[i] == sym { return true }
+        i += 1
+    }
+    false
+}
+
+fn chk_scan_send_node(mut c: ChkCtx, node: i64, mut bound: Vec[i64], mut reported: Vec[i64]) {
+    if node < 0 { return }
+    let k: i64 = g_n_kind[node]
+    if k == NK_PATH {
+        let sym: i64 = g_n_sym0[node]
+        if chk_sym_in_vec(bound, sym) || chk_sym_in_vec(reported, sym) { return }
+        let li = loc_find_sym(mut c, sym)
+        if li < 0 { return }
+        let fl: i64 = c.loc_flags[li]
+        let tn: i64 = c.loc_tname[li]
+        if (fl & LF_REF) != 0 {
+            reported.push(sym)
+            c_diag_error(mut c,
+                "non_send_capture",
+                str.concat("cannot capture borrowed reference `", str.concat(c_sym_str(c, sym), "` in non-scoped thread closure")),
+                g_n_start[node], g_n_end[node],
+                "use `thread.scope` to borrow stack data safely, or wrap shared state in `Shared[T]`"
+            )
+            return
+        }
+        if tn > 0 && chk_is_non_send_type_name(c_sym_str(c, tn)) {
+            reported.push(sym)
+            c_diag_error(mut c,
+                "non_send_capture",
+                str.concat("cannot capture `!Send` lock guard `", str.concat(c_sym_str(c, sym), "` across thread boundary")),
+                g_n_start[node], g_n_end[node],
+                "release the guard before spawning, or pass the `Mutex[T]` / `RwLock[T]` (via `thread.scope` or `Shared[T]`)"
+            )
+        }
+        return
+    }
+    if k == NK_BLOCK {
+        let mark = bound.len()
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let st = ast_child(node, i)
+            let sk: i64 = g_n_kind[st]
+            if sk == NK_STMT_LET || sk == NK_STMT_VAR {
+                chk_scan_send_node(mut c, g_n_i1[st], mut bound, mut reported)
+                bound.push(g_n_sym0[st])
+            } else {
+                chk_scan_send_node(mut c, st, mut bound, mut reported)
+            }
+            i += 1
+        }
+        chk_scan_send_node(mut c, g_n_i0[node], mut bound, mut reported)
+        bound.set_len(mark)
+        return
+    }
+    if k == NK_STMT_EXPR || k == NK_RETURN || k == NK_THROW || k == NK_STMT_DEFER ||
+        k == NK_FIELD_ACCESS || k == NK_CAST || k == NK_IS ||
+        k == NK_TRY || k == NK_COMPTIME || k == NK_WITH || k == NK_HANDLE
+    {
+        chk_scan_send_node(mut c, g_n_i0[node], mut bound, mut reported)
+        return
+    }
+    if k == NK_UNARY {
+        chk_scan_send_node(mut c, g_n_i1[node], mut bound, mut reported)
+        return
+    }
+    if k == NK_BINARY || k == NK_ASSIGN {
+        chk_scan_send_node(mut c, g_n_i1[node], mut bound, mut reported)
+        chk_scan_send_node(mut c, g_n_i2[node], mut bound, mut reported)
+        return
+    }
+    if k == NK_INDEX || k == NK_WHILE || k == NK_FOR || k == NK_RANGE || k == NK_CATCH ||
+        k == NK_STMT_CHECK || k == NK_STMT_ASSERT
+    {
+        chk_scan_send_node(mut c, g_n_i0[node], mut bound, mut reported)
+        chk_scan_send_node(mut c, g_n_i1[node], mut bound, mut reported)
+        return
+    }
+    if k == NK_IF {
+        chk_scan_send_node(mut c, g_n_i0[node], mut bound, mut reported)
+        chk_scan_send_node(mut c, g_n_i1[node], mut bound, mut reported)
+        chk_scan_send_node(mut c, g_n_i2[node], mut bound, mut reported)
+        return
+    }
+    if k == NK_CALL || k == NK_METHOD_CALL {
+        chk_scan_send_node(mut c, g_n_i0[node], mut bound, mut reported)
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            chk_scan_send_node(mut c, g_n_i0[ast_child(node, i)], mut bound, mut reported)
+            i += 1
+        }
+        return
+    }
+    if k == NK_MATCH {
+        chk_scan_send_node(mut c, g_n_i0[node], mut bound, mut reported)
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let arm = ast_child(node, i)
+            chk_scan_send_node(mut c, g_n_i1[arm], mut bound, mut reported)
+            chk_scan_send_node(mut c, g_n_i2[arm], mut bound, mut reported)
+            i += 1
+        }
+        return
+    }
+    if k == NK_STRUCT_LIT || k == NK_ARRAY_LIT || k == NK_TUPLE || k == NK_INTERP_STR {
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            let ch = ast_child(node, i)
+            let ev = if g_n_kind[ch] == NK_ARG { g_n_i0[ch] } else { ch }
+            chk_scan_send_node(mut c, ev, mut bound, mut reported)
+            i += 1
+        }
+        return
+    }
+    if k == NK_CLOSURE {
+        let mark = bound.len()
+        var i: i64 = 0
+        while i < ast_clen(node) {
+            bound.push(g_n_sym0[ast_child(node, i)])
+            i += 1
+        }
+        chk_scan_send_node(mut c, g_n_i0[node], mut bound, mut reported)
+        bound.set_len(mark)
+    }
+}
+
+fn chk_check_send_closure(mut c: ChkCtx, cl_node: i64) {
+    if cl_node < 0 || g_n_kind[cl_node] != NK_CLOSURE { return }
+    var bound = Vec[i64].with_capacity(8)
+    var reported = Vec[i64].with_capacity(4)
+    var i: i64 = 0
+    while i < ast_clen(cl_node) {
+        bound.push(g_n_sym0[ast_child(cl_node, i)])
+        i += 1
+    }
+    chk_scan_send_node(mut c, g_n_i0[cl_node], mut bound, mut reported)
 }
 
 // ---------------------------------------------------------------------------
@@ -6186,12 +6343,42 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             if fn_node >= 0 && (g_n_i0[fn_node] & FN_HAS_REQ) != 0 && !args_may_mutate && chk_expr_may_mutate(aval) {
                 args_may_mutate = true
             }
+            let sh0 = c.cl_hint_p0
+            let sh1 = c.cl_hint_p1
+            let stn0 = c.cl_hint_tn0
+            let sht0 = c.cl_hint_p0_ty
+            let sht1 = c.cl_hint_p1_ty
+            let saved_sync_lock = c.in_sync_lock
+            if param_ty_node >= 0 && g_n_kind[param_ty_node] == NK_TY_FN && g_n_kind[aval] == NK_CLOSURE {
+                let p0 = if ast_clen(param_ty_node) > 0 { ast_child(param_ty_node, 0) } else { -1 }
+                let p1 = if ast_clen(param_ty_node) > 1 { ast_child(param_ty_node, 1) } else { -1 }
+                c.cl_hint_p0 = chk_ty_from_type_node(mut c, p0)
+                c.cl_hint_p1 = chk_ty_from_type_node(mut c, p1)
+                c.cl_hint_tn0 = if c.cl_hint_p0 == TY_NAMED { chk_tname_from_type_node(mut c, p0) } else { 0 }
+                c.cl_hint_p0_ty = p0
+                c.cl_hint_p1_ty = p1
+            }
+            if g_n_kind[aval] == NK_CLOSURE && csym > 0 {
+                let cs = c_sym_str(c, csym)
+                if (str.contains(cs, "Mutex__") && (str.contains(cs, "__with_lock") || str.contains(cs, "__try_with_lock"))) ||
+                    (str.contains(cs, "RwLock__") && (str.contains(cs, "__read") || str.contains(cs, "__try_read") ||
+                     str.contains(cs, "__write") || str.contains(cs, "__try_write")))
+                {
+                    c.in_sync_lock += 1
+                }
+            }
             let aty = check_expr(mut c, aval, false)
             let atnode = c.last_tnode
             let atup = c.last_tup
             let aity = c.last_ity
             c.call_arg_provs.push(c.last_prov)
             c.call_arg_arenas.push(c.last_arena)
+            c.cl_hint_p0 = sh0
+            c.cl_hint_p1 = sh1
+            c.cl_hint_tn0 = stn0
+            c.cl_hint_p0_ty = sht0
+            c.cl_hint_p1_ty = sht1
+            c.in_sync_lock = saved_sync_lock
             if param_ty_node >= 0 {
                 let ptk: i64 = g_n_kind[param_ty_node]
                 let pty_c = chk_ty_from_type_node(mut c, param_ty_node)
@@ -6233,10 +6420,14 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                     c.call_mproj_stk.push(psym)
                 }
             } else if amode == PM_TAKE {
-                check_take_source(mut c, aval, g_n_start[aval], g_n_end[aval])
-                check_active_borrows(mut c, aval, false, g_n_start[aval], g_n_end[aval])
-                dbm_invalidate_var(mut c, root_place_sym(aval))
-                mark_moved(mut c, aval, g_n_start[aval], g_n_end[aval])
+                let explicit_take = g_n_i1[arg] == PM_TAKE
+                let copy_implicit = !explicit_take && param_ty_node >= 0 && chk_is_copy_type_node(mut c, param_ty_node)
+                if !copy_implicit {
+                    check_take_source(mut c, aval, g_n_start[aval], g_n_end[aval])
+                    check_active_borrows(mut c, aval, false, g_n_start[aval], g_n_end[aval])
+                    dbm_invalidate_var(mut c, root_place_sym(aval))
+                    mark_moved(mut c, aval, g_n_start[aval], g_n_end[aval])
+                }
             }
             i += 1
         }
@@ -6244,6 +6435,14 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
 
         if fn_node >= 0 {
             let fflags: i64 = g_n_i0[fn_node]
+            if c.in_sync_lock > 0 && (fflags & FN_CTL) != 0 {
+                c_diag_error(mut c,
+                    "cannot_suspend_under_lock",
+                    str.concat("cannot invoke suspending `ctl` effect `", str.concat(c_sym_str(c, csym), "` while holding a synchronous lock")),
+                    g_n_start[e], g_n_end[e],
+                    "release the lock before suspending or copy the needed data out of the critical section"
+                )
+            }
             if discarded && (fflags & FN_MUST) != 0 {
                 c_diag_error(mut c, 
                     "unused_must",
@@ -6669,14 +6868,45 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             let sh0 = c.cl_hint_p0
             let sh1 = c.cl_hint_p1
             let stn0 = c.cl_hint_tn0
+            let sht0 = c.cl_hint_p0_ty
+            let sht1 = c.cl_hint_p1_ty
+            let saved_sync_lock = c.in_sync_lock
+            var cb_ty: i64 = -1
             if ui_method >= 0 && i + 1 < ast_clen(ui_method) && g_n_kind[aval] == NK_CLOSURE {
-                let callback = g_n_i1[ast_child(ui_method, i + 1)]
-                if callback >= 0 && g_n_kind[callback] == NK_TY_FN {
-                    let p0 = if ast_clen(callback) > 0 { ast_child(callback, 0) } else { -1 }
-                    let p1 = if ast_clen(callback) > 1 { ast_child(callback, 1) } else { -1 }
-                    c.cl_hint_p0 = chk_ty_from_type_node(mut c, p0)
-                    c.cl_hint_p1 = chk_ty_from_type_node(mut c, p1)
-                    c.cl_hint_tn0 = if c.cl_hint_p0 == TY_NAMED { chk_tname_from_type_node(mut c, p0) } else { 0 }
+                cb_ty = g_n_i1[ast_child(ui_method, i + 1)]
+            } else if param_ty_node >= 0 && g_n_kind[param_ty_node] == NK_TY_FN && g_n_kind[aval] == NK_CLOSURE {
+                cb_ty = param_ty_node
+            }
+            if cb_ty >= 0 && g_n_kind[cb_ty] == NK_TY_FN {
+                let p0 = if ast_clen(cb_ty) > 0 { ast_child(cb_ty, 0) } else { -1 }
+                let p1 = if ast_clen(cb_ty) > 1 { ast_child(cb_ty, 1) } else { -1 }
+                c.cl_hint_p0 = chk_ty_from_type_node(mut c, p0)
+                c.cl_hint_p1 = chk_ty_from_type_node(mut c, p1)
+                c.cl_hint_tn0 = if c.cl_hint_p0 == TY_NAMED { chk_tname_from_type_node(mut c, p0) } else { 0 }
+                c.cl_hint_p0_ty = p0
+                c.cl_hint_p1_ty = p1
+            }
+            if g_n_kind[aval] == NK_CLOSURE && !is_mod_call && r_tn > 0 {
+                let rt_s = c_sym_str(c, r_tn)
+                var mn_s = c_sym_str(c, msym)
+                if str.starts_with(mn_s, "__mono_mth_") { mn_s = str.slice(mn_s, 11, str.len(mn_s)) }
+                if (str.starts_with(rt_s, "Mutex") || str.starts_with(rt_s, "__mono_Mutex") || str.starts_with(rt_s, "__mono_gm_std_sync__Mutex__")) &&
+                    (str.starts_with(mn_s, "with_lock") || str.starts_with(mn_s, "try_with_lock"))
+                {
+                    c.in_sync_lock += 1
+                } else if (str.starts_with(rt_s, "RwLock") || str.starts_with(rt_s, "__mono_RwLock") || str.starts_with(rt_s, "__mono_gm_std_sync__RwLock__")) &&
+                    (str.starts_with(mn_s, "read") || str.starts_with(mn_s, "try_read") ||
+                     str.starts_with(mn_s, "write") || str.starts_with(mn_s, "try_write"))
+                {
+                    c.in_sync_lock += 1
+                }
+            }
+            if g_n_kind[aval] == NK_CLOSURE {
+                let mn_s = c_sym_str(c, msym)
+                let is_nonscoped_spawn = (is_mod_call && recv_is_path && str.eq(c_sym_str(c, recv_sym), "thread") && str.eq(mn_s, "spawn")) ||
+                    (!is_mod_call && r_tn > 0 && str.eq(c_sym_str(c, r_tn), "ThreadPool") && (str.eq(mn_s, "submit") || str.eq(mn_s, "try_submit")))
+                if is_nonscoped_spawn {
+                    chk_check_send_closure(mut c, aval)
                 }
             }
             let aty = check_expr(mut c, aval, false)
@@ -6691,6 +6921,9 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             c.cl_hint_p0 = sh0
             c.cl_hint_p1 = sh1
             c.cl_hint_tn0 = stn0
+            c.cl_hint_p0_ty = sht0
+            c.cl_hint_p1_ty = sht1
+            c.in_sync_lock = saved_sync_lock
             if param_ty_node >= 0 {
                 let ptk: i64 = g_n_kind[param_ty_node]
                 let pty_m = chk_ty_from_type_node(mut c, param_ty_node)
@@ -6785,10 +7018,14 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 }
             }
             if amode == PM_TAKE {
-                check_take_source(mut c, aval, g_n_start[aval], g_n_end[aval])
-                check_active_borrows(mut c, aval, false, g_n_start[aval], g_n_end[aval])
-                dbm_invalidate_var(mut c, root_place_sym(aval))
-                mark_moved(mut c, aval, g_n_start[aval], g_n_end[aval])
+                let explicit_take = g_n_i1[arg] == PM_TAKE
+                let copy_implicit = !explicit_take && param_ty_node >= 0 && chk_is_copy_type_node(mut c, param_ty_node)
+                if !copy_implicit {
+                    check_take_source(mut c, aval, g_n_start[aval], g_n_end[aval])
+                    check_active_borrows(mut c, aval, false, g_n_start[aval], g_n_end[aval])
+                    dbm_invalidate_var(mut c, root_place_sym(aval))
+                    mark_moved(mut c, aval, g_n_start[aval], g_n_end[aval])
+                }
             } else if amode == PM_MUT {
                 check_place_mutable(mut c, aval, g_n_start[aval], g_n_end[aval])
                 check_active_borrows(mut c, aval, false, g_n_start[aval], g_n_end[aval])
@@ -6798,11 +7035,37 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             }
             i += 1
         }
+        if c.in_sync_lock > 0 && recv_is_path {
+            let rn = c_sym_str(c, recv_sym)
+            let mn = c_sym_str(c, msym)
+            let is_builtin_ctl = (str.eq(rn, "task") && (str.eq(mn, "sleep") || str.eq(mn, "race"))) ||
+                (str.eq(rn, "Async") && str.eq(mn, "sleep")) ||
+                (str.eq(rn, "Yield") && str.eq(mn, "yield"))
+            let pair_ctl = sym_concat_dot_ro(recv_sym, msym)
+            if is_builtin_ctl || (pair_ctl > 0 && g_ctl_ops.contains(pair_ctl)) {
+                c_diag_error(mut c,
+                    "cannot_suspend_under_lock",
+                    str.concat("cannot invoke suspending `ctl` operation `", str.concat(rn, str.concat(".", str.concat(mn, "` while holding a synchronous lock")))),
+                    g_n_start[e], g_n_end[e],
+                    "release the lock before suspending or copy the needed data out of the critical section"
+                )
+            }
+        }
+        let must_fn_node = if mod_fn_node >= 0 { mod_fn_node } else { chk_fn_node }
+        if discarded && must_fn_node >= 0 && (g_n_i0[must_fn_node] & FN_MUST) != 0 {
+            let lbl = if recv_is_path { str.concat(c_sym_str(c, recv_sym), str.concat(".", c_sym_str(c, msym))) } else { c_sym_str(c, msym) }
+            c_diag_error(mut c, "unused_must", str.concat("unused `must` return value from `", str.concat(lbl, "`")), g_n_start[e], g_n_end[e], "bind, return, or handle the returned value")
+        }
         if mod_fn_node >= 0 {
             let fflags: i64 = g_n_i0[mod_fn_node]
-            if discarded && (fflags & FN_MUST) != 0 {
+            if c.in_sync_lock > 0 && (fflags & FN_CTL) != 0 {
                 let lbl = if recv_is_path { str.concat(c_sym_str(c, recv_sym), str.concat(".", c_sym_str(c, msym))) } else { c_sym_str(c, msym) }
-                c_diag_error(mut c, "unused_must", str.concat("unused `must` return value from `", str.concat(lbl, "`")), g_n_start[e], g_n_end[e], "bind, return, or handle the returned value")
+                c_diag_error(mut c,
+                    "cannot_suspend_under_lock",
+                    str.concat("cannot invoke suspending `ctl` effect `", str.concat(lbl, "` while holding a synchronous lock")),
+                    g_n_start[e], g_n_end[e],
+                    "release the lock before suspending or copy the needed data out of the critical section"
+                )
             }
             var ci: i64 = mp_cursor
             while ci < mfcl {
@@ -8104,9 +8367,13 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         let hp0 = c.cl_hint_p0
         let hp1 = c.cl_hint_p1
         let htn0 = c.cl_hint_tn0
+        let hty0 = c.cl_hint_p0_ty
+        let hty1 = c.cl_hint_p1_ty
         c.cl_hint_p0 = TY_ANY
         c.cl_hint_p1 = TY_ANY
         c.cl_hint_tn0 = 0
+        c.cl_hint_p0_ty = -1
+        c.cl_hint_p1_ty = -1
         let cl_rty_raw: i64 = g_n_i1[e]
         let cl_rty: i64 = if cl_rty_raw > 0 && g_n_kind[cl_rty_raw] >= NK_TY_PATH && g_n_kind[cl_rty_raw] <= NK_TY_REFINED { cl_rty_raw } else { -1 }
         if cl_rty >= 0 { check_type_node(mut c, cl_rty) }
@@ -8131,11 +8398,25 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
         while i < n {
             let p = ast_child(e, i)
             var fl: i64 = LF_PARAM
+            let hty = if i == 0 { hty0 } else if i == 1 { hty1 } else { -1 }
+            let raw_pty: i64 = g_n_i1[p]
+            let pty: i64 = if raw_pty >= 0 { raw_pty } else { hty }
+            if hty >= 0 && g_n_kind[hty] == NK_TY_REF && g_n_i0[hty] == 0 &&
+                (g_n_i0[p] == PM_MUT || (raw_pty >= 0 && g_n_kind[raw_pty] == NK_TY_REF && g_n_i0[raw_pty] != 0))
+            {
+                c_diag_error(mut c,
+                    "cannot_mutate_ref",
+                    str.concat("closure parameter `", str.concat(c_sym_str(c, g_n_sym0[p]), "` cannot be `mut` where a read-only `ref` is expected")),
+                    g_n_start[p], g_n_end[p],
+                    "remove `mut` or acquire a write/exclusive lock"
+                )
+            }
             if g_n_i0[p] == PM_MUT || g_n_i0[p] == PM_TAKE { fl = fl | LF_MUT }
             if g_n_i0[p] == PM_TAKE { fl = fl | LF_TAKE_PARAM }
-            let pty: i64 = g_n_i1[p]
+            if raw_pty >= 0 {
+                check_type_node(mut c, raw_pty)
+            }
             if pty >= 0 {
-                check_type_node(mut c, pty)
                 if g_n_kind[pty] == NK_TY_REF {
                     fl = fl | LF_REF
                     if g_n_i0[pty] != 0 { fl = fl | LF_MUT }
@@ -8853,7 +9134,16 @@ pub fn check_module(mod_node: i64) -> i64 {
         let k: i64 = g_n_kind[it]
         let mid: i64 = g_n_mod[it]
         if k == NK_EFFECT {
-            g_eff_map.insert(g_n_sym0[it], 1)
+            let esym = g_n_sym0[it]
+            g_eff_map.insert(esym, 1)
+            var oi: i64 = 0
+            while oi < ast_clen(it) {
+                let op = ast_child(it, oi)
+                if g_n_kind[op] == NK_FN && (g_n_i0[op] & FN_CTL) != 0 {
+                    g_ctl_ops.insert(sym_concat_dot(esym, g_n_sym0[op]))
+                }
+                oi += 1
+            }
         } else if k == NK_CONST {
             let mk = (mid << 32) | (g_n_sym0[it] & 0xFFFFFFFF)
             g_global_mut.insert(mk, 1)

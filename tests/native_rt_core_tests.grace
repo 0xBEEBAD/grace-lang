@@ -5,7 +5,7 @@
 use std.collections.{HashMap, SecureMap, HashSet, StrMap, Dict, Deque, BinaryHeap}
 use std.hash
 use std.str
-use std.sync.{AtomicI64, Mutex}
+use std.sync.{AtomicI64, AtomicBool, RawMutex, Mutex}
 
 test "runtime: atomics return the previous value and CAS reports success" {
     var a = AtomicI64.new(0)
@@ -15,12 +15,23 @@ test "runtime: atomics return the previous value and CAS reports success" {
     assert(a.load() == -4, "signed atomic load")
     a.store(0x1234567812345678)
     assert(a.load() == 0x1234567812345678, "atomic width")
-    let lock = Mutex.new()
+    assert(a.load_relaxed() == 0x1234567812345678 && a.load_acquire() == 0x1234567812345678, "ordered loads")
+    a.store_release(10)
+    assert(a.swap(25) == 10 && a.load() == 25, "atomic swap")
+    assert(a.fetch_or(6) == 25 && a.load() == 31, "atomic fetch_or")
+    assert(a.fetch_and(15) == 31 && a.load() == 15, "atomic fetch_and")
+    assert(a.fetch_xor(5) == 15 && a.load() == 10, "atomic fetch_xor")
+    let flag = AtomicBool.new(false)
+    assert(!flag.load() && flag.cas(false, true) && flag.load_acquire(), "AtomicBool")
+    assert(flag.swap(false) && !flag.load_relaxed(), "AtomicBool swap")
+    let lock = RawMutex.new()
     lock.lock()
     assert(!lock.try_lock(), "nonrecursive lock")
     lock.unlock()
     assert(lock.try_lock(), "acquire after unlock")
     lock.unlock()
+    let m = Mutex[i64].new(41)
+    assert(m.with_lock(|mut x| { x += 1; x }) == 42, "data-protecting Mutex[i64]")
 }
 
 test "runtime: growing from small slabs to page mappings preserves data" {

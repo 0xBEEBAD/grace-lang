@@ -50,6 +50,7 @@ const WIN_MEM_RELEASE: i64 = 0x8000
 const WIN_PAGE_READWRITE: i64 = 4
 const WIN_PAGE_NOACCESS: i64 = 1
 const WIN_INFINITE: i64 = 0xFFFFFFFF
+const WIN_ERROR_TIMEOUT: i64 = 1460
 const WIN_SYSTEM_PREFERRED_RNG: i64 = 2
 const WIN_CP_UTF8: i64 = 65001
 const WIN_MB_ERR_INVALID_CHARS: i64 = 8
@@ -150,6 +151,19 @@ pub fn os_sleep_ns(ns: i64) -> i64 {
 pub fn os_futex_wait(ptr: i64, expected: i64) -> i64 {
     let word = win_u32(expected)
     if win_u32(WaitOnAddress(ptr, __mem.addr_of(word), 4, WIN_INFINITE)) == 0 { return -1 }
+    0
+}
+
+/// Sleeps up to `timeout_ns` nanoseconds if `*(u32 *)ptr == expected`.
+/// Returns `1` if the wait timed out, `0` if woken/changed/interrupted.
+pub fn os_futex_wait_ns(ptr: i64, expected: i64, timeout_ns: i64) -> i64 {
+    if timeout_ns <= 0 { return 1 }
+    var ms = (timeout_ns - 1) / 1_000_000 + 1
+    if ms >= WIN_INFINITE { ms = WIN_INFINITE - 1 }
+    let word = win_u32(expected)
+    if win_u32(WaitOnAddress(ptr, __mem.addr_of(word), 4, ms)) == 0 {
+        if win_u32(GetLastError()) == WIN_ERROR_TIMEOUT { return 1 }
+    }
     0
 }
 

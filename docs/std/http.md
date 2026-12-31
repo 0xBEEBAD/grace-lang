@@ -321,7 +321,7 @@ Gracefully stops all async event-loop workers and waits for active connections t
 ### `HttpServer.ws` · [L72](https://github.com/egoist/grace/blob/master/std/http.grace#L72)
 
 ```grace
-pub fn ws(mut self, pattern: str, cb: fn(Request, WsConn))
+pub fn ws(mut self, pattern: str, cb: fn(Request, mut WsConn))
 ```
 
 Registers a WebSocket route (`ws://` & `wss://`) with automatic RFC 6455 handshake and SIMD frame masking.
@@ -329,7 +329,7 @@ Registers a WebSocket route (`ws://` & `wss://`) with automatic RFC 6455 handsha
 ### `HttpServer.sse` · [L77](https://github.com/egoist/grace/blob/master/std/http.grace#L77)
 
 ```grace
-pub fn sse(mut self, pattern: str, cb: fn(Request, SseWriter))
+pub fn sse(mut self, pattern: str, cb: fn(Request, mut SseWriter))
 ```
 
 Registers a Server-Sent Events route (`http://` & `https://`) delivering an auto-flushed `SseWriter`.

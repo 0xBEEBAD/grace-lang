@@ -3,7 +3,7 @@
 //! selected by the compiler for std.rt_os.
 
 use std.rt_common.*
-use std.rt_os.{OS_PAGE_SIZE, os_write_all, os_futex_wait, os_futex_wake,
+use std.rt_os.{OS_PAGE_SIZE, os_write_all, os_futex_wait, os_futex_wait_ns, os_futex_wake,
     os_thread_spawn, os_thread_join, os_monotonic_ns, os_sleep_ns,
     os_map, os_unmap, os_guard_page, os_fiber_init}
 use std.rt_alloc.*
@@ -2177,9 +2177,29 @@ pub fn grace_atomic_load(a: i64) -> i64 {
     __atomic.load(a)
 }
 
+pub fn grace_atomic_load_relaxed(a: i64) -> i64 {
+    if a == 0 { return 0 }
+    __atomic.load(a, 1)
+}
+
+pub fn grace_atomic_load_acquire(a: i64) -> i64 {
+    if a == 0 { return 0 }
+    __atomic.load(a, 2)
+}
+
 pub fn grace_atomic_store(a: i64, v: i64) {
     if a == 0 { return }
     __atomic.store(a, v)
+}
+
+pub fn grace_atomic_store_relaxed(a: i64, v: i64) {
+    if a == 0 { return }
+    __atomic.store(a, v, 1)
+}
+
+pub fn grace_atomic_store_release(a: i64, v: i64) {
+    if a == 0 { return }
+    __atomic.store(a, v, 3)
 }
 
 pub fn grace_atomic_fetch_add(a: i64, d: i64) -> i64 {
@@ -2202,12 +2222,27 @@ pub fn grace_atomic_and(a: i64, v: i64) -> i64 {
     __atomic.and(a, v)
 }
 
+pub fn grace_atomic_fetch_and(a: i64, v: i64) -> i64 {
+    if a == 0 { return 0 }
+    __atomic.and(a, v)
+}
+
 pub fn grace_atomic_or(a: i64, v: i64) -> i64 {
     if a == 0 { return 0 }
     __atomic.or(a, v)
 }
 
+pub fn grace_atomic_fetch_or(a: i64, v: i64) -> i64 {
+    if a == 0 { return 0 }
+    __atomic.or(a, v)
+}
+
 pub fn grace_atomic_xor(a: i64, v: i64) -> i64 {
+    if a == 0 { return 0 }
+    __atomic.xor(a, v)
+}
+
+pub fn grace_atomic_fetch_xor(a: i64, v: i64) -> i64 {
     if a == 0 { return 0 }
     __atomic.xor(a, v)
 }
@@ -2221,6 +2256,80 @@ pub fn grace_atomic_free(a: i64) {
     grace_free(a)
 }
 
+// --- 9a2. Fiber-aware wait/wake routing (zero fast-path cost on OS threads) ---
+
+@inline
+fn rt_sync_now_ns() -> i64 {
+    let tls = __cpu.thread_ptr()
+    if __mem.load_i64(tls, RT_SIM_ACTIVE) != 0 {
+        return __mem.load_i64(tls, RT_SIM_NOW)
+    }
+    os_monotonic_ns()
+}
+
+@inline
+fn rt_sync_deadline(timeout_ns: i64) -> i64 {
+    let now = rt_sync_now_ns()
+    if timeout_ns > RT_I64_MAX - now { RT_I64_MAX } else { now + timeout_ns }
+}
+
+fn rt_sync_wait(addr: i64, expected: i64) {
+    let f = __mem.load_i64(__cpu.thread_ptr(), RT_CUR_FIBER)
+    if f != 0 {
+        if __mem.load_u32(addr) != (expected & 0xFFFFFFFF) { return }
+        __mem.store_i64(f, 104, addr)
+        __mem.store_i64(f, 56, 2)
+        let sched_sp_ptr = __mem.load_i64(f, 8)
+        __cpu.fiber_swap(f, __mem.load_i64(sched_sp_ptr, 0))
+        return
+    }
+    let _ = os_futex_wait(addr, expected)
+}
+
+fn rt_sync_wait_ns(addr: i64, expected: i64, timeout_ns: i64) -> i64 {
+    if timeout_ns <= 0 { return 1 }
+    let f = __mem.load_i64(__cpu.thread_ptr(), RT_CUR_FIBER)
+    if f != 0 {
+        if __mem.load_u32(addr) != (expected & 0xFFFFFFFF) { return 0 }
+        let tls = __cpu.thread_ptr()
+        let now = __mem.load_i64(tls, RT_SIM_NOW)
+        let wake = if timeout_ns > RT_I64_MAX - now { RT_I64_MAX } else { now + timeout_ns }
+        __mem.store_i64(f, 32, wake)
+        __mem.store_i64(f, 104, addr)
+        __mem.store_i64(f, 56, 3)
+        let sched_sp_ptr = __mem.load_i64(f, 8)
+        __cpu.fiber_swap(f, __mem.load_i64(sched_sp_ptr, 0))
+        if __mem.load_i64(f, 104) != 0 {
+            __mem.store_i64(f, 104, 0)
+            return 1
+        }
+        return 0
+    }
+    os_futex_wait_ns(addr, expected, timeout_ns)
+}
+
+fn rt_sync_wake(addr: i64, count: i64) {
+    let f = __mem.load_i64(__cpu.thread_ptr(), RT_CUR_FIBER)
+    if f != 0 {
+        let base = __mem.load_i64(f, 112)
+        let n = __mem.load_i64(f, 120)
+        var woke: i64 = 0
+        var i: i64 = 0
+        while i < n && woke < count {
+            let fi = base + i * FIBER_STRUCT_SZ
+            let sl = __mem.load_i64(fi, 56)
+            if (sl == 2 || sl == 3) && __mem.load_i64(fi, 104) == addr {
+                __mem.store_i64(fi, 104, 0)
+                __mem.store_i64(fi, 56, 0)
+                woke += 1
+            }
+            i += 1
+        }
+        return
+    }
+    let _ = os_futex_wake(addr, count)
+}
+
 // --- 9b. 3-State Futex Mutex (8B: `[0]=state`, 0=free, 1=locked, 2=contended) ---
 
 pub fn grace_mutex_new() -> i64 {
@@ -2231,17 +2340,19 @@ pub fn grace_mutex_lock(m: i64) {
     if m == 0 { return }
     // Fast 1-CAS uncontended acquire
     if __atomic.cas(m, 0, 1) != 0 { return }
-    var spin: i64 = 0
-    while spin < 32 {
-        __atomic.pause()
-        if __atomic.load(m) == 0 && __atomic.cas(m, 0, 1) != 0 {
-            return
+    if __mem.load_i64(__cpu.thread_ptr(), RT_CUR_FIBER) == 0 {
+        var spin: i64 = 0
+        while spin < 32 {
+            __atomic.pause()
+            if __atomic.load(m, 1) == 0 && __atomic.cas(m, 0, 1) != 0 {
+                return
+            }
+            spin += 1
         }
-        spin += 1
     }
-    // Slow contended path: mark state=2 and sleep on futex
+    // Slow contended path: mark state=2 and sleep
     while __atomic.xchg(m, 2) != 0 {
-        let _ = os_futex_wait(m, 2)
+        rt_sync_wait(m, 2)
     }
 }
 
@@ -2250,11 +2361,34 @@ pub fn grace_mutex_try_lock(m: i64) -> i64 {
     __atomic.cas(m, 0, 1)
 }
 
+pub fn grace_mutex_try_lock_ns(m: i64, timeout_ns: i64) -> i64 {
+    if m == 0 { return 0 }
+    if __atomic.cas(m, 0, 1) != 0 { return 1 }
+    if timeout_ns <= 0 { return 0 }
+    let deadline = rt_sync_deadline(timeout_ns)
+    if __mem.load_i64(__cpu.thread_ptr(), RT_CUR_FIBER) == 0 {
+        var spin: i64 = 0
+        while spin < 32 {
+            __atomic.pause()
+            if __atomic.load(m, 1) == 0 && __atomic.cas(m, 0, 1) != 0 {
+                return 1
+            }
+            spin += 1
+        }
+    }
+    while __atomic.xchg(m, 2) != 0 {
+        let rem = deadline - rt_sync_now_ns()
+        if rem <= 0 { return 0 }
+        let _ = rt_sync_wait_ns(m, 2, rem)
+    }
+    1
+}
+
 pub fn grace_mutex_unlock(m: i64) {
     if m == 0 { return }
     let old = __atomic.xchg(m, 0)
     if old == 2 {
-        let _ = os_futex_wake(m, 1)
+        rt_sync_wake(m, 1)
     }
 }
 
@@ -2262,79 +2396,229 @@ pub fn grace_mutex_free(m: i64) {
     grace_free(m)
 }
 
-// --- 9c. Writer-Fair Futex RwLock (24B: `[0]=state, [8]=writer_seq, [16]=writer_waiters`) ---
-// State bits (all within low 32 bits for the OS wait primitive):
-//   bits 0..29 (`0x3FFFFFFF`): active reader count
+// --- 9c. Writer-Fair Zero-Syscall-Fast-Path Futex RwLock ---
+// Inline 24B layout: `[0]=state, [8]=writer_seq, [16]=writer_waiters`
+// State bits (all within low 32 bits for 32-bit OS wait primitives):
+//   bits 0..28 (`0x1FFFFFFF`): active reader count (up to 536,870,911 readers)
+//   bit 29     (`0x20000000`): reader waiting (sleeping on `state`)
 //   bit 30     (`0x40000000`): active exclusive writer
-//   bit 31     (`0x80000000`): writer waiting (blocks new readers to prevent starvation)
+//   bit 31     (`0x80000000`): writer waiting (blocks new readers for writer fairness)
 
-const RW_READER_MASK: i64 = 0x3FFFFFFF
-const RW_WRITER_BIT:  i64 = 0x40000000
-const RW_WAIT_BIT:    i64 = 0x80000000
+const RW_READER_MASK:     i64 = 0x1FFFFFFF
+const RW_READER_WAIT_BIT: i64 = 0x20000000
+const RW_WRITER_BIT:      i64 = 0x40000000
+const RW_WRITER_WAIT_BIT: i64 = 0x80000000
 
 pub fn grace_rwlock_new() -> i64 {
     grace_calloc(1, 24)
 }
 
+pub fn grace_rwlock_try_read_lock(rw: i64) -> i64 {
+    if rw == 0 { return 0 }
+    while true {
+        let s = __atomic.load(rw, 1)
+        if (s & (RW_WRITER_BIT | RW_WRITER_WAIT_BIT)) != 0 || (s & RW_READER_MASK) >= RW_READER_MASK {
+            return 0
+        }
+        if __atomic.cas(rw, s, s + 1) != 0 { return 1 }
+    }
+    0
+}
+
 pub fn grace_rwlock_read_lock(rw: i64) {
     if rw == 0 { return }
+    var spin: i64 = 0
+    let can_spin = __mem.load_i64(__cpu.thread_ptr(), RT_CUR_FIBER) == 0
     while true {
-        let s = __atomic.load(rw)
-        if (s & (RW_WRITER_BIT | RW_WAIT_BIT)) == 0 && (s & RW_READER_MASK) < RW_READER_MASK {
+        let s = __atomic.load(rw, 1)
+        if (s & (RW_WRITER_BIT | RW_WRITER_WAIT_BIT)) == 0 && (s & RW_READER_MASK) < RW_READER_MASK {
             if __atomic.cas(rw, s, s + 1) != 0 { return }
+        } else if can_spin && spin < 32 {
+            __atomic.pause()
+            spin += 1
         } else {
-            let _ = os_futex_wait(rw, s)
+            if (s & RW_READER_WAIT_BIT) == 0 {
+                if __atomic.cas(rw, s, s | RW_READER_WAIT_BIT) == 0 {
+                    continue
+                }
+            }
+            let s2 = __atomic.load(rw, 2)
+            if (s2 & (RW_WRITER_BIT | RW_WRITER_WAIT_BIT)) == 0 && (s2 & RW_READER_MASK) < RW_READER_MASK {
+                continue
+            }
+            rt_sync_wait(rw, s2)
+            spin = 0
         }
     }
+}
+
+pub fn grace_rwlock_try_read_lock_ns(rw: i64, timeout_ns: i64) -> i64 {
+    if rw == 0 { return 0 }
+    if grace_rwlock_try_read_lock(rw) != 0 { return 1 }
+    if timeout_ns <= 0 { return 0 }
+    let deadline = rt_sync_deadline(timeout_ns)
+    while true {
+        let s = __atomic.load(rw, 1)
+        if (s & (RW_WRITER_BIT | RW_WRITER_WAIT_BIT)) == 0 && (s & RW_READER_MASK) < RW_READER_MASK {
+            if __atomic.cas(rw, s, s + 1) != 0 { return 1 }
+        } else {
+            let rem = deadline - rt_sync_now_ns()
+            if rem <= 0 { return 0 }
+            if (s & RW_READER_WAIT_BIT) == 0 {
+                if __atomic.cas(rw, s, s | RW_READER_WAIT_BIT) == 0 {
+                    continue
+                }
+            }
+            let s2 = __atomic.load(rw, 2)
+            if (s2 & (RW_WRITER_BIT | RW_WRITER_WAIT_BIT)) == 0 && (s2 & RW_READER_MASK) < RW_READER_MASK {
+                continue
+            }
+            let _ = rt_sync_wait_ns(rw, s2, rem)
+        }
+    }
+    0
 }
 
 pub fn grace_rwlock_read_unlock(rw: i64) {
     if rw == 0 { return }
     let old = __atomic.xadd(rw, -1)
-    if (old & RW_READER_MASK) == 1 && (old & RW_WAIT_BIT) != 0 {
+    if (old & RW_READER_MASK) == 1 && (old & RW_WRITER_WAIT_BIT) != 0 {
         let _ = __atomic.xadd(rw + 8, 1)
-        let _ = os_futex_wake(rw + 8, 1)
+        rt_sync_wake(rw + 8, 1)
     }
+}
+
+pub fn grace_rwlock_try_write_lock(rw: i64) -> i64 {
+    if rw == 0 { return 0 }
+    __atomic.cas(rw, 0, RW_WRITER_BIT)
 }
 
 pub fn grace_rwlock_write_lock(rw: i64) {
     if rw == 0 { return }
     if __atomic.cas(rw, 0, RW_WRITER_BIT) != 0 { return }
+    if __mem.load_i64(__cpu.thread_ptr(), RT_CUR_FIBER) == 0 {
+        var spin: i64 = 0
+        while spin < 32 {
+            __atomic.pause()
+            if __atomic.load(rw, 1) == 0 && __atomic.cas(rw, 0, RW_WRITER_BIT) != 0 {
+                return
+            }
+            spin += 1
+        }
+    }
     let _ = __atomic.xadd(rw + 16, 1)
     while true {
-        let seq = __atomic.load(rw + 8)
-        let s = __atomic.load(rw)
+        let seq = __atomic.load(rw + 8, 2)
+        let s = __atomic.load(rw, 2)
         if (s & (RW_WRITER_BIT | RW_READER_MASK)) == 0 {
-            if __atomic.cas(rw, s, RW_WRITER_BIT | RW_WAIT_BIT) != 0 {
+            let want = RW_WRITER_BIT | (s & (RW_READER_WAIT_BIT | RW_WRITER_WAIT_BIT))
+            if __atomic.cas(rw, s, want) != 0 {
                 let _ = __atomic.xadd(rw + 16, -1)
                 return
             }
         } else {
-            if (s & RW_WAIT_BIT) == 0 {
-                if __atomic.cas(rw, s, s | RW_WAIT_BIT) == 0 {
+            if (s & RW_WRITER_WAIT_BIT) == 0 {
+                if __atomic.cas(rw, s, s | RW_WRITER_WAIT_BIT) == 0 {
                     continue
                 }
             }
-            let s2 = __atomic.load(rw)
+            let s2 = __atomic.load(rw, 2)
             if (s2 & (RW_WRITER_BIT | RW_READER_MASK)) == 0 {
                 continue
             }
-            let _ = os_futex_wait(rw + 8, seq)
+            rt_sync_wait(rw + 8, seq)
         }
     }
 }
 
+pub fn grace_rwlock_try_write_lock_ns(rw: i64, timeout_ns: i64) -> i64 {
+    if rw == 0 { return 0 }
+    if __atomic.cas(rw, 0, RW_WRITER_BIT) != 0 { return 1 }
+    if timeout_ns <= 0 { return 0 }
+    let deadline = rt_sync_deadline(timeout_ns)
+    let _ = __atomic.xadd(rw + 16, 1)
+    while true {
+        let seq = __atomic.load(rw + 8, 2)
+        let s = __atomic.load(rw, 2)
+        if (s & (RW_WRITER_BIT | RW_READER_MASK)) == 0 {
+            let want = RW_WRITER_BIT | (s & (RW_READER_WAIT_BIT | RW_WRITER_WAIT_BIT))
+            if __atomic.cas(rw, s, want) != 0 {
+                let _ = __atomic.xadd(rw + 16, -1)
+                return 1
+            }
+        } else {
+            let rem = deadline - rt_sync_now_ns()
+            if rem <= 0 {
+                if __atomic.xadd(rw + 16, -1) == 1 {
+                    while true {
+                        let st = __atomic.load(rw, 2)
+                        if (st & RW_WRITER_WAIT_BIT) == 0 || __atomic.load(rw + 16, 2) > 0 { break }
+                        let clear_mask = if (st & RW_WRITER_BIT) == 0 { RW_WRITER_WAIT_BIT | RW_READER_WAIT_BIT } else { RW_WRITER_WAIT_BIT }
+                        let next = st & (0xFFFFFFFF ^ clear_mask)
+                        if __atomic.cas(rw, st, next) != 0 {
+                            if (st & RW_WRITER_BIT) == 0 && (st & RW_READER_WAIT_BIT) != 0 {
+                                rt_sync_wake(rw, 0x7FFFFFFF)
+                            }
+                            break
+                        }
+                    }
+                }
+                return 0
+            }
+            if (s & RW_WRITER_WAIT_BIT) == 0 {
+                if __atomic.cas(rw, s, s | RW_WRITER_WAIT_BIT) == 0 {
+                    continue
+                }
+            }
+            let s2 = __atomic.load(rw, 2)
+            if (s2 & (RW_WRITER_BIT | RW_READER_MASK)) == 0 {
+                continue
+            }
+            let _ = rt_sync_wait_ns(rw + 8, seq, rem)
+        }
+    }
+    0
+}
+
 pub fn grace_rwlock_write_unlock(rw: i64) {
     if rw == 0 { return }
-    if __atomic.load(rw + 16) > 0 {
-        __atomic.store(rw, RW_WAIT_BIT)
+    // Fast uncontended release: 1 CAS, zero syscalls!
+    if __atomic.cas(rw, RW_WRITER_BIT, 0) != 0 { return }
+    if __atomic.load(rw + 16, 2) > 0 {
+        while true {
+            let s = __atomic.load(rw, 1)
+            let next = (s & RW_READER_WAIT_BIT) | RW_WRITER_WAIT_BIT
+            if __atomic.cas(rw, s, next) != 0 { break }
+        }
         let _ = __atomic.xadd(rw + 8, 1)
-        let _ = os_futex_wake(rw + 8, 1)
-    } else {
-        __atomic.store(rw, 0)
+        rt_sync_wake(rw + 8, 1)
+        return
+    }
+    let old = __atomic.xchg(rw, 0)
+    if (old & RW_WRITER_WAIT_BIT) != 0 {
         let _ = __atomic.xadd(rw + 8, 1)
-        let _ = os_futex_wake(rw + 8, 1)
-        let _ = os_futex_wake(rw, 0x7FFFFFFF)
+        rt_sync_wake(rw + 8, 1)
+    }
+    if (old & RW_READER_WAIT_BIT) != 0 {
+        rt_sync_wake(rw, 0x7FFFFFFF)
+    }
+}
+
+/// Atomically downgrades an active exclusive write lock into a shared read lock.
+pub fn grace_rwlock_downgrade(rw: i64) {
+    if rw == 0 { return }
+    if __atomic.cas(rw, RW_WRITER_BIT, 1) != 0 { return }
+    if __atomic.load(rw + 16, 2) > 0 {
+        while true {
+            let s = __atomic.load(rw, 1)
+            let next = (s & (RW_READER_WAIT_BIT | RW_WRITER_WAIT_BIT)) | 1
+            if __atomic.cas(rw, s, next) != 0 { break }
+        }
+        return
+    }
+    let old = __atomic.xchg(rw, 1)
+    if (old & RW_READER_WAIT_BIT) != 0 {
+        rt_sync_wake(rw, 0x7FFFFFFF)
     }
 }
 
@@ -2342,30 +2626,50 @@ pub fn grace_rwlock_free(rw: i64) {
     grace_free(rw)
 }
 
-// --- 9d. Futex Condvar (8B: `[0]=seq`) ---
+// --- 9d. Waiter-Tracked Futex Condvar (16B: `[0]=seq, [8]=waiters`) ---
 
 pub fn grace_condvar_new() -> i64 {
-    grace_calloc(1, 8)
+    grace_calloc(1, 16)
 }
 
 pub fn grace_condvar_wait(cv: i64, mu: i64) {
     if cv == 0 || mu == 0 { return }
-    let seq = __atomic.load(cv)
+    let _ = __atomic.xadd(cv + 8, 1)
+    let seq = __atomic.load(cv, 2)
     grace_mutex_unlock(mu)
-    let _ = os_futex_wait(cv, seq)
+    rt_sync_wait(cv, seq)
+    let _ = __atomic.xadd(cv + 8, -1)
     grace_mutex_lock(mu)
+}
+
+/// Waits up to `timeout_ns` nanoseconds, releasing `mu` while sleeping and
+/// reacquiring it before returning. Returns `1` on timeout, `0` otherwise.
+pub fn grace_condvar_wait_ns(cv: i64, mu: i64, timeout_ns: i64) -> i64 {
+    if cv == 0 || mu == 0 { return 1 }
+    if timeout_ns <= 0 { return 1 }
+    let _ = __atomic.xadd(cv + 8, 1)
+    let seq = __atomic.load(cv, 2)
+    grace_mutex_unlock(mu)
+    let timed_out = rt_sync_wait_ns(cv, seq, timeout_ns)
+    let _ = __atomic.xadd(cv + 8, -1)
+    grace_mutex_lock(mu)
+    timed_out
 }
 
 pub fn grace_condvar_notify_one(cv: i64) {
     if cv == 0 { return }
     let _ = __atomic.xadd(cv, 1)
-    let _ = os_futex_wake(cv, 1)
+    if __atomic.load(cv + 8, 2) > 0 {
+        rt_sync_wake(cv, 1)
+    }
 }
 
 pub fn grace_condvar_notify_all(cv: i64) {
     if cv == 0 { return }
     let _ = __atomic.xadd(cv, 1)
-    let _ = os_futex_wake(cv, 0x7FFFFFFF)
+    if __atomic.load(cv + 8, 2) > 0 {
+        rt_sync_wake(cv, 0x7FFFFFFF)
+    }
 }
 
 pub fn grace_condvar_free(cv: i64) {
@@ -2385,17 +2689,17 @@ pub fn grace_barrier_new(count: i64) -> i64 {
 /// Blocks until `count` threads arrive. Returns `1` to the single leader thread, `0` to others.
 pub fn grace_barrier_wait(bar: i64) -> i64 {
     if bar == 0 { return 0 }
-    let g = __atomic.load(bar + 16)
+    let g = __atomic.load(bar + 16, 2)
     let cnt = __mem.load_i64(bar, 0)
     let prev = __atomic.xadd(bar + 8, 1)
     if prev + 1 == cnt {
-        __atomic.store(bar + 8, 0)
+        __atomic.store(bar + 8, 0, 3)
         let _ = __atomic.xadd(bar + 16, 1)
-        let _ = os_futex_wake(bar + 16, 0x7FFFFFFF)
+        rt_sync_wake(bar + 16, 0x7FFFFFFF)
         return 1
     }
-    while __atomic.load(bar + 16) == g {
-        let _ = os_futex_wait(bar + 16, g)
+    while __atomic.load(bar + 16, 2) == g {
+        rt_sync_wait(bar + 16, g)
     }
     0
 }
@@ -2410,19 +2714,24 @@ pub fn grace_once_new() -> i64 {
     grace_calloc(1, 8)
 }
 
+pub fn grace_once_is_completed(once: i64) -> i64 {
+    if once == 0 { return 0 }
+    if __atomic.load(once, 2) == 2 { 1 } else { 0 }
+}
+
 pub fn grace_once_call_once(once: i64, closure_ptr: i64) {
     if once == 0 { return }
-    if __atomic.load(once) == 2 { return }
+    if __atomic.load(once, 2) == 2 { return }
     if __atomic.cas(once, 0, 1) != 0 {
         if closure_ptr != 0 {
             let _ = __mem.call_closure0(closure_ptr)
         }
-        __atomic.store(once, 2)
-        let _ = os_futex_wake(once, 0x7FFFFFFF)
+        __atomic.store(once, 2, 3)
+        rt_sync_wake(once, 0x7FFFFFFF)
         return
     }
-    while __atomic.load(once) != 2 {
-        let _ = os_futex_wait(once, 1)
+    while __atomic.load(once, 2) != 2 {
+        rt_sync_wait(once, 1)
     }
 }
 
@@ -2436,31 +2745,63 @@ pub fn grace_semaphore_new(initial: i64) -> i64 {
     let s = grace_calloc(1, 16)
     var init: i64 = initial
     if init < 0 { init = 0 }
-    __atomic.store(s, init)
+    __atomic.store(s, init, 3)
     s
+}
+
+pub fn grace_semaphore_try_acquire(sem: i64) -> i64 {
+    if sem == 0 { return 0 }
+    while true {
+        let c = __atomic.load(sem, 2)
+        if c <= 0 { return 0 }
+        if __atomic.cas(sem, c, c - 1) != 0 { return 1 }
+    }
+    0
 }
 
 pub fn grace_semaphore_acquire(sem: i64) {
     if sem == 0 { return }
     while true {
-        let c = __atomic.load(sem)
+        let c = __atomic.load(sem, 2)
         if c > 0 {
             if __atomic.cas(sem, c, c - 1) != 0 { return }
         } else {
             let _ = __atomic.xadd(sem + 8, 1)
-            if __atomic.load(sem) == 0 {
-                let _ = os_futex_wait(sem, 0)
+            if __atomic.load(sem, 2) == 0 {
+                rt_sync_wait(sem, 0)
             }
             let _ = __atomic.xadd(sem + 8, -1)
         }
     }
 }
 
+pub fn grace_semaphore_try_acquire_ns(sem: i64, timeout_ns: i64) -> i64 {
+    if sem == 0 { return 0 }
+    if grace_semaphore_try_acquire(sem) != 0 { return 1 }
+    if timeout_ns <= 0 { return 0 }
+    let deadline = rt_sync_deadline(timeout_ns)
+    while true {
+        let c = __atomic.load(sem, 2)
+        if c > 0 {
+            if __atomic.cas(sem, c, c - 1) != 0 { return 1 }
+        } else {
+            let rem = deadline - rt_sync_now_ns()
+            if rem <= 0 { return 0 }
+            let _ = __atomic.xadd(sem + 8, 1)
+            if __atomic.load(sem, 2) == 0 {
+                let _ = rt_sync_wait_ns(sem, 0, rem)
+            }
+            let _ = __atomic.xadd(sem + 8, -1)
+        }
+    }
+    0
+}
+
 pub fn grace_semaphore_release(sem: i64) {
     if sem == 0 { return }
     let _ = __atomic.xadd(sem, 1)
-    if __atomic.load(sem + 8) > 0 {
-        let _ = os_futex_wake(sem, 1)
+    if __atomic.load(sem + 8, 2) > 0 {
+        rt_sync_wake(sem, 1)
     }
 }
 
@@ -2469,7 +2810,7 @@ pub fn grace_semaphore_free(sem: i64) {
 }
 
 // --- 9h. Bounded Futex-Notified MPMC Ring Channel ---
-// GraceChannel (72B):
+// GraceChannel (88B):
 //   [0]  buf           (i64* ring buffer)
 //   [8]  cap           (capacity >= 1)
 //   [16] head          (consumer index)
@@ -2477,10 +2818,10 @@ pub fn grace_semaphore_free(sem: i64) {
 //   [32] len           (atomic item count)
 //   [40] closed        (0=open, 1=closed)
 //   [48] mu            (inline 8B 3-state futex mutex)
-//   [56] not_empty_cv  (inline 8B futex condvar seq)
-//   [64] not_full_cv   (inline 8B futex condvar seq)
+//   [56] not_empty_cv  (inline 16B waiter-tracked futex condvar)
+//   [72] not_full_cv   (inline 16B waiter-tracked futex condvar)
 
-const GRACE_CHANNEL_SZ: i64 = 72
+const GRACE_CHANNEL_SZ: i64 = 88
 
 pub fn grace_channel_new(cap: i64) -> i64 {
     var c: i64 = cap
@@ -2496,7 +2837,7 @@ pub fn grace_channel_send(ch: i64, val: i64) -> i64 {
     if ch == 0 { return 0 }
     let mu = ch + 48
     let not_empty = ch + 56
-    let not_full = ch + 64
+    let not_full = ch + 72
     grace_mutex_lock(mu)
     let cap = __mem.load_i64(ch, 8)
     while __mem.load_i64(ch, 32) >= cap && __mem.load_i64(ch, 40) == 0 {
@@ -2512,7 +2853,42 @@ pub fn grace_channel_send(ch: i64, val: i64) -> i64 {
     var ntail: i64 = tail + 1
     if ntail >= cap { ntail = 0 }
     __mem.store_i64(ch, 24, ntail)
-    __atomic.store(ch + 32, __mem.load_i64(ch, 32) + 1)
+    __atomic.store(ch + 32, __mem.load_i64(ch, 32) + 1, 3)
+    grace_mutex_unlock(mu)
+    grace_condvar_notify_one(not_empty)
+    1
+}
+
+/// Sends `val` waiting up to `timeout_ns`. Returns `1` on success, `0` if closed or timed out.
+pub fn grace_channel_send_timeout_ns(ch: i64, val: i64, timeout_ns: i64) -> i64 {
+    if ch == 0 { return 0 }
+    if grace_channel_try_send(ch, val) != 0 { return 1 }
+    if timeout_ns <= 0 { return 0 }
+    let deadline = rt_sync_deadline(timeout_ns)
+    let mu = ch + 48
+    let not_empty = ch + 56
+    let not_full = ch + 72
+    grace_mutex_lock(mu)
+    let cap = __mem.load_i64(ch, 8)
+    while __mem.load_i64(ch, 32) >= cap && __mem.load_i64(ch, 40) == 0 {
+        let rem = deadline - rt_sync_now_ns()
+        if rem <= 0 {
+            grace_mutex_unlock(mu)
+            return 0
+        }
+        let _ = grace_condvar_wait_ns(not_full, mu, rem)
+    }
+    if __mem.load_i64(ch, 40) != 0 {
+        grace_mutex_unlock(mu)
+        return 0
+    }
+    let buf = __mem.load_i64(ch, 0)
+    let tail = __mem.load_i64(ch, 24)
+    __mem.store_i64(buf, tail * 8, val)
+    var ntail: i64 = tail + 1
+    if ntail >= cap { ntail = 0 }
+    __mem.store_i64(ch, 24, ntail)
+    __atomic.store(ch + 32, __mem.load_i64(ch, 32) + 1, 3)
     grace_mutex_unlock(mu)
     grace_condvar_notify_one(not_empty)
     1
@@ -2535,7 +2911,7 @@ pub fn grace_channel_try_send(ch: i64, val: i64) -> i64 {
     var ntail: i64 = tail + 1
     if ntail >= cap { ntail = 0 }
     __mem.store_i64(ch, 24, ntail)
-    __atomic.store(ch + 32, __mem.load_i64(ch, 32) + 1)
+    __atomic.store(ch + 32, __mem.load_i64(ch, 32) + 1, 3)
     grace_mutex_unlock(mu)
     grace_condvar_notify_one(not_empty)
     1
@@ -2559,11 +2935,50 @@ pub fn grace_channel_try_recv(ch: i64, out_val_ptr: i64) -> i64 {
     rt_channel_receive(ch, out_val_ptr, false)
 }
 
+/// Waits up to `timeout_ns` for a message. Returns 1 on success, 0 if closed/drained or timed out.
+pub fn grace_channel_recv_timeout_into(ch: i64, out_val_ptr: i64, timeout_ns: i64) -> i64 {
+    if ch == 0 { return 0 }
+    if rt_channel_receive(ch, out_val_ptr, false) != 0 { return 1 }
+    if timeout_ns <= 0 { return 0 }
+    let deadline = rt_sync_deadline(timeout_ns)
+    let mu = ch + 48
+    let not_empty = ch + 56
+    let not_full = ch + 72
+    grace_mutex_lock(mu)
+    while __mem.load_i64(ch, 32) == 0 && __mem.load_i64(ch, 40) == 0 {
+        let rem = deadline - rt_sync_now_ns()
+        if rem <= 0 {
+            grace_mutex_unlock(mu)
+            return 0
+        }
+        let _ = grace_condvar_wait_ns(not_empty, mu, rem)
+    }
+    let len = __mem.load_i64(ch, 32)
+    if len == 0 {
+        grace_mutex_unlock(mu)
+        return 0
+    }
+    let buf = __mem.load_i64(ch, 0)
+    let cap = __mem.load_i64(ch, 8)
+    let head = __mem.load_i64(ch, 16)
+    let val = __mem.load_i64(buf, head * 8)
+    var nhead: i64 = head + 1
+    if nhead >= cap { nhead = 0 }
+    __mem.store_i64(ch, 16, nhead)
+    __atomic.store(ch + 32, len - 1, 3)
+    grace_mutex_unlock(mu)
+    grace_condvar_notify_one(not_full)
+    if out_val_ptr != 0 {
+        __mem.store_i64(out_val_ptr, 0, val)
+    }
+    1
+}
+
 fn rt_channel_receive(ch: i64, out_val_ptr: i64, wait: bool) -> i64 {
     if ch == 0 { return 0 }
     let mu = ch + 48
     let not_empty = ch + 56
-    let not_full = ch + 64
+    let not_full = ch + 72
     grace_mutex_lock(mu)
     while wait && __mem.load_i64(ch, 32) == 0 && __mem.load_i64(ch, 40) == 0 {
         grace_condvar_wait(not_empty, mu)
@@ -2580,7 +2995,7 @@ fn rt_channel_receive(ch: i64, out_val_ptr: i64, wait: bool) -> i64 {
     var nhead: i64 = head + 1
     if nhead >= cap { nhead = 0 }
     __mem.store_i64(ch, 16, nhead)
-    __atomic.store(ch + 32, len - 1)
+    __atomic.store(ch + 32, len - 1, 3)
     grace_mutex_unlock(mu)
     grace_condvar_notify_one(not_full)
     if out_val_ptr != 0 {
@@ -2593,15 +3008,25 @@ pub fn grace_channel_close(ch: i64) {
     if ch == 0 { return }
     let mu = ch + 48
     grace_mutex_lock(mu)
-    __mem.store_i64(ch, 40, 1)
+    __atomic.store(ch + 40, 1, 3)
     grace_mutex_unlock(mu)
     grace_condvar_notify_all(ch + 56)
-    grace_condvar_notify_all(ch + 64)
+    grace_condvar_notify_all(ch + 72)
 }
 
 pub fn grace_channel_len(ch: i64) -> i64 {
     if ch == 0 { return 0 }
-    __atomic.load(ch + 32)
+    __atomic.load(ch + 32, 2)
+}
+
+pub fn grace_channel_cap(ch: i64) -> i64 {
+    if ch == 0 { return 0 }
+    __mem.load_i64(ch, 8)
+}
+
+pub fn grace_channel_is_closed(ch: i64) -> i64 {
+    if ch == 0 { return 1 }
+    __atomic.load(ch + 40, 2)
 }
 
 pub fn grace_channel_free(ch: i64) {
@@ -2643,19 +3068,22 @@ pub fn grace_thread_join(thread: i64) -> i64 {
 // 10. Deterministic fibers with a guarded 64 KiB stack
 // ===========================================================================
 //
-// GraceFiber (104B):
-//   [0]  sp           (saved stack pointer for `__cpu.fiber_swap`)
-//   [8]  sched_sp_ptr (pointer to scheduler's saved stack pointer)
-//   [16] fn_ptr       (zero-argument closure entry point)
-//   [24] env_ptr      (captured environment)
-//   [32] wake_ns      (virtual wakeup timestamp)
-//   [40] result       (i64 return value)
-//   [48] done         (0 or 1)
-//   [56] sleeping     (0 or 1)
-//   [64] stack        (64 KiB mapping plus guard page)
-//   [72] saved cursors, error flag, and arena top (four words from TLS + 8)
+// GraceFiber (128B):
+//   [0]   sp           (saved stack pointer for `__cpu.fiber_swap`)
+//   [8]   sched_sp_ptr (pointer to scheduler's saved stack pointer)
+//   [16]  fn_ptr       (zero-argument closure entry point)
+//   [24]  env_ptr      (captured environment)
+//   [32]  wake_ns      (virtual wakeup timestamp)
+//   [40]  result       (i64 return value)
+//   [48]  done         (0 or 1)
+//   [56]  sleeping     (0=runnable, 1=timer sleep, 2=sync wait, 3=timed sync wait)
+//   [64]  stack        (64 KiB mapping plus guard page)
+//   [72]  saved cursors, error flag, and arena top (four words from TLS + 8)
+//   [104] wait_addr    (address of parked synchronization primitive, or 0)
+//   [112] sched_fibers (base pointer of active scheduler fiber array)
+//   [120] sched_count  (number of fibers in active scheduler array)
 
-const FIBER_STRUCT_SZ:   i64 = 104
+const FIBER_STRUCT_SZ:   i64 = 128
 const FIBER_STACK_BYTES: i64 = 65536 // 64 KiB
 const FIBER_INIT_ZERO:   i64 = 160   // Covers x64 (64B) and ARM64 (160B) os_fiber_init frames
 
@@ -2678,7 +3106,7 @@ fn rt_fiber_pool_lock() {
 
 @inline
 fn rt_fiber_pool_unlock() {
-    __atomic.store(__mem.addr_of(g_fiber_pool_lock), 0)
+    __atomic.store(__mem.addr_of(g_fiber_pool_lock), 0, 3)
 }
 
 fn rt_fiber_take_stack() -> i64 {
@@ -2789,7 +3217,7 @@ fn rt_fiber_trampoline() {
     __cpu.fiber_swap(f, sched_sp)
 }
 
-fn rt_fiber_init(f: i64, sched_sp_ptr: i64, closure: i64, now_ns: i64) {
+fn rt_fiber_init(f: i64, sched_sp_ptr: i64, closure: i64, now_ns: i64, sched_fibers: i64, sched_count: i64) {
     let stack = rt_fiber_take_stack()
     let top = stack + OS_PAGE_SIZE + FIBER_STACK_BYTES
     __mem.memset(top - FIBER_INIT_ZERO, 0, FIBER_INIT_ZERO)
@@ -2813,6 +3241,9 @@ fn rt_fiber_init(f: i64, sched_sp_ptr: i64, closure: i64, now_ns: i64) {
     __mem.store_i64(f, 80, 0)
     __mem.store_i64(f, 88, 0)
     __mem.store_i64(f, 96, 0)
+    __mem.store_i64(f, 104, 0)
+    __mem.store_i64(f, 112, sched_fibers)
+    __mem.store_i64(f, 120, sched_count)
 }
 
 /// Deterministically races two closures `fn0` and `fn1` in virtual time,
@@ -2827,8 +3258,8 @@ pub fn grace_sim_race2(fn0: i64, fn1: i64) -> i64 {
     let now_ns = __mem.load_i64(tls, RT_SIM_NOW)
     let f0 = fibers
     let f1 = fibers + FIBER_STRUCT_SZ
-    rt_fiber_init(f0, sched_sp_ptr, fn0, now_ns)
-    rt_fiber_init(f1, sched_sp_ptr, fn1, now_ns)
+    rt_fiber_init(f0, sched_sp_ptr, fn0, now_ns, fibers, 2)
+    rt_fiber_init(f1, sched_sp_ptr, fn1, now_ns, fibers, 2)
 
     let prev_fiber = __mem.load_i64(tls, RT_CUR_FIBER)
     var winner_val: i64 = 0
@@ -2855,10 +3286,31 @@ pub fn grace_sim_race2(fn0: i64, fn1: i64) -> i64 {
         }
         if finished != 0 { break }
         if stepped == 0 {
-            let w0 = __mem.load_i64(f0, 32)
-            let w1 = __mem.load_i64(f1, 32)
-            let best = if w0 <= w1 { f0 } else { f1 }
-            __mem.store_i64(tls, RT_SIM_NOW, __mem.load_i64(best, 32))
+            var best: i64 = 0
+            var best_w: i64 = 0
+            var j: i64 = 0
+            while j < 2 {
+                let fj = fibers + j * FIBER_STRUCT_SZ
+                let sl = __mem.load_i64(fj, 56)
+                if __mem.load_i64(fj, 48) == 0 && (sl == 1 || sl == 3) {
+                    let wj = __mem.load_i64(fj, 32)
+                    if best == 0 || wj < best_w {
+                        best = fj
+                        best_w = wj
+                    }
+                }
+                j += 1
+            }
+            if best == 0 {
+                __mem.store_i64(tls, RT_CUR_FIBER, prev_fiber)
+                rt_copy32(tls + RT_ARENA_CUR, caller)
+                rt_fiber_drop(f0)
+                rt_fiber_drop(f1)
+                grace_trap(__mem.ptr_of("deadlock"), __mem.ptr_of("all simulated fibers blocked on synchronization"))
+            }
+            if best_w > __mem.load_i64(tls, RT_SIM_NOW) {
+                __mem.store_i64(tls, RT_SIM_NOW, best_w)
+            }
             __mem.store_i64(best, 56, 0)
         }
     }

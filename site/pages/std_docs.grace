@@ -67,7 +67,6 @@ pub fn std_md(idx: i64) -> str {
     if slug == "sse" { return include_str("docs/std/sse.md") }
     if slug == "str" { return include_str("docs/std/str.md") }
     if slug == "sync" { return include_str("docs/std/sync.md") }
-    if slug == "sync_ext" { return include_str("docs/std/sync_ext.md") }
     if slug == "sys" { return include_str("docs/std/sys.md") }
     if slug == "test" { return include_str("docs/std/test.md") }
     if slug == "thread" { return include_str("docs/std/thread.md") }

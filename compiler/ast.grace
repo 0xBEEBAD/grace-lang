@@ -52,6 +52,7 @@ pub const FN_SERVER: i64     = 1024
 pub const FN_HAS_REQ: i64    = 2048
 pub const FN_HAS_ENS: i64    = 4096
 pub const FN_ABORT: i64      = 8192
+pub const FN_CTL: i64        = 16384
 pub const FN_VARIADIC: i64   = 16384
 
 // Struct flags (bitmask in NK_STRUCT.i0; bit 0 remains is_pub)
@@ -510,6 +511,10 @@ pub static mut g_mod_var_enum: StrMap     = 0 // legacy (unused internally)
 static mut g_mod_sym_i: HashMap           = 0 // (mid << 32) | sym -> (node_id << 1) | is_pub
 static mut g_mod_alias_i: HashMap         = 0 // (cur_mod << 32) | alias_sym -> target_mod
 static mut g_mod_imp_i: HashMap           = 0 // (cur_mod << 32) | local_sym -> (src_mod << 32) | orig_sym
+pub static mut g_mod_alias_cur: Vec       = 0 // flat list of cur_mod for each alias
+pub static mut g_mod_alias_tgt: Vec       = 0 // flat list of target_mod for each alias
+pub static mut g_mod_imp_src: Vec         = 0 // flat list of src_mod for each sym import
+pub static mut g_mod_imp_sym: Vec         = 0 // flat list of orig_sym for each sym import
 static mut g_mod_var_i: HashMap           = 0 // (mid << 32) | var_sym -> enum_node_id
 static mut g_mod_mangle_i: HashMap        = 0 // (mid << 32) | name_sym -> mangled_sym_id
 
@@ -1177,7 +1182,6 @@ pub fn sym_init() {
     let _ = sym_add_flag("Cli", SYMF_MOD_OWNED_RT)
     let _ = sym_add_flag("Rng", SYMF_MOD_OWNED_RT)
     let _ = sym_add_flag("AtomicI64", SYMF_MOD_OWNED_RT)
-    let _ = sym_add_flag("Mutex", SYMF_MOD_OWNED_RT)
     let _ = sym_add_flag("EventLoop", SYMF_MOD_OWNED_RT)
 
     // Built-in ambient namespaces / prelude symbols
@@ -1508,6 +1512,10 @@ pub fn ast_init() {
         g_mod_sym_i.clear()
         g_mod_alias_i.clear()
         g_mod_imp_i.clear()
+        g_mod_alias_cur.clear()
+        g_mod_alias_tgt.clear()
+        g_mod_imp_src.clear()
+        g_mod_imp_sym.clear()
         g_mod_var_i.clear()
         g_mod_mangle_i.clear()
         g_gmeta_fn_ret_lk.clear()
@@ -1635,6 +1643,10 @@ pub fn ast_init() {
     g_mod_sym_i           = HashMap.with_capacity(2048)
     g_mod_alias_i         = HashMap.with_capacity(256)
     g_mod_imp_i           = HashMap.with_capacity(2048)
+    g_mod_alias_cur       = Vec.with_capacity(128)
+    g_mod_alias_tgt       = Vec.with_capacity(128)
+    g_mod_imp_src         = Vec.with_capacity(512)
+    g_mod_imp_sym         = Vec.with_capacity(512)
     g_mod_var_i           = HashMap.with_capacity(256)
     g_mod_mangle_i        = HashMap.with_capacity(2048)
     g_ast_tail_fns        = HashMap.with_capacity(16)
@@ -2045,6 +2057,8 @@ pub fn mod_register_def(mid: i64, name: str, node_id: i64, is_pub: i64) {
 
 pub fn mod_add_alias_sym(cur_mod: i64, alias_sym: i64, target_mod: i64) {
     g_mod_alias_i.insert((cur_mod << 32) | (alias_sym & 0xFFFFFFFF), target_mod)
+    g_mod_alias_cur.push(cur_mod)
+    g_mod_alias_tgt.push(target_mod)
 }
 
 pub fn mod_add_alias(cur_mod: i64, alias: str, target_mod: i64) {
@@ -2056,6 +2070,8 @@ pub fn mod_add_sym_import_sym(cur_mod: i64, local_sym: i64, src_mod: i64, orig_s
     // Never overwrite a local definition in cur_mod
     if g_mod_sym_i.contains(k) { return }
     g_mod_imp_i.insert(k, (src_mod << 32) | (orig_sym & 0xFFFFFFFF))
+    g_mod_imp_src.push(src_mod)
+    g_mod_imp_sym.push(orig_sym)
 }
 
 pub fn mod_add_sym_import(cur_mod: i64, local_name: str, src_mod: i64, orig_name: str) {

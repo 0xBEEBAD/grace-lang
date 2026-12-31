@@ -2,7 +2,7 @@
 // cover storage owned by the native allocator and startup code.
 
 use std.thread
-use std.sync_ext.{Barrier}
+use std.sync.{Barrier}
 use std.rt_alloc
 use std.rt_str
 

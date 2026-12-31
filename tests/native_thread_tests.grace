@@ -2,9 +2,8 @@
 // Rendezvous points keep scheduling order irrelevant, even on one CPU.
 use std.thread
 use std.thread.{ThreadPool}
-use std.sync.{AtomicI64, Mutex}
-use std.sync_ext
-use std.sync_ext.{Barrier, Channel, Condvar, Once, RwLock, Semaphore}
+use std.sync
+use std.sync.{AtomicI64, Barrier, Channel, Condvar, Once, RawMutex, RawRwLock, RecvError, Semaphore}
 
 fn worker_id() -> i64 {
     thread.yield_now()
@@ -42,10 +41,10 @@ test "native spawn, function reference, captured result and scope join" {
 test "atomic bitwise fetch operations preserve high bits and return the old value" {
     let hi = 1 << 48
     let a = AtomicI64.new(hi + 3)
-    assert sync_ext.atomic_fetch_or(a, 4) == hi + 3
-    assert sync_ext.atomic_fetch_and(a, hi + 5) == hi + 7
-    assert sync_ext.atomic_fetch_xor(a, hi + 1) == hi + 5
-    assert sync_ext.atomic_swap(a, -1) == 4
+    assert sync.atomic_fetch_or(a, 4) == hi + 3
+    assert sync.atomic_fetch_and(a, hi + 5) == hi + 7
+    assert sync.atomic_fetch_xor(a, hi + 1) == hi + 5
+    assert sync.atomic_swap(a, -1) == 4
     assert a.load() == -1
 }
 
@@ -74,7 +73,7 @@ test "once publishes initialization and a reusable barrier elects one leader per
 }
 
 test "condition variable releases and reacquires its mutex across a broadcast" {
-    let mu = Mutex.new()
+    let mu = RawMutex.new()
     let cv = Condvar.new()
     let ready = Semaphore.new(0)
     var open = AtomicI64.new(0)
@@ -82,7 +81,7 @@ test "condition variable releases and reacquires its mutex across a broadcast" {
     let waiter = || {
         mu.lock()
         ready.release()
-        while open.load() == 0 { cv.wait(mu) }
+        while open.load() == 0 { cv.wait_raw(mu) }
         assert !mu.try_lock()
         let _ = resumed.fetch_add(1)
         cv.notify_one()
@@ -97,13 +96,13 @@ test "condition variable releases and reacquires its mutex across a broadcast" {
     mu.lock()
     open.store(1)
     cv.notify_all()
-    while resumed.load() < 2 { cv.wait(mu) }
+    while resumed.load() < 2 { cv.wait_raw(mu) }
     mu.unlock()
     assert a.join() + b.join() == 2
 }
 
 test "readers overlap and writers serialize a read-modify-write operation" {
-    let rw = RwLock.new()
+    let rw = RawRwLock.new()
     let ready = Semaphore.new(0)
     let release = Semaphore.new(0)
     rw.read_lock()
@@ -139,29 +138,35 @@ test "readers overlap and writers serialize a read-modify-write operation" {
 }
 
 test "bounded channel distinguishes zero from closure and drains in FIFO order" {
-    let ch = Channel.new(2)
-    var out = -5
-    assert !ch.try_recv(mut out)
-    assert out == -5
+    let ch = Channel[i64].new(2)
+    let empty_v = ch.try_recv() catch e => {
+        assert e == RecvError.Empty
+        -5
+    }
+    assert empty_v == -5
     assert ch.try_send(0)
     assert ch.try_send(-7)
     assert !ch.try_send(1)
     assert ch.len() == 2
-    assert ch.try_recv(mut out) && out == 0
+    let r0 = ch.try_recv() catch _ => -99
+    assert r0 == 0
     assert ch.send(0)
     ch.close()
     ch.close()
     assert !ch.send(4) && !ch.try_send(4)
-    assert ch.recv() == -7
-    assert ch.recv_into(mut out) && out == 0
-    out = 9
-    assert !ch.recv_into(mut out)
-    assert out == 9
+    assert ch.recv_or(99) == -7
+    let r1 = ch.recv() catch _ => -99
+    assert r1 == 0
+    let closed_v = ch.recv() catch e => {
+        assert e == RecvError.Closed
+        9
+    }
+    assert closed_v == 9
     assert ch.len() == 0
 }
 
 test "closing a full channel releases a sender without losing buffered data" {
-    let ch = Channel.new(1)
+    let ch = Channel[i64].new(1)
     let started = Semaphore.new(0)
     assert ch.send(7)
     var sender = thread.spawn(|| {
@@ -172,11 +177,11 @@ test "closing a full channel releases a sender without losing buffered data" {
     started.acquire()
     ch.close()
     assert sender.join() == 0
-    assert ch.recv() == 7
+    assert ch.recv_or(0) == 7
 }
 
 test "two producers and two consumers share a small ring through repeated wraparound" {
-    let ch = Channel.new(3)
+    let ch = Channel[i64].new(3)
     let produce = || {
         var i = 0
         while i < 1000 {
@@ -188,8 +193,8 @@ test "two producers and two consumers share a small ring through repeated wrapar
     let count = AtomicI64.new(0)
     let consume = || {
         var sum = 0
-        var item = 0
-        while ch.recv_into(mut item) {
+        while true {
+            let item = ch.recv() catch _ => break
             sum += item
             let _ = count.fetch_add(1)
         }

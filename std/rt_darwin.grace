@@ -33,6 +33,7 @@ const PROT_WRITE: i64 = 2
 const MAP_PRIVATE: i64 = 0x0002
 const MAP_ANON: i64 = 0x1000
 const EINTR: i64 = 4
+const ETIMEDOUT: i64 = 60
 const CLOCK_MONOTONIC: i64 = 6
 
 // Only the low 32 bits hold the result of a C int function.
@@ -120,6 +121,18 @@ const ULF_NO_ERRNO: i64 = 0x01000000
 pub fn os_futex_wait(ptr: i64, expected: i64) -> i64 {
     let op = UL_COMPARE_AND_WAIT | ULF_NO_ERRNO
     darwin_int(__ulock_wait(op, ptr, expected & 0xFFFFFFFF, 0))
+}
+
+/// Sleeps up to `timeout_ns` nanoseconds if `*(u32 *)ptr == expected`.
+/// Returns `1` if the wait timed out, `0` if woken/changed/interrupted.
+pub fn os_futex_wait_ns(ptr: i64, expected: i64, timeout_ns: i64) -> i64 {
+    if timeout_ns <= 0 { return 1 }
+    var us = (timeout_ns - 1) / 1000 + 1
+    if us > 0xFFFFFFFF { us = 0xFFFFFFFF }
+    let op = UL_COMPARE_AND_WAIT | ULF_NO_ERRNO
+    let rc = darwin_int(__ulock_wait(op, ptr, expected & 0xFFFFFFFF, us))
+    if rc == 0 - ETIMEDOUT { return 1 }
+    0
 }
 
 pub fn os_futex_wake(ptr: i64, count: i64) -> i64 {

@@ -77,7 +77,6 @@ pub const LK_UI_STYLE: i64         = 67
 pub const LK_UI_ROUTER: i64        = 68
 pub const LK_UI_ROUTE: i64         = 69
 pub const LK_UI_ROUTE_CTX: i64     = 70
-pub const LK_MUTEX: i64            = 71
 
 pub fn lk_is_bytes(k: i64) -> bool { k == LK_BYTES || k == LK_STACK_BYTES }
 pub fn lk_is_vec(k: i64) -> bool { k == LK_VEC || k == LK_STACK_VEC }
@@ -195,7 +194,6 @@ pub fn lk_from_type_name(name: str) -> i64 {
     if str.eq(name, "JsonDoc")     { return LK_JSON }
     if str.eq(name, "Rng")         { return LK_RNG }
     if str.eq(name, "AtomicI64")   { return LK_ATOMIC }
-    if str.eq(name, "Mutex")       { return LK_MUTEX }
     if str.eq(name, "JsonBuilder") { return LK_JSON_BUILDER }
     if str.eq(name, "Dict")        { return LK_DICT }
     if str.eq(name, "Regex")       { return LK_REGEX }
@@ -237,7 +235,6 @@ pub fn rt_static_ctor_kind(tname: str, mth: str) -> i64 {
     if str.eq(tname, "Response") && (str.eq(mth, "new") || str.eq(mth, "html") || str.eq(mth, "json") || str.eq(mth, "text") || str.eq(mth, "empty") || str.eq(mth, "redirect")) { return LK_HTTP_RESP }
     if str.eq(tname, "Rng") && str.eq(mth, "seeded") { return LK_RNG }
     if str.eq(tname, "AtomicI64") && str.eq(mth, "new") { return LK_ATOMIC }
-    if str.eq(tname, "Mutex") && str.eq(mth, "new") { return LK_MUTEX }
     if str.eq(tname, "EventLoop") && (str.eq(mth, "new") || str.eq(mth, "with_backend")) { return LK_EVENT_LOOP }
     if str.eq(tname, "App") && str.eq(mth, "new") { return LK_UI_APP }
     if str.eq(tname, "Signal") && (str.eq(mth, "new") || str.eq(mth, "from_f64") || str.eq(mth, "from_bool")) { return LK_UI_SIGNAL }

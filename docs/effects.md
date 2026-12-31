@@ -137,6 +137,8 @@ Because `task.Async` and `Clock` are algebraic effects, wrapping concurrent code
 
 - `task.race(a, b)` executes cooperative fibers natively at full `-O3` speed (no VM interpreter divergence!).
 - Virtual time (`Clock.now()`) jumps directly to the winning branch's duration (`10.ms` finishes in microseconds of real CPU time!).
+- Synchronization primitives in `std.sync` (`Mutex[T]`, `RwLock[T]`, `Condvar`, `Channel[T]`, `Semaphore`, `Barrier`, `Once`) route contended waits cooperatively through the fiber scheduler under `with task.deterministic(seed)`, advancing virtual time for timed waits and trapping cleanly on deadlock instead of blocking the OS thread.
+- Closure-scoped lock critical sections (`Mutex.with_lock`, `RwLock.read`, `RwLock.write`) statically reject suspending `ctl` operations such as `task.sleep` or user `ctl fn` effects (`error[cannot_suspend_under_lock]`).
 - Re-running with the same seed reproduces the exact same race interleaving every time — ideal for flaky-free distributed systems testing.
 
 ```grace

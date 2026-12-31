@@ -817,17 +817,27 @@ fn emit_memory(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: i64
 // ARMv8.1 LSE or helper calls. CAS returns a boolean or the previous value.
 fn emit_atomic(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, iid: i64) {
     let op = m.in_op[iid]
-    if op == MOP_FENCE { a64_emit(mut a, 0xD5033BBF); return }
+    let ord = m.in_sub[iid]
+    if op == MOP_FENCE {
+        if ord == 1 { return }
+        if ord == 2 { a64_emit(mut a, 0xD50339BF); return } // dmb ishld (acquire)
+        a64_emit(mut a, 0xD5033BBF) // dmb ish (release / acq_rel / seq_cst)
+        return
+    }
     if op == MOP_PAUSE { a64_emit(mut a, 0xD503203F); return }
     let dst = m.in_dst[iid]
     let d = destination(ra, dst, 7)
     let ptr = source(mut a, m, ra, f, m.in_a[iid], 4)
     let b = source(mut a, m, ra, f, m.in_b[iid], 5)
     if op == MOP_ATOMIC_STORE {
-        a64_rr(mut a, 0xC89FFC00, b, ptr)
+        if ord == 1 { a64_rr(mut a, 0xF9000000, b, ptr) } // relaxed: STR Xb, [Xptr]
+        else { a64_rr(mut a, 0xC89FFC00, b, ptr) }        // release / seq_cst: STLR Xb, [Xptr]
         return
     }
-    if op == MOP_ATOMIC_LOAD { a64_rr(mut a, 0xC8DFFC00, d, ptr) }
+    if op == MOP_ATOMIC_LOAD {
+        if ord == 1 { a64_rr(mut a, 0xF9400000, d, ptr) } // relaxed: LDR Xd, [Xptr]
+        else { a64_rr(mut a, 0xC8DFFC00, d, ptr) }        // acquire / seq_cst: LDAR Xd, [Xptr]
+    }
     else {
         let c = source(mut a, m, ra, f, m.in_c[iid], 6)
         let again = a64_label(mut a)

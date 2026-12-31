@@ -212,9 +212,9 @@ Grace separates **automatic memory cleanup** from **mandatory protocol completio
 - All owned containers (`Vec`, `Bytes`, `StrVec`, `StringBuilder`, `HashMap`, `Dict`, `JsonDoc`, `TomlDoc`, `YamlDoc`, `Regex`, `HttpServer`, etc.) and heap-owned strings are deterministically freed **immediately after their last use** — minimizing Peak RSS with zero GC pauses.
 - Non-escaping local `Vec` and `Bytes` headers are **stack-unboxed** (`alloca %GraceVec`), avoiding heap header allocation completely.
 
-### Enforced `must` Obligations
+### Enforced `must` Obligations & Thread-Safe Ownership
 
-Marking a function with `must fn` makes ignoring its return value a compile error (`error[unused_must]`):
+Marking a free function or instance method with `must fn` makes ignoring its return value a compile error (`error[unused_must]`). The standard library uses this on RAII lock guards (`Mutex.lock()`, `RwLock.read_lock()`, `RwLock.write_lock()`, `WriteGuard.downgrade()`) so a guard cannot be accidentally acquired and immediately dropped:
 
 ```grace
 must fn issue_token(seed: i64) -> i64 {
@@ -224,10 +224,12 @@ must fn issue_token(seed: i64) -> i64 {
 fn main() -> i64 {
     let tok = issue_token(42) // OK: bound and used
     assert tok != 0
-    // Calling `issue_token(42)` as a bare statement fails with `error[unused_must]`!
+    // Calling `issue_token(42)` or `mu.lock()` as a bare statement fails with `error[unused_must]`!
     0
 }
 ```
+
+For concurrent programs, `Shared[T]` provides ordinary affine `Drop` atomic reference counting (`Shared[Mutex[T]]`, `Shared[RwLock[T]]`), while `thread.scope` safely borrows stack-allocated locks across scoped OS threads. Capturing `!Send` lock guards (`LockGuard[T]`, `ReadGuard[T]`, `WriteGuard[T]`), `Scope` handles, or borrowed local references inside detached `thread.spawn` / `ThreadPool.submit` closures is rejected statically (`error[non_send_capture]`).
 
 > In the [Grace Language Spec](../grammar.html) (Section 7), `must struct` / `must enum` types extend this guarantee to values that must be consumed by a `take self` terminal method (like `file.close()?` or `tx.commit()?`), with `use mut f = ...` scoped cleanup and conditional-`Drop` generics (`Vec[File]` with zero `_linear` API duplication).
 

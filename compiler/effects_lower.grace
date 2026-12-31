@@ -1322,7 +1322,7 @@ fn el_generate_effect_items(eid: i64) {
         }
 
         let body = el_mk_block(bstmts, tail, st, en)
-        let dfn = ast_new_sym(NK_FN, st, en, FN_PUB, disp_ret, body, disp_throws, dsym, 0)
+        let dfn = ast_new_sym(NK_FN, st, en, FN_PUB | (g_n_i0[op_fn] & FN_CTL), disp_ret, body, disp_throws, dsym, 0)
         ast_set_children(dfn, fn_kids)
         mod_register_def_sym(emod, dsym, dfn, 1)
         g_el_extra_items.push(dfn)

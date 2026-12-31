@@ -69,12 +69,12 @@ impl HttpServer {
     pub fn stop(mut self)
 
     /// Registers a WebSocket route (`ws://` & `wss://`) with automatic RFC 6455 handshake and SIMD frame masking.
-    pub fn ws(mut self, pattern: str, cb: fn(Request, WsConn)) {
+    pub fn ws(mut self, pattern: str, cb: fn(Request, mut WsConn)) {
         __rt.http_route_upgrade(self, 1, pattern, cb, __http_ws_trampoline)
     }
 
     /// Registers a Server-Sent Events route (`http://` & `https://`) delivering an auto-flushed `SseWriter`.
-    pub fn sse(mut self, pattern: str, cb: fn(Request, SseWriter)) {
+    pub fn sse(mut self, pattern: str, cb: fn(Request, mut SseWriter)) {
         __rt.http_route_upgrade(self, 2, pattern, cb, __http_sse_trampoline)
     }
 

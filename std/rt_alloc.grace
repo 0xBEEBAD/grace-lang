@@ -401,7 +401,7 @@ fn rt_alloc_lock(lock_ptr: i64) {
     var spin: i64 = 0
     while spin < 32 {
         __atomic.pause()
-        if __atomic.load(lock_ptr) == 0 && __atomic.cas(lock_ptr, 0, 1) != 0 {
+        if __atomic.load(lock_ptr, 1) == 0 && __atomic.cas(lock_ptr, 0, 1) != 0 {
             return
         }
         spin += 1
