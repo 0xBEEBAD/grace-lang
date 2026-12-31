@@ -769,39 +769,44 @@ fn mtls_run_echo(scfg: TlsServerConfig, ccfg: TlsConfig, expect_cn: str, expect_
     assert(lst.is_valid(), "mtls listener bind")
     defer { lst.close() }
     var got_cn = StrVec.new()
-    var srv_thread = thread.spawn(|| {
-        let sock = lst.accept()
-        sock.set_timeout_ms(3000)
-        var srv = TlsStream.accept(sock, scfg)
-        defer { srv.close() }
-        if !srv.is_valid() { return -1 }
-        got_cn.push(srv.peer_cn())
-        var req = Bytes.new()
-        let n = srv.read_into(mut req, 128)
-        if n <= 0 { return -2 }
-        if !srv.write_all(Bytes.from_str("ack:" + srv.peer_cn() + ":" + req.to_str())) { return -3 }
-        0
-    })
-    assert(srv_thread.is_valid(), "mtls server thread spawn")
-
-    var cli = TlsStream.connect_config("localhost", lst.port, ccfg)
-    defer { cli.close() }
-    if expect_ok {
-        assert(cli.is_valid(), "mtls client handshake failed: " + cli.last_error())
-        assert(cli.write_str("ping"), "mtls client write")
-        var resp = Bytes.new()
-        let nr = cli.read_into(mut resp, 256)
-        assert(nr > 0 && resp.to_str() == "ack:" + expect_cn + ":ping", "mtls response: " + resp.to_str())
-        assert(srv_thread.join() == 0, "mtls server accepted cleanly")
-        assert(got_cn.len() == 1 && got_cn.get(0) == expect_cn, "mtls server peer CN")
-    } else {
-        if cli.is_valid() {
-            let _ = cli.write_str("ping")
+    var srv_rc = Vec[i64].zeroed(1)
+    srv_rc[0] = -99
+    thread.scope(|s| {
+        let _ = s.spawn(|| {
+            let sock = lst.accept()
+            sock.set_timeout_ms(3000)
+            var srv = TlsStream.accept(sock, scfg)
+            defer { srv.close() }
+            if !srv.is_valid() { srv_rc[0] = -1; return }
+            got_cn.push(srv.peer_cn())
+            var req = Bytes.new()
+            let n = srv.read_into(mut req, 128)
+            if n <= 0 { srv_rc[0] = -2; return }
+            if !srv.write_all(Bytes.from_str("ack:" + srv.peer_cn() + ":" + req.to_str())) { srv_rc[0] = -3; return }
+            srv_rc[0] = 0
+        })
+        var cli = TlsStream.connect_config("localhost", lst.port, ccfg)
+        defer { cli.close() }
+        if expect_ok {
+            assert(cli.is_valid(), "mtls client handshake failed: " + cli.last_error())
+            assert(cli.write_str("ping"), "mtls client write")
             var resp = Bytes.new()
             let nr = cli.read_into(mut resp, 256)
-            assert(nr <= 0, "rejected mTLS peer must not receive application data")
+            assert(nr > 0 && resp.to_str() == "ack:" + expect_cn + ":ping", "mtls response: " + resp.to_str())
+        } else {
+            if cli.is_valid() {
+                let _ = cli.write_str("ping")
+                var resp = Bytes.new()
+                let nr = cli.read_into(mut resp, 256)
+                assert(nr <= 0, "rejected mTLS peer must not receive application data")
+            }
         }
-        assert(srv_thread.join() != 0, "mtls server rejected client")
+    })
+    if expect_ok {
+        assert(srv_rc[0] == 0, "mtls server accepted cleanly")
+        assert(got_cn.len() == 1 && got_cn.get(0) == expect_cn, "mtls server peer CN")
+    } else {
+        assert(srv_rc[0] != 0, "mtls server rejected client")
     }
 }
 

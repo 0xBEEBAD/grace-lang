@@ -83,6 +83,8 @@ static mut ES_EFF_TAKE_F64: i64 = 0
 static mut ES_EFF_UNHANDLED: i64 = 0
 static mut ES_EFF_SCOPE: i64 = 0
 static mut ES_MFS_NEW: i64 = 0
+static mut ES_MFS_SCOPED_DIR: i64 = 0
+static mut ES_MFS_SCOPED_DIR_RO: i64 = 0
 static mut ES_MFS_PUSH: i64 = 0
 static mut ES_MFS_POP: i64 = 0
 static mut ES_MFS_ACTIVE: i64 = 0
@@ -191,6 +193,8 @@ fn el_init() {
     ES_EFF_UNHANDLED = sym_intern_str("eff_rt_unhandled")
     ES_EFF_SCOPE = sym_intern_str("eff_rt_scope_marker")
     ES_MFS_NEW = sym_intern_str("memfs_new")
+    ES_MFS_SCOPED_DIR = sym_intern_str("memfs_scoped_dir")
+    ES_MFS_SCOPED_DIR_RO = sym_intern_str("memfs_scoped_dir_ro")
     ES_MFS_PUSH = sym_intern_str("memfs_push")
     ES_MFS_POP = sym_intern_str("memfs_pop")
     ES_MFS_ACTIVE = sym_intern_str("memfs_is_active")
@@ -429,6 +433,8 @@ fn el_ensure_mfs_imports(mid: i64) {
     g_el_mod_mfs_imp.insert(mid, 1)
     let m = g_el_mfs_mid
     mod_add_sym_import_sym(mid, ES_MFS_NEW, m, ES_MFS_NEW)
+    mod_add_sym_import_sym(mid, ES_MFS_SCOPED_DIR, m, ES_MFS_SCOPED_DIR)
+    mod_add_sym_import_sym(mid, ES_MFS_SCOPED_DIR_RO, m, ES_MFS_SCOPED_DIR_RO)
     mod_add_sym_import_sym(mid, ES_MFS_PUSH, m, ES_MFS_PUSH)
     mod_add_sym_import_sym(mid, ES_MFS_POP, m, ES_MFS_POP)
     mod_add_sym_import_sym(mid, ES_MFS_ACTIVE, m, ES_MFS_ACTIVE)
@@ -561,8 +567,8 @@ fn el_expr_is_memfs(e: i64, cur_mod: i64) -> bool {
         if r >= 0 && g_n_kind[r] == NK_PATH {
             let rsym: i64 = g_n_sym0[r]
             if rsym == SYM_MEMFS { return true }
-            if rsym == SYM_FS && (m == SYM_MEMORY || m == SYM_MEMFS) { return true }
-            if mod_resolve_alias_sym(cur_mod, rsym) == g_el_mfs_mid && m == ES_MFS_NEW { return true }
+            if rsym == SYM_FS && (m == SYM_MEMORY || m == SYM_MEMFS || m == SYM_SCOPED_DIR) { return true }
+            if mod_resolve_alias_sym(cur_mod, rsym) == g_el_mfs_mid && (m == ES_MFS_NEW || m == ES_MFS_SCOPED_DIR) { return true }
         }
         if r >= 0 && g_n_kind[r] == NK_FIELD_ACCESS && g_n_sym0[r] == SYM_MEMFS { return true }
     }
@@ -2431,10 +2437,21 @@ fn el_lower_memfs_wrap(hexpr: i64, body_expr: i64, cur_mod: i64, st: i64, en: i6
     let mfs_sym = el_fresh_sym("__eff_mfs_")
     let prev_sym = el_fresh_sym("__eff_mfs_prev_")
 
-    // Determine whether `hexpr` is an existing local `MemFs` value or a fresh constructor shorthand
+    // Determine whether `hexpr` is an existing local `MemFs` value, `scoped_dir(root, ro)`, or a fresh constructor shorthand
     var init_e: i64 = -1
+    var mfs_scope_mode: i64 = 2 // 2 = fs.Read + fs.Write, 1 = fs.Read only
     if hexpr >= 0 && g_n_kind[hexpr] == NK_PATH && el_loc_find(g_n_sym0[hexpr]) >= 0 {
         init_e = el_lower_expr(hexpr, cur_mod)
+    } else if hexpr >= 0 && g_n_kind[hexpr] == NK_METHOD_CALL && g_n_sym0[hexpr] == SYM_SCOPED_DIR && ast_clen(hexpr) >= 2 {
+        let raw_a1 = g_n_i0[ast_child(hexpr, 1)]
+        let a0 = el_lower_expr(g_n_i0[ast_child(hexpr, 0)], cur_mod)
+        if raw_a1 >= 0 && g_n_kind[raw_a1] == NK_LIT_BOOL && g_n_i0[raw_a1] != 0 {
+            mfs_scope_mode = 1
+            init_e = el_mk_call1(ES_MFS_SCOPED_DIR_RO, a0, st, en)
+        } else {
+            let a1 = el_lower_expr(raw_a1, cur_mod)
+            init_e = el_mk_call2(ES_MFS_SCOPED_DIR, a0, a1, st, en)
+        }
     } else {
         init_e = el_mk_call0(ES_MFS_NEW, st, en)
     }
@@ -2445,7 +2462,9 @@ fn el_lower_memfs_wrap(hexpr: i64, body_expr: i64, cur_mod: i64, st: i64, en: i6
         el_mk_call1(ES_MFS_PUSH, el_mk_path(mfs_sym, st, en), st, en), false, st, en))
     stmts.push(el_mk_defer(el_mk_call1(ES_MFS_POP, el_mk_path(prev_sym, st, en), st, en), st, en))
 
-    el_wrap_scope_marker(el_mk_block(stmts, body_expr, st, en), st, en)
+    let wrapped_body = el_wrap_scope_marker(body_expr, st, en)
+    g_n_i1[wrapped_body] = mfs_scope_mode
+    el_mk_block(stmts, wrapped_body, st, en)
 }
 
 fn el_lower_inline_handler_wrap(hnode: i64, body_expr: i64, cur_mod: i64, st: i64, en: i64) -> i64 {
@@ -2976,13 +2995,18 @@ fn el_memfs_hook_name(fn_name: str) -> str {
     if str.eq(fn_name, "append_text") { return "memfs_append_text" }
     if str.eq(fn_name, "exists")      { return "memfs_exists" }
     if str.eq(fn_name, "is_file")     { return "memfs_is_file" }
+    if str.eq(fn_name, "is_dir")      { return "memfs_is_dir" }
     if str.eq(fn_name, "file_size")   { return "memfs_file_size" }
     if str.eq(fn_name, "remove")      { return "memfs_remove" }
+    if str.eq(fn_name, "remove_all")  { return "memfs_remove_all" }
+    if str.eq(fn_name, "mkdir_all")   { return "memfs_mkdir_all" }
     if str.eq(fn_name, "read_lines")  { return "memfs_read_lines" }
     if str.eq(fn_name, "read_bytes")  { return "memfs_read_bytes" }
     if str.eq(fn_name, "write_bytes") { return "memfs_write_bytes" }
     if str.eq(fn_name, "copy_file")   { return "memfs_copy_file" }
     if str.eq(fn_name, "rename")      { return "memfs_rename" }
+    if str.eq(fn_name, "list_dir")    { return "memfs_list_dir" }
+    if str.eq(fn_name, "walk_dir")    { return "memfs_walk_dir" }
     ""
 }
 

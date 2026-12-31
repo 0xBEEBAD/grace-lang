@@ -15,7 +15,7 @@ extern "C" {
 }
 
 pub struct NuiServer {
-    next_request: i64,
+    pub next_request: i64,
 }
 
 pub struct NuiFetch {

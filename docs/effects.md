@@ -46,7 +46,7 @@ fn sneaky_pure() -> str {
 | `fs.Write` (`FsWrite`) | Mutating host filesystem access (`fs.write_text`, `fs.write_bytes`) |
 | `Clock` | Monotonic / virtual clock access (`Clock.now()`) |
 | `net.Http` / `net.Listen` | Outbound HTTP requests & TCP socket binding |
-| `task.Async` | Cooperative async suspension (`task.sleep`, `task.race`) |
+| `task.Async` | Cooperative async suspension (`task.sleep`, `task.race`, `task.all`, `task.timeout`) |
 | `Random`, `Env`, `Stdio`, `Log`, `Yield[T]`, `Fail[E]` | Defined in [std.effects](../std/effects.html) |
 
 ## 2. Custom Effects & the Three Resumption Disciplines
@@ -135,10 +135,10 @@ fn main() -> i64 {
 
 Because `task.Async` and `Clock` are algebraic effects, wrapping concurrent code in `with task.deterministic(seed: N) { ... }` replaces real wall-clock waiting with a **native compiled discrete-event scheduler and virtual clock**:
 
-- `task.race(a, b)` executes cooperative fibers natively at full `-O3` speed (no VM interpreter divergence!).
+- `task.race(a, b)`, `task.all(a, b)` (returning `(A, B)`), and `task.timeout(dur, block)` (returning `(ok, val)`) execute cooperative fibers natively at full `-O3` speed (no VM interpreter divergence!), supporting both virtual time under `with task.deterministic(seed)` and real wall-clock time outside it.
 - Virtual time (`Clock.now()`) jumps directly to the winning branch's duration (`10.ms` finishes in microseconds of real CPU time!).
 - Synchronization primitives in `std.sync` (`Mutex[T]`, `RwLock[T]`, `Condvar`, `Channel[T]`, `Semaphore`, `Barrier`, `Once`) route contended waits cooperatively through the fiber scheduler under `with task.deterministic(seed)`, advancing virtual time for timed waits and trapping cleanly on deadlock instead of blocking the OS thread.
-- Closure-scoped lock critical sections (`Mutex.with_lock`, `RwLock.read`, `RwLock.write`) statically reject suspending `ctl` operations such as `task.sleep` or user `ctl fn` effects (`error[cannot_suspend_under_lock]`).
+- Closure-scoped lock critical sections (`Mutex.with_lock`, `RwLock.read`, `RwLock.write`) statically reject suspending `ctl` operations such as `task.sleep`, `task.race`, `task.all`, `task.timeout`, or user `ctl fn` effects (`error[cannot_suspend_under_lock]`).
 - Re-running with the same seed reproduces the exact same race interleaving every time — ideal for flaky-free distributed systems testing.
 
 ```grace
@@ -161,7 +161,22 @@ fn main() -> i64 {
 
 See the runnable showcase in [examples/deterministic_sim.grace](https://github.com/egoist/grace/blob/master/examples/deterministic_sim.grace).
 
-## 5. Auditing Capabilities & FFI (`grace audit`)
+## 5. Manifest Capabilities (`caps`) & Attenuated Directory Sandboxing (`fs.scoped_dir`)
+
+- **Manifest capability allowlists:** When `package.grace` declares `caps: [...]` (and optionally `test_caps: [...]`), `main()` and `test` blocks cannot exercise ambient host capabilities (`fs.Read`, `fs.Write`, `net.Listen`, `net.Http`, `Clock`, etc.) unless granted in the manifest or handled by an enclosing `with` block (`error[undeclared_capability]`). Pure in-memory `with MemFs.new()` and deterministic `with task.deterministic(seed)` satisfy `fs.*` and `Clock` locally even under `caps: []`.
+- **Attenuated `fs.scoped_dir(root, read_only)`:** Confines all `std.fs` calls within a lexical scope to `root` without escalating caller capabilities (requiring `fs.Read` for read-only and `fs.Read + fs.Write` for writable scopes). Relative paths resolve inside `root`; `..` or absolute path escapes trap at runtime, and `read_only = true` rejects writes both statically (`unhandled_effect`) and at runtime:
+
+```grace
+use std.fs
+
+fn read_plugin_config(dir: str) -> str with fs.Read {
+    with fs.scoped_dir(dir, true) {
+        fs.read_text("config.toml")
+    }
+}
+```
+
+## 6. Auditing Capabilities & FFI (`grace audit`)
 
 Run `grace audit` on any file to inspect every custom `effect`, every function declaring `with` capabilities, and every `extern` FFI block in one glance:
 

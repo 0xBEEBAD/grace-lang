@@ -136,6 +136,84 @@ pub fn pkg_read_libs(pkg_root: str) -> StrVec with fs.Read {
     out
 }
 
+fn pkg_normalize_cap(raw: str) -> str {
+    var s = str.trim(raw)
+    let n = str.len(s)
+    if n >= 2 && str.starts_with(s, "\"") && str.ends_with(s, "\"") {
+        s = str.slice(s, 1, n - 1)
+    } else if str.starts_with(s, ".") {
+        s = str.slice(s, 1, n)
+    }
+    if str.eq(s, "FsRead") || str.eq(s, "fs.Read") { return "fs.Read" }
+    if str.eq(s, "FsWrite") || str.eq(s, "fs.Write") { return "fs.Write" }
+    if str.eq(s, "NetListen") || str.eq(s, "net.Listen") { return "net.Listen" }
+    if str.eq(s, "NetHttp") || str.eq(s, "net.Http") { return "net.Http" }
+    if str.eq(s, "NetTcp") || str.eq(s, "net.Tcp") { return "net.Tcp" }
+    if str.eq(s, "Clock") || str.eq(s, "time.Clock") { return "Clock" }
+    if str.eq(s, "Env") || str.eq(s, "sys.Env") { return "Env" }
+    s
+}
+
+fn pkg_parse_cap_chunk(chunk: str, mut out: StrVec) {
+    let parts = str.split(chunk, ",")
+    var i: i64 = 0
+    while i < parts.len() {
+        let tok = pkg_normalize_cap(parts.get(i))
+        if str.len(tok) > 0 { out.push(tok) }
+        i += 1
+    }
+}
+
+/// Parses top-level `caps: [...]` and `test_caps: [...]` from `<pkg_root>/package.grace`.
+/// Returns `true` iff the manifest explicitly declares a `caps:` list.
+pub fn pkg_read_caps(pkg_root: str, mut out_caps: StrVec, mut out_test_caps: StrVec) -> bool with fs.Read {
+    if str.len(pkg_root) == 0 { return false }
+    let mpath = fs.path_join(pkg_root, "package.grace")
+    if !fs.is_file(mpath) { return false }
+    let lines = fs.read_text(mpath).lines()
+    var has_caps = false
+    var in_deps = false
+    var mode: i64 = 0 // 0=none, 1=caps, 2=test_caps
+    for ln in lines {
+        var tr = ln.trim()
+        let cpos = str.find(tr, "//")
+        if cpos >= 0 { tr = str.trim(str.slice(tr, 0, cpos)) }
+        if str.len(tr) == 0 { continue }
+        if str.starts_with(tr, "deps:") { in_deps = true; continue }
+        if in_deps {
+            if str.eq(tr, "}") { in_deps = false }
+            continue
+        }
+        var scan = ""
+        if mode == 0 && str.starts_with(tr, "caps:") {
+            let lb = str.find(tr, "[")
+            if lb >= 0 {
+                has_caps = true
+                scan = str.slice(tr, lb + 1, str.len(tr))
+                mode = 1
+            }
+        } else if mode == 0 && str.starts_with(tr, "test_caps:") {
+            let lb = str.find(tr, "[")
+            if lb >= 0 {
+                scan = str.slice(tr, lb + 1, str.len(tr))
+                mode = 2
+            }
+        } else if mode != 0 {
+            scan = tr
+        }
+        if mode != 0 {
+            let rb = str.find(scan, "]")
+            let chunk = if rb >= 0 { str.slice(scan, 0, rb) } else { scan }
+            if str.len(chunk) > 0 {
+                if mode == 1 { pkg_parse_cap_chunk(chunk, mut out_caps) }
+                else { pkg_parse_cap_chunk(chunk, mut out_test_caps) }
+            }
+            if rb >= 0 { mode = 0 }
+        }
+    }
+    has_caps
+}
+
 pub fn pkg_resolve_default_entry(cwd: str) -> str with fs.Read {
     let root = pkg_find_root(cwd)
     if str.len(root) > 0 {

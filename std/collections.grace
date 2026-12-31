@@ -9,6 +9,11 @@
 //! - `Dict`        : String-to-string 16-way SSE2 SwissTable (`str -> str`)
 //! - `Deque`       : Power-of-2 ring buffer (`push/pop` both ends in O(1))
 //! - `BinaryHeap`  : Cache-friendly 4-ary max-heap (`push`, `pop`, `peek`)
+//! - `Map[K, V]`   : Generic open-addressed hash map with 1-byte tag control array & full RAII `__drop`
+//! - `Set[T]`      : Generic open-addressed hash set with 1-byte tag control array & full RAII `__drop`
+
+use __mem
+use std.prelude.{Option}
 
 /// 16-way SSE2 SwissTable open-addressing map from `i64` to `i64` using WyHash (RAII-freed).
 pub struct HashMap
@@ -231,5 +236,515 @@ pub fn reverse(mut v: Vec[i64]) {
         v[hi] = tmp
         lo += 1
         hi -= 1
+    }
+}
+
+struct __MapKeySlot[K] {
+    key: K,
+}
+
+struct __MapValSlot[V] {
+    val: V,
+}
+
+/// Generic open-addressed hash map `Map[K, V]` with 1-byte hash-tag filtering and
+/// deterministic RAII cleanup (`__drop`).
+///
+/// Works with scalar keys (`i64`, `u64`, `i32`, `bool`), `str` keys (heap-duplicated
+/// on insert and freed on remove/`__drop`), and user structs implementing `hash_u64(self) -> u64`
+/// and `eq(self, other: Self) -> bool`.
+pub struct Map[K, V] {
+    ctrl: Bytes,
+    keys_buf: Vec[i64],
+    vals_buf: Vec[i64],
+    cap: i64,
+    count: i64,
+    used: i64,
+}
+
+impl[K, V] Map[K, V] {
+    /// Creates an empty `Map[K, V]`.
+    pub fn new() -> Map[K, V] {
+        Map[K, V].with_capacity(8)
+    }
+
+    /// Creates an empty `Map[K, V]` pre-sized for at least `min_cap` entries.
+    pub fn with_capacity(min_cap: i64) -> Map[K, V] {
+        var cap: i64 = 8
+        let want = if min_cap > 0 { (min_cap * 4) / 3 + 1 } else { 8 }
+        while cap < want { cap = cap * 2 }
+        Map {
+            ctrl: Bytes.zeroed(cap),
+            keys_buf: Vec[i64].zeroed(cap),
+            vals_buf: Vec[i64].zeroed(cap),
+            cap: cap,
+            count: 0,
+            used: 0,
+        }
+    }
+
+    /// Returns the number of live entries in the map.
+    pub fn len(self) -> i64 {
+        self.count
+    }
+
+    /// Returns `true` if the map has zero entries.
+    pub fn is_empty(self) -> bool {
+        self.count == 0
+    }
+
+    fn find_slot(self, key: K, hash: i64) -> i64 {
+        if self.cap <= 0 || self.count == 0 { return -1 }
+        let mask = self.cap - 1
+        let tag = 128 | ((hash >> 57) & 127)
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        var idx = hash & mask
+        var probes: i64 = 0
+        while probes < self.cap {
+            let c = __mem.load_u8(cp, idx)
+            if c == 0 { return -1 }
+            if c == tag {
+                let ks = (kp + idx * 8) as __MapKeySlot[K]
+                if __mem.eq_val(ks.key, key) { return idx }
+            }
+            idx = (idx + 1) & mask
+            probes += 1
+        }
+        -1
+    }
+
+    fn grow(mut self, new_cap: i64) {
+        let old_cap = self.cap
+        let old_ctrl = self.ctrl
+        let old_keys = self.keys_buf
+        let old_vals = self.vals_buf
+        let old_cp = __mem.load_i64(__mem.ptr_of(old_ctrl), 0)
+        let old_kp = __mem.load_i64(__mem.ptr_of(old_keys), 0)
+        let old_vp = __mem.load_i64(__mem.ptr_of(old_vals), 0)
+
+        let nctrl = Bytes.zeroed(new_cap)
+        let nkeys = Vec[i64].zeroed(new_cap)
+        let nvals = Vec[i64].zeroed(new_cap)
+        let ncp = __mem.load_i64(__mem.ptr_of(nctrl), 0)
+        let nkp = __mem.load_i64(__mem.ptr_of(nkeys), 0)
+        let nvp = __mem.load_i64(__mem.ptr_of(nvals), 0)
+        let mask = new_cap - 1
+
+        var i: i64 = 0
+        while i < old_cap {
+            let c = __mem.load_u8(old_cp, i)
+            if c >= 128 {
+                let oks = (old_kp + i * 8) as __MapKeySlot[K]
+                let h = __mem.hash_val(oks.key)
+                let tag = 128 | ((h >> 57) & 127)
+                var idx = h & mask
+                while __mem.load_u8(ncp, idx) != 0 {
+                    idx = (idx + 1) & mask
+                }
+                __mem.store_u8(ncp, idx, tag)
+                __mem.store_i64(nkp, idx * 8, __mem.load_i64(old_kp, i * 8))
+                __mem.store_i64(nvp, idx * 8, __mem.load_i64(old_vp, i * 8))
+            }
+            i += 1
+        }
+        self.ctrl = take nctrl
+        self.keys_buf = take nkeys
+        self.vals_buf = take nvals
+        self.cap = new_cap
+        self.used = self.count
+        __mem.drop_val(old_ctrl)
+        __mem.drop_val(old_keys)
+        __mem.drop_val(old_vals)
+    }
+
+    /// Inserts or overwrites `key -> val`.
+    pub fn insert(mut self, key: K, take val: V) {
+        if self.used * 4 >= self.cap * 3 {
+            let next_cap = if self.count * 2 >= self.cap { self.cap * 2 } else { self.cap }
+            self.grow(next_cap)
+        }
+        let hash = __mem.hash_val(key)
+        let tag = 128 | ((hash >> 57) & 127)
+        let mask = self.cap - 1
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+
+        var idx = hash & mask
+        var first_tomb: i64 = -1
+        var probes: i64 = 0
+        while probes < self.cap {
+            let c = __mem.load_u8(cp, idx)
+            if c == 0 {
+                let dst = if first_tomb >= 0 { first_tomb } else { idx }
+                if first_tomb < 0 { self.used += 1 }
+                __mem.store_u8(cp, dst, tag)
+                var dks = (kp + dst * 8) as __MapKeySlot[K]
+                var dvs = (vp + dst * 8) as __MapValSlot[V]
+                dks.key = __mem.dup_if_str(key)
+                dvs.val = __mem.dup_if_str(take val)
+                self.count += 1
+                return
+            }
+            if c == 1 {
+                if first_tomb < 0 { first_tomb = idx }
+            } else if c == tag {
+                let ks = (kp + idx * 8) as __MapKeySlot[K]
+                if __mem.eq_val(ks.key, key) {
+                    var vs = (vp + idx * 8) as __MapValSlot[V]
+                    __mem.drop_val_owned(vs.val)
+                    vs.val = __mem.dup_if_str(take val)
+                    return
+                }
+            }
+            idx = (idx + 1) & mask
+            probes += 1
+        }
+    }
+
+    /// Returns `true` if `key` is present in the map.
+    pub fn contains(self, key: K) -> bool {
+        self.find_slot(key, __mem.hash_val(key)) >= 0
+    }
+
+    /// Returns `Option.Some(val)` for `key`, or `Option.None` if absent.
+    /// Duplicates owned `str` values automatically; for other droppable value types
+    /// (`Vec`, structs with `__drop`), prefer `with_get`, `with_get_mut`, or `remove`.
+    pub fn get(self, key: K) -> Option[V] {
+        let idx = self.find_slot(key, __mem.hash_val(key))
+        if idx < 0 { return Option[V].None }
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+        let vs = (vp + idx * 8) as __MapValSlot[V]
+        Option[V].Some(__mem.dup_if_str(vs.val))
+    }
+
+    /// Returns the stored value for `key`, or `default_val` if absent.
+    pub fn get_or(self, key: K, take default_val: V) -> V {
+        let idx = self.find_slot(key, __mem.hash_val(key))
+        if idx < 0 { return default_val }
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+        let vs = (vp + idx * 8) as __MapValSlot[V]
+        __mem.dup_if_str(vs.val)
+    }
+
+    /// Borrows the value for `key` (read-only) and returns `Option.Some(f(val))`,
+    /// or `Option.None` if absent. Safe for droppable values (`Vec`, `Counter`, etc.).
+    pub fn with_get[R](self, key: K, f: fn(V) -> R) -> Option[R] {
+        let idx = self.find_slot(key, __mem.hash_val(key))
+        if idx < 0 { return Option[R].None }
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+        let vs = (vp + idx * 8) as __MapValSlot[V]
+        Option[R].Some(f(vs.val))
+    }
+
+    /// Borrows the value for `key` mutably and runs `f(mut val)`. Returns `true` if found.
+    pub fn with_get_mut(mut self, key: K, f: fn(mut V)) -> bool {
+        let idx = self.find_slot(key, __mem.hash_val(key))
+        if idx < 0 { return false }
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+        var vs = (vp + idx * 8) as __MapValSlot[V]
+        f(mut vs.val)
+        true
+    }
+
+    /// Removes `key` and returns its owned value as `Option[V]` (or `Option.None`).
+    pub fn remove(mut self, key: K) -> Option[V] {
+        let idx = self.find_slot(key, __mem.hash_val(key))
+        if idx < 0 { return Option[V].None }
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+        let ks = (kp + idx * 8) as __MapKeySlot[K]
+        let vs = (vp + idx * 8) as __MapValSlot[V]
+        let out = vs.val
+        __mem.drop_if_str(ks.key)
+        __mem.store_i64(kp, idx * 8, 0)
+        __mem.store_i64(vp, idx * 8, 0)
+        __mem.store_u8(cp, idx, 1)
+        self.count -= 1
+        Option[V].Some(out)
+    }
+
+    /// Invokes `f(key, val)` for every live entry in the map.
+    pub fn for_each(self, f: fn(K, V)) {
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+        var i: i64 = 0
+        while i < self.cap {
+            if __mem.load_u8(cp, i) >= 128 {
+                let ks = (kp + i * 8) as __MapKeySlot[K]
+                let vs = (vp + i * 8) as __MapValSlot[V]
+                f(ks.key, vs.val)
+            }
+            i += 1
+        }
+    }
+
+    /// Folds all live `(key, val)` entries into an accumulator starting from `init`.
+    pub fn fold[A](self, take init: A, f: fn(A, K, V) -> A) -> A {
+        var acc = take init
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+        var i: i64 = 0
+        while i < self.cap {
+            if __mem.load_u8(cp, i) >= 128 {
+                let ks = (kp + i * 8) as __MapKeySlot[K]
+                let vs = (vp + i * 8) as __MapValSlot[V]
+                acc = f(take acc, ks.key, vs.val)
+            }
+            i += 1
+        }
+        acc
+    }
+
+    /// Drops and removes all entries while keeping allocated table capacity.
+    pub fn clear(mut self) {
+        if self.count == 0 && self.used == 0 { return }
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        let vp = __mem.load_i64(__mem.ptr_of(self.vals_buf), 0)
+        var i: i64 = 0
+        while i < self.cap {
+            if __mem.load_u8(cp, i) >= 128 {
+                let ks = (kp + i * 8) as __MapKeySlot[K]
+                let vs = (vp + i * 8) as __MapValSlot[V]
+                __mem.drop_if_str(ks.key)
+                __mem.drop_val_owned(vs.val)
+                __mem.store_i64(kp, i * 8, 0)
+                __mem.store_i64(vp, i * 8, 0)
+            }
+            __mem.store_u8(cp, i, 0)
+            i += 1
+        }
+        self.count = 0
+        self.used = 0
+    }
+
+    /// Automatically drops all remaining keys, values, and backing buffers on scope exit.
+    pub fn __drop(mut self) {
+        if self.cap > 0 {
+            self.clear()
+            __mem.drop_val(self.ctrl)
+            __mem.drop_val(self.keys_buf)
+            __mem.drop_val(self.vals_buf)
+            self.cap = 0
+        }
+    }
+}
+
+/// Generic open-addressed hash set `Set[T]` with 1-byte hash-tag filtering and RAII `__drop`.
+pub struct Set[T] {
+    ctrl: Bytes,
+    keys_buf: Vec[i64],
+    cap: i64,
+    count: i64,
+    used: i64,
+}
+
+impl[T] Set[T] {
+    /// Creates an empty `Set[T]`.
+    pub fn new() -> Set[T] {
+        Set[T].with_capacity(8)
+    }
+
+    /// Creates an empty `Set[T]` pre-sized for at least `min_cap` elements.
+    pub fn with_capacity(min_cap: i64) -> Set[T] {
+        var cap: i64 = 8
+        let want = if min_cap > 0 { (min_cap * 4) / 3 + 1 } else { 8 }
+        while cap < want { cap = cap * 2 }
+        Set {
+            ctrl: Bytes.zeroed(cap),
+            keys_buf: Vec[i64].zeroed(cap),
+            cap: cap,
+            count: 0,
+            used: 0,
+        }
+    }
+
+    /// Returns the number of elements in the set.
+    pub fn len(self) -> i64 {
+        self.count
+    }
+
+    /// Returns `true` if the set has zero elements.
+    pub fn is_empty(self) -> bool {
+        self.count == 0
+    }
+
+    fn find_slot(self, elem: T, hash: i64) -> i64 {
+        if self.cap <= 0 || self.count == 0 { return -1 }
+        let mask = self.cap - 1
+        let tag = 128 | ((hash >> 57) & 127)
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        var idx = hash & mask
+        var probes: i64 = 0
+        while probes < self.cap {
+            let c = __mem.load_u8(cp, idx)
+            if c == 0 { return -1 }
+            if c == tag {
+                let ks = (kp + idx * 8) as __MapKeySlot[T]
+                if __mem.eq_val(ks.key, elem) { return idx }
+            }
+            idx = (idx + 1) & mask
+            probes += 1
+        }
+        -1
+    }
+
+    fn grow(mut self, new_cap: i64) {
+        let old_cap = self.cap
+        let old_ctrl = self.ctrl
+        let old_keys = self.keys_buf
+        let old_cp = __mem.load_i64(__mem.ptr_of(old_ctrl), 0)
+        let old_kp = __mem.load_i64(__mem.ptr_of(old_keys), 0)
+
+        let nctrl = Bytes.zeroed(new_cap)
+        let nkeys = Vec[i64].zeroed(new_cap)
+        let ncp = __mem.load_i64(__mem.ptr_of(nctrl), 0)
+        let nkp = __mem.load_i64(__mem.ptr_of(nkeys), 0)
+        let mask = new_cap - 1
+
+        var i: i64 = 0
+        while i < old_cap {
+            let c = __mem.load_u8(old_cp, i)
+            if c >= 128 {
+                let oks = (old_kp + i * 8) as __MapKeySlot[T]
+                let h = __mem.hash_val(oks.key)
+                let tag = 128 | ((h >> 57) & 127)
+                var idx = h & mask
+                while __mem.load_u8(ncp, idx) != 0 {
+                    idx = (idx + 1) & mask
+                }
+                __mem.store_u8(ncp, idx, tag)
+                __mem.store_i64(nkp, idx * 8, __mem.load_i64(old_kp, i * 8))
+            }
+            i += 1
+        }
+        self.ctrl = take nctrl
+        self.keys_buf = take nkeys
+        self.cap = new_cap
+        self.used = self.count
+        __mem.drop_val(old_ctrl)
+        __mem.drop_val(old_keys)
+    }
+
+    /// Inserts `elem`. Returns `true` if newly inserted, `false` if already present.
+    pub fn insert(mut self, elem: T) -> bool {
+        if self.used * 4 >= self.cap * 3 {
+            let next_cap = if self.count * 2 >= self.cap { self.cap * 2 } else { self.cap }
+            self.grow(next_cap)
+        }
+        let hash = __mem.hash_val(elem)
+        let tag = 128 | ((hash >> 57) & 127)
+        let mask = self.cap - 1
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+
+        var idx = hash & mask
+        var first_tomb: i64 = -1
+        var probes: i64 = 0
+        while probes < self.cap {
+            let c = __mem.load_u8(cp, idx)
+            if c == 0 {
+                let dst = if first_tomb >= 0 { first_tomb } else { idx }
+                if first_tomb < 0 { self.used += 1 }
+                __mem.store_u8(cp, dst, tag)
+                var dks = (kp + dst * 8) as __MapKeySlot[T]
+                dks.key = __mem.dup_if_str(elem)
+                self.count += 1
+                return true
+            }
+            if c == 1 {
+                if first_tomb < 0 { first_tomb = idx }
+            } else if c == tag {
+                let ks = (kp + idx * 8) as __MapKeySlot[T]
+                if __mem.eq_val(ks.key, elem) { return false }
+            }
+            idx = (idx + 1) & mask
+            probes += 1
+        }
+        false
+    }
+
+    /// Returns `true` if `elem` is in the set.
+    pub fn contains(self, elem: T) -> bool {
+        self.find_slot(elem, __mem.hash_val(elem)) >= 0
+    }
+
+    /// Removes `elem`; returns `true` if it was present.
+    pub fn remove(mut self, elem: T) -> bool {
+        let idx = self.find_slot(elem, __mem.hash_val(elem))
+        if idx < 0 { return false }
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        let ks = (kp + idx * 8) as __MapKeySlot[T]
+        __mem.drop_if_str(ks.key)
+        __mem.store_i64(kp, idx * 8, 0)
+        __mem.store_u8(cp, idx, 1)
+        self.count -= 1
+        true
+    }
+
+    /// Invokes `f(elem)` for every live element in the set.
+    pub fn for_each(self, f: fn(T)) {
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        var i: i64 = 0
+        while i < self.cap {
+            if __mem.load_u8(cp, i) >= 128 {
+                let ks = (kp + i * 8) as __MapKeySlot[T]
+                f(ks.key)
+            }
+            i += 1
+        }
+    }
+
+    /// Folds all live elements into an accumulator starting from `init`.
+    pub fn fold[A](self, take init: A, f: fn(A, T) -> A) -> A {
+        var acc = take init
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        var i: i64 = 0
+        while i < self.cap {
+            if __mem.load_u8(cp, i) >= 128 {
+                let ks = (kp + i * 8) as __MapKeySlot[T]
+                acc = f(take acc, ks.key)
+            }
+            i += 1
+        }
+        acc
+    }
+
+    /// Drops and removes all elements while keeping allocated capacity.
+    pub fn clear(mut self) {
+        if self.count == 0 && self.used == 0 { return }
+        let cp = __mem.load_i64(__mem.ptr_of(self.ctrl), 0)
+        let kp = __mem.load_i64(__mem.ptr_of(self.keys_buf), 0)
+        var i: i64 = 0
+        while i < self.cap {
+            if __mem.load_u8(cp, i) >= 128 {
+                let ks = (kp + i * 8) as __MapKeySlot[T]
+                __mem.drop_if_str(ks.key)
+                __mem.store_i64(kp, i * 8, 0)
+            }
+            __mem.store_u8(cp, i, 0)
+            i += 1
+        }
+        self.count = 0
+        self.used = 0
+    }
+
+    /// Automatically drops all remaining elements and backing buffers on scope exit.
+    pub fn __drop(mut self) {
+        if self.cap > 0 {
+            self.clear()
+            __mem.drop_val(self.ctrl)
+            __mem.drop_val(self.keys_buf)
+            self.cap = 0
+        }
     }
 }

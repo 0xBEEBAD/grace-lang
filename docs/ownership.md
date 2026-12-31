@@ -69,7 +69,7 @@ Parameter passing modes are explicit at both the function signature and the call
 | Parameter Syntax | Call Site | Semantics |
 |---|---|---|
 | `x: T` | `f(x)` | **Shared read borrow** (default) — caller retains ownership, callee cannot mutate |
-| `mut x: T` | `f(mut x)` | **Exclusive mutable borrow** — mutates scalars, struct fields, or containers in place |
+| `mut x: T` | `f(mut x)` | **Exclusive mutable borrow** — mutates scalars, struct fields, or containers in place; whole-value rebinding of `mut` struct/handle parameters is rejected (`error[cannot_rebind_mut_handle]`) |
 | `take x: T` | `f(take x)` | **Consuming move** — transfers ownership; using `x` afterward fails with `error[use_after_move]` |
 | `x: ref T` / `ref mut T` | `f(x)` / `f(mut x)` | Explicit reference parameter (used with `of(...)` provenance returns) |
 
@@ -139,23 +139,23 @@ fn bad() -> ref i64 {
 }
 ```
 
-## 5. Modular Split-Borrow Projections (`self.{mut a, mut b}`)
+## 5. Modular Split-Borrow Projections (`mut self.{a, b}`)
 
-Grace lets you borrow **disjoint fields** of the same struct simultaneously — both at call sites (`swap(mut p.x, mut p.y)`) and across method calls via explicit signature projections `self.{mut field1, mut field2}`:
+Grace lets you borrow **disjoint fields** of the same struct simultaneously — both at call sites (`swap(mut p.x, mut p.y)`) and across method calls via explicit signature projections `mut self.{field1, field2}`:
 
 - `swap(mut p.x, mut p.y)` compiles cleanly because `p.x` and `p.y` are disjoint paths.
 - `swap(mut a, mut a)` is rejected statically with `error[conflicting_mut_borrow]`.
-- In methods, `self.{mut rx_bytes, mut frames}` declares in the signature that only `rx_bytes` and `frames` are mutated — keeping `self.id` readable and cache-stable without inspecting the method body!
+- In methods, `mut self.{rx_bytes, frames}` declares in the signature that only `rx_bytes` and `frames` may be mutated (writing any unlisted field or whole `self` fails with `error[split_borrow_violation]`) — keeping `self.id` readable and allowing live sibling borrows (`let &id = s.id; s.record_frame(128)`) without inspecting the method body!
 
 ```grace
 struct Session {
-    pub id: str,
+    pub(read) id: str,
     pub rx_bytes: i64,
     pub frames: i64,
 }
 
 impl Session {
-    pub fn record_frame(self.{mut rx_bytes, mut frames}, size: i64) {
+    pub fn record_frame(mut self.{rx_bytes, frames}, size: i64) {
         self.rx_bytes += size
         self.frames += 1
     }
@@ -204,34 +204,39 @@ Grace separates **automatic memory cleanup** from **mandatory protocol completio
 | Tier | Syntax | Destruction / Guarantee | Best For |
 |---|---|---|---|
 | **Copy** | `copy struct` / `copy enum` | Trivial bitwise copy (zero drop cost) | Coordinates, IDs, durations, small POD values |
-| **Affine RAII (`Drop`)** | `struct` / `enum` (default) | Automatic deterministic LIFO drop at **non-lexical last use (NLL)** | `Vec`, `Bytes`, `str`, `HashMap`, `Dict`, `JsonDoc`, `Regex`, domain types |
-| **Obligation (`must`)** | `must fn`, `must struct` / `must enum` | Cannot be silently discarded (`error[unused_must]`) | Tickets, transactions, files, task handles, security tokens |
+| **Affine RAII (`Drop`)** | `struct` / `enum` (default) | Automatic deterministic LIFO drop for structs, payload enums, and containers (with direct pointer niche for `Option[Pointer]`) | `Vec`, `Bytes`, `str`, `Map[K, V]`, `Set[T]`, `Option[T]`, `Result[T, E]`, domain types |
+| **Obligation (`must`)** | `must fn`, `must struct` / `must enum` | Return values cannot be ignored (`error[unused_must]`); `must` structs/enums must be consumed via `take self` or `use` (`error[unconsumed_must]`) | Tickets, transactions, files, task handles, security tokens |
 
-### Non-Lexical Last-Use Drops & Stack Unboxing
+### Non-Lexical Last-Use Drops, Enum Payload RAII & Stack Unboxing
 
-- All owned containers (`Vec`, `Bytes`, `StrVec`, `StringBuilder`, `HashMap`, `Dict`, `JsonDoc`, `TomlDoc`, `YamlDoc`, `Regex`, `HttpServer`, etc.) and heap-owned strings are deterministically freed **immediately after their last use** — minimizing Peak RSS with zero GC pauses.
+- All owned containers (`Vec`, `Bytes`, `StrVec`, `StringBuilder`, `Map[K, V]`, `Set[T]`, `HashMap`, `Dict`, `JsonDoc`, `TomlDoc`, `YamlDoc`, `Regex`, `HttpServer`, etc.), heap-owned strings, structs, and payload enums (`Option[T]`, `Result[T, E]`, custom enums) automatically run deterministic `__drop` destructors with zero GC pauses.
+- Two-variant enums wrapping a single non-null pointer (`Option[Struct]`, `Option[Vec[T]]`, `Option[LockGuard[T]]`, `Option[str]`) compile to a **zero-allocation direct pointer niche** (`None == 0`, `Some(ptr) == ptr`).
 - Non-escaping local `Vec` and `Bytes` headers are **stack-unboxed** (`alloca %GraceVec`), avoiding heap header allocation completely.
+- `let pat = expr else { ... }` extracts owned payloads concisely while requiring the `else` branch to diverge (`error[let_else_must_diverge]`).
 
-### Enforced `must` Obligations & Thread-Safe Ownership
+### Enforced `must` Obligations, Checked `use` Scopes & Thread-Safe Ownership
 
-Marking a free function or instance method with `must fn` makes ignoring its return value a compile error (`error[unused_must]`). The standard library uses this on RAII lock guards (`Mutex.lock()`, `RwLock.read_lock()`, `RwLock.write_lock()`, `WriteGuard.downgrade()`) so a guard cannot be accidentally acquired and immediately dropped:
+- **`must fn`:** Marking a free function or instance method with `must fn` makes ignoring its return value a compile error (`error[unused_must]`), protecting RAII lock guards (`Mutex.lock()`, `RwLock.read_lock()`, `RwLock.write_lock()`, `WriteGuard.downgrade()`).
+- **`must struct` / `must enum`:** Values of a `must` type cannot be silently dropped or discarded (`let _ = tok` or exiting scope fails with `error[unconsumed_must]`); they must be consumed by a `take self` method or bound with `use`.
+- **Checked `use` scopes:** `use r = expr` (or `use r = expr on_close { e => ... }`) automatically schedules a LIFO `r.close()` call on scope exit and discharges a `must` obligation cleanly (requiring a `.close()` method on `r`).
+- **Cross-module field visibility:** Struct fields are module-private by default, readable across modules with `pub(read)` (rejecting external mutation/construction with `error[private_field]`), or fully exported with `pub`.
+- **Moving closures & recursive `!Send`:** Detached threads (`thread.spawn`, `ThreadPool.submit`) recursively reject `!Send` types (structs/enums transitively containing lock guards, `Scope`, or `ref` fields) and un-moved owned containers (`error[non_send_capture]`). Use **`move || { ... }`** to transfer owned RAII values into a closure (`use_after_move` / `cannot_move_borrowed` checked statically), or wrap shared state in `Shared[T]` / use `thread.scope`. Reassigning a value-captured outer local inside a closure is rejected statically (`error[cannot_mutate_captured_var]`).
 
 ```grace
-must fn issue_token(seed: i64) -> i64 {
-    (seed * 31) ^ 0x5A5A
+must struct Tx {
+    id: i64,
+}
+impl Tx {
+    fn close(take self) throws str {
+        if self.id < 0 { throw "invalid tx" }
+    }
 }
 
-fn main() -> i64 {
-    let tok = issue_token(42) // OK: bound and used
-    assert tok != 0
-    // Calling `issue_token(42)` or `mu.lock()` as a bare statement fails with `error[unused_must]`!
-    0
+fn run_tx(id: i64) {
+    use tx = Tx { id: id } on_close { e => println(e) }
+    assert tx.id >= 0
 }
 ```
-
-For concurrent programs, `Shared[T]` provides ordinary affine `Drop` atomic reference counting (`Shared[Mutex[T]]`, `Shared[RwLock[T]]`), while `thread.scope` safely borrows stack-allocated locks across scoped OS threads. Capturing `!Send` lock guards (`LockGuard[T]`, `ReadGuard[T]`, `WriteGuard[T]`), `Scope` handles, or borrowed local references inside detached `thread.spawn` / `ThreadPool.submit` closures is rejected statically (`error[non_send_capture]`).
-
-> In the [Grace Language Spec](../grammar.html) (Section 7), `must struct` / `must enum` types extend this guarantee to values that must be consumed by a `take self` terminal method (like `file.close()?` or `tx.commit()?`), with `use mut f = ...` scoped cleanup and conditional-`Drop` generics (`Vec[File]` with zero `_linear` API duplication).
 
 ## 8. Scoped Bump Arenas (`with Arena.new()`) & Niche Enums
 

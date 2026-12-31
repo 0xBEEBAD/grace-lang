@@ -1588,7 +1588,7 @@ fn mono_clone_fn_header(tmpl_fn: i64, new_name_sym: i64, new_owner_sym: i64, def
         let ck: i64 = g_n_kind[ch]
         if ck == NK_PARAM {
             let pty = mono_subst_ty(g_n_i1[ch], def_mod, snames, stys)
-            kids.push(ast_new_sym(NK_PARAM, g_n_start[ch], g_n_end[ch], g_n_i0[ch], pty, g_n_i2[ch], 0, g_n_sym0[ch], 0))
+            kids.push(ast_new_sym(NK_PARAM, g_n_start[ch], g_n_end[ch], g_n_i0[ch], pty, g_n_i2[ch], 0, g_n_sym0[ch], g_n_sym1[ch]))
         } else if ck == NK_CLAUSE_EFF {
             kids.push(ast_new_sym(NK_CLAUSE_EFF, g_n_start[ch], g_n_end[ch], g_n_i0[ch], 0, 0, 0, g_n_sym0[ch], 0))
         } else if ck == NK_CLAUSE_REQ || ck == NK_CLAUSE_ENS {
@@ -2413,18 +2413,7 @@ fn mono_clone_pattern(pat: i64, scr_ty: i64, cur_mod: i64, snames: Vec, stys: Ve
                 while i < n {
                     let sub = ast_child(pat, i)
                     let fty = if vnode >= 0 && i < ast_clen(vnode) { g_n_i0[ast_child(vnode, i)] } else { -1 }
-                    if g_n_kind[sub] == NK_PAT_IDENT && fty >= 0 && mono_is_struct_ty(fty, cur_mod) >= 0 {
-                        // Wrap struct payload binding in `let v: S = __mbind_k` so checker & mir_lower keep `stype`!
-                        let bsym: i64 = g_n_sym0[sub]
-                        let tsym = mono_fresh_sym("__mbind_")
-                        kids.push(ast_new_sym(NK_PAT_IDENT, g_n_start[sub], g_n_end[sub], g_n_i0[sub], 0, 0, 0, tsym, 0))
-                        g_m_wrap_bsym.push(bsym)
-                        g_m_wrap_tsym.push(tsym)
-                        g_m_wrap_ty.push(mono_clone_ty_exact(fty))
-                        mono_loc_push(bsym, fty)
-                    } else {
-                        kids.push(mono_clone_pattern(sub, fty, cur_mod, snames, stys))
-                    }
+                    kids.push(mono_clone_pattern(sub, fty, cur_mod, snames, stys))
                     i += 1
                 }
                 ast_set_children(id, kids)
@@ -2453,6 +2442,20 @@ fn mono_clone_pattern(pat: i64, scr_ty: i64, cur_mod: i64, snames: Vec, stys: Ve
         return id
     }
     ast_new_sym(pk, st, en, g_n_i0[pat], g_n_i1[pat], g_n_i2[pat], g_n_i3[pat], g_n_sym0[pat], g_n_sym1[pat])
+}
+
+fn mono_bind_cond_types(cond: i64, cur_mod: i64) {
+    if cond < 0 { return }
+    let k: i64 = g_n_kind[cond]
+    if k == NK_IS {
+        let st_ty = mono_infer_expr_ty(g_n_i0[cond], cur_mod)
+        mono_bind_pat_types(g_n_i1[cond], st_ty)
+        return
+    }
+    if k == NK_BINARY && g_n_i0[cond] == BOP_AND {
+        mono_bind_cond_types(g_n_i1[cond], cur_mod)
+        mono_bind_cond_types(g_n_i2[cond], cur_mod)
+    }
 }
 
 fn mono_wrap_body_with_bindings(body: i64, wstart: i64, cur_mod: i64) -> i64 {
@@ -2937,9 +2940,19 @@ fn mono_clone_stmt(s: i64, cur_mod: i64, snames: Vec, stys: Vec, mut extra_stmts
             }
         }
 
+        if ast_clen(s) > 0 {
+            let else_blk = mono_clone_block(ast_child(s, 0), cur_mod, snames, stys, -1)
+            let new_pat = if pat >= 0 { mono_clone_pattern(pat, var_ty, cur_mod, snames, stys) } else { -1 }
+            let id = ast_new_sym(k, st, en, new_ty, new_init, g_n_i2[s], new_pat, bsym, g_n_sym1[s])
+            var ekids = Vec.with_capacity(1)
+            ekids.push(else_blk)
+            ast_set_children(id, ekids)
+            return id
+        }
+
         let new_pat = if pat >= 0 { mono_clone_pattern(pat, var_ty, cur_mod, snames, stys) } else { -1 }
         if pat < 0 && bsym > 0 { mono_loc_push(bsym, var_ty) }
-        return ast_new_sym(k, st, en, new_ty, new_init, g_n_i2[s], new_pat, bsym, 0)
+        return ast_new_sym(k, st, en, new_ty, new_init, g_n_i2[s], new_pat, bsym, g_n_sym1[s])
     }
 
     if k == NK_STMT_EXPR {
@@ -3038,9 +3051,17 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
     }
 
     if k == NK_BINARY {
+        let op: i64 = g_n_i0[e]
         let l = mono_clone_expr(g_n_i1[e], cur_mod, snames, stys, -1)
+        if op == BOP_AND {
+            let mark = g_m_loc_sym.len()
+            mono_bind_cond_types(l, cur_mod)
+            let r = mono_clone_expr(g_n_i2[e], cur_mod, snames, stys, -1)
+            mono_loc_truncate(mark)
+            return ast_new_sym(NK_BINARY, st, en, op, l, r, 0, 0, 0)
+        }
         let r = mono_clone_expr(g_n_i2[e], cur_mod, snames, stys, -1)
-        return ast_new_sym(NK_BINARY, st, en, g_n_i0[e], l, r, 0, 0, 0)
+        return ast_new_sym(NK_BINARY, st, en, op, l, r, 0, 0, 0)
     }
 
     if k == NK_ASSIGN {
@@ -3692,13 +3713,7 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
     if k == NK_IF {
         let cond = mono_clone_expr(g_n_i0[e], cur_mod, snames, stys, -1)
         let mark = g_m_loc_sym.len()
-        // If `cond` is `expr is pat`, pattern locals are already bound in `mono_clone_expr` for NK_IS?
-        // Re-bind pattern vars from `NK_IS` condition in `then` branch scope!
-        let c0: i64 = cond
-        if c0 >= 0 && g_n_kind[c0] == NK_IS {
-            let st_ty = mono_infer_expr_ty(g_n_i0[c0], cur_mod)
-            mono_bind_pat_types(g_n_i1[c0], st_ty)
-        }
+        mono_bind_cond_types(cond, cur_mod)
         var then_b = mono_clone_block(g_n_i1[e], cur_mod, snames, stys, expected_ty)
         mono_loc_truncate(mark)
         let orig_else: i64 = g_n_i2[e]
@@ -3806,8 +3821,72 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
         return ast_new_sym(NK_BREAK, st, en, nbv, 0, 0, 0, 0, 0)
     }
     if k == NK_CONTINUE { return ast_new_sym(NK_CONTINUE, st, en, 0, 0, 0, 0, 0, 0) }
-    if k == NK_THROW || k == NK_TRY || k == NK_BECOME || k == NK_COMPTIME || k == NK_HANDLE {
+    if k == NK_THROW || k == NK_TRY || k == NK_BECOME || k == NK_COMPTIME {
         return ast_new_sym(k, st, en, mono_clone_expr(g_n_i0[e], cur_mod, snames, stys, -1), 0, 0, 0, 0, 0)
+    }
+    if k == NK_HANDLE {
+        let body = mono_clone_expr(g_n_i0[e], cur_mod, snames, stys, expected_ty)
+        let nh = ast_clen(e)
+        var hkids = Vec.with_capacity(nh)
+        var hi: i64 = 0
+        while hi < nh {
+            let h = ast_child(e, hi)
+            if g_n_kind[h] == NK_HANDLER {
+                if g_n_i2[h] != 0 {
+                    let nhe = mono_clone_expr(g_n_i1[h], cur_mod, snames, stys, -1)
+                    hkids.push(ast_new_sym(NK_HANDLER, g_n_start[h], g_n_end[h], g_n_i0[h], nhe, g_n_i2[h], g_n_i3[h], g_n_sym0[h], g_n_sym1[h]))
+                } else {
+                    let hcl = ast_clen(h)
+                    var mkids = Vec.with_capacity(hcl)
+                    let lmark = g_m_loc_sym.len()
+                    var ci: i64 = 0
+                    while ci < hcl {
+                        let ch = ast_child(h, ci)
+                        let ck: i64 = g_n_kind[ch]
+                        if ck == NK_STMT_VAR || ck == NK_STMT_LET {
+                            var extra = Vec.with_capacity(2)
+                            let ns = mono_clone_stmt(ch, cur_mod, snames, stys, mut extra)
+                            var xi: i64 = 0
+                            while xi < extra.len() { mkids.push(extra[xi]); xi += 1 }
+                            mkids.push(ns)
+                        } else if ck == NK_FN {
+                            let nfn = mono_clone_fn_header(ch, g_n_sym0[ch], g_n_sym1[ch], cur_mod, snames, stys)
+                            g_n_i0[nfn] = g_n_i0[ch]
+                            let fmark = g_m_loc_sym.len()
+                            var pi: i64 = 0
+                            while pi < ast_clen(nfn) {
+                                let p = ast_child(nfn, pi)
+                                if g_n_kind[p] == NK_PARAM { mono_loc_push(g_n_sym0[p], g_n_i1[p]) }
+                                pi += 1
+                            }
+                            if g_n_i2[ch] >= 0 {
+                                let b = g_n_i2[ch]
+                                g_n_i2[nfn] = if g_n_kind[b] == NK_BLOCK {
+                                    mono_clone_block(b, cur_mod, snames, stys, g_n_i1[nfn])
+                                } else {
+                                    mono_clone_expr(b, cur_mod, snames, stys, g_n_i1[nfn])
+                                }
+                            }
+                            mono_loc_truncate(fmark)
+                            mkids.push(nfn)
+                        } else {
+                            mkids.push(ch)
+                        }
+                        ci += 1
+                    }
+                    mono_loc_truncate(lmark)
+                    let nhn = ast_new_sym(NK_HANDLER, g_n_start[h], g_n_end[h], g_n_i0[h], g_n_i1[h], 0, g_n_i3[h], g_n_sym0[h], g_n_sym1[h])
+                    ast_set_children(nhn, mkids)
+                    hkids.push(nhn)
+                }
+            } else {
+                hkids.push(mono_clone_expr(h, cur_mod, snames, stys, -1))
+            }
+            hi += 1
+        }
+        let id = ast_new_sym(NK_HANDLE, st, en, body, 0, 0, 0, 0, 0)
+        ast_set_children(id, hkids)
+        return id
     }
     if k == NK_CATCH {
         let a = mono_clone_expr(g_n_i0[e], cur_mod, snames, stys, expected_ty)
@@ -3866,7 +3945,7 @@ fn mono_clone_expr(e: i64, cur_mod: i64, snames: Vec, stys: Vec, expected_ty: i6
         let nbody = mono_clone_expr(g_n_i0[e], cur_mod, snames, stys, exp_ret)
         g_m_cur_ret_ty = saved_ret
         mono_loc_truncate(mark)
-        let id = ast_new_sym(NK_CLOSURE, st, en, nbody, rty, 0, 0, 0, 0)
+        let id = ast_new_sym(NK_CLOSURE, st, en, nbody, rty, g_n_i2[e], 0, 0, 0)
         ast_set_children(id, pkids)
         return id
     }
@@ -4080,7 +4159,7 @@ fn mono_emit_dyn_dispatch_impls() {
                         let ck: i64 = g_n_kind[ch]
                         if ck == NK_PARAM {
                             let pt = if g_n_i2[ch] != 0 { -1 } else { mono_subst_ty(g_n_i1[ch], tmid, Vec.new(), Vec.new()) }
-                            pkids.push(ast_new_sym(NK_PARAM, g_n_start[ch], g_n_end[ch], g_n_i0[ch], pt, g_n_i2[ch], 0, g_n_sym0[ch], 0))
+                            pkids.push(ast_new_sym(NK_PARAM, g_n_start[ch], g_n_end[ch], g_n_i0[ch], pt, g_n_i2[ch], 0, g_n_sym0[ch], g_n_sym1[ch]))
                         } else if ck == NK_CLAUSE_EFF {
                             pkids.push(ast_new_sym(NK_CLAUSE_EFF, g_n_start[ch], g_n_end[ch], g_n_i0[ch], 0, 0, 0, g_n_sym0[ch], 0))
                         }
@@ -4299,8 +4378,9 @@ pub fn mono_module(mod_node: i64) -> i64 {
         var std_gen_used = false
         var ai: i64 = 0
         while ai < g_mod_alias_tgt.len() {
+            let cur = g_mod_alias_cur[ai]
             let tgt = g_mod_alias_tgt[ai]
-            if g_mod_alias_cur[ai] != tgt && std_gen_mods.contains(tgt) {
+            if cur != tgt && !std_gen_mods.contains(cur) && std_gen_mods.contains(tgt) {
                 std_gen_used = true
                 break
             }
@@ -4309,7 +4389,7 @@ pub fn mono_module(mod_node: i64) -> i64 {
         if !std_gen_used {
             var ii: i64 = 0
             while ii < g_mod_imp_src.len() {
-                if std_gen_keys.contains(mono_key(g_mod_imp_src[ii], g_mod_imp_sym[ii])) {
+                if !std_gen_mods.contains(g_mod_imp_cur[ii]) && std_gen_keys.contains(mono_key(g_mod_imp_src[ii], g_mod_imp_sym[ii])) {
                     std_gen_used = true
                     break
                 }

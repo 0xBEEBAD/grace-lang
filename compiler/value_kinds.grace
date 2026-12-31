@@ -43,6 +43,7 @@ pub const LK_STACK_FLAT_VEC: i64   = 38
 pub const LK_EVENT_LOOP: i64       = 39
 pub const LK_STRUCT_DROP: i64      = 72
 pub const LK_CFN: i64              = 73
+pub const LK_ENUM_DROP: i64        = 74
 
 // First-class portable SIMD vector & mask LocalKinds
 pub const LK_U8X16: i64            = 40

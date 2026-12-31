@@ -289,7 +289,7 @@ test "thread capture preserves typed vector stride and a floating value" {
     values[1] = 1234
     values[2] = 27
     let factor = 1.25
-    var worker = thread.spawn(|| {
+    var worker = thread.spawn(move || {
         ((values[1] + values[2] + values[0]) as f64 * factor) as i64
     })
     assert worker.is_valid()

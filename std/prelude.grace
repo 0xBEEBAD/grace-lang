@@ -183,10 +183,70 @@ pub enum Option[T] {
     Some(T),
 }
 
+impl[T] Option[T] {
+    pub fn is_some(self) -> bool {
+        match self {
+            .Some(_) => true,
+            .None => false,
+        }
+    }
+    pub fn is_none(self) -> bool {
+        match self {
+            .None => true,
+            .Some(_) => false,
+        }
+    }
+    pub fn unwrap(take self) -> T {
+        match self {
+            .Some(v) => v,
+            .None => {
+                assert false, "called Option.unwrap() on None"
+                loop {}
+            },
+        }
+    }
+    pub fn unwrap_or(take self, take default: T) -> T {
+        match self {
+            .Some(v) => v,
+            .None => default,
+        }
+    }
+}
+
 /// Represents either success (`Ok(T)`) or failure (`Err(E)`).
 pub enum Result[T, E] {
     Ok(T),
     Err(E),
+}
+
+impl[T, E] Result[T, E] {
+    pub fn is_ok(self) -> bool {
+        match self {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+    }
+    pub fn is_err(self) -> bool {
+        match self {
+            .Err(_) => true,
+            .Ok(_) => false,
+        }
+    }
+    pub fn unwrap(take self) -> T {
+        match self {
+            .Ok(v) => v,
+            .Err(_) => {
+                assert false, "called Result.unwrap() on Err"
+                loop {}
+            },
+        }
+    }
+    pub fn unwrap_or(take self, take default: T) -> T {
+        match self {
+            .Ok(v) => v,
+            .Err(_) => default,
+        }
+    }
 }
 
 /// Result of a total ordering comparison between two values.

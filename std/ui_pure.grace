@@ -2393,7 +2393,7 @@ fn widget_style(mut b: StyleBase, tag: str, dark: bool, parent: StyleBase) -> St
             b.pad_l = 8.0; b.pad_r = 8.0; b.pad_t = 3.0; b.pad_b = 3.0
             b.radius_full = 1; b.font_size = 12.0; b.font_weight = 600
             b.align_self = ALIGN_START
-            b = sb_set_bit(b, SB_ALIGN_SELF)
+            let _ = sb_set_bit(b, SB_ALIGN_SELF)
         }
     } else if str.eq(tag, "Input") || str.eq(tag, "TextField") || str.eq(tag, "TextInput") ||
               str.eq(tag, "PasswordInput") || str.eq(tag, "TextArea") || str.eq(tag, "Card") {

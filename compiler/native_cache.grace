@@ -192,6 +192,13 @@ fn program_cache_path(
     if !check_only && str.len(g_cache_link_libs) > 0 {
         key_field(mut key, g_cache_link_libs)
     }
+    let pkg_root_k = pkg_find_root(fs.path_parent(path))
+    if str.len(pkg_root_k) > 0 {
+        let pkg_file_k = fs.path_join(pkg_root_k, "package.grace")
+        if fs.is_file(pkg_file_k) {
+            key_field(mut key, crypto.sha256_bytes(fs.read_bytes(pkg_file_k)))
+        }
+    }
     key.push_u64_le(g_mod_count)
     // The parser records modules in deterministic discovery order, including
     // implicit runtime modules. Reopening a source or include here would race
@@ -288,11 +295,11 @@ pub fn native_cache_store(cache: str, tmp: str) with fs.Read + fs.Write {
 // A check hit can only answer the CLI's success summary. It never supplies
 // symbols, AST nodes or proofs to code generation or other compiler clients.
 pub struct CheckStats {
-    checked: i64,
-    bounds: i64,
-    div0: i64,
-    preconds: i64,
-    refines: i64,
+    pub checked: i64,
+    pub bounds: i64,
+    pub div0: i64,
+    pub preconds: i64,
+    pub refines: i64,
 }
 
 const CHECK_BYTES: i64 = 5 * 8

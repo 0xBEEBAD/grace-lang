@@ -588,34 +588,34 @@ impl PureHtml {
 /// Staging name `PureUiNode` -> cutover name `UiNode`.
 pub struct PureUiNode {
     // Borrowed traversals share the owner's slab and arrays.
-    root: i64, borrowed: bool,
-    slab: Bytes,
+    pub root: i64, pub borrowed: bool,
+    pub slab: Bytes,
     // Per-node SoA arrays (node 0 is always the tree root)
-    n_tag: Vec,
-    n_id: Vec,
-    n_cls: Vec,
-    n_text: Vec,
-    n_style: Vec,
-    n_phead: Vec,
-    n_ptail: Vec,
-    n_plen: Vec,
-    n_fhead: Vec,
-    n_ftail: Vec,
-    n_chead: Vec,
-    n_ctail: Vec,
-    n_clen: Vec,
+    pub n_tag: Vec,
+    pub n_id: Vec,
+    pub n_cls: Vec,
+    pub n_text: Vec,
+    pub n_style: Vec,
+    pub n_phead: Vec,
+    pub n_ptail: Vec,
+    pub n_plen: Vec,
+    pub n_fhead: Vec,
+    pub n_ftail: Vec,
+    pub n_chead: Vec,
+    pub n_ctail: Vec,
+    pub n_clen: Vec,
     // String properties linked-list pool
-    p_key: Vec,
-    p_val: Vec,
-    p_next: Vec,
+    pub p_key: Vec,
+    pub p_val: Vec,
+    pub p_next: Vec,
     // Callback/fn properties linked-list pool
-    f_key: Vec,
-    f_clo: Vec,
-    f_arity: Vec,
-    f_next: Vec,
+    pub f_key: Vec,
+    pub f_clo: Vec,
+    pub f_arity: Vec,
+    pub f_next: Vec,
     // Child edge linked-list pool
-    e_child: Vec,
-    e_next: Vec,
+    pub e_child: Vec,
+    pub e_next: Vec,
 }
 
 fn ui_new_empty() -> PureUiNode {

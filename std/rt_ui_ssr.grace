@@ -289,7 +289,7 @@ fn live_response(a: NuiApp, req: Request) -> Response {
 }
 
 pub struct NuiServer {
-    listener: HttpServer,
+    pub listener: HttpServer,
 }
 
 fn prepare_server(mut a: NuiApp, static_dir: str) {

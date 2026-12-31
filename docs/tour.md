@@ -59,7 +59,7 @@ Functions declare explicit parameter and return types. Single-expression functio
 - `must fn` makes ignoring the return value a compile error (`error[unused_must]`).
 - `become fn(...)` emits an explicit tail call in Grace’s intermediate representation (MIR). The native backend can reuse the stack frame for self-recursion and compatible calls. See [Tail Calls, Traits & FFI](./systems.html).
 - Tuples `(T1, T2, ...)` destructure with `let (a, b) = ...` or index with `.0`, `.1`.
-- Closures (`|x| expr` or `{ x => expr }`) are first-class values (`fn(Args...) -> Ret`) and capture outer variables automatically.
+- Closures (`|x| expr`, `move || expr`, or `{ x => expr }`) are first-class values (`fn(Args...) -> Ret`); use `move ||` to transfer owned RAII values into a closure or detached thread.
 
 ```grace
 fn double(x: i64) -> i64 = x * 2
@@ -134,7 +134,7 @@ fn main() -> i64 {
 
 ## 4. Structs, Traits, Enums & Typed Errors
 
-Structs and enums encapsulate data with inherent `impl` blocks and `trait` implementations (`impl Trait for Type`). Fields and methods are private by default and exported with `pub`. Two-variant recursive enums with one unit variant automatically use niche optimization (zero tag word).
+Structs and enums encapsulate data with inherent `impl` blocks and `trait` implementations (`impl Trait for Type`). Fields are module-private by default, readable across modules with `pub(read)`, or fully exported with `pub` (`error[private_field]` on violations). Payload enums automatically run `__drop` destructors, two-variant pointer enums (`Option[T]`) use a zero-allocation direct pointer niche, `let pat = expr else { ... }` extracts fallible patterns cleanly, and `must struct` / `must enum` + checked `use ... [on_close { ... }]` enforce linear resource cleanup.
 
 Errors use typed `throws E`, `?` propagation, `catch e => fallback`, `check cond else throw/return`, and LIFO `defer` / `errdefer` blocks. The native calling convention uses a thread-local error flag and passes the error payload in a return register.
 
@@ -245,7 +245,7 @@ Grace gives you **true zero-copy references**, **modular split borrows**, and **
 | `let &r = place` / `var &r = mut place` | Local immutable or exclusive mutable reference aliasing `place` in place |
 | `x: T` / `mut x: T` / `take x: T` | Read borrow (default), exclusive mutable borrow, or ownership move (`error[use_after_move]`) |
 | `-> ref T of(a, b)` / `-> ref mut T of(a, b)` | Modular provenance set (returning a local fails with `error[dangling_ref_escape]`) |
-| `self.{mut rx_bytes, mut frames}` | Modular split-borrow projection locking only named fields |
+| `mut self.{rx_bytes, frames}` | Modular split-borrow projection locking only named fields |
 
 ```grace
 struct Session {

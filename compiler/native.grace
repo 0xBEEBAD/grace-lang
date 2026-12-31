@@ -30,7 +30,7 @@ use compiler.pe_linker.*
 use compiler.arm64_pe.*
 use compiler.mir_wasm.*
 use compiler.native_cache.*
-use compiler.pkg.{pkg_find_root, pkg_read_libs}
+use compiler.pkg.{pkg_find_root, pkg_read_libs, pkg_read_caps}
 
 static mut g_native_link_libs: StrVec = 0
 static mut g_native_link_libs_init: i64 = 0
@@ -201,6 +201,11 @@ pub fn native_compile(
     let t_eff0 = if prof { time.now_ns() } else { 0 }
     effects_lower_module(root)
     let t_chk0 = if prof { time.now_ns() } else { 0 }
+    let pkg_root_c = pkg_find_root(path)
+    var pkg_caps = StrVec.new()
+    var pkg_tcaps = StrVec.new()
+    let pkg_enforced = pkg_read_caps(pkg_root_c, mut pkg_caps, mut pkg_tcaps)
+    chk_set_pkg_caps(pkg_enforced, pkg_caps, pkg_tcaps)
     let errs = if mono_errs > 0 { diag_error_count() } else { check_module(root) }
     let t_chk1 = if prof { time.now_ns() } else { 0 }
     let rendered = diag_render_all(src, path)

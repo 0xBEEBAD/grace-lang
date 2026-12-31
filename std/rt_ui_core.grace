@@ -39,7 +39,7 @@ pub struct NuiWindow {
     pub watch: NuiWatch, pub dirty: bool, pub paint_revision: i64,
     theme: i64, builder: i64, router_view: bool, rendering: bool,
     styles: PureStyleFrame, dispatch_depth: i64, retired: Vec[NuiRetired],
-    drawings: Vec[NuiDrawing], renders: i64, on_key: i64, on_close: i64,
+    drawings: Vec[NuiDrawing], pub renders: i64, on_key: i64, on_close: i64,
 }
 
 pub struct NuiEvent {

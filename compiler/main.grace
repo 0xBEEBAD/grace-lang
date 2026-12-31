@@ -114,6 +114,11 @@ fn cmd_check(path: str, target: i64) -> i64 with fs.Read + fs.Write {
             expand_derives_and_comptime(mod_node)
             let mono_errs = mono_module(mod_node)
             effects_lower_module(mod_node)
+            let pkg_root_c = pkg_find_root(path)
+            var pkg_caps = StrVec.new()
+            var pkg_tcaps = StrVec.new()
+            let pkg_enforced = pkg_read_caps(pkg_root_c, mut pkg_caps, mut pkg_tcaps)
+            chk_set_pkg_caps(pkg_enforced, pkg_caps, pkg_tcaps)
             let errs = if mono_errs > 0 { diag_error_count() } else { check_module(mod_node) }
             let rendered = diag_render_all(src, path)
             if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -697,6 +702,11 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         expand_derives_and_comptime(mod_node)
         let mono_errs = mono_module(mod_node)
         effects_lower_module(mod_node)
+        let pkg_root_w = pkg_find_root(path)
+        var pkg_caps_w = StrVec.new()
+        var pkg_tcaps_w = StrVec.new()
+        let pkg_enforced_w = pkg_read_caps(pkg_root_w, mut pkg_caps_w, mut pkg_tcaps_w)
+        chk_set_pkg_caps(pkg_enforced_w, pkg_caps_w, pkg_tcaps_w)
         let errs = if mono_errs > 0 { diag_error_count() } else { check_module(mod_node) }
         let rendered = diag_render_all(src, path)
         if str.len(rendered) > 0 { io.eprint(rendered) }
@@ -919,6 +929,11 @@ fn cmd_web_build(site_dir: str, out_dir: str, force_server: bool) -> i64 with fs
                 expand_derives_and_comptime(imod)
                 let imono_errs = mono_module(imod)
                 effects_lower_module(imod)
+                let pkg_root_i = pkg_find_root(ipath)
+                var pkg_caps_i = StrVec.new()
+                var pkg_tcaps_i = StrVec.new()
+                let pkg_enforced_i = pkg_read_caps(pkg_root_i, mut pkg_caps_i, mut pkg_tcaps_i)
+                chk_set_pkg_caps(pkg_enforced_i, pkg_caps_i, pkg_tcaps_i)
                 let ierrs = if imono_errs > 0 { diag_error_count() } else { check_module(imod) }
                 if ierrs > 0 {
                     io.eprint(diag_render_all(isrc, ipath))

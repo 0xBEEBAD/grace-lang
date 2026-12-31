@@ -52,14 +52,20 @@ pub const FN_SERVER: i64     = 1024
 pub const FN_HAS_REQ: i64    = 2048
 pub const FN_HAS_ENS: i64    = 4096
 pub const FN_ABORT: i64      = 8192
-pub const FN_CTL: i64        = 16384
 pub const FN_VARIADIC: i64   = 16384
+pub const FN_CTL: i64        = 32768
 
-// Struct flags (bitmask in NK_STRUCT.i0; bit 0 remains is_pub)
+// Struct / Enum flags (bitmask in NK_STRUCT.i0 / NK_ENUM.i0; bit 0 remains is_pub)
 pub const STRUCT_PUB: i64    = 1
 pub const STRUCT_PACKED: i64 = 2
 pub const STRUCT_VALUE: i64  = 4
 pub const STRUCT_COPY: i64   = 8
+pub const STRUCT_MUST: i64   = 16
+
+// Field visibility (NK_FIELD.i1)
+pub const FIELD_PRIV: i64     = 0
+pub const FIELD_PUB: i64      = 1
+pub const FIELD_PUB_READ: i64 = 2
 
 // Param modes
 pub const PM_READ: i64       = 0
@@ -422,6 +428,9 @@ pub static mut SYM_FREE: i64 = 0
 pub static mut SYM_JSONDOC: i64 = 0
 pub static mut SYM_PURE_JSONDOC: i64 = 0
 pub static mut SYM_RACE: i64 = 0
+pub static mut SYM_TASK_ALL: i64 = 0
+pub static mut SYM_TIMEOUT: i64 = 0
+pub static mut SYM_SCOPED_DIR: i64 = 0
 pub static mut SYM_ON_SSR: i64 = 0
 pub static mut SYM_WS: i64 = 0
 pub static mut SYM_SSE: i64 = 0
@@ -513,6 +522,7 @@ static mut g_mod_alias_i: HashMap         = 0 // (cur_mod << 32) | alias_sym -> 
 static mut g_mod_imp_i: HashMap           = 0 // (cur_mod << 32) | local_sym -> (src_mod << 32) | orig_sym
 pub static mut g_mod_alias_cur: Vec       = 0 // flat list of cur_mod for each alias
 pub static mut g_mod_alias_tgt: Vec       = 0 // flat list of target_mod for each alias
+pub static mut g_mod_imp_cur: Vec         = 0 // flat list of cur_mod for each sym import
 pub static mut g_mod_imp_src: Vec         = 0 // flat list of src_mod for each sym import
 pub static mut g_mod_imp_sym: Vec         = 0 // flat list of orig_sym for each sym import
 static mut g_mod_var_i: HashMap           = 0 // (mid << 32) | var_sym -> enum_node_id
@@ -1050,6 +1060,9 @@ pub fn sym_init() {
     SYM_JSONDOC = sym_intern_str("JsonDoc")
     SYM_PURE_JSONDOC = sym_intern_str("PureJsonDoc")
     SYM_RACE = sym_intern_str("race")
+    SYM_TASK_ALL = sym_intern_str("all")
+    SYM_TIMEOUT = sym_intern_str("timeout")
+    SYM_SCOPED_DIR = sym_intern_str("scoped_dir")
     SYM_ON_SSR = sym_intern_str("on_ssr")
     SYM_WS = sym_intern_str("ws")
     SYM_SSE = sym_intern_str("sse")
@@ -1514,6 +1527,7 @@ pub fn ast_init() {
         g_mod_imp_i.clear()
         g_mod_alias_cur.clear()
         g_mod_alias_tgt.clear()
+        g_mod_imp_cur.clear()
         g_mod_imp_src.clear()
         g_mod_imp_sym.clear()
         g_mod_var_i.clear()
@@ -1645,6 +1659,7 @@ pub fn ast_init() {
     g_mod_imp_i           = HashMap.with_capacity(2048)
     g_mod_alias_cur       = Vec.with_capacity(128)
     g_mod_alias_tgt       = Vec.with_capacity(128)
+    g_mod_imp_cur         = Vec.with_capacity(512)
     g_mod_imp_src         = Vec.with_capacity(512)
     g_mod_imp_sym         = Vec.with_capacity(512)
     g_mod_var_i           = HashMap.with_capacity(256)
@@ -2070,6 +2085,7 @@ pub fn mod_add_sym_import_sym(cur_mod: i64, local_sym: i64, src_mod: i64, orig_s
     // Never overwrite a local definition in cur_mod
     if g_mod_sym_i.contains(k) { return }
     g_mod_imp_i.insert(k, (src_mod << 32) | (orig_sym & 0xFFFFFFFF))
+    g_mod_imp_cur.push(cur_mod)
     g_mod_imp_src.push(src_mod)
     g_mod_imp_sym.push(orig_sym)
 }

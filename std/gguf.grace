@@ -2534,7 +2534,7 @@ pub struct Qwen35Model {
     ssm_out_buf: Vec[f32],
     hb: Vec[f32],
     hb2: Vec[f32],
-    logits: Vec[f32],
+    pub logits: Vec[f32],
     x_q8: Bytes,
     x_qs: Bytes,
     x_q4: Bytes,

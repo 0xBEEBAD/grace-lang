@@ -28,10 +28,10 @@ Save the example as `inventory.grace` and run `grace run inventory.grace`. It pr
 
 | Module | What to use it for |
 | --- | --- |
-| `std.prelude`, `std.effects` | Core traits, option and result types, and effect declarations |
+| `std.prelude`, `std.effects` | Core traits, `Option[T]`/`Result[T, E]` (with `is_some`/`is_none`/`is_ok`/`is_err`/`unwrap`/`unwrap_or`), and effect declarations |
 | `std.str` | UTF-8 validation, byte offsets, slices, search, splitting, formatting and parsing. Use `StringBuilder` for incremental text and `StrVec` for lists of strings. |
 | `std.bytes` | Search, count, compare or fill bytes. The built-in `Bytes` type also has endian-aware integer reads and writes, `copy_from` and `slice_copy`. |
-| `std.collections` | `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict`, `Deque` and `BinaryHeap`. Use `Vec[T]` for indexed sequences. |
+| `std.collections` | Generic `Map[K, V]` & `Set[T]` (RAII values, custom `hash_u64`/`eq` keys, `with_get`, `with_get_mut`, `fold`, `for_each`) plus monomorphic `HashMap`, `SecureMap`, `HashSet`, `StrMap`, `Dict`, `Deque` and `BinaryHeap`. Use `Vec[T]` for indexed sequences. |
 | `std.collections_ext` | `BTreeMap`, `BTreeSet`, `LruCache`, `RingBuf`, `BloomFilter` and `DynBitSet` |
 | `std.sort` | Ascending and descending integer, float and string sorts, comparator sorting, selection, binary search and lower and upper bounds |
 | `std.mem`, `std.bits` | Alignment and padding, integer rotations, byte swaps, wrapping arithmetic, carry and borrow, variable-length integers and `BitSet` |
@@ -56,13 +56,13 @@ Save the example as `inventory.grace` and run `grace run inventory.grace`. It pr
 
 | Module | Main interfaces |
 | --- | --- |
-| `std.io`, `std.fs` | Standard streams, text and binary file I/O, directory traversal, path helpers and file operations |
+| `std.io`, `std.fs`, `std.memfs` | Standard streams, text and binary file I/O, directory traversal, path helpers, pure in-memory `MemFs`, and attenuated `with fs.scoped_dir(root, read_only)` sandboxing |
 | `std.sys`, `std.cli` | Arguments, environment, process execution, captured output, CLI parsing, prompts and terminal styling |
 | `std.log`, `std.test` | Text and JSON logging with levels, assertion helpers for strings, bytes, numbers and approximate float comparisons |
 | `std.thread` | `thread.scope` structured scoped threads (`Scope`), `thread.spawn`, `Thread.join`, thread IDs, yielding, sleeping and a bounded `ThreadPool` |
 | `std.sync` | Data-protecting `Mutex[T]`, `RwLock[T]` (with atomic `downgrade()`), lexical `must` guards (`LockGuard[T]`, `ReadGuard[T]`, `WriteGuard[T]`), `Shared[T]`, generic `Channel[T]` (`RecvError`), `Condvar`, `Barrier`, `Once`, `Semaphore`, ordered `AtomicI64`, `AtomicBool`, `RawMutex` and `RawRwLock` |
 
-Filesystem APIs declare their capabilities. For example, a function that reads and writes a file declares `with fs.Read + fs.Write`. Prefer `thread.scope` when borrowing stack-allocated `Mutex[T]` or `RwLock[T]` across worker threads, or wrap shared state in `Shared[T]` for detached threads (`thread.spawn`) and `ThreadPool` jobs (the checker rejects `!Send` lock guards, `Scope` handles, and borrowed local references in non-scoped thread closures). Blocking primitives in `std.sync` also yield cooperatively in virtual time under `with task.deterministic(seed)`. Check `worker.is_valid()` after spawning and the return value of `pool.submit(...)`.
+Filesystem APIs declare their capabilities. For example, a function that reads and writes a file declares `with fs.Read + fs.Write`, and manifests declaring `caps: [...]` / `test_caps: [...]` statically enforce host capability allowlists (`error[undeclared_capability]`). Use `with fs.scoped_dir(root, read_only)` to confine host I/O to a directory without escalating capabilities. Prefer `thread.scope` when borrowing stack-allocated `Mutex[T]` or `RwLock[T]` across worker threads, or wrap shared state in `Shared[T]` / transfer owned values with `move ||` for detached threads (`thread.spawn`) and `ThreadPool` jobs (the checker recursively rejects `!Send` structs/enums, un-moved owned containers, `Scope` handles, and borrowed local references in non-scoped thread closures). Blocking primitives in `std.sync` and structured fiber combinators (`task.race`, `task.all`, `task.timeout`) also yield cooperatively in virtual time under `with task.deterministic(seed)`. Check `worker.is_valid()` after spawning and the return value of `pool.submit(...)`.
 
 ## Databases
 
@@ -98,6 +98,7 @@ grace test tests/std_collections_ext_tests.grace
 grace test tests/std_new_primitives_tests.grace
 grace test tests/native_thread_tests.grace
 grace test tests/sync_concurrency_tests.grace
+grace test tests/language_soundness_v044_tests.grace
 grace test tests/toml_yaml_tests.grace
 grace test tests/db_tests.grace
 grace test tests/sqlite_integrity_tests.grace

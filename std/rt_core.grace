@@ -3322,6 +3322,172 @@ pub fn grace_sim_race2(fn0: i64, fn1: i64) -> i64 {
     winner_val
 }
 
+/// Fast 64-bit FNV-1a + SplitMix64 string hash for generic `Map[str, V]` / `Set[str]`.
+pub fn grace_str_hash(s: i64) -> i64 {
+    if s == 0 { return 0 }
+    var h: u64 = 14695981039346656037u64
+    var p: i64 = s
+    while true {
+        let b = __mem.load_u8(p, 0)
+        if b == 0 { break }
+        h = (h ^ (b as u64)) * 1099511628211u64
+        p += 1
+    }
+    h = (h ^ (h >> 30u64)) * 13787848793156543929u64
+    h = (h ^ (h >> 27u64)) * 10723151780598845931u64
+    (h ^ (h >> 31u64)) as i64
+}
+
+/// Cooperatively runs two closures `fn0` and `fn1` to completion (in virtual time
+/// under `with task.deterministic(seed)` or real time otherwise), storing their
+/// results at `out_pair[0]` and `out_pair[1]`.
+pub fn grace_sim_all2(fn0: i64, fn1: i64, out_pair: i64) {
+    var sched_sp: i64 = 0
+    let sched_sp_ptr = __mem.addr_of(sched_sp)
+    let tls = __cpu.thread_ptr()
+    let fibers = __mem.stack_alloc(2 * FIBER_STRUCT_SZ + 32)
+    let caller = fibers + 2 * FIBER_STRUCT_SZ
+    rt_copy32(caller, tls + RT_ARENA_CUR)
+    let sim_active = __mem.load_i64(tls, RT_SIM_ACTIVE)
+    let now_ns = if sim_active != 0 { __mem.load_i64(tls, RT_SIM_NOW) } else { os_monotonic_ns() }
+    if sim_active == 0 { __mem.store_i64(tls, RT_SIM_NOW, now_ns) }
+    let f0 = fibers
+    let f1 = fibers + FIBER_STRUCT_SZ
+    rt_fiber_init(f0, sched_sp_ptr, fn0, now_ns, fibers, 2)
+    rt_fiber_init(f1, sched_sp_ptr, fn1, now_ns, fibers, 2)
+
+    let prev_fiber = __mem.load_i64(tls, RT_CUR_FIBER)
+    var done_cnt: i64 = 0
+
+    while done_cnt < 2 {
+        var stepped: i64 = 0
+        var i: i64 = 0
+        while i < 2 {
+            let fi = fibers + i * FIBER_STRUCT_SZ
+            if __mem.load_i64(fi, 48) == 0 && __mem.load_i64(fi, 56) == 0 {
+                __mem.store_i64(tls, RT_CUR_FIBER, fi)
+                rt_copy32(tls + RT_ARENA_CUR, fi + 72)
+                __cpu.fiber_swap(sched_sp_ptr, __mem.load_i64(fi, 0))
+                rt_copy32(fi + 72, tls + RT_ARENA_CUR)
+                stepped = 1
+                if __mem.load_i64(fi, 48) != 0 {
+                    done_cnt += 1
+                }
+            }
+            i += 1
+        }
+        if done_cnt >= 2 { break }
+        if stepped == 0 {
+            var best: i64 = 0
+            var best_w: i64 = 0
+            var j: i64 = 0
+            while j < 2 {
+                let fj = fibers + j * FIBER_STRUCT_SZ
+                let sl = __mem.load_i64(fj, 56)
+                if __mem.load_i64(fj, 48) == 0 && (sl == 1 || sl == 3) {
+                    let wj = __mem.load_i64(fj, 32)
+                    if best == 0 || wj < best_w {
+                        best = fj
+                        best_w = wj
+                    }
+                }
+                j += 1
+            }
+            if best == 0 {
+                __mem.store_i64(tls, RT_CUR_FIBER, prev_fiber)
+                rt_copy32(tls + RT_ARENA_CUR, caller)
+                rt_fiber_drop(f0)
+                rt_fiber_drop(f1)
+                grace_trap(__mem.ptr_of("deadlock"), __mem.ptr_of("all fibers blocked in task.all"))
+            }
+            let cur_now = __mem.load_i64(tls, RT_SIM_NOW)
+            if best_w > cur_now {
+                if sim_active == 0 { let _ = os_sleep_ns(best_w - cur_now) }
+                __mem.store_i64(tls, RT_SIM_NOW, best_w)
+            }
+            __mem.store_i64(best, 56, 0)
+        }
+    }
+
+    __mem.store_i64(out_pair, 0, __mem.load_i64(f0, 40))
+    __mem.store_i64(out_pair, 8, __mem.load_i64(f1, 40))
+    __mem.store_i64(tls, RT_CUR_FIBER, prev_fiber)
+    rt_copy32(tls + RT_ARENA_CUR, caller)
+    rt_fiber_drop(f0)
+    rt_fiber_drop(f1)
+}
+
+/// Runs `fn0` with a deadline of `dur_ns` nanoseconds (virtual time under
+/// `with task.deterministic(seed)` or real time otherwise). Stores `(ok, result)`
+/// into `out_pair`: `(1, val)` if completed in time, `(0, 0)` on timeout.
+pub fn grace_sim_timeout(dur_ns: i64, fn0: i64, out_pair: i64) {
+    var sched_sp: i64 = 0
+    let sched_sp_ptr = __mem.addr_of(sched_sp)
+    let tls = __cpu.thread_ptr()
+    let fibers = __mem.stack_alloc(FIBER_STRUCT_SZ + 32)
+    let caller = fibers + FIBER_STRUCT_SZ
+    rt_copy32(caller, tls + RT_ARENA_CUR)
+    let sim_active = __mem.load_i64(tls, RT_SIM_ACTIVE)
+    let start_ns = if sim_active != 0 { __mem.load_i64(tls, RT_SIM_NOW) } else { os_monotonic_ns() }
+    if sim_active == 0 { __mem.store_i64(tls, RT_SIM_NOW, start_ns) }
+    let delay = if dur_ns < 0 { 0 } else { dur_ns }
+    let deadline = if delay > RT_I64_MAX - start_ns { RT_I64_MAX } else { start_ns + delay }
+    let f0 = fibers
+    rt_fiber_init(f0, sched_sp_ptr, fn0, start_ns, fibers, 1)
+
+    let prev_fiber = __mem.load_i64(tls, RT_CUR_FIBER)
+    var ok: i64 = 0
+    var res_val: i64 = 0
+
+    while true {
+        if __mem.load_i64(f0, 48) == 0 && __mem.load_i64(f0, 56) == 0 {
+            __mem.store_i64(tls, RT_CUR_FIBER, f0)
+            rt_copy32(tls + RT_ARENA_CUR, f0 + 72)
+            __cpu.fiber_swap(sched_sp_ptr, __mem.load_i64(f0, 0))
+            rt_copy32(f0 + 72, tls + RT_ARENA_CUR)
+        }
+        if __mem.load_i64(f0, 48) != 0 {
+            ok = 1
+            res_val = __mem.load_i64(f0, 40)
+            break
+        }
+        let sl = __mem.load_i64(f0, 56)
+        let cur_now = __mem.load_i64(tls, RT_SIM_NOW)
+        if sl == 1 || sl == 3 {
+            let wake = __mem.load_i64(f0, 32)
+            if wake > deadline {
+                if deadline > cur_now {
+                    if sim_active == 0 { let _ = os_sleep_ns(deadline - cur_now) }
+                    __mem.store_i64(tls, RT_SIM_NOW, deadline)
+                }
+                ok = 0
+                res_val = 0
+                break
+            }
+            if wake > cur_now {
+                if sim_active == 0 { let _ = os_sleep_ns(wake - cur_now) }
+                __mem.store_i64(tls, RT_SIM_NOW, wake)
+            }
+            __mem.store_i64(f0, 56, 0)
+        } else {
+            // Blocked without a wake deadline -> times out at `deadline`
+            if deadline > cur_now {
+                if sim_active == 0 { let _ = os_sleep_ns(deadline - cur_now) }
+                __mem.store_i64(tls, RT_SIM_NOW, deadline)
+            }
+            ok = 0
+            res_val = 0
+            break
+        }
+    }
+
+    __mem.store_i64(out_pair, 0, ok)
+    __mem.store_i64(out_pair, 8, res_val)
+    __mem.store_i64(tls, RT_CUR_FIBER, prev_fiber)
+    rt_copy32(tls + RT_ARENA_CUR, caller)
+    rt_fiber_drop(f0)
+}
+
 fn rt_fiber_drop(f: i64) {
     // The losing branch can be suspended in a nested `with Arena.new()`.
     var a = __mem.load_i64(f, 72 + RT_ARENA_TOP - RT_ARENA_CUR)

@@ -15,7 +15,7 @@ Automatically available in every Grace module without an explicit `use`:
 
 ## Traits
 
-### `Eq` · [L200](https://github.com/egoist/grace/blob/master/std/prelude.grace#L200)
+### `Eq` · [L260](https://github.com/egoist/grace/blob/master/std/prelude.grace#L260)
 
 ```grace
 pub trait Eq {
@@ -25,7 +25,7 @@ pub trait Eq {
 
 Structural value equality (`==` and `!=`).
 
-### `Ord` · [L205](https://github.com/egoist/grace/blob/master/std/prelude.grace#L205)
+### `Ord` · [L265](https://github.com/egoist/grace/blob/master/std/prelude.grace#L265)
 
 ```grace
 pub trait Ord: Eq {
@@ -35,7 +35,7 @@ pub trait Ord: Eq {
 
 Total ordering comparison (`<`, `<=`, `>`, `>=`).
 
-### `Hash` · [L210](https://github.com/egoist/grace/blob/master/std/prelude.grace#L210)
+### `Hash` · [L270](https://github.com/egoist/grace/blob/master/std/prelude.grace#L270)
 
 ```grace
 pub trait Hash {
@@ -45,7 +45,7 @@ pub trait Hash {
 
 Deterministic 64-bit hashing for use as `HashMap` / `HashSet` keys.
 
-### `Display` · [L215](https://github.com/egoist/grace/blob/master/std/prelude.grace#L215)
+### `Display` · [L275](https://github.com/egoist/grace/blob/master/std/prelude.grace#L275)
 
 ```grace
 pub trait Display {
@@ -55,7 +55,7 @@ pub trait Display {
 
 User-facing string formatting for interpolation and printing.
 
-### `Clone` · [L220](https://github.com/egoist/grace/blob/master/std/prelude.grace#L220)
+### `Clone` · [L280](https://github.com/egoist/grace/blob/master/std/prelude.grace#L280)
 
 ```grace
 pub trait Clone {
@@ -65,7 +65,7 @@ pub trait Clone {
 
 Explicit value duplication (Grace never inserts hidden clones).
 
-### `Default` · [L225](https://github.com/egoist/grace/blob/master/std/prelude.grace#L225)
+### `Default` · [L285](https://github.com/egoist/grace/blob/master/std/prelude.grace#L285)
 
 ```grace
 pub trait Default {
@@ -75,7 +75,7 @@ pub trait Default {
 
 Default zero/empty value constructor for a type.
 
-### `Close` · [L230](https://github.com/egoist/grace/blob/master/std/prelude.grace#L230)
+### `Close` · [L290](https://github.com/egoist/grace/blob/master/std/prelude.grace#L290)
 
 ```grace
 pub trait Close {
@@ -141,7 +141,7 @@ pub enum Option[T] {
 
 Represents an optional value: either `Some(T)` or `None` (niche-optimized to a single pointer word).
 
-### `Result` · [L187](https://github.com/egoist/grace/blob/master/std/prelude.grace#L187)
+### `Result` · [L217](https://github.com/egoist/grace/blob/master/std/prelude.grace#L217)
 
 ```grace
 pub enum Result[T, E] {
@@ -152,7 +152,7 @@ pub enum Result[T, E] {
 
 Represents either success (`Ok(T)`) or failure (`Err(E)`).
 
-### `Ordering` · [L193](https://github.com/egoist/grace/blob/master/std/prelude.grace#L193)
+### `Ordering` · [L253](https://github.com/egoist/grace/blob/master/std/prelude.grace#L253)
 
 ```grace
 pub copy enum Ordering {
@@ -166,7 +166,7 @@ Result of a total ordering comparison between two values.
 
 ## Functions
 
-### `identity_i64` · [L236](https://github.com/egoist/grace/blob/master/std/prelude.grace#L236)
+### `identity_i64` · [L296](https://github.com/egoist/grace/blob/master/std/prelude.grace#L296)
 
 ```grace
 pub fn identity_i64(x: i64) -> i64
@@ -743,4 +743,52 @@ pub fn with_capacity(cap: i64) -> Arena
 ```
 
 Creates a new bump arena sized for `cap` bytes.
+
+### `Option.is_some` · [L187](https://github.com/egoist/grace/blob/master/std/prelude.grace#L187)
+
+```grace
+pub fn is_some(self) -> bool
+```
+
+### `Option.is_none` · [L193](https://github.com/egoist/grace/blob/master/std/prelude.grace#L193)
+
+```grace
+pub fn is_none(self) -> bool
+```
+
+### `Option.unwrap` · [L199](https://github.com/egoist/grace/blob/master/std/prelude.grace#L199)
+
+```grace
+pub fn unwrap(take self) -> T
+```
+
+### `Option.unwrap_or` · [L208](https://github.com/egoist/grace/blob/master/std/prelude.grace#L208)
+
+```grace
+pub fn unwrap_or(take self, take default: T) -> T
+```
+
+### `Result.is_ok` · [L223](https://github.com/egoist/grace/blob/master/std/prelude.grace#L223)
+
+```grace
+pub fn is_ok(self) -> bool
+```
+
+### `Result.is_err` · [L229](https://github.com/egoist/grace/blob/master/std/prelude.grace#L229)
+
+```grace
+pub fn is_err(self) -> bool
+```
+
+### `Result.unwrap` · [L235](https://github.com/egoist/grace/blob/master/std/prelude.grace#L235)
+
+```grace
+pub fn unwrap(take self) -> T
+```
+
+### `Result.unwrap_or` · [L244](https://github.com/egoist/grace/blob/master/std/prelude.grace#L244)
+
+```grace
+pub fn unwrap_or(take self, take default: T) -> T
+```
 

@@ -7,7 +7,7 @@
 | [`std.bits`](bits.md) | 43 | Grace Bitsets & Canonical Bit Codecs (`std.bits`). |
 | [`std.bytes`](bytes.md) | 4 | Grace Dense Byte Buffers, Inline Wide Codecs & Zero-Copy Slices (`std.bytes`). |
 | [`std.cli`](cli.md) | 31 | Grace CLI Argument Parser & ANSI Terminal Styling (`std.cli`). |
-| [`std.collections`](collections.md) | 74 | Grace High-Performance Zero-RC Collections (`std.collections`). |
+| [`std.collections`](collections.md) | 100 | Grace High-Performance Zero-RC Collections (`std.collections`). |
 | [`std.collections_ext`](collections_ext.md) | 86 | Grace Extended Pure-Grace Ordered & Specialized Collections (`std.collections_ext`). |
 | [`std.compress`](compress.md) | 29 | Grace Pure-Grace Compression & Checksum Suite (`std.compress`). |
 | [`std.crypto`](crypto.md) | 44 | Grace Zero-Dependency Cryptographic Suite (`std.crypto`). |
@@ -27,10 +27,10 @@
 | [`std.log`](log.md) | 52 | Grace Structured Logging Suite (`std.log`). |
 | [`std.math`](math.md) | 78 | Grace Mathematics & Bitwise Intrinsics (`std.math`). |
 | [`std.mem`](mem.md) | 12 | Grace Memory & Region Allocation (`std.mem`). |
-| [`std.memfs`](memfs.md) | 26 | In-Memory Filesystem Service Handler (`std.memfs`). |
+| [`std.memfs`](memfs.md) | 34 | In-Memory & Scoped-Directory Filesystem Service Handler (`std.memfs`). |
 | [`std.net`](net.md) | 54 | Grace Zero-Dependency Async Networking & OS Event Loop (`std.net`). |
 | [`std.postgres`](postgres.md) | 395 | PostgreSQL client using the version 3 wire protocol over std.net and std.tls. |
-| [`std.prelude`](prelude.md) | 87 | Grace Standard Library Prelude (`std.prelude`). |
+| [`std.prelude`](prelude.md) | 95 | Grace Standard Library Prelude (`std.prelude`). |
 | [`std.prop`](prop.md) | 22 | Grace Property-Based Testing with Choice-Tape Shrinking (`std.prop`). |
 | [`std.rand`](rand.md) | 12 | Grace Fast Deterministic PRNG (`std.rand`). |
 | [`std.regex`](regex.md) | 17 | Grace Extended Regular Expressions (`std.regex`). |

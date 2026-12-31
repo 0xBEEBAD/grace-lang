@@ -15,12 +15,14 @@ and zero hidden reference counting or implicit clones:
 - `Dict`        : String-to-string 16-way SSE2 SwissTable (`str -> str`)
 - `Deque`       : Power-of-2 ring buffer (`push/pop` both ends in O(1))
 - `BinaryHeap`  : Cache-friendly 4-ary max-heap (`push`, `pop`, `peek`)
+- `Map[K, V]`   : Generic open-addressed hash map with 1-byte tag control array & full RAII `__drop`
+- `Set[T]`      : Generic open-addressed hash set with 1-byte tag control array & full RAII `__drop`
 
 [View source on GitHub ↗](https://github.com/egoist/grace/blob/master/std/collections.grace)
 
 ## Types & Structs
 
-### `HashMap` · [L14](https://github.com/egoist/grace/blob/master/std/collections.grace#L14)
+### `HashMap` · [L19](https://github.com/egoist/grace/blob/master/std/collections.grace#L19)
 
 ```grace
 pub struct HashMap
@@ -28,7 +30,7 @@ pub struct HashMap
 
 16-way SSE2 SwissTable open-addressing map from `i64` to `i64` using WyHash (RAII-freed).
 
-### `SecureMap` · [L40](https://github.com/egoist/grace/blob/master/std/collections.grace#L40)
+### `SecureMap` · [L45](https://github.com/egoist/grace/blob/master/std/collections.grace#L45)
 
 ```grace
 pub struct SecureMap
@@ -36,7 +38,7 @@ pub struct SecureMap
 
 DoS-resistant 16-way SSE2 SwissTable map (`i64 -> i64`) using keyed SipHash-1-3 (RAII-freed).
 
-### `HashSet` · [L66](https://github.com/egoist/grace/blob/master/std/collections.grace#L66)
+### `HashSet` · [L71](https://github.com/egoist/grace/blob/master/std/collections.grace#L71)
 
 ```grace
 pub struct HashSet
@@ -44,7 +46,7 @@ pub struct HashSet
 
 16-way SSE2 SwissTable set of `i64` keys (RAII-freed).
 
-### `StrMap` · [L86](https://github.com/egoist/grace/blob/master/std/collections.grace#L86)
+### `StrMap` · [L91](https://github.com/egoist/grace/blob/master/std/collections.grace#L91)
 
 ```grace
 pub struct StrMap
@@ -52,7 +54,7 @@ pub struct StrMap
 
 String-keyed 16-way SSE2 SwissTable map (`str -> i64`, RAII-freed).
 
-### `Dict` · [L108](https://github.com/egoist/grace/blob/master/std/collections.grace#L108)
+### `Dict` · [L113](https://github.com/egoist/grace/blob/master/std/collections.grace#L113)
 
 ```grace
 pub struct Dict
@@ -60,7 +62,7 @@ pub struct Dict
 
 String-to-string 16-way SSE2 SwissTable dictionary (`str -> str`, RAII-freed).
 
-### `Deque` · [L136](https://github.com/egoist/grace/blob/master/std/collections.grace#L136)
+### `Deque` · [L141](https://github.com/egoist/grace/blob/master/std/collections.grace#L141)
 
 ```grace
 pub struct Deque
@@ -68,7 +70,7 @@ pub struct Deque
 
 Power-of-2 ring-buffer double-ended queue of `i64` values with O(1) push/pop at both ends (RAII-freed).
 
-### `BinaryHeap` · [L162](https://github.com/egoist/grace/blob/master/std/collections.grace#L162)
+### `BinaryHeap` · [L167](https://github.com/egoist/grace/blob/master/std/collections.grace#L167)
 
 ```grace
 pub struct BinaryHeap
@@ -76,9 +78,43 @@ pub struct BinaryHeap
 
 Cache-friendly 4-ary max-heap priority queue of `i64` values (RAII-freed).
 
+### `Map` · [L256](https://github.com/egoist/grace/blob/master/std/collections.grace#L256)
+
+```grace
+pub struct Map[K, V] {
+    ctrl: Bytes,
+    keys_buf: Vec[i64],
+    vals_buf: Vec[i64],
+    cap: i64,
+    count: i64,
+    used: i64,
+}
+```
+
+Generic open-addressed hash map `Map[K, V]` with 1-byte hash-tag filtering and
+deterministic RAII cleanup (`__drop`).
+
+Works with scalar keys (`i64`, `u64`, `i32`, `bool`), `str` keys (heap-duplicated
+on insert and freed on remove/`__drop`), and user structs implementing `hash_u64(self) -> u64`
+and `eq(self, other: Self) -> bool`.
+
+### `Set` · [L539](https://github.com/egoist/grace/blob/master/std/collections.grace#L539)
+
+```grace
+pub struct Set[T] {
+    ctrl: Bytes,
+    keys_buf: Vec[i64],
+    cap: i64,
+    count: i64,
+    used: i64,
+}
+```
+
+Generic open-addressed hash set `Set[T]` with 1-byte hash-tag filtering and RAII `__drop`.
+
 ## Functions
 
-### `sum_i64` · [L182](https://github.com/egoist/grace/blob/master/std/collections.grace#L182)
+### `sum_i64` · [L187](https://github.com/egoist/grace/blob/master/std/collections.grace#L187)
 
 ```grace
 pub fn sum_i64(v: Vec[i64]) -> i64
@@ -86,7 +122,7 @@ pub fn sum_i64(v: Vec[i64]) -> i64
 
 Sums all `i64` elements in `v` (DBM proves loop bounds for AVX2 vectorization).
 
-### `min_i64` · [L191](https://github.com/egoist/grace/blob/master/std/collections.grace#L191)
+### `min_i64` · [L196](https://github.com/egoist/grace/blob/master/std/collections.grace#L196)
 
 ```grace
 pub fn min_i64(v: Vec[i64], default_val: i64) -> i64
@@ -94,7 +130,7 @@ pub fn min_i64(v: Vec[i64], default_val: i64) -> i64
 
 Returns the minimum value in non-empty `v`, or `default_val` if empty.
 
-### `max_i64` · [L206](https://github.com/egoist/grace/blob/master/std/collections.grace#L206)
+### `max_i64` · [L211](https://github.com/egoist/grace/blob/master/std/collections.grace#L211)
 
 ```grace
 pub fn max_i64(v: Vec[i64], default_val: i64) -> i64
@@ -102,7 +138,7 @@ pub fn max_i64(v: Vec[i64], default_val: i64) -> i64
 
 Returns the maximum value in non-empty `v`, or `default_val` if empty.
 
-### `reverse` · [L221](https://github.com/egoist/grace/blob/master/std/collections.grace#L221)
+### `reverse` · [L226](https://github.com/egoist/grace/blob/master/std/collections.grace#L226)
 
 ```grace
 pub fn reverse(mut v: Vec[i64])
@@ -112,7 +148,7 @@ Reverses `v` in place in O(n) time and O(1) memory.
 
 ## Methods
 
-### `HashMap.new` · [L18](https://github.com/egoist/grace/blob/master/std/collections.grace#L18)
+### `HashMap.new` · [L23](https://github.com/egoist/grace/blob/master/std/collections.grace#L23)
 
 ```grace
 pub fn new() -> HashMap
@@ -120,7 +156,7 @@ pub fn new() -> HashMap
 
 Creates an empty `HashMap`.
 
-### `HashMap.with_capacity` · [L20](https://github.com/egoist/grace/blob/master/std/collections.grace#L20)
+### `HashMap.with_capacity` · [L25](https://github.com/egoist/grace/blob/master/std/collections.grace#L25)
 
 ```grace
 pub fn with_capacity(cap: i64) -> HashMap
@@ -128,7 +164,7 @@ pub fn with_capacity(cap: i64) -> HashMap
 
 Creates an empty `HashMap` pre-sized for `cap` entries.
 
-### `HashMap.insert` · [L22](https://github.com/egoist/grace/blob/master/std/collections.grace#L22)
+### `HashMap.insert` · [L27](https://github.com/egoist/grace/blob/master/std/collections.grace#L27)
 
 ```grace
 pub fn insert(mut self, key: i64, val: i64)
@@ -136,7 +172,7 @@ pub fn insert(mut self, key: i64, val: i64)
 
 Inserts or overwrites `key -> val`.
 
-### `HashMap.get_or` · [L24](https://github.com/egoist/grace/blob/master/std/collections.grace#L24)
+### `HashMap.get_or` · [L29](https://github.com/egoist/grace/blob/master/std/collections.grace#L29)
 
 ```grace
 pub fn get_or(self, key: i64, default_val: i64) -> i64
@@ -144,7 +180,7 @@ pub fn get_or(self, key: i64, default_val: i64) -> i64
 
 Returns the value for `key`, or `default_val` if absent.
 
-### `HashMap.contains` · [L26](https://github.com/egoist/grace/blob/master/std/collections.grace#L26)
+### `HashMap.contains` · [L31](https://github.com/egoist/grace/blob/master/std/collections.grace#L31)
 
 ```grace
 pub fn contains(self, key: i64) -> bool
@@ -152,7 +188,7 @@ pub fn contains(self, key: i64) -> bool
 
 Returns `true` if `key` is present.
 
-### `HashMap.remove` · [L28](https://github.com/egoist/grace/blob/master/std/collections.grace#L28)
+### `HashMap.remove` · [L33](https://github.com/egoist/grace/blob/master/std/collections.grace#L33)
 
 ```grace
 pub fn remove(mut self, key: i64) -> bool
@@ -160,7 +196,7 @@ pub fn remove(mut self, key: i64) -> bool
 
 Removes `key`; returns `true` if it was present.
 
-### `HashMap.len` · [L30](https://github.com/egoist/grace/blob/master/std/collections.grace#L30)
+### `HashMap.len` · [L35](https://github.com/egoist/grace/blob/master/std/collections.grace#L35)
 
 ```grace
 pub fn len(self) -> i64
@@ -168,7 +204,7 @@ pub fn len(self) -> i64
 
 Returns the number of entries in the map.
 
-### `HashMap.is_empty` · [L32](https://github.com/egoist/grace/blob/master/std/collections.grace#L32)
+### `HashMap.is_empty` · [L37](https://github.com/egoist/grace/blob/master/std/collections.grace#L37)
 
 ```grace
 pub fn is_empty(self) -> bool
@@ -176,7 +212,7 @@ pub fn is_empty(self) -> bool
 
 Returns `true` if the map has zero entries.
 
-### `HashMap.clear` · [L34](https://github.com/egoist/grace/blob/master/std/collections.grace#L34)
+### `HashMap.clear` · [L39](https://github.com/egoist/grace/blob/master/std/collections.grace#L39)
 
 ```grace
 pub fn clear(mut self)
@@ -184,7 +220,7 @@ pub fn clear(mut self)
 
 Removes all entries while retaining allocated capacity.
 
-### `HashMap.sum_values` · [L36](https://github.com/egoist/grace/blob/master/std/collections.grace#L36)
+### `HashMap.sum_values` · [L41](https://github.com/egoist/grace/blob/master/std/collections.grace#L41)
 
 ```grace
 pub fn sum_values(self) -> i64
@@ -192,7 +228,7 @@ pub fn sum_values(self) -> i64
 
 Returns the sum of all stored values.
 
-### `SecureMap.new` · [L44](https://github.com/egoist/grace/blob/master/std/collections.grace#L44)
+### `SecureMap.new` · [L49](https://github.com/egoist/grace/blob/master/std/collections.grace#L49)
 
 ```grace
 pub fn new() -> SecureMap
@@ -200,7 +236,7 @@ pub fn new() -> SecureMap
 
 Creates an empty `SecureMap` with a fresh random SipHash key.
 
-### `SecureMap.with_capacity` · [L46](https://github.com/egoist/grace/blob/master/std/collections.grace#L46)
+### `SecureMap.with_capacity` · [L51](https://github.com/egoist/grace/blob/master/std/collections.grace#L51)
 
 ```grace
 pub fn with_capacity(cap: i64) -> SecureMap
@@ -208,7 +244,7 @@ pub fn with_capacity(cap: i64) -> SecureMap
 
 Creates an empty `SecureMap` pre-sized for `cap` entries.
 
-### `SecureMap.insert` · [L48](https://github.com/egoist/grace/blob/master/std/collections.grace#L48)
+### `SecureMap.insert` · [L53](https://github.com/egoist/grace/blob/master/std/collections.grace#L53)
 
 ```grace
 pub fn insert(mut self, key: i64, val: i64)
@@ -216,7 +252,7 @@ pub fn insert(mut self, key: i64, val: i64)
 
 Inserts or overwrites `key -> val`.
 
-### `SecureMap.get_or` · [L50](https://github.com/egoist/grace/blob/master/std/collections.grace#L50)
+### `SecureMap.get_or` · [L55](https://github.com/egoist/grace/blob/master/std/collections.grace#L55)
 
 ```grace
 pub fn get_or(self, key: i64, default_val: i64) -> i64
@@ -224,7 +260,7 @@ pub fn get_or(self, key: i64, default_val: i64) -> i64
 
 Returns the value for `key`, or `default_val` if absent.
 
-### `SecureMap.contains` · [L52](https://github.com/egoist/grace/blob/master/std/collections.grace#L52)
+### `SecureMap.contains` · [L57](https://github.com/egoist/grace/blob/master/std/collections.grace#L57)
 
 ```grace
 pub fn contains(self, key: i64) -> bool
@@ -232,7 +268,7 @@ pub fn contains(self, key: i64) -> bool
 
 Returns `true` if `key` is present.
 
-### `SecureMap.remove` · [L54](https://github.com/egoist/grace/blob/master/std/collections.grace#L54)
+### `SecureMap.remove` · [L59](https://github.com/egoist/grace/blob/master/std/collections.grace#L59)
 
 ```grace
 pub fn remove(mut self, key: i64) -> bool
@@ -240,7 +276,7 @@ pub fn remove(mut self, key: i64) -> bool
 
 Removes `key`; returns `true` if it was present.
 
-### `SecureMap.len` · [L56](https://github.com/egoist/grace/blob/master/std/collections.grace#L56)
+### `SecureMap.len` · [L61](https://github.com/egoist/grace/blob/master/std/collections.grace#L61)
 
 ```grace
 pub fn len(self) -> i64
@@ -248,7 +284,7 @@ pub fn len(self) -> i64
 
 Returns the number of entries in the map.
 
-### `SecureMap.is_empty` · [L58](https://github.com/egoist/grace/blob/master/std/collections.grace#L58)
+### `SecureMap.is_empty` · [L63](https://github.com/egoist/grace/blob/master/std/collections.grace#L63)
 
 ```grace
 pub fn is_empty(self) -> bool
@@ -256,7 +292,7 @@ pub fn is_empty(self) -> bool
 
 Returns `true` if the map has zero entries.
 
-### `SecureMap.clear` · [L60](https://github.com/egoist/grace/blob/master/std/collections.grace#L60)
+### `SecureMap.clear` · [L65](https://github.com/egoist/grace/blob/master/std/collections.grace#L65)
 
 ```grace
 pub fn clear(mut self)
@@ -264,7 +300,7 @@ pub fn clear(mut self)
 
 Removes all entries while retaining allocated capacity.
 
-### `SecureMap.sum_values` · [L62](https://github.com/egoist/grace/blob/master/std/collections.grace#L62)
+### `SecureMap.sum_values` · [L67](https://github.com/egoist/grace/blob/master/std/collections.grace#L67)
 
 ```grace
 pub fn sum_values(self) -> i64
@@ -272,7 +308,7 @@ pub fn sum_values(self) -> i64
 
 Returns the sum of all stored values.
 
-### `HashSet.new` · [L70](https://github.com/egoist/grace/blob/master/std/collections.grace#L70)
+### `HashSet.new` · [L75](https://github.com/egoist/grace/blob/master/std/collections.grace#L75)
 
 ```grace
 pub fn new() -> HashSet
@@ -280,7 +316,7 @@ pub fn new() -> HashSet
 
 Creates an empty `HashSet`.
 
-### `HashSet.with_capacity` · [L72](https://github.com/egoist/grace/blob/master/std/collections.grace#L72)
+### `HashSet.with_capacity` · [L77](https://github.com/egoist/grace/blob/master/std/collections.grace#L77)
 
 ```grace
 pub fn with_capacity(cap: i64) -> HashSet
@@ -288,7 +324,7 @@ pub fn with_capacity(cap: i64) -> HashSet
 
 Creates an empty `HashSet` pre-sized for `cap` elements.
 
-### `HashSet.insert` · [L74](https://github.com/egoist/grace/blob/master/std/collections.grace#L74)
+### `HashSet.insert` · [L79](https://github.com/egoist/grace/blob/master/std/collections.grace#L79)
 
 ```grace
 pub fn insert(mut self, key: i64) -> bool
@@ -296,7 +332,7 @@ pub fn insert(mut self, key: i64) -> bool
 
 Inserts `key`; returns `true` if `key` was newly added.
 
-### `HashSet.contains` · [L76](https://github.com/egoist/grace/blob/master/std/collections.grace#L76)
+### `HashSet.contains` · [L81](https://github.com/egoist/grace/blob/master/std/collections.grace#L81)
 
 ```grace
 pub fn contains(self, key: i64) -> bool
@@ -304,7 +340,7 @@ pub fn contains(self, key: i64) -> bool
 
 Returns `true` if `key` is in the set.
 
-### `HashSet.remove` · [L78](https://github.com/egoist/grace/blob/master/std/collections.grace#L78)
+### `HashSet.remove` · [L83](https://github.com/egoist/grace/blob/master/std/collections.grace#L83)
 
 ```grace
 pub fn remove(mut self, key: i64) -> bool
@@ -312,7 +348,7 @@ pub fn remove(mut self, key: i64) -> bool
 
 Removes `key`; returns `true` if it was present.
 
-### `HashSet.len` · [L80](https://github.com/egoist/grace/blob/master/std/collections.grace#L80)
+### `HashSet.len` · [L85](https://github.com/egoist/grace/blob/master/std/collections.grace#L85)
 
 ```grace
 pub fn len(self) -> i64
@@ -320,7 +356,7 @@ pub fn len(self) -> i64
 
 Returns the number of elements in the set.
 
-### `HashSet.clear` · [L82](https://github.com/egoist/grace/blob/master/std/collections.grace#L82)
+### `HashSet.clear` · [L87](https://github.com/egoist/grace/blob/master/std/collections.grace#L87)
 
 ```grace
 pub fn clear(mut self)
@@ -328,7 +364,7 @@ pub fn clear(mut self)
 
 Removes all elements while retaining allocated capacity.
 
-### `StrMap.new` · [L90](https://github.com/egoist/grace/blob/master/std/collections.grace#L90)
+### `StrMap.new` · [L95](https://github.com/egoist/grace/blob/master/std/collections.grace#L95)
 
 ```grace
 pub fn new() -> StrMap
@@ -336,7 +372,7 @@ pub fn new() -> StrMap
 
 Creates an empty `StrMap`.
 
-### `StrMap.with_capacity` · [L92](https://github.com/egoist/grace/blob/master/std/collections.grace#L92)
+### `StrMap.with_capacity` · [L97](https://github.com/egoist/grace/blob/master/std/collections.grace#L97)
 
 ```grace
 pub fn with_capacity(cap: i64) -> StrMap
@@ -344,7 +380,7 @@ pub fn with_capacity(cap: i64) -> StrMap
 
 Creates an empty `StrMap` pre-sized for `cap` entries.
 
-### `StrMap.insert` · [L94](https://github.com/egoist/grace/blob/master/std/collections.grace#L94)
+### `StrMap.insert` · [L99](https://github.com/egoist/grace/blob/master/std/collections.grace#L99)
 
 ```grace
 pub fn insert(mut self, key: str, val: i64)
@@ -352,7 +388,7 @@ pub fn insert(mut self, key: str, val: i64)
 
 Inserts or overwrites `key -> val`.
 
-### `StrMap.get_or` · [L96](https://github.com/egoist/grace/blob/master/std/collections.grace#L96)
+### `StrMap.get_or` · [L101](https://github.com/egoist/grace/blob/master/std/collections.grace#L101)
 
 ```grace
 pub fn get_or(self, key: str, default_val: i64) -> i64
@@ -360,7 +396,7 @@ pub fn get_or(self, key: str, default_val: i64) -> i64
 
 Returns the value for `key`, or `default_val` if absent.
 
-### `StrMap.contains` · [L98](https://github.com/egoist/grace/blob/master/std/collections.grace#L98)
+### `StrMap.contains` · [L103](https://github.com/egoist/grace/blob/master/std/collections.grace#L103)
 
 ```grace
 pub fn contains(self, key: str) -> bool
@@ -368,7 +404,7 @@ pub fn contains(self, key: str) -> bool
 
 Returns `true` if `key` is present.
 
-### `StrMap.remove` · [L100](https://github.com/egoist/grace/blob/master/std/collections.grace#L100)
+### `StrMap.remove` · [L105](https://github.com/egoist/grace/blob/master/std/collections.grace#L105)
 
 ```grace
 pub fn remove(mut self, key: str) -> bool
@@ -376,7 +412,7 @@ pub fn remove(mut self, key: str) -> bool
 
 Removes `key`; returns `true` if it was present.
 
-### `StrMap.len` · [L102](https://github.com/egoist/grace/blob/master/std/collections.grace#L102)
+### `StrMap.len` · [L107](https://github.com/egoist/grace/blob/master/std/collections.grace#L107)
 
 ```grace
 pub fn len(self) -> i64
@@ -384,7 +420,7 @@ pub fn len(self) -> i64
 
 Returns the number of entries in the map.
 
-### `StrMap.clear` · [L104](https://github.com/egoist/grace/blob/master/std/collections.grace#L104)
+### `StrMap.clear` · [L109](https://github.com/egoist/grace/blob/master/std/collections.grace#L109)
 
 ```grace
 pub fn clear(mut self)
@@ -392,7 +428,7 @@ pub fn clear(mut self)
 
 Removes all entries while retaining allocated capacity.
 
-### `Dict.new` · [L112](https://github.com/egoist/grace/blob/master/std/collections.grace#L112)
+### `Dict.new` · [L117](https://github.com/egoist/grace/blob/master/std/collections.grace#L117)
 
 ```grace
 pub fn new() -> Dict
@@ -400,7 +436,7 @@ pub fn new() -> Dict
 
 Creates an empty `Dict`.
 
-### `Dict.with_capacity` · [L114](https://github.com/egoist/grace/blob/master/std/collections.grace#L114)
+### `Dict.with_capacity` · [L119](https://github.com/egoist/grace/blob/master/std/collections.grace#L119)
 
 ```grace
 pub fn with_capacity(cap: i64) -> Dict
@@ -408,7 +444,7 @@ pub fn with_capacity(cap: i64) -> Dict
 
 Creates an empty `Dict` pre-sized for `cap` entries.
 
-### `Dict.set` · [L116](https://github.com/egoist/grace/blob/master/std/collections.grace#L116)
+### `Dict.set` · [L121](https://github.com/egoist/grace/blob/master/std/collections.grace#L121)
 
 ```grace
 pub fn set(mut self, key: str, val: str)
@@ -416,7 +452,7 @@ pub fn set(mut self, key: str, val: str)
 
 Inserts or overwrites `key -> val`.
 
-### `Dict.get` · [L118](https://github.com/egoist/grace/blob/master/std/collections.grace#L118)
+### `Dict.get` · [L123](https://github.com/egoist/grace/blob/master/std/collections.grace#L123)
 
 ```grace
 pub fn get(self, key: str) -> str
@@ -424,7 +460,7 @@ pub fn get(self, key: str) -> str
 
 Returns the value for `key`, or `""` if absent.
 
-### `Dict.get_or` · [L120](https://github.com/egoist/grace/blob/master/std/collections.grace#L120)
+### `Dict.get_or` · [L125](https://github.com/egoist/grace/blob/master/std/collections.grace#L125)
 
 ```grace
 pub fn get_or(self, key: str, default_val: str) -> str
@@ -432,7 +468,7 @@ pub fn get_or(self, key: str, default_val: str) -> str
 
 Returns the value for `key`, or `default_val` if absent.
 
-### `Dict.contains` · [L122](https://github.com/egoist/grace/blob/master/std/collections.grace#L122)
+### `Dict.contains` · [L127](https://github.com/egoist/grace/blob/master/std/collections.grace#L127)
 
 ```grace
 pub fn contains(self, key: str) -> bool
@@ -440,7 +476,7 @@ pub fn contains(self, key: str) -> bool
 
 Returns `true` if `key` is present.
 
-### `Dict.remove` · [L124](https://github.com/egoist/grace/blob/master/std/collections.grace#L124)
+### `Dict.remove` · [L129](https://github.com/egoist/grace/blob/master/std/collections.grace#L129)
 
 ```grace
 pub fn remove(mut self, key: str) -> bool
@@ -448,7 +484,7 @@ pub fn remove(mut self, key: str) -> bool
 
 Removes `key`; returns `true` if it was present.
 
-### `Dict.len` · [L126](https://github.com/egoist/grace/blob/master/std/collections.grace#L126)
+### `Dict.len` · [L131](https://github.com/egoist/grace/blob/master/std/collections.grace#L131)
 
 ```grace
 pub fn len(self) -> i64
@@ -456,7 +492,7 @@ pub fn len(self) -> i64
 
 Returns the number of entries in the dictionary.
 
-### `Dict.is_empty` · [L128](https://github.com/egoist/grace/blob/master/std/collections.grace#L128)
+### `Dict.is_empty` · [L133](https://github.com/egoist/grace/blob/master/std/collections.grace#L133)
 
 ```grace
 pub fn is_empty(self) -> bool
@@ -464,7 +500,7 @@ pub fn is_empty(self) -> bool
 
 Returns `true` if the dictionary has zero entries.
 
-### `Dict.keys` · [L130](https://github.com/egoist/grace/blob/master/std/collections.grace#L130)
+### `Dict.keys` · [L135](https://github.com/egoist/grace/blob/master/std/collections.grace#L135)
 
 ```grace
 pub fn keys(self) -> StrVec
@@ -472,7 +508,7 @@ pub fn keys(self) -> StrVec
 
 Returns all keys currently in the dictionary as a `StrVec`.
 
-### `Dict.clear` · [L132](https://github.com/egoist/grace/blob/master/std/collections.grace#L132)
+### `Dict.clear` · [L137](https://github.com/egoist/grace/blob/master/std/collections.grace#L137)
 
 ```grace
 pub fn clear(mut self)
@@ -480,7 +516,7 @@ pub fn clear(mut self)
 
 Removes all entries while retaining allocated capacity.
 
-### `Deque.new` · [L140](https://github.com/egoist/grace/blob/master/std/collections.grace#L140)
+### `Deque.new` · [L145](https://github.com/egoist/grace/blob/master/std/collections.grace#L145)
 
 ```grace
 pub fn new() -> Deque
@@ -488,7 +524,7 @@ pub fn new() -> Deque
 
 Creates an empty `Deque`.
 
-### `Deque.with_capacity` · [L142](https://github.com/egoist/grace/blob/master/std/collections.grace#L142)
+### `Deque.with_capacity` · [L147](https://github.com/egoist/grace/blob/master/std/collections.grace#L147)
 
 ```grace
 pub fn with_capacity(cap: i64) -> Deque
@@ -496,7 +532,7 @@ pub fn with_capacity(cap: i64) -> Deque
 
 Creates an empty `Deque` pre-allocated for `cap` elements.
 
-### `Deque.push_back` · [L144](https://github.com/egoist/grace/blob/master/std/collections.grace#L144)
+### `Deque.push_back` · [L149](https://github.com/egoist/grace/blob/master/std/collections.grace#L149)
 
 ```grace
 pub fn push_back(mut self, val: i64)
@@ -504,7 +540,7 @@ pub fn push_back(mut self, val: i64)
 
 Appends `val` to the back of the deque.
 
-### `Deque.push_front` · [L146](https://github.com/egoist/grace/blob/master/std/collections.grace#L146)
+### `Deque.push_front` · [L151](https://github.com/egoist/grace/blob/master/std/collections.grace#L151)
 
 ```grace
 pub fn push_front(mut self, val: i64)
@@ -512,7 +548,7 @@ pub fn push_front(mut self, val: i64)
 
 Prepends `val` to the front of the deque.
 
-### `Deque.pop_back` · [L148](https://github.com/egoist/grace/blob/master/std/collections.grace#L148)
+### `Deque.pop_back` · [L153](https://github.com/egoist/grace/blob/master/std/collections.grace#L153)
 
 ```grace
 pub fn pop_back(mut self) -> i64
@@ -520,7 +556,7 @@ pub fn pop_back(mut self) -> i64
 
 Removes and returns the back element.
 
-### `Deque.pop_front` · [L150](https://github.com/egoist/grace/blob/master/std/collections.grace#L150)
+### `Deque.pop_front` · [L155](https://github.com/egoist/grace/blob/master/std/collections.grace#L155)
 
 ```grace
 pub fn pop_front(mut self) -> i64
@@ -528,7 +564,7 @@ pub fn pop_front(mut self) -> i64
 
 Removes and returns the front element.
 
-### `Deque.peek_front` · [L152](https://github.com/egoist/grace/blob/master/std/collections.grace#L152)
+### `Deque.peek_front` · [L157](https://github.com/egoist/grace/blob/master/std/collections.grace#L157)
 
 ```grace
 pub fn peek_front(self) -> i64
@@ -536,7 +572,7 @@ pub fn peek_front(self) -> i64
 
 Returns the front element without removing it.
 
-### `Deque.peek_back` · [L154](https://github.com/egoist/grace/blob/master/std/collections.grace#L154)
+### `Deque.peek_back` · [L159](https://github.com/egoist/grace/blob/master/std/collections.grace#L159)
 
 ```grace
 pub fn peek_back(self) -> i64
@@ -544,7 +580,7 @@ pub fn peek_back(self) -> i64
 
 Returns the back element without removing it.
 
-### `Deque.len` · [L156](https://github.com/egoist/grace/blob/master/std/collections.grace#L156)
+### `Deque.len` · [L161](https://github.com/egoist/grace/blob/master/std/collections.grace#L161)
 
 ```grace
 pub fn len(self) -> i64
@@ -552,7 +588,7 @@ pub fn len(self) -> i64
 
 Returns the number of elements in the deque.
 
-### `Deque.clear` · [L158](https://github.com/egoist/grace/blob/master/std/collections.grace#L158)
+### `Deque.clear` · [L163](https://github.com/egoist/grace/blob/master/std/collections.grace#L163)
 
 ```grace
 pub fn clear(mut self)
@@ -560,7 +596,7 @@ pub fn clear(mut self)
 
 Removes all elements while retaining allocated capacity.
 
-### `BinaryHeap.new` · [L166](https://github.com/egoist/grace/blob/master/std/collections.grace#L166)
+### `BinaryHeap.new` · [L171](https://github.com/egoist/grace/blob/master/std/collections.grace#L171)
 
 ```grace
 pub fn new() -> BinaryHeap
@@ -568,7 +604,7 @@ pub fn new() -> BinaryHeap
 
 Creates an empty `BinaryHeap`.
 
-### `BinaryHeap.with_capacity` · [L168](https://github.com/egoist/grace/blob/master/std/collections.grace#L168)
+### `BinaryHeap.with_capacity` · [L173](https://github.com/egoist/grace/blob/master/std/collections.grace#L173)
 
 ```grace
 pub fn with_capacity(cap: i64) -> BinaryHeap
@@ -576,7 +612,7 @@ pub fn with_capacity(cap: i64) -> BinaryHeap
 
 Creates an empty `BinaryHeap` pre-allocated for `cap` elements.
 
-### `BinaryHeap.push` · [L170](https://github.com/egoist/grace/blob/master/std/collections.grace#L170)
+### `BinaryHeap.push` · [L175](https://github.com/egoist/grace/blob/master/std/collections.grace#L175)
 
 ```grace
 pub fn push(mut self, val: i64)
@@ -584,7 +620,7 @@ pub fn push(mut self, val: i64)
 
 Pushes `val` onto the heap.
 
-### `BinaryHeap.pop` · [L172](https://github.com/egoist/grace/blob/master/std/collections.grace#L172)
+### `BinaryHeap.pop` · [L177](https://github.com/egoist/grace/blob/master/std/collections.grace#L177)
 
 ```grace
 pub fn pop(mut self) -> i64
@@ -592,7 +628,7 @@ pub fn pop(mut self) -> i64
 
 Removes and returns the maximum element.
 
-### `BinaryHeap.peek` · [L174](https://github.com/egoist/grace/blob/master/std/collections.grace#L174)
+### `BinaryHeap.peek` · [L179](https://github.com/egoist/grace/blob/master/std/collections.grace#L179)
 
 ```grace
 pub fn peek(self) -> i64
@@ -600,7 +636,7 @@ pub fn peek(self) -> i64
 
 Returns the maximum element without removing it.
 
-### `BinaryHeap.len` · [L176](https://github.com/egoist/grace/blob/master/std/collections.grace#L176)
+### `BinaryHeap.len` · [L181](https://github.com/egoist/grace/blob/master/std/collections.grace#L181)
 
 ```grace
 pub fn len(self) -> i64
@@ -608,11 +644,206 @@ pub fn len(self) -> i64
 
 Returns the number of elements in the heap.
 
-### `BinaryHeap.clear` · [L178](https://github.com/egoist/grace/blob/master/std/collections.grace#L178)
+### `BinaryHeap.clear` · [L183](https://github.com/egoist/grace/blob/master/std/collections.grace#L183)
 
 ```grace
 pub fn clear(mut self)
 ```
 
 Removes all elements while retaining allocated capacity.
+
+### `Map.new` · [L267](https://github.com/egoist/grace/blob/master/std/collections.grace#L267)
+
+```grace
+pub fn new() -> Map[K, V]
+```
+
+Creates an empty `Map[K, V]`.
+
+### `Map.with_capacity` · [L272](https://github.com/egoist/grace/blob/master/std/collections.grace#L272)
+
+```grace
+pub fn with_capacity(min_cap: i64) -> Map[K, V]
+```
+
+Creates an empty `Map[K, V]` pre-sized for at least `min_cap` entries.
+
+### `Map.len` · [L287](https://github.com/egoist/grace/blob/master/std/collections.grace#L287)
+
+```grace
+pub fn len(self) -> i64
+```
+
+Returns the number of live entries in the map.
+
+### `Map.is_empty` · [L292](https://github.com/egoist/grace/blob/master/std/collections.grace#L292)
+
+```grace
+pub fn is_empty(self) -> bool
+```
+
+Returns `true` if the map has zero entries.
+
+### `Map.insert` · [L362](https://github.com/egoist/grace/blob/master/std/collections.grace#L362)
+
+```grace
+pub fn insert(mut self, key: K, take val: V)
+```
+
+Inserts or overwrites `key -> val`.
+
+### `Map.contains` · [L407](https://github.com/egoist/grace/blob/master/std/collections.grace#L407)
+
+```grace
+pub fn contains(self, key: K) -> bool
+```
+
+Returns `true` if `key` is present in the map.
+
+### `Map.get` · [L414](https://github.com/egoist/grace/blob/master/std/collections.grace#L414)
+
+```grace
+pub fn get(self, key: K) -> Option[V]
+```
+
+Returns `Option.Some(val)` for `key`, or `Option.None` if absent.
+Duplicates owned `str` values automatically; for other droppable value types
+(`Vec`, structs with `__drop`), prefer `with_get`, `with_get_mut`, or `remove`.
+
+### `Map.get_or` · [L423](https://github.com/egoist/grace/blob/master/std/collections.grace#L423)
+
+```grace
+pub fn get_or(self, key: K, take default_val: V) -> V
+```
+
+Returns the stored value for `key`, or `default_val` if absent.
+
+### `Map.with_get` · [L433](https://github.com/egoist/grace/blob/master/std/collections.grace#L433)
+
+```grace
+pub fn with_get[R](self, key: K, f: fn(V) -> R) -> Option[R]
+```
+
+Borrows the value for `key` (read-only) and returns `Option.Some(f(val))`,
+or `Option.None` if absent. Safe for droppable values (`Vec`, `Counter`, etc.).
+
+### `Map.with_get_mut` · [L442](https://github.com/egoist/grace/blob/master/std/collections.grace#L442)
+
+```grace
+pub fn with_get_mut(mut self, key: K, f: fn(mut V)) -> bool
+```
+
+Borrows the value for `key` mutably and runs `f(mut val)`. Returns `true` if found.
+
+### `Map.remove` · [L452](https://github.com/egoist/grace/blob/master/std/collections.grace#L452)
+
+```grace
+pub fn remove(mut self, key: K) -> Option[V]
+```
+
+Removes `key` and returns its owned value as `Option[V]` (or `Option.None`).
+
+### `Map.for_each` · [L470](https://github.com/egoist/grace/blob/master/std/collections.grace#L470)
+
+```grace
+pub fn for_each(self, f: fn(K, V))
+```
+
+Invokes `f(key, val)` for every live entry in the map.
+
+### `Map.fold` · [L486](https://github.com/egoist/grace/blob/master/std/collections.grace#L486)
+
+```grace
+pub fn fold[A](self, take init: A, f: fn(A, K, V) -> A) -> A
+```
+
+Folds all live `(key, val)` entries into an accumulator starting from `init`.
+
+### `Map.clear` · [L504](https://github.com/egoist/grace/blob/master/std/collections.grace#L504)
+
+```grace
+pub fn clear(mut self)
+```
+
+Drops and removes all entries while keeping allocated table capacity.
+
+### `Set.new` · [L549](https://github.com/egoist/grace/blob/master/std/collections.grace#L549)
+
+```grace
+pub fn new() -> Set[T]
+```
+
+Creates an empty `Set[T]`.
+
+### `Set.with_capacity` · [L554](https://github.com/egoist/grace/blob/master/std/collections.grace#L554)
+
+```grace
+pub fn with_capacity(min_cap: i64) -> Set[T]
+```
+
+Creates an empty `Set[T]` pre-sized for at least `min_cap` elements.
+
+### `Set.len` · [L568](https://github.com/egoist/grace/blob/master/std/collections.grace#L568)
+
+```grace
+pub fn len(self) -> i64
+```
+
+Returns the number of elements in the set.
+
+### `Set.is_empty` · [L573](https://github.com/egoist/grace/blob/master/std/collections.grace#L573)
+
+```grace
+pub fn is_empty(self) -> bool
+```
+
+Returns `true` if the set has zero elements.
+
+### `Set.insert` · [L636](https://github.com/egoist/grace/blob/master/std/collections.grace#L636)
+
+```grace
+pub fn insert(mut self, elem: T) -> bool
+```
+
+Inserts `elem`. Returns `true` if newly inserted, `false` if already present.
+
+### `Set.contains` · [L674](https://github.com/egoist/grace/blob/master/std/collections.grace#L674)
+
+```grace
+pub fn contains(self, elem: T) -> bool
+```
+
+Returns `true` if `elem` is in the set.
+
+### `Set.remove` · [L679](https://github.com/egoist/grace/blob/master/std/collections.grace#L679)
+
+```grace
+pub fn remove(mut self, elem: T) -> bool
+```
+
+Removes `elem`; returns `true` if it was present.
+
+### `Set.for_each` · [L693](https://github.com/egoist/grace/blob/master/std/collections.grace#L693)
+
+```grace
+pub fn for_each(self, f: fn(T))
+```
+
+Invokes `f(elem)` for every live element in the set.
+
+### `Set.fold` · [L707](https://github.com/egoist/grace/blob/master/std/collections.grace#L707)
+
+```grace
+pub fn fold[A](self, take init: A, f: fn(A, T) -> A) -> A
+```
+
+Folds all live elements into an accumulator starting from `init`.
+
+### `Set.clear` · [L723](https://github.com/egoist/grace/blob/master/std/collections.grace#L723)
+
+```grace
+pub fn clear(mut self)
+```
+
+Drops and removes all elements while keeping allocated capacity.
 

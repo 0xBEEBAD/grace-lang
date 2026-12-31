@@ -1,9 +1,9 @@
 Package {
     name: "grace"
-    version: "0.4.3"
+    version: "0.4.4"
     entry: "compiler/main.grace"
-    caps: [.Stdio, .FsRead, .FsWrite]
-    test_caps: [.FsRead, .FsWrite, .Clock, .Async, .Db]
+    caps: [.Stdio, .FsRead, .FsWrite, .NetListen]
+    test_caps: [.FsRead, .FsWrite, .NetListen, .Clock, .Async, .Db]
     deps: {
         "std": Dep { source: .Std, caps: [] }
     }

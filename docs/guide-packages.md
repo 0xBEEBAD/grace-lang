@@ -27,6 +27,8 @@ Package {
     name: "my_app"
     version: "0.1.0"
     entry: "src/main.grace"
+    caps: [.Stdio, .FsRead, .FsWrite]
+    test_caps: [.FsRead, .FsWrite, .Clock, .NetListen]
     deps: {
         "std": Dep { source: .Std, caps: [] }
         "mathkit": Dep { path: "../mathkit" }
@@ -41,7 +43,12 @@ Package {
 | `name` | Package name |
 | `version` | Semantic version string |
 | `entry` | Default entry file (`"src/main.grace"` for apps, `"src/lib.grace"` for libraries) |
+| `caps` | Optional host capability allowlist enforced on `main()` (e.g., `.FsRead`, `.FsWrite`, `.NetListen`, `.NetHttp`, `.Clock`, or `"fs.Read"`). Omitting a required ambient capability fails with `error[undeclared_capability]`. |
+| `test_caps` | Additional host capabilities granted only inside `test "..." { ... }` blocks |
+| `libs` | Optional list of native system libraries to link (e.g., `["m"]`) |
 | `deps` | Map of local import alias (`"slug"`) to `Dep { ... }` source specification |
+
+> When `caps` is present, ambient host calls outside a `with` handler must be granted by `caps` (or `test_caps` in tests). Pure local handlers like `with MemFs.new()` and `with task.deterministic(seed)` still pass under `caps: []`, while `with fs.scoped_dir(root, read_only)` requires the caller's existing `fs.Read` (or `fs.Read + fs.Write`) capability so it can only attenuate, never escalate.
 
 > Local aliases prevent global name collisions: if two dependencies share a repo name, give each its own alias in `deps` (or pass `--as <alias>` to `grace add`).
 
