@@ -923,7 +923,7 @@ fn node_str_val(doc: PureJsonDoc, idx: i64) -> str {
     if tag == T_STR_SLAB {
         return doc.slab.slice_str(jt_str_off(w), jt_str_len(w))
     }
-    ""
+    str.slice("", 0, 0)
 }
 
 fn node_i64_val(doc: PureJsonDoc, idx: i64) -> i64 {
@@ -953,7 +953,7 @@ fn node_bool_val(doc: PureJsonDoc, idx: i64) -> bool {
 }
 
 fn node_path_str(doc: PureJsonDoc, idx: i64) -> str {
-    if idx < 0 { return "" }
+    if idx < 0 { return str.slice("", 0, 0) }
     let w = doc.tape[idx]
     let tag = jt_tag(w)
     if tag == T_STR { return doc.src.slice_str(jt_str_off(w), jt_str_len(w)) }
@@ -966,11 +966,11 @@ fn node_path_str(doc: PureJsonDoc, idx: i64) -> str {
         return doc.src.slice_str(bits.lshr(meta, 28) & MASK32, meta & MASK28)
     }
     if tag == T_BOOL {
-        if (w & 1) != 0 { return "true" }
-        return "false"
+        if (w & 1) != 0 { return str.slice("true", 0, 4) }
+        return str.slice("false", 0, 5)
     }
-    if tag == T_NULL { return "null" }
-    ""
+    if tag == T_NULL { return str.slice("null", 0, 4) }
+    str.slice("", 0, 0)
 }
 
 fn collect_obj_keys(doc: PureJsonDoc, obj_idx: i64) -> StrVec {
@@ -1017,9 +1017,9 @@ fn serialize_node_scalar(doc: PureJsonDoc, idx: i64, mut sb: StringBuilder) {
 
 // Iterative tape serializer supporting both compact (indent == 0) and pretty (indent > 0).
 fn serialize_tape(doc: PureJsonDoc, indent: i64) -> str {
-    if doc.valid == 0 { return "" }
+    if doc.valid == 0 { return str.slice("", 0, 0) }
     ensure_tape(doc)
-    if doc.tape.len() == 0 { return "" }
+    if doc.tape.len() == 0 { return str.slice("", 0, 0) }
     let pretty = indent > 0
     let tape = doc.tape
     var sb = StringBuilder.with_capacity(doc.src.len() + 32)
@@ -2624,11 +2624,11 @@ impl PureJsonDoc {
 
     /// Returns unescaped string value for top-level object key `key` (or `""`).
     pub fn get_str(self, key: str) -> str {
-        if self.valid == 0 { return "" }
+        if self.valid == 0 { return str.slice("", 0, 0) }
         ensure_tape(self)
-        if self.tape.len() == 0 { return "" }
+        if self.tape.len() == 0 { return str.slice("", 0, 0) }
         let idx = obj_find_val_seg(self, 0, key, 0, str.len(key))
-        if idx < 0 { return "" }
+        if idx < 0 { return str.slice("", 0, 0) }
         node_str_val(self, idx)
     }
 
@@ -2719,11 +2719,11 @@ impl PureJsonDoc {
 
     /// Returns unescaped string element at index `idx` of a root JSON array.
     pub fn at_str(self, idx: i64) -> str {
-        if self.valid == 0 { return "" }
+        if self.valid == 0 { return str.slice("", 0, 0) }
         ensure_tape(self)
-        if self.tape.len() == 0 { return "" }
+        if self.tape.len() == 0 { return str.slice("", 0, 0) }
         let n = arr_find_elem(self.tape, 0, idx)
-        if n < 0 { return "" }
+        if n < 0 { return str.slice("", 0, 0) }
         node_str_val(self, n)
     }
 
@@ -2959,7 +2959,7 @@ pub fn validate(s: str) -> bool {
 /// Minifies JSON `s` by stripping insignificant whitespace outside strings.
 pub fn minify(s: str) -> str {
     let slen = str.len(s)
-    if slen == 0 { return "" }
+    if slen == 0 { return str.slice("", 0, 0) }
     var sb = StringBuilder.with_capacity(slen)
     var i: i64 = 0
     var in_str = false

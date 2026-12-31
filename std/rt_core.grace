@@ -453,7 +453,7 @@ pub fn grace_bytes_grow(b: i64, byte: i64) {
 
 pub fn grace_bytes_from_str(s: i64) -> i64 {
     if s == 0 { return grace_bytes_new() }
-    let n = rt_cstr_len(s)
+    let n = rt_str_len(s)
     let b = grace_bytes_with_capacity(n)
     if n > 0 {
         __mem.memcpy(__mem.load_i64(b, 0), s, n)
@@ -515,6 +515,7 @@ pub fn grace_bytes_slice_str(b: i64, off: i64, len: i64) -> i64 {
     let out = grace_alloc(n + 1)
     __mem.memcpy(out, __mem.load_i64(b, 0) + off, n)
     __mem.store_u8(out, n, 0)
+    if n > 32 { rt_str_cache_put_checked(out, n) }
     out
 }
 
@@ -788,6 +789,7 @@ pub fn grace_bytes_to_str(b: i64) -> i64 {
         __mem.memcpy(s, __mem.load_i64(b, 0), n)
     }
     __mem.store_u8(s, n, 0)
+    if n > 32 { rt_str_cache_put_checked(s, n) }
     s
 }
 

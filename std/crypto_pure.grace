@@ -103,7 +103,7 @@ fn ensure_codec_tables() {
 
 fn cp_hex_encode(b: Bytes) -> str {
     let n = b.len()
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     ensure_codec_tables()
     var out = Bytes.zeroed(n << 1)
     var i: i64 = 0
@@ -127,7 +127,7 @@ fn cp_hex_encode(b: Bytes) -> str {
 
 fn cp_b64_nopad_encode(b: Bytes) -> str {
     let n = b.len()
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     var out = Bytes.with_capacity(((n + 2) / 3) * 4)
     var i: i64 = 0
     while i + 3 <= n {
@@ -2866,7 +2866,7 @@ pub fn argon2id_raw(
 /// `$argon2id$v=19$m=<mem_kib>,t=<iterations>,p=1$<salt_b64>$<hash_b64>`.
 pub fn argon2id_hash_password(password: str, salt: Bytes, mem_kib: i64, iterations: i64) -> str {
     let tag = argon2id_raw(Bytes.from_str(password), salt, mem_kib, iterations, 1, 32)
-    if tag.len() != 32 { return "" }
+    if tag.len() != 32 { return str.slice("", 0, 0) }
     var sb = StringBuilder.with_capacity(128)
     sb.push_byte(36)
     sb.push_str("argon2id")

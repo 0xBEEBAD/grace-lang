@@ -23,7 +23,7 @@ Compiled extended regular expression (RAII-freed at scope exit).
 
 ## Functions
 
-### `compile` · [L31](https://github.com/egoist/grace/blob/master/std/regex.grace#L31)
+### `compile` · [L37](https://github.com/egoist/grace/blob/master/std/regex.grace#L37)
 
 ```grace
 pub fn compile(pattern: str) -> Regex
@@ -31,7 +31,7 @@ pub fn compile(pattern: str) -> Regex
 
 Compiles an extended regular expression `pattern` (shorthand for `Regex.compile(pattern)`).
 
-### `is_match` · [L36](https://github.com/egoist/grace/blob/master/std/regex.grace#L36)
+### `is_match` · [L42](https://github.com/egoist/grace/blob/master/std/regex.grace#L42)
 
 ```grace
 pub fn is_match(pattern: str, s: str) -> bool
@@ -39,7 +39,7 @@ pub fn is_match(pattern: str, s: str) -> bool
 
 One-shot check: returns `true` if `pattern` matches anywhere in `s`.
 
-### `find` · [L41](https://github.com/egoist/grace/blob/master/std/regex.grace#L41)
+### `find` · [L47](https://github.com/egoist/grace/blob/master/std/regex.grace#L47)
 
 ```grace
 pub fn find(pattern: str, s: str) -> str
@@ -47,7 +47,7 @@ pub fn find(pattern: str, s: str) -> str
 
 One-shot search: returns first substring matching `pattern` in `s`, or `""`.
 
-### `replace_all` · [L46](https://github.com/egoist/grace/blob/master/std/regex.grace#L46)
+### `replace_all` · [L52](https://github.com/egoist/grace/blob/master/std/regex.grace#L52)
 
 ```grace
 pub fn replace_all(pattern: str, s: str, repl: str) -> str
@@ -111,9 +111,25 @@ Returns the exclusive end byte offset of the first match, or `-1`.
 pub fn group(self, s: str, idx: i64) -> str
 ```
 
-Returns capture group `idx` (`0` = full match, `1..15` = parenthesized groups) from the first match.
+Returns capture group `idx` (`0` = full match, `1..N` = parenthesized groups) from the first match.
 
-### `Regex.find_all` · [L25](https://github.com/egoist/grace/blob/master/std/regex.grace#L25)
+### `Regex.groups` · [L25](https://github.com/egoist/grace/blob/master/std/regex.grace#L25)
+
+```grace
+pub fn groups(self, s: str) -> StrVec
+```
+
+Single-pass capture extraction returning `[g0, g1, ..., gN]` as a `StrVec`, or empty if no match.
+
+### `Regex.group_count` · [L27](https://github.com/egoist/grace/blob/master/std/regex.grace#L27)
+
+```grace
+pub fn group_count(self) -> i64
+```
+
+Returns number of parenthesized capture groups in the pattern.
+
+### `Regex.find_all` · [L29](https://github.com/egoist/grace/blob/master/std/regex.grace#L29)
 
 ```grace
 pub fn find_all(self, s: str) -> StrVec
@@ -121,11 +137,19 @@ pub fn find_all(self, s: str) -> StrVec
 
 Returns all non-overlapping matched substrings in `s` as a `StrVec`.
 
-### `Regex.replace_all` · [L27](https://github.com/egoist/grace/blob/master/std/regex.grace#L27)
+### `Regex.replace_all` · [L31](https://github.com/egoist/grace/blob/master/std/regex.grace#L31)
 
 ```grace
 pub fn replace_all(self, s: str, repl: str) -> str
 ```
 
 Replaces every non-overlapping match in `s` with `repl`.
+
+### `Regex.split` · [L33](https://github.com/egoist/grace/blob/master/std/regex.grace#L33)
+
+```grace
+pub fn split(self, s: str) -> StrVec
+```
+
+Splits `s` by every non-overlapping match of this regex into a `StrVec`.
 

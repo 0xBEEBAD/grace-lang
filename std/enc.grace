@@ -5,7 +5,7 @@
 //! standard-only characters. Both variants accept padded and unpadded inputs.
 
 use std.str
-use std.rt_alloc.{grace_alloc}
+use std.rt_alloc.{grace_alloc, rt_str_cache_put}
 use std.rt_arch.{ARCH_X64, ARCH_ARM64, rt_b64_encode_fast, rt_b64_decode_fast}
 use std.simd.{u8x16, u8x32, i32x4, i32x8}
 
@@ -309,7 +309,7 @@ fn hex_pair(b: i64) -> i64 {
 
 @hot
 fn hex_encode_raw(src_ptr: i64, n: i64) -> str {
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     let out_len = n << 1
     let dst_ptr = grace_alloc(out_len + 1)
     var i: i64 = 0
@@ -357,20 +357,21 @@ fn hex_encode_raw(src_ptr: i64, n: i64) -> str {
         o += 2
     }
     __mem.store_u8(dst_ptr, out_len, 0)
+    if out_len > 32 { rt_str_cache_put(dst_ptr, out_len) }
     __mem.str_from_ptr(dst_ptr)
 }
 
 /// Encodes raw `Bytes` as a lowercase hexadecimal string.
 pub fn hex_encode_bytes(b: Bytes) -> str {
     let n = b.len()
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     hex_encode_raw(__mem.load_i64(__mem.ptr_of(b), 0), n)
 }
 
 /// Encodes UTF-8 bytes of `s` directly as a lowercase hexadecimal string.
 pub fn hex_encode_str(s: str) -> str {
     let n = str.len(s)
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     hex_encode_raw(__mem.ptr_of(s), n)
 }
 
@@ -533,7 +534,7 @@ fn b64_encode_simd_loop(src_ptr: i64, dst_ptr: i64, simd_end: i64, is_url: bool)
 
 @hot
 fn b64_encode_raw(src_ptr: i64, n: i64, is_url: bool, padded: bool) -> str {
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     ensure_b64_luts()
     let lut12 = if is_url { g_b64_enc12_url } else { g_b64_enc12_std }
     let tbl_ptr = __mem.ptr_of(if is_url { B64_URL } else { B64_STD })
@@ -619,6 +620,7 @@ fn b64_encode_raw(src_ptr: i64, n: i64, is_url: bool, padded: bool) -> str {
         }
     }
     __mem.store_u8(dst_ptr, out_len, 0)
+    if out_len > 32 { rt_str_cache_put(dst_ptr, out_len) }
     __mem.str_from_ptr(dst_ptr)
 }
 
@@ -745,14 +747,14 @@ fn b64_decode_raw(s: str, is_url: bool) -> Bytes {
 /// Encodes `b` with RFC 4648 standard Base64 (`+/` alphabet, `=` padded).
 pub fn base64_encode_bytes(b: Bytes) -> str {
     let n = b.len()
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     b64_encode_raw(__mem.load_i64(__mem.ptr_of(b), 0), n, false, true)
 }
 
 /// Encodes UTF-8 bytes of `s` with RFC 4648 standard Base64 (`+/` alphabet, `=` padded).
 pub fn base64_encode_str(s: str) -> str {
     let n = str.len(s)
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     b64_encode_raw(__mem.ptr_of(s), n, false, true)
 }
 
@@ -765,14 +767,14 @@ pub fn base64_decode(s: str) -> Bytes {
 /// Encodes `b` with RFC 4648 Base64URL (`-_` alphabet, unpadded).
 pub fn base64url_encode_bytes(b: Bytes) -> str {
     let n = b.len()
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     b64_encode_raw(__mem.load_i64(__mem.ptr_of(b), 0), n, true, false)
 }
 
 /// Encodes UTF-8 bytes of `s` with RFC 4648 Base64URL (`-_` alphabet, unpadded).
 pub fn base64url_encode_str(s: str) -> str {
     let n = str.len(s)
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     b64_encode_raw(__mem.ptr_of(s), n, true, false)
 }
 
@@ -789,7 +791,7 @@ pub fn base64url_decode(s: str) -> Bytes {
 /// Encodes `b` with RFC 4648 standard Base32 (`A-Z`, `2-7`, `=` padded).
 pub fn base32_encode_bytes(b: Bytes) -> str {
     let n = b.len()
-    if n <= 0 { return "" }
+    if n <= 0 { return str.slice("", 0, 0) }
     let tbl = Bytes.from_str(B32_STD)
     let blocks = (n + 4) / 5
     var out = Bytes.zeroed(blocks * 8)

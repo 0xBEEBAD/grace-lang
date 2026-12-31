@@ -19,12 +19,18 @@ impl Regex {
     pub fn find_start(self, s: str) -> i64
     /// Returns the exclusive end byte offset of the first match, or `-1`.
     pub fn find_end(self, s: str) -> i64
-    /// Returns capture group `idx` (`0` = full match, `1..15` = parenthesized groups) from the first match.
+    /// Returns capture group `idx` (`0` = full match, `1..N` = parenthesized groups) from the first match.
     pub fn group(self, s: str, idx: i64) -> str
+    /// Single-pass capture extraction returning `[g0, g1, ..., gN]` as a `StrVec`, or empty if no match.
+    pub fn groups(self, s: str) -> StrVec
+    /// Returns number of parenthesized capture groups in the pattern.
+    pub fn group_count(self) -> i64
     /// Returns all non-overlapping matched substrings in `s` as a `StrVec`.
     pub fn find_all(self, s: str) -> StrVec
     /// Replaces every non-overlapping match in `s` with `repl`.
     pub fn replace_all(self, s: str, repl: str) -> str
+    /// Splits `s` by every non-overlapping match of this regex into a `StrVec`.
+    pub fn split(self, s: str) -> StrVec
 }
 
 /// Compiles an extended regular expression `pattern` (shorthand for `Regex.compile(pattern)`).

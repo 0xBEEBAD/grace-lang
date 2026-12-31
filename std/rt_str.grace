@@ -42,6 +42,16 @@ fn rt_str_dup_n(src: i64, n: i64) -> i64 {
     let out = grace_alloc(n + 1)
     __mem.memcpy(out, src, n)
     __mem.store_u8(out + n, 0)
+    if n > 32 { rt_str_cache_put_checked(out, n) }
+    out
+}
+
+fn rt_str_dup_n_clean(src: i64, n: i64) -> i64 {
+    if n <= 0 || src == 0 { return rt_str_dup_empty() }
+    let out = grace_alloc(n + 1)
+    __mem.memcpy(out, src, n)
+    __mem.store_u8(out + n, 0)
+    if n > 32 { rt_str_cache_put(out, n) }
     out
 }
 
@@ -1101,7 +1111,7 @@ fn rt_sb_reserve(sb: i64, extra: i64) {
     __mem.store_i64(sb + 16, ncap)
 }
 
-fn rt_sb_push_mem(sb: i64, p: i64, n: i64) {
+pub fn rt_sb_push_mem(sb: i64, p: i64, n: i64) {
     if sb == 0 || p == 0 || n <= 0 { return }
     rt_sb_reserve(sb, n)
     let data = __mem.load_i64(sb + 0)
@@ -1112,7 +1122,7 @@ fn rt_sb_push_mem(sb: i64, p: i64, n: i64) {
 
 pub fn grace_sb_push_str(sb: i64, s: i64) {
     if sb == 0 || s == 0 { return }
-    let n = rt_cstr_len(s)
+    let n = rt_str_len(s)
     if n <= 0 { return }
     rt_sb_push_mem(sb, s, n)
 }
@@ -1120,7 +1130,7 @@ pub fn grace_sb_push_str(sb: i64, s: i64) {
 pub fn grace_sb_push_slice(sb: i64, s: i64, start0: i64, end0: i64) {
     if sb == 0 || s == 0 || end0 <= start0 { return }
     let start = if start0 < 0 { 0 } else { start0 }
-    let n = rt_cstr_len(s)
+    let n = rt_str_len(s)
     let end = if end0 > n { n } else { end0 }
     if end <= start { return }
     rt_sb_push_mem(sb, s + start, end - start)
@@ -1224,6 +1234,7 @@ fn rt_sb_into_str(sb: i64) -> i64 {
     }
     __mem.store_u8(data + len, 0)
     grace_free(sb)
+    if len > 32 { rt_str_cache_put_checked(data, len) }
     data
 }
 
@@ -1549,12 +1560,11 @@ pub fn grace_str_free(s: i64) {
 
 pub fn grace_str_dup(s: i64) -> i64 {
     if s == 0 { return rt_str_dup_empty() }
-    rt_str_dup_n(s, rt_cstr_len(s))
+    rt_str_dup_n_clean(s, rt_str_len(s))
 }
 
 pub fn grace_str_len(s: i64) -> i64 {
-    if s == 0 { return 0 }
-    rt_cstr_len(s)
+    rt_str_len(s)
 }
 
 pub fn grace_str_eq(a: i64, b: i64) -> i64 {
@@ -1566,8 +1576,8 @@ pub fn grace_str_eq(a: i64, b: i64) -> i64 {
         return if __mem.load_u8(a) == 0 { 1 } else { 0 }
     }
     if __mem.load_u8(a) != __mem.load_u8(b) { return 0 }
-    let la = rt_cstr_len(a)
-    let lb = rt_cstr_len(b)
+    let la = rt_str_len(a)
+    let lb = rt_str_len(b)
     if la != lb { return 0 }
     if la == 0 { return 1 }
     if rt_memcmp(a, b, la) == 0 { 1 } else { 0 }
@@ -1580,26 +1590,26 @@ pub fn grace_str_cmp(a: i64, b: i64) -> i64 {
 pub fn grace_str_find(hay: i64, needle: i64) -> i64 {
     if hay == 0 || needle == 0 { return -1 }
     if __mem.load_u8(needle) == 0 { return 0 }
-    let hlen = rt_cstr_len(hay)
-    let nlen = rt_cstr_len(needle)
+    let hlen = rt_str_len(hay)
+    let nlen = rt_str_len(needle)
     rt_memmem(hay, hlen, needle, nlen)
 }
 
 pub fn grace_str_find_from(hay: i64, needle: i64, from0: i64) -> i64 {
     if hay == 0 || needle == 0 { return -1 }
-    let hlen = rt_cstr_len(hay)
+    let hlen = rt_str_len(hay)
     let from = if from0 < 0 { 0 } else { from0 }
     if from > hlen { return -1 }
     if __mem.load_u8(needle) == 0 { return from }
-    let nlen = rt_cstr_len(needle)
+    let nlen = rt_str_len(needle)
     let hit = rt_memmem(hay + from, hlen - from, needle, nlen)
     if hit < 0 { -1 } else { from + hit }
 }
 
 pub fn grace_str_rfind(hay: i64, needle: i64) -> i64 {
     if hay == 0 || needle == 0 { return -1 }
-    let hlen = rt_cstr_len(hay)
-    let nlen = rt_cstr_len(needle)
+    let hlen = rt_str_len(hay)
+    let nlen = rt_str_len(needle)
     if nlen == 0 { return hlen }
     if nlen > hlen { return -1 }
     let first = __mem.load_u8(needle)
@@ -1618,17 +1628,17 @@ pub fn grace_str_rfind(hay: i64, needle: i64) -> i64 {
 
 pub fn grace_str_starts_with(s: i64, pref: i64) -> i64 {
     if s == 0 || pref == 0 { return 0 }
-    let pl = rt_cstr_len(pref)
+    let pl = rt_str_len(pref)
     if pl == 0 { return 1 }
-    let sl = rt_cstr_len(s)
+    let sl = rt_str_len(s)
     if pl > sl { return 0 }
     if rt_memcmp(s, pref, pl) == 0 { 1 } else { 0 }
 }
 
 pub fn grace_str_ends_with(s: i64, suf: i64) -> i64 {
     if s == 0 || suf == 0 { return 0 }
-    let sl = rt_cstr_len(s)
-    let fl = rt_cstr_len(suf)
+    let sl = rt_str_len(s)
+    let fl = rt_str_len(suf)
     if fl > sl { return 0 }
     if fl == 0 { return 1 }
     if rt_memcmp(s + sl - fl, suf, fl) == 0 { 1 } else { 0 }
@@ -1829,39 +1839,44 @@ pub fn grace_str_from_f64(bits: i64, prec: i64) -> i64 {
     out
 }
 
+@inline
 pub fn grace_str_byte_at(s: i64, idx: i64) -> i64 {
-    if s == 0 || idx < 0 || idx >= rt_cstr_len(s) { return -1 }
+    if s == 0 || idx < 0 || idx >= rt_str_len(s) { return -1 }
     __mem.load_u8(s + idx)
 }
 
 pub fn grace_str_slice(s: i64, start0: i64, end0: i64) -> i64 {
     if s == 0 { return rt_str_dup_empty() }
-    let n = rt_cstr_len(s)
+    let n = rt_str_len(s)
     let start = if start0 < 0 { 0 } else { start0 }
     let end = if end0 > n { n } else { end0 }
     if end <= start { return rt_str_dup_empty() }
-    rt_str_dup_n(s + start, end - start)
+    rt_str_dup_n_clean(s + start, end - start)
 }
 
 pub fn grace_str_concat(a: i64, b: i64) -> i64 {
-    let la = if a != 0 { rt_cstr_len(a) } else { 0 }
-    let lb = if b != 0 { rt_cstr_len(b) } else { 0 }
-    let out = grace_alloc(la + lb + 1)
+    let la = if a != 0 { rt_str_len(a) } else { 0 }
+    let lb = if b != 0 { rt_str_len(b) } else { 0 }
+    let total = la + lb
+    let out = grace_alloc(total + 1)
     if la > 0 { __mem.memcpy(out, a, la) }
     if lb > 0 { __mem.memcpy(out + la, b, lb) }
-    __mem.store_u8(out + la + lb, 0)
+    __mem.store_u8(out + total, 0)
+    if total > 32 { rt_str_cache_put(out, total) }
     out
 }
 
 pub fn grace_str_concat3(a: i64, b: i64, c: i64) -> i64 {
-    let la = if a != 0 { rt_cstr_len(a) } else { 0 }
-    let lb = if b != 0 { rt_cstr_len(b) } else { 0 }
-    let lc = if c != 0 { rt_cstr_len(c) } else { 0 }
-    let out = grace_alloc(la + lb + lc + 1)
+    let la = if a != 0 { rt_str_len(a) } else { 0 }
+    let lb = if b != 0 { rt_str_len(b) } else { 0 }
+    let lc = if c != 0 { rt_str_len(c) } else { 0 }
+    let total = la + lb + lc
+    let out = grace_alloc(total + 1)
     if la > 0 { __mem.memcpy(out, a, la) }
     if lb > 0 { __mem.memcpy(out + la, b, lb) }
     if lc > 0 { __mem.memcpy(out + la + lb, c, lc) }
-    __mem.store_u8(out + la + lb + lc, 0)
+    __mem.store_u8(out + total, 0)
+    if total > 32 { rt_str_cache_put(out, total) }
     out
 }
 
@@ -1875,9 +1890,9 @@ pub fn grace_str_from_byte(b: i64) -> i64 {
 pub fn grace_str_replace_all(s: i64, from: i64, to: i64) -> i64 {
     if s == 0 { return rt_str_dup_empty() }
     if from == 0 || __mem.load_u8(from) == 0 { return grace_str_dup(s) }
-    let slen = rt_cstr_len(s)
-    let flen = rt_cstr_len(from)
-    let tlen = if to != 0 { rt_cstr_len(to) } else { 0 }
+    let slen = rt_str_len(s)
+    let flen = rt_str_len(from)
+    let tlen = if to != 0 { rt_str_len(to) } else { 0 }
     let sb = grace_sb_with_capacity(slen + 32)
     var cur: i64 = 0
     while true {
@@ -1900,10 +1915,10 @@ pub fn grace_str_replace_all(s: i64, from: i64, to: i64) -> i64 {
 }
 
 pub fn grace_str_split(s: i64, delim: i64) -> i64 {
-    let v = grace_strvec_new()
-    if s == 0 { return v }
-    let slen = rt_cstr_len(s)
+    if s == 0 { return grace_strvec_new() }
+    let slen = rt_str_len(s)
     if delim == 0 || __mem.load_u8(delim) == 0 {
+        let v = grace_strvec_with_capacity(if slen > 4 { slen } else { 4 })
         var i: i64 = 0
         while i < slen {
             rt_strvec_push_owned(v, grace_str_from_byte(__mem.load_u8(s + i)))
@@ -1911,24 +1926,42 @@ pub fn grace_str_split(s: i64, delim: i64) -> i64 {
         }
         return v
     }
-    let dlen = rt_cstr_len(delim)
+    let dlen = rt_str_len(delim)
+    if dlen == 1 {
+        let d0 = __mem.load_u8(delim)
+        let v = grace_strvec_with_capacity(8)
+        var cur: i64 = 0
+        while true {
+            let hit_p = rt_memchr(s + cur, d0, slen - cur)
+            if hit_p == 0 {
+                rt_strvec_push_owned(v, rt_str_dup_n_clean(s + cur, slen - cur))
+                break
+            }
+            let seg = hit_p - (s + cur)
+            rt_strvec_push_owned(v, rt_str_dup_n_clean(s + cur, seg))
+            cur += seg + 1
+        }
+        return v
+    }
+    let v = grace_strvec_new()
     var cur: i64 = 0
     while true {
         let hit = rt_memmem(s + cur, slen - cur, delim, dlen)
         if hit < 0 {
-            rt_strvec_push_owned(v, rt_str_dup_n(s + cur, slen - cur))
+            rt_strvec_push_owned(v, rt_str_dup_n_clean(s + cur, slen - cur))
             break
         }
-        rt_strvec_push_owned(v, rt_str_dup_n(s + cur, hit))
+        rt_strvec_push_owned(v, rt_str_dup_n_clean(s + cur, hit))
         cur += hit + dlen
     }
     v
 }
 
 pub fn grace_str_lines(s: i64) -> i64 {
-    let v = grace_strvec_new()
-    if s == 0 || __mem.load_u8(s) == 0 { return v }
-    let total = rt_cstr_len(s)
+    if s == 0 || __mem.load_u8(s) == 0 { return grace_strvec_new() }
+    let total = rt_str_len(s)
+    let est = if total > 256 { rt_count_byte(s, total, 10) + 1 } else { 8 }
+    let v = grace_strvec_with_capacity(est)
     var cur: i64 = 0
     while cur < total {
         let rem = total - cur
@@ -1938,7 +1971,7 @@ pub fn grace_str_lines(s: i64) -> i64 {
         if line_len > 0 && __mem.load_u8(s + cur + line_len - 1) == 13 {
             line_len -= 1
         }
-        rt_strvec_push_owned(v, rt_str_dup_n(s + cur, line_len))
+        rt_strvec_push_owned(v, rt_str_dup_n_clean(s + cur, line_len))
         cur = next_cur
     }
     v

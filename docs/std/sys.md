@@ -83,7 +83,7 @@ Returns the host CPU architecture (`"x86_64"` or `"aarch64"`).
 pub fn os() -> str
 ```
 
-Returns the host operating system (`"linux"`, `"macos"`, or `"windows"`).
+Returns the host operating system (`"linux"`, `"macos"`, `"ios"`, `"android"`, `"windows"`, or `"web"`).
 
 ### `cwd` · [L52](https://github.com/egoist/grace/blob/master/std/sys.grace#L52)
 

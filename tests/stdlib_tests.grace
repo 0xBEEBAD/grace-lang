@@ -375,3 +375,168 @@ test "SIMD multi-block CRC32C, SHA-256, Base64, Floyd Heap, SwissTable & Radix S
     assert s2[0] == -9223372036854775807 - 1
     assert s2[69999] == 9223372036854775807
 }
+
+struct AutoDropInner {
+    nums: Vec[i64],
+    buf: Bytes,
+}
+
+struct AutoDropOuter {
+    inner: AutoDropInner,
+    map: HashMap,
+    tag: i64,
+}
+
+struct BorrowedRefView {
+    nums: ref Vec[i64],
+}
+
+struct AutoDropMovedLocal {
+    xs: Vec[i64],
+}
+
+struct BorrowedAliasHolder {
+    xs: Vec[i64],
+}
+
+struct ReturningFieldHolder {
+    vals: Vec[i64],
+}
+
+impl ReturningFieldHolder {
+    fn get_vals(self) -> ref Vec[i64] of(self) { self.vals }
+}
+
+fn build_escaped_field_vec(x: i64) -> Vec[i64] {
+    var h = ReturningFieldHolder { vals: Vec[i64].new() }
+    h.vals.push(x)
+    h.vals.push(x + 1)
+    h.vals
+}
+
+fn consume_auto_vec(take v: Vec[i64]) -> i64 {
+    v.len()
+}
+
+fn make_auto_outer(tag: i64) -> AutoDropOuter {
+    var v = Vec[i64].with_capacity(8)
+    v.push(tag)
+    v.push(tag * 2)
+    var b = Bytes.zeroed(16)
+    b[0] = tag & 255
+    var m = HashMap.with_capacity(8)
+    m.insert(tag, tag + 10)
+    AutoDropOuter {
+        inner: AutoDropInner { nums: v, buf: b },
+        map: m,
+        tag: tag,
+    }
+}
+
+fn sum_big_str_helper(s: str, n: i64) -> i64 {
+    var count: i64 = 0
+    var i: i64 = 0
+    while i < n {
+        if s[i] == 65 { count += 1 }
+        i += 1
+    }
+    count
+}
+
+test "auto-synthesized struct RAII drops, std.enc owned-str loops, and large str length cache" {
+    // 1. Nested structs without manual __drop are recursively freed per loop iteration
+    var acc: i64 = 0
+    for i in 0..5000 {
+        let o = make_auto_outer(i)
+        acc += o.inner.nums[1] + o.map.get_or(i, 0)
+    }
+    assert acc == 5000 * 4999 + 5000 * 4999 / 2 + 5000 * 10
+
+    // 2. Moving a field out via `take o.inner` must not double-free when `o` drops
+    var o2 = make_auto_outer(42)
+    let moved_inner = take o2.inner
+    assert moved_inner.nums[0] == 42 && moved_inner.buf[0] == 42
+
+    // 2b. Moving a field out via `take s.xs` into a `take` call parameter must zero the field
+    var m_take = AutoDropMovedLocal { xs: Vec[i64].new() }
+    m_take.xs.push(7)
+    m_take.xs.push(8)
+    assert consume_auto_vec(take m_take.xs) == 2
+
+    // 2c. Moving a freshly owned local into a non-returned struct literal & field assignment
+    for k in 0..200 {
+        var fresh = Vec[i64].with_capacity(8)
+        fresh.push(k)
+        var box = AutoDropMovedLocal { xs: fresh }
+        assert box.xs[0] == k
+        var repl = Vec[i64].with_capacity(8)
+        repl.push(k + 1)
+        box.xs = repl
+        assert box.xs[0] == k + 1
+    }
+
+    // 2d. Struct initialized from a borrowed local (copied from another struct's field) must not double-free
+    var owner_src = AutoDropMovedLocal { xs: Vec[i64].new() }
+    owner_src.xs.push(123)
+    {
+        let alias_v = owner_src.xs
+        let h = BorrowedAliasHolder { xs: alias_v }
+        assert h.xs[0] == 123
+    }
+    assert owner_src.xs[0] == 123
+
+    // 2e. Returning a field from a local auto-dropped struct zeroes the field before drop,
+    //     and returning a `ref` field borrow does not double-free either
+    let escaped_v = build_escaped_field_vec(555)
+    assert escaped_v.len() == 2 && escaped_v[0] == 555 && escaped_v[1] == 556
+    var rfh = ReturningFieldHolder { vals: Vec[i64].new() }
+    rfh.vals.push(777)
+    let got_v = rfh.get_vals()
+    assert got_v[0] == 777
+
+    // 3. Struct holding `ref Vec[i64]` must never free the caller's Vec
+    var caller_v = Vec[i64].new()
+    caller_v.push(99)
+    {
+        let view = BorrowedRefView { nums: caller_v }
+        assert view.nums[0] == 99
+    }
+    assert caller_v.len() == 1 && caller_v[0] == 99
+
+    // 4. std.enc owned-string loop + empty input safety (no leak, no double-free on empty)
+    let empty_b = Bytes.new()
+    assert str.len(enc.base64_encode_bytes(empty_b)) == 0
+    assert str.len(enc.base64_encode_str("")) == 0
+    assert str.len(enc.base64url_encode_bytes(empty_b)) == 0
+    assert str.len(enc.base64url_encode_str("")) == 0
+    assert str.len(enc.hex_encode_bytes(empty_b)) == 0
+    assert str.len(enc.hex_encode_str("")) == 0
+    assert str.len(enc.base32_encode_bytes(empty_b)) == 0
+    assert str.len(enc.base32_encode_str("")) == 0
+
+    var payload = Bytes.zeroed(4096)
+    for k in 0..4096 { payload[k] = 65 + (k % 26) }
+    var b64_sum: i64 = 0
+    for _ in 0..512 {
+        let e = enc.base64_encode_bytes(payload)
+        b64_sum += str.len(e)
+    }
+    assert b64_sum == 512 * 5464
+
+    // 5. Large string length cache: O(1) str.len/indexing/slicing + embedded NUL accuracy + invalidation
+    var sb = StringBuilder.with_capacity(131072)
+    for _ in 0..16384 { sb.push_str("A1234567") }
+    let big = sb.finish()
+    assert str.len(big) == 131072
+    assert sum_big_str_helper(big, str.len(big)) == 16384
+    let tail_slice = str.slice(big, 131064, 131072)
+    assert str.eq(tail_slice, "A1234567")
+
+    // Embedded NUL inside Bytes.to_str() must report exact C-string length (not byte capacity)
+    var nul_b = Bytes.zeroed(128)
+    for k in 0..50 { nul_b[k] = 66 }
+    nul_b[50] = 0
+    for k in 51..128 { nul_b[k] = 67 }
+    let nul_s = nul_b.to_str()
+    assert str.len(nul_s) == 50
+}

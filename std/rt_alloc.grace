@@ -4,6 +4,7 @@
 //! its allocation kind and slab class or full mapping size.
 
 use std.rt_common.*
+use std.simd.{u8x32}
 use std.rt_os.{OS_PAGE_SIZE, os_init_args, os_set_thread_ptr, os_write_all, os_exit,
     os_map, os_unmap, os_remap, os_futex_wait, os_futex_wake}
 
@@ -108,6 +109,10 @@ const TC_MED_CUR_OFF:    i64 = 1536
 const TC_MED_END_OFF:    i64 = 1544
 const TC_MED_CNT_OFF:    i64 = 1552
 const TC_MED_TBL_OFF:    i64 = 1600
+// 4-slot per-thread immutable string length cache (inside tc's zeroed 0..2048 region)
+const TC_STR_CACHE_OFF:  i64 = 1856
+const TC_STR_IDX_OFF:    i64 = 1920
+const TC_STR_ACT_OFF:    i64 = 1928
 
 // Lazily mapped metadata page: 19 cache-line-aligned (64B) class descriptors.
 // Class `c` descriptor at `g_alloc_meta + c * 64`:
@@ -919,27 +924,107 @@ fn rt_tcache_spill(tc: i64, cls: i64) {
     rt_alloc_unlock(desc)
 }
 
+@inline
+fn rt_str_cache_invalidate_tc(tc: i64, ptr: i64) {
+    if tc != 0 && __mem.load_i64(tc, TC_STR_ACT_OFF) != 0 {
+        let base = tc + TC_STR_CACHE_OFF
+        if __mem.load_i64(base, 0) == ptr { __mem.store_i64(base, 0, 0) }
+        if __mem.load_i64(base, 16) == ptr { __mem.store_i64(base, 16, 0) }
+        if __mem.load_i64(base, 32) == ptr { __mem.store_i64(base, 32, 0) }
+        if __mem.load_i64(base, 48) == ptr { __mem.store_i64(base, 48, 0) }
+    }
+}
+
+/// Records the exact NUL-terminated length of a freshly allocated immutable Grace string (> 32 B).
+/// Slots 0..1 hold medium strings (33..4095 B); slots 2..3 are dedicated to large strings (>= 4096 B)
+/// so short line/token allocations never evict a multi-megabyte buffer.
+pub fn rt_str_cache_put(ptr: i64, len: i64) {
+    if ptr == 0 || len <= 32 { return }
+    let tls = __cpu.thread_ptr()
+    var tc = rt_tcache_lookup(tls)
+    if tc == 0 && tls != 0 { tc = rt_tcache_register(tls) }
+    if tc == 0 { return }
+    let base = tc + TC_STR_CACHE_OFF
+    if __mem.load_i64(base, 0) == ptr { __mem.store_i64(base, 8, len); return }
+    if __mem.load_i64(base, 16) == ptr { __mem.store_i64(base, 24, len); return }
+    if __mem.load_i64(base, 32) == ptr { __mem.store_i64(base, 40, len); return }
+    if __mem.load_i64(base, 48) == ptr { __mem.store_i64(base, 56, len); return }
+    let state = __mem.load_i64(tc, TC_STR_IDX_OFF)
+    var slot_idx: i64 = 0
+    if len >= 4096 {
+        let hi = (state >> 1) & 1
+        __mem.store_i64(tc, TC_STR_IDX_OFF, (state & 1) | (((hi ^ 1) & 1) << 1))
+        slot_idx = 2 + hi
+    } else {
+        let lo = state & 1
+        __mem.store_i64(tc, TC_STR_IDX_OFF, (state & 2) | ((lo ^ 1) & 1))
+        slot_idx = lo
+    }
+    let slot = base + (slot_idx << 4)
+    __mem.store_i64(slot, 0, ptr)
+    __mem.store_i64(slot, 8, len)
+    __mem.store_i64(tc, TC_STR_ACT_OFF, 1)
+}
+
+/// Records length of a freshly allocated immutable string whose source may contain NUL bytes.
+pub fn rt_str_cache_put_checked(ptr: i64, len: i64) {
+    if ptr == 0 || len <= 32 { return }
+    let nul = rt_memchr(ptr, 0, len)
+    let exact = if nul != 0 { nul - ptr } else { len }
+    if exact > 32 { rt_str_cache_put(ptr, exact) }
+}
+
+@noinline
+pub fn rt_str_len_long(s: i64) -> i64 {
+    let tls = __cpu.thread_ptr()
+    let tc = rt_tcache_lookup(tls)
+    if tc != 0 && __mem.load_i64(tc, TC_STR_ACT_OFF) != 0 {
+        let base = tc + TC_STR_CACHE_OFF
+        if __mem.load_i64(base, 0) == s { return __mem.load_i64(base, 8) }
+        if __mem.load_i64(base, 16) == s { return __mem.load_i64(base, 24) }
+        if __mem.load_i64(base, 32) == s { return __mem.load_i64(base, 40) }
+        if __mem.load_i64(base, 48) == s { return __mem.load_i64(base, 56) }
+    }
+    rt_cstr_len(s)
+}
+
+/// Fast NUL-terminated string length: 32-byte inline SIMD fast path for short strings,
+/// O(1) per-thread cache hit for large immutable strings, AVX2 fallback otherwise.
+@inline
+pub fn rt_str_len(s: i64) -> i64 {
+    if s == 0 { return 0 }
+    if (s & 4095) <= 4064 {
+        let m0 = __mem.load_u8x32(s, 0).eq(u8x32.zero()).bitmask()
+        if m0 != 0 { return __cpu.ctz(m0) }
+    }
+    rt_str_len_long(s)
+}
+
 fn rt_alloc_large(bytes: i64, need_zero: bool) -> i64 {
     if bytes > RT_I64_MAX - ALLOC_HDR_SIZE - OS_PAGE_SIZE {
         grace_trap(__mem.ptr_of("oom"), __mem.ptr_of("allocation size overflow"))
     }
     let raw = bytes + ALLOC_HDR_SIZE
+    let tls_l = __cpu.thread_ptr()
+    let tc_l = rt_tcache_lookup(tls_l)
     if raw <= ALLOC_MED_MAX_RAW {
         let mp = rt_alloc_med(bytes, need_zero)
-        if mp != 0 { return mp }
+        if mp != 0 {
+            rt_str_cache_invalidate_tc(tc_l, mp)
+            return mp
+        }
     }
     let map_size = (raw + OS_PAGE_SIZE - 1) & (~(OS_PAGE_SIZE - 1))
     // 1. Thread-local lock-free large cache (zero locks, zero syscalls, zero TLB shootdowns!)
     if !need_zero || map_size <= 2097152 {
-        let tls = __cpu.thread_ptr()
-        let tc = rt_tcache_lookup(tls)
-        var hit = rt_tc_large_take(tc, map_size)
+        var hit = rt_tc_large_take(tc_l, map_size)
         if hit == 0 {
             hit = rt_large_cache_take(map_size)
         }
         if hit != 0 {
             __mem.store_i64(hit, 0, ALLOC_MAGIC_MMAP)
             let p = hit + ALLOC_HDR_SIZE
+            rt_str_cache_invalidate_tc(tc_l, p)
             if need_zero {
                 __mem.memset(p, 0, bytes)
             }
@@ -952,7 +1037,9 @@ fn rt_alloc_large(bytes: i64, need_zero: bool) -> i64 {
     }
     __mem.store_i64(base, 0, ALLOC_MAGIC_MMAP)
     __mem.store_i64(base, 8, map_size)
-    base + ALLOC_HDR_SIZE
+    let p = base + ALLOC_HDR_SIZE
+    rt_str_cache_invalidate_tc(tc_l, p)
+    p
 }
 
 /// Allocates at least `bytes` bytes of 16-byte aligned memory. Traps on OOM.
@@ -974,9 +1061,12 @@ pub fn grace_alloc(bytes: i64) -> i64 {
             __mem.store_i64(cell, 8, __mem.load_i64(cell, 8) - 1)
             __mem.store_i64(head, -16, ALLOC_MAGIC_SLAB)
             __mem.store_i64(head, -8, cls)
+            if cls >= 2 { rt_str_cache_invalidate_tc(tc, head) }
             return head
         }
-        return rt_tcache_refill(tc, cls)
+        let rp = rt_tcache_refill(tc, cls)
+        if cls >= 2 { rt_str_cache_invalidate_tc(tc, rp) }
+        return rp
     }
 
     let meta = rt_alloc_ensure_meta()
@@ -1043,6 +1133,7 @@ pub fn grace_free(ptr: i64) {
         let tls = __cpu.thread_ptr()
         let tc = rt_tcache_lookup(tls)
         if tc != 0 {
+            if tag >= 2 { rt_str_cache_invalidate_tc(tc, ptr) }
             __mem.store_i64(ptr, -16, ALLOC_MAGIC_FREE)
             let cell = tc + (tag << 4)
             let head = __mem.load_i64(cell, 0)
@@ -1069,6 +1160,7 @@ pub fn grace_free(ptr: i64) {
         let tls = __cpu.thread_ptr()
         let tc = rt_tcache_lookup(tls)
         if tc != 0 {
+            rt_str_cache_invalidate_tc(tc, ptr)
             __mem.store_i64(ptr, -16, ALLOC_MAGIC_FREE)
             let cell = tc + TC_MED_TBL_OFF + (tag << 4)
             let head = __mem.load_i64(cell, 0)
@@ -1096,6 +1188,7 @@ pub fn grace_free(ptr: i64) {
         let base = ptr - ALLOC_HDR_SIZE
         let tls = __cpu.thread_ptr()
         var tc = rt_tcache_lookup(tls)
+        if tc != 0 { rt_str_cache_invalidate_tc(tc, ptr) }
         if tc == 0 && tls != 0 { tc = rt_tcache_register(tls) }
         if !rt_tc_large_put(tc, base, tag) && !rt_large_cache_put(base, tag) {
             let _ = os_unmap(base, tag)
@@ -1115,6 +1208,8 @@ pub fn grace_realloc(ptr: i64, new_bytes: i64) -> i64 {
         grace_free(ptr)
         return 0
     }
+    let tc_r = rt_tcache_lookup(__cpu.thread_ptr())
+    rt_str_cache_invalidate_tc(tc_r, ptr)
     let magic = __mem.load_i64(ptr, -16)
     let tag = __mem.load_i64(ptr, -8)
     var old_cap: i64 = 0

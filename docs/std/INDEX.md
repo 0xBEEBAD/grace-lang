@@ -35,7 +35,7 @@ Zero-dependency standard library embedded directly in the Grace compiler.
 | [`std.prelude`](prelude.md) | 87 | Grace Standard Library Prelude (`std.prelude`). |
 | [`std.prop`](prop.md) | 22 | Grace Property-Based Testing with Choice-Tape Shrinking (`std.prop`). |
 | [`std.rand`](rand.md) | 12 | Grace Fast Deterministic PRNG (`std.rand`). |
-| [`std.regex`](regex.md) | 14 | Grace Extended Regular Expressions (`std.regex`). |
+| [`std.regex`](regex.md) | 17 | Grace Extended Regular Expressions (`std.regex`). |
 | [`std.simd`](simd.md) | 351 | Grace Portable Hardware SIMD Vectors (`std.simd`). |
 | [`std.sort`](sort.md) | 12 | Grace 100% Pure-Grace Sorting, Selection & Binary Search (`std.sort`). |
 | [`std.sqlite`](sqlite.md) | 159 | In-memory relational engine with SQLite SQL and binary file I/O. |

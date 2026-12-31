@@ -8,6 +8,8 @@ use std.json_pure
 use std.json_pure.{PureJsonDoc, PureJsonBuilder}
 use std.regex_pure
 use std.regex_pure.{PureRegex, RegexMatch}
+use std.regex.{Regex}
+use std.json.{JsonDoc}
 
 // Helper that allocates a JSON string dynamically and drops it on return,
 // verifying that `PureJsonDoc` owns its backing bytes cleanly (no dangling ptr).
@@ -742,4 +744,69 @@ test "regex_pure: adversarial edge cases (zero-width, greedy/lazy capture split,
     assert(om.matched())
     assert(om.group_start(1) == -1)
     assert(om.group(1) == "")
+}
+
+test "std.regex & std.json: non-matching owned strings, inner-literal fast path, and single-pass groups" {
+    // 1. Regression: calling Regex.group / Regex.find on non-matching lines must never double-free
+    let who = Regex.compile("ERROR user([0-9]+)@mail([0-9]+)")
+    assert(who.is_valid())
+    assert(who.group_count() == 2)
+    for _ in 0..200 {
+        let g1 = who.group("2026-11-22 INFO user42@mail3.example.com", 1)
+        assert(str.len(g1) == 0)
+        let f0 = who.find("2026-11-22 WARN no match here")
+        assert(str.len(f0) == 0)
+        let gs_miss = who.groups("2026-11-22 INFO no match")
+        assert(gs_miss.len() == 0)
+    }
+
+    // 2. Single-pass groups() + split() via std.regex.Regex
+    let gs = who.groups("2026-11-22 ERROR user777@mail9.example.com")
+    assert(gs.len() == 3)
+    assert(str.eq(gs[0], "ERROR user777@mail9"))
+    assert(str.eq(gs[1], "777"))
+    assert(str.eq(gs[2], "9"))
+    assert(str.eq(who.group("2026-11-22 ERROR user777@mail9.example.com", 1), "777"))
+    assert(str.eq(who.group("2026-11-22 ERROR user777@mail9.example.com", 2), "9"))
+
+    let sep = Regex.compile("[,; ]+")
+    let parts = sep.split("alpha, beta;gamma  delta")
+    assert(parts.len() == 4)
+    assert(str.eq(parts[0], "alpha") && str.eq(parts[3], "delta"))
+
+    // 3. Inner-literal fast path + adversarial linear-time fallback
+    let email = Regex.compile("[a-z0-9.]+@[a-z0-9]+\\.example\\.com")
+    let sample = "first foo@a.example.com mid bad.example.com second user.9@mail2.example.com tail"
+    let found = email.find_all(sample)
+    assert(found.len() == 2)
+    assert(str.eq(found[0], "foo@a.example.com"))
+    assert(str.eq(found[1], "user.9@mail2.example.com"))
+
+    // Adversarial long prefix of before_bm chars with no '@' before '.example.com' must stay linear-time
+    var adv = StringBuilder.with_capacity(60000)
+    for _ in 0..50000 { adv.push_byte(97) }
+    adv.push_str(".example.com")
+    let adv_s = adv.finish()
+    let t0 = time.now_ns()
+    assert(!email.is_match(adv_s))
+    assert(str.len(email.find(adv_s)) == 0)
+    let dt_ms = (time.now_ns() - t0) / 1000000
+    assert(dt_ms < 250)
+
+    // 4. Regression: JsonDoc get_str / at_str / get_path on missing keys, bools, nulls, invalid docs
+    let doc = JsonDoc.parse("{\"ok\":true,\"no\":false,\"nil\":null,\"num\":7}")
+    assert(doc.is_valid())
+    for _ in 0..50 {
+        assert(str.len(doc.get_str("missing")) == 0)
+        assert(str.len(doc.get_str("num")) == 0)
+        assert(str.eq(doc.get_path("ok"), "true"))
+        assert(str.eq(doc.get_path("no"), "false"))
+        assert(str.eq(doc.get_path("nil"), "null"))
+        assert(str.len(doc.get_path("nope.deep")) == 0)
+        assert(str.len(doc.at_str(0)) == 0)
+    }
+    let bad = JsonDoc.parse("{invalid")
+    assert(!bad.is_valid())
+    assert(str.len(bad.get_str("x")) == 0)
+    assert(str.len(bad.at_str(0)) == 0)
 }
