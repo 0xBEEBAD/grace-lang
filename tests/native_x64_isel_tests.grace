@@ -639,11 +639,46 @@ test "x64 unused imports keep a static ELF and zero-valued pthread hooks" {
     assert sys.exec_capture(args) == 0
 }
 
+fn elf_vaddr_to_off(elf: Bytes, vaddr: i64) -> i64 {
+    let phnum = elf.read_u16_le(56)
+    var i = 0
+    while i < phnum {
+        let ph = 64 + i * 56
+        if elf.read_u32_le(ph) == 1 {
+            let pv = elf.read_u64_le(ph + 16)
+            let pfs = elf.read_u64_le(ph + 32)
+            if vaddr >= pv && vaddr < pv + pfs {
+                return elf.read_u64_le(ph + 8) + (vaddr - pv)
+            }
+        }
+        i += 1
+    }
+    -1
+}
+
 fn check_dynamic_loader(musl: bool) with fs.Read + fs.Write {
     let path = fs.path_join(sys.temp_dir(), "grace_dynamic_x64_" + str.from_i64(time.now_ns()))
     defer { let _ = fs.remove(path) }
     let elf = linked_image(true, musl, path)
     assert elf.read_u16_le(56) == 7
+    assert elf.len() < 4096
+    // Every PT_LOAD must satisfy p_offset ≡ p_vaddr (mod 4096) with distinct virtual pages
+    var prev_last_vpage = -1
+    var pi = 0
+    while pi < 7 {
+        let ph = 64 + pi * 56
+        if elf.read_u32_le(ph) == 1 {
+            let po = elf.read_u64_le(ph + 8)
+            let pv = elf.read_u64_le(ph + 16)
+            let pms = elf.read_u64_le(ph + 40)
+            assert((po & 4095) == (pv & 4095))
+            let first_vpage = pv >> 12
+            let last_vpage = (pv + pms - 1) >> 12
+            assert first_vpage > prev_last_vpage
+            prev_last_vpage = last_vpage
+        }
+        pi += 1
+    }
     assert elf.read_u32_le(120) == 3 // PT_INTERP
     let interp = if musl { "/lib/ld-musl-x86_64.so.1" } else { "/lib64/ld-linux-x86-64.so.2" }
     let off = elf.read_u64_le(128)
@@ -662,7 +697,7 @@ fn check_dynamic_loader(musl: bool) with fs.Read + fs.Write {
         let value = elf.read_u64_le(p + 8)
         if tag == 1 { needed.push(value) }
         if tag == 2 { relsize = value }
-        if tag == 5 { strtab = value - ELF_BASE_VADDR }
+        if tag == 5 { strtab = elf_vaddr_to_off(elf, value) }
         p += 16
     }
     assert p + 16 == start + elf.read_u64_le(dyn_ph + 32)

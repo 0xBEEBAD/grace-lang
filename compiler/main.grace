@@ -60,6 +60,7 @@ fn print_help() {
     println("                             linux-arm64-musl, macos-arm64, macos-x64, windows-x64,")
     println("                             windows-arm64, wasm32, or a matching target triple")
     println("    --checked-arith          Enable signed integer overflow traps")
+    println("    -l, --link-lib <lib>     Link a native shared library (adds DT_NEEDED / LC_LOAD_DYLIB)")
     println("    --no-ssr                 Skip static HTML SSR prerendering for `--target web`")
     println("    --server                 Emit native live SSR + `@server` RPC server binary (`--target web`)")
     println("    -o <path>                Output path")
@@ -154,6 +155,7 @@ fn valid_backend(name: str) -> bool {
 }
 
 fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
+    native_clear_link_libs()
     var path: str = ""
     var backend: str = "native"
     var level = 0
@@ -172,6 +174,15 @@ fn cmd_test(argc: i64) -> i64 with fs.Read + fs.Write {
         else if str.eq(a, "-O1") { level = 1 }
         else if str.eq(a, "-O2") { level = 2 }
         else if str.eq(a, "--checked-arith") { checked = true }
+        else if str.eq(a, "-l") || str.eq(a, "--link-lib") {
+            i += 1
+            if i >= argc { io.eprintln("error: missing library name"); return 1 }
+            native_add_link_lib(sys.arg(i))
+        } else if str.starts_with(a, "--link-lib=") {
+            native_add_link_lib(str.slice(a, 11, str.len(a)))
+        } else if str.starts_with(a, "-l") && str.len(a) > 2 {
+            native_add_link_lib(str.slice(a, 2, str.len(a)))
+        }
         else if str.len(path) == 0 && !str.starts_with(a, "-") { path = a }
         else { io.eprintln(str.concat("error: unexpected test argument ", a)); return 1 }
         i += 1
@@ -271,6 +282,7 @@ fn web_ssr_prerender_bin(entry_path: str, out_dir: str, js_url: str, wasm_url: s
 
 fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
     let t0 = time.now_ns()
+    native_clear_link_libs()
     var path: str = ""
     var backend: str = ""
     var raw_target: str = "native"
@@ -316,6 +328,14 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
             opt_level = 2
         } else if str.eq(a, "--checked-arith") {
             checked_arith = true
+        } else if str.eq(a, "-l") || str.eq(a, "--link-lib") {
+            if i + 1 >= argc { io.eprintln("error: missing library name"); return 1 }
+            i += 1
+            native_add_link_lib(sys.arg(i))
+        } else if str.starts_with(a, "--link-lib=") {
+            native_add_link_lib(str.slice(a, 11, str.len(a)))
+        } else if str.starts_with(a, "-l") && str.len(a) > 2 {
+            native_add_link_lib(str.slice(a, 2, str.len(a)))
         } else if str.eq(a, "--cpu=native") {
             io.eprintln("note: the native backend selects instructions for the target architecture")
         } else if str.len(path) == 0 && !str.starts_with(a, "-") {
@@ -428,6 +448,7 @@ fn cmd_run(argc: i64) -> i64 with fs.Read + fs.Write + net.Listen {
 
 fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
     let t0 = time.now_ns()
+    native_clear_link_libs()
     var path: str = ""
     var out_path: str = ""
     var backend: str = ""
@@ -450,6 +471,15 @@ fn cmd_build(argc: i64) -> i64 with fs.Read + fs.Write {
         else if str.eq(a, "--emit-ir") || str.eq(a, "--emit-mir") { emit_mir = true }
         else if str.eq(a, "--test-runner") || str.eq(a, "--test") { tests = true }
         else if str.eq(a, "--checked-arith") { checked_arith = true }
+        else if str.eq(a, "-l") || str.eq(a, "--link-lib") {
+            if i + 1 >= argc { io.eprintln("error: missing library name"); return 1 }
+            i += 1
+            native_add_link_lib(sys.arg(i))
+        } else if str.starts_with(a, "--link-lib=") {
+            native_add_link_lib(str.slice(a, 11, str.len(a)))
+        } else if str.starts_with(a, "-l") && str.len(a) > 2 {
+            native_add_link_lib(str.slice(a, 2, str.len(a)))
+        }
         else if str.eq(a, "--cpu=native") { io.eprintln("note: using the target instruction set") }
         else if str.eq(a, "--no-ssr") { no_ssr = true }
         else if str.eq(a, "--server") { force_server = true }

@@ -59,6 +59,7 @@ struct A64Frame {
     simd_mask: i64,
     long_br: bool,
     short_br: bool,
+    epilogue_lbl: i64,
 }
 
 struct A64Args {
@@ -243,6 +244,7 @@ fn plan_frame(m: MirMod, cfg: MirCfg, ra: Arm64Alloc, darwin: bool) -> A64Frame 
         framed: have_call || size != 0 || incoming_size != 0,
         long_br: count > 8192,
         short_br: count <= 256,
+        epilogue_lbl: -1,
     }
 }
 
@@ -1164,8 +1166,12 @@ fn emit_terminator(mut a: Arm64Asm, m: MirMod, ra: Arm64Alloc, f: A64Frame, cfg:
     let bb = m.in_bb[iid]
     if op == MOP_RET {
         if va >= 0 { into_reg_const_direct(mut a, m, ra, f, va, 0) }
-        leave_frame(mut a, ra, f)
-        a64_emit(mut a, 0xD65F03C0)
+        if f.epilogue_lbl >= 0 {
+            if next >= 0 { a64_branch(mut a, 0x14000000, f.epilogue_lbl) }
+        } else {
+            leave_frame(mut a, ra, f)
+            a64_emit(mut a, 0xD65F03C0)
+        }
         return
     }
     if op == MOP_TAILCALL || op == MOP_TAILCALL_IND {
@@ -2275,13 +2281,25 @@ fn codegen_function(mut a: Arm64Asm, m: MirMod, mut ra: Arm64Alloc, mut use_cnt:
     let cfg = mir_analyze_cfg(m, fid, CFG_LOOPS)
     if cfg.n_rpo == 0 { a.error = "empty AArch64 function"; return false }
     arm64_regalloc_into(m, cfg, mut ra)
-    let frame = plan_frame(m, cfg, ra, a.darwin)
+    var frame = plan_frame(m, cfg, ra, a.darwin)
     count_fn_uses(m, cfg, mut use_cnt, 1)
     while (a.code.len() & 15) != 0 { a64_emit(mut a, 0xD503201F) }
     a.fn_offs[fid] = a.code.len()
     // Reserve RPO label numbers before the prologue uses local labels.
     var i = 0
     while i < cfg.n_rpo { let _ = a64_label(mut a); i += 1 }
+    if frame.framed && cfg.n_rpo >= 2 {
+        var ret_cnt = 0
+        var ri = 0
+        while ri < cfg.n_rpo {
+            let term = m.bb_last[cfg.rpo[ri]]
+            if term >= 0 && m.in_op[term] == MOP_RET { ret_cnt += 1 }
+            ri += 1
+        }
+        if ret_cnt >= 2 {
+            frame.epilogue_lbl = a64_label(mut a)
+        }
+    }
     try_emit_shrinkwrap_fast_ret(mut a, m, fid, cfg, frame)
     enter_frame(mut a, ra, frame)
     emit_args(mut a, m, ra, frame, fid)
@@ -2310,6 +2328,11 @@ fn codegen_function(mut a: Arm64Asm, m: MirMod, mut ra: Arm64Alloc, mut use_cnt:
             }
         }
         i += 1
+    }
+    if frame.epilogue_lbl >= 0 {
+        a64_bind(mut a, frame.epilogue_lbl)
+        leave_frame(mut a, ra, frame)
+        a64_emit(mut a, 0xD65F03C0)
     }
     count_fn_uses(m, cfg, mut use_cnt, -1)
     a64_fix_labels(mut a)

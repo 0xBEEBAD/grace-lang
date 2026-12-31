@@ -374,6 +374,63 @@ fn lex_unescape_into(src: Bytes, len: i64, start_pos: i64, mut sb: StringBuilder
     g_lex_pos = p
 }
 
+fn lex_unescape_bytes(src: Bytes, len: i64, start_pos: i64, mut out: Bytes) {
+    var p = start_pos
+    let c = lex_peek(src, len, p)
+    if c < 0 { g_lex_pos = p; return }
+    p += 1
+    if c == 110 { out.push(10) }
+    else if c == 114 { out.push(13) }
+    else if c == 116 { out.push(9) }
+    else if c == 92 { out.push(92) }
+    else if c == 34 { out.push(34) }
+    else if c == 39 { out.push(39) }
+    else if c == 48 { out.push(0) }
+    else if c == 36 { out.push(36) }
+    else if c == 120 {
+        let h1 = hex_val(lex_peek(src, len, p))
+        let h2 = hex_val(lex_peek(src, len, p + 1))
+        if h1 >= 0 && h2 >= 0 {
+            out.push((h1 << 4) | h2)
+            p += 2
+        }
+    } else if c == 117 && lex_peek(src, len, p) == 123 {
+        p += 1
+        var cp: i64 = 0
+        while p < len && lex_peek(src, len, p) != 125 {
+            let hv = hex_val(lex_peek(src, len, p))
+            if hv >= 0 { cp = (cp << 4) | hv }
+            p += 1
+        }
+        if p < len && lex_peek(src, len, p) == 125 { p += 1 }
+        if cp < 128 { out.push(cp) }
+        else if cp < 2048 { out.push(192 | (cp >> 6)); out.push(128 | (cp & 63)) }
+        else if cp < 65536 { out.push(224 | (cp >> 12)); out.push(128 | ((cp >> 6) & 63)); out.push(128 | (cp & 63)) }
+        else { out.push(240 | (cp >> 18)); out.push(128 | ((cp >> 12) & 63)); out.push(128 | ((cp >> 6) & 63)); out.push(128 | (cp & 63)) }
+    } else {
+        out.push(c)
+    }
+    g_lex_pos = p
+}
+
+fn lex_bstr(src: Bytes, len: i64, start_pos: i64) -> i64 {
+    var out = Bytes.with_capacity(32)
+    var p = start_pos
+    while p < len {
+        let ch = src[p]
+        if ch == 34 { p += 1; break }
+        if ch == 92 {
+            lex_unescape_bytes(src, len, p + 1, mut out)
+            p = g_lex_pos
+            continue
+        }
+        out.push(ch)
+        p += 1
+    }
+    g_lex_pos = p
+    ast_blit_put(out)
+}
+
 // Fast-path string scanner: avoids StringBuilder entirely for plain unescaped strings!
 fn lex_string(src: Bytes, len: i64, start_pos: i64, allow_interp: bool) -> str {
     g_lex_has_nul = 0
@@ -612,10 +669,9 @@ pub fn lex_source(source: str) {
             if c == 98 && pos + 1 < len {
                 let n1 = src[pos + 1]
                 if n1 == 34 {
-                    let s = lex_string(src, len, pos + 2, false)
+                    let bid = lex_bstr(src, len, pos + 2)
                     pos = g_lex_pos
-                    if g_lex_has_nul != 0 { g_lex_file_has_nul = 1 }
-                    lex_push(TK_BSTR, start, pos, cur_nl, g_lex_has_nul, lex_lit_put(s), 0)
+                    lex_push(TK_BSTR, start, pos, cur_nl, bid, 0, 0)
                     continue
                 }
                 if n1 == 39 {
@@ -795,6 +851,7 @@ pub fn lex_source(source: str) {
             if n1 == 46 {
                 pos += 1
                 if pos < len && src[pos] == 61 { pos += 1; kind = TK_DOTDOTEQ }
+                else if pos < len && src[pos] == 46 { pos += 1; kind = TK_DOTDOTDOT }
                 else { kind = TK_DOTDOT }
             } else { kind = TK_DOT }
         } else if c == 123 { kind = TK_LBRACE }
@@ -875,6 +932,9 @@ pub struct LexBuf {
     pub tok_len: i64,
     pub tok_cap: i64,
     pub lits: StrVec,
+    pub blits_data: Bytes,
+    pub blits_off: Vec[i64],
+    pub blits_len: Vec[i64],
     pub file_has_nul: i64,
     // Local per-chunk symbol interner (zero contention with global `g_sym_*`)
     pub lsym_slab: Bytes,
@@ -917,6 +977,9 @@ pub fn lex_buf_new(est_toks: i64) -> LexBuf {
         tok_len: 0,
         tok_cap: cap,
         lits: StrVec.with_capacity(cap / 16 + 16),
+        blits_data: Bytes.new(),
+        blits_off: Vec[i64].new(),
+        blits_len: Vec[i64].new(),
         file_has_nul: 0,
         lsym_slab: Bytes.with_capacity(cap * 2 + 256),
         lsym_off: Vec[i64].with_capacity(256),
@@ -1069,6 +1132,66 @@ fn lx_unescape_into(mut lx: LexBuf, src: Bytes, len: i64, start_pos: i64, mut sb
         sb.push_byte(c)
     }
     lx.cur_pos = p
+}
+
+fn lx_unescape_bstr(mut lx: LexBuf, src: Bytes, len: i64, start_pos: i64) {
+    var p = start_pos
+    let c = lex_peek(src, len, p)
+    if c < 0 { lx.cur_pos = p; return }
+    p += 1
+    if c == 110 { lx.blits_data.push(10) }
+    else if c == 114 { lx.blits_data.push(13) }
+    else if c == 116 { lx.blits_data.push(9) }
+    else if c == 92 { lx.blits_data.push(92) }
+    else if c == 34 { lx.blits_data.push(34) }
+    else if c == 39 { lx.blits_data.push(39) }
+    else if c == 48 { lx.blits_data.push(0) }
+    else if c == 36 { lx.blits_data.push(36) }
+    else if c == 120 {
+        let h1 = hex_val(lex_peek(src, len, p))
+        let h2 = hex_val(lex_peek(src, len, p + 1))
+        if h1 >= 0 && h2 >= 0 {
+            lx.blits_data.push((h1 << 4) | h2)
+            p += 2
+        }
+    } else if c == 117 && lex_peek(src, len, p) == 123 {
+        p += 1
+        var cp: i64 = 0
+        while p < len && lex_peek(src, len, p) != 125 {
+            let hv = hex_val(lex_peek(src, len, p))
+            if hv >= 0 { cp = (cp << 4) | hv }
+            p += 1
+        }
+        if p < len && lex_peek(src, len, p) == 125 { p += 1 }
+        if cp < 128 { lx.blits_data.push(cp) }
+        else if cp < 2048 { lx.blits_data.push(192 | (cp >> 6)); lx.blits_data.push(128 | (cp & 63)) }
+        else if cp < 65536 { lx.blits_data.push(224 | (cp >> 12)); lx.blits_data.push(128 | ((cp >> 6) & 63)); lx.blits_data.push(128 | (cp & 63)) }
+        else { lx.blits_data.push(240 | (cp >> 18)); lx.blits_data.push(128 | ((cp >> 12) & 63)); lx.blits_data.push(128 | ((cp >> 6) & 63)); lx.blits_data.push(128 | (cp & 63)) }
+    } else {
+        lx.blits_data.push(c)
+    }
+    lx.cur_pos = p
+}
+
+fn lx_bstr(mut lx: LexBuf, src: Bytes, len: i64, start_pos: i64) -> i64 {
+    let bid = lx.blits_off.len()
+    let off = lx.blits_data.len()
+    var p = start_pos
+    while p < len {
+        let ch = src[p]
+        if ch == 34 { p += 1; break }
+        if ch == 92 {
+            lx_unescape_bstr(mut lx, src, len, p + 1)
+            p = lx.cur_pos
+            continue
+        }
+        lx.blits_data.push(ch)
+        p += 1
+    }
+    lx.cur_pos = p
+    lx.blits_off.push(off)
+    lx.blits_len.push(lx.blits_data.len() - off)
+    bid
 }
 
 fn lx_string(mut lx: LexBuf, src: Bytes, len: i64, start_pos: i64, allow_interp: bool, lut: Bytes) -> str {
@@ -1282,11 +1405,9 @@ pub fn lex_source_range_into(src: Bytes, r_start: i64, r_end: i64, mut lx: LexBu
             if c == 98 && pos + 1 < len {
                 let n1 = src[pos + 1]
                 if n1 == 34 {
-                    let s = lx_string(mut lx, src, len, pos + 2, false, lut)
+                    let bid = lx_bstr(mut lx, src, len, pos + 2)
                     pos = lx.cur_pos
-                    if lx.has_nul != 0 { lx.file_has_nul = 1 }
-                    let lit = lx_lit_put(mut lx, s)
-                    lx_push(mut lx, TK_BSTR, start, pos, cur_nl, lx.has_nul, lit, 0)
+                    lx_push(mut lx, TK_BSTR, start, pos, cur_nl, bid, 0, 0)
                     continue
                 }
                 if n1 == 39 {
@@ -1472,6 +1593,7 @@ pub fn lex_source_range_into(src: Bytes, r_start: i64, r_end: i64, mut lx: LexBu
             if n1 == 46 {
                 pos += 1
                 if pos < len && src[pos] == 61 { pos += 1; kind = TK_DOTDOTEQ }
+                else if pos < len && src[pos] == 46 { pos += 1; kind = TK_DOTDOTDOT }
                 else { kind = TK_DOTDOT }
             } else { kind = TK_DOT }
         } else if c == 123 { kind = TK_LBRACE }
@@ -1557,6 +1679,22 @@ pub fn lex_merge_syms_and_lits(lx: LexBuf, mut sym_map: Vec[i64]) -> i64 {
     }
     let lit_base = ast_lit_pool_append(lx.lits)
     lit_base
+}
+
+pub fn lex_merge_blits(lx: LexBuf) -> i64 {
+    ast_blit_append(lx.blits_data, lx.blits_off, lx.blits_len)
+}
+
+pub fn lex_remap_blits(mut lx: LexBuf, blit_base: i64) {
+    if blit_base <= 0 || lx.blits_off.len() == 0 { return }
+    let n = lx.tok_kind.len()
+    var i: i64 = 0
+    while i < n {
+        if lx.tok_kind[i] == TK_BSTR {
+            lx.tok_int[i] = lx.tok_int[i] + blit_base
+        }
+        i += 1
+    }
 }
 
 /// Remaps every token in `lx` in-place to final global `SymId`s and global `g_lit_pool`

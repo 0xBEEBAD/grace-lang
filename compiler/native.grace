@@ -30,6 +30,82 @@ use compiler.pe_linker.*
 use compiler.arm64_pe.*
 use compiler.mir_wasm.*
 use compiler.native_cache.*
+use compiler.pkg.{pkg_find_root, pkg_read_libs}
+
+static mut g_native_link_libs: StrVec = 0
+static mut g_native_link_libs_init: i64 = 0
+
+pub fn native_clear_link_libs() {
+    if g_native_link_libs_init == 0 {
+        g_native_link_libs = StrVec.new()
+        g_native_link_libs_init = 1
+    } else {
+        g_native_link_libs.clear()
+    }
+}
+
+pub fn native_add_link_lib(lib: str) {
+    if str.len(lib) == 0 { return }
+    if g_native_link_libs_init == 0 {
+        g_native_link_libs = StrVec.new()
+        g_native_link_libs_init = 1
+    }
+    var i: i64 = 0
+    while i < g_native_link_libs.len() {
+        if str.eq(g_native_link_libs.get(i), lib) { return }
+        i += 1
+    }
+    g_native_link_libs.push(lib)
+}
+
+fn native_collect_link_libs(path: str) -> StrVec with fs.Read {
+    var out = StrVec.new()
+    if !str.eq(path, "<repl>") {
+        let root = pkg_find_root(fs.path_parent(path))
+        if str.len(root) > 0 {
+            let plibs = pkg_read_libs(root)
+            var pi: i64 = 0
+            while pi < plibs.len() {
+                let lib = plibs.get(pi)
+                var dup = false
+                var j: i64 = 0
+                while j < out.len() {
+                    if str.eq(out.get(j), lib) { dup = true; break }
+                    j += 1
+                }
+                if !dup { out.push(lib) }
+                pi += 1
+            }
+        }
+    }
+    if g_native_link_libs_init != 0 {
+        var ci: i64 = 0
+        while ci < g_native_link_libs.len() {
+            let lib = g_native_link_libs.get(ci)
+            var dup = false
+            var j: i64 = 0
+            while j < out.len() {
+                if str.eq(out.get(j), lib) { dup = true; break }
+                j += 1
+            }
+            if !dup { out.push(lib) }
+            ci += 1
+        }
+    }
+    out
+}
+
+fn native_libs_cache_key(libs: StrVec) -> str {
+    if libs.len() == 0 { return "" }
+    var sb = StringBuilder.with_capacity(64)
+    var i: i64 = 0
+    while i < libs.len() {
+        if i > 0 { sb.push_byte(44) }
+        sb.push_str(libs.get(i))
+        i += 1
+    }
+    sb.finish()
+}
 
 pub fn native_supports_target(triple: str) -> bool {
     native_target(triple) != NATIVE_NONE
@@ -79,6 +155,8 @@ pub fn native_compile(
     let prof = sys.has_env("GRACE_PROFILE")
     let t_start = if prof { time.now_ns() } else { 0 }
     g_native_last_server_fns = 0
+    let extra_libs = native_collect_link_libs(path)
+    native_cache_set_link_libs(native_libs_cache_key(extra_libs))
     if !emit_mir && !supercompile && !str.eq(path, "<repl>") {
         var fast_hit = NativeFastHit { srv_fns: 0 }
         if native_cache_fast_restore(path, src, out, level, checked, tests, target, triple, mut fast_hit) {
@@ -140,6 +218,11 @@ pub fn native_compile(
         }
     } else {
         m = mir_lower_module(root, checked, tests)
+    }
+    var lli: i64 = 0
+    while lli < extra_libs.len() {
+        mir_add_link_lib(mut m, extra_libs.get(lli))
+        lli += 1
     }
     let mir_arch = if target == NATIVE_MAC_ARM64 || target == NATIVE_LINUX_ARM64 || target == NATIVE_WINDOWS_ARM64 {
         MIR_ARCH_ARM64

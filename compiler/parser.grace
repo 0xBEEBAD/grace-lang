@@ -48,6 +48,7 @@ struct ParseCtx {
     has_derive_json: i64,
     has_comptime_for: i64,
     become_cnt: i64,
+    last_link_lib_sym: i64,
 
     // Disjoint slice in global g_n_* and g_ch when node_end > 0 (parallel mode);
     // when node_end == 0, appends directly to global g_n_* / g_ch (sequential mode).
@@ -113,6 +114,9 @@ fn p_ctx_new_empty(span_base: i64, cur_mod: i64, is_std_mod: i64) -> ParseCtx {
             tok_len: 0,
             tok_cap: 0,
             lits: StrVec.new(),
+            blits_data: Bytes.new(),
+            blits_off: Vec[i64].new(),
+            blits_len: Vec[i64].new(),
             lsym_slab: Bytes.new(),
             lsym_off: Vec[i64].new(),
             lsym_len: Vec[i64].new(),
@@ -142,6 +146,7 @@ fn p_ctx_new_empty(span_base: i64, cur_mod: i64, is_std_mod: i64) -> ParseCtx {
         has_derive_json: 0,
         has_comptime_for: 0,
         become_cnt: 0,
+        last_link_lib_sym: 0,
         node_base: 0,
         node_cur: 0,
         node_end: 0,
@@ -206,6 +211,7 @@ fn p_ctx_new(est_toks: i64, span_base: i64, cur_mod: i64, is_std_mod: i64) -> Pa
         has_derive_json: 0,
         has_comptime_for: 0,
         become_cnt: 0,
+        last_link_lib_sym: 0,
         node_base: 0,
         node_cur: 0,
         node_end: 0,
@@ -1071,12 +1077,27 @@ fn parse_base_type(mut p: ParseCtx) -> i64 {
         p_commit_kids(mut p, id, mark)
         return id
     }
-    // Function type `fn(T1, T2) -> R`
-    if k0 == TK_FN {
-        p.pos += 1
+    // Function type `fn(T1, T2) -> R` or C function pointer `extern ["C"] fn(T1, T2) -> R`
+    if k0 == TK_FN || k0 == TK_EXTERN {
+        var is_cfn: i64 = 0
+        if k0 == TK_EXTERN {
+            p.pos += 1
+            if p_at(p, TK_STR) { p.pos += 1 }
+            is_cfn = 1
+        }
+        p_expect(mut p, TK_FN, "`fn`")
         p_expect(mut p, TK_LPAREN, "`(`")
         let mark = p.kid_stk.len()
+        var is_var: i64 = 0
         while !p_at(p, TK_RPAREN) && !p_eof(p) {
+            if is_cfn != 0 && p_eat(mut p, TK_DOTDOTDOT) {
+                is_var = 1
+                break
+            }
+            // Allow optional `name: Type` parameter syntax in function pointer types
+            if p_at(p, TK_IDENT) && p_peek_kind(p, 1) == TK_COLON {
+                p.pos += 2
+            }
             let _pk = parse_type(mut p)
             p.kid_stk.push(_pk)
             if !p_eat(mut p, TK_COMMA) { break }
@@ -1086,7 +1107,7 @@ fn parse_base_type(mut p: ParseCtx) -> i64 {
         if p_eat(mut p, TK_ARROW) { rty = parse_type(mut p) }
         if p_eat(mut p, TK_THROWS) { let _ = parse_type(mut p) }
         if p_eat(mut p, TK_WITH) { let _ = parse_effect_row_skip(mut p) }
-        let id = p_new_sym(mut p, NK_TY_FN, st, p_prev_end(p), rty, 0, 0, 0, 0, 0)
+        let id = p_new_sym(mut p, NK_TY_FN, st, p_prev_end(p), rty, is_cfn, is_var, 0, 0, 0)
         p_commit_kids(mut p, id, mark)
         return id
     }
@@ -2114,7 +2135,7 @@ fn parse_interp_str_node(mut p: ParseCtx, raw: str, st: i64, en: i64) -> i64 {
                     "embedded_nul",
                     "string literal cannot contain NUL byte (`\\0`); `str` is NUL-terminated",
                     st, en,
-                    "use `Bytes` (`Bytes.new()` + `.push(0)`) for binary data containing NUL bytes"
+                    "use a byte-string literal (`b\"...\\0...\"`) or `Bytes` for binary data containing NUL bytes"
                 )
             }
             else { lit.push_byte(nc) }
@@ -2393,9 +2414,9 @@ fn parse_primary(mut p: ParseCtx) -> i64 {
         return parse_interp_str_node(mut p, raw, st, en)
     }
     if k == TK_BSTR {
-        let lit = p.lx.tok_sym[p.pos]
+        let bid = p.lx.tok_int[p.pos]
         p.pos += 1
-        return p_new_sym(mut p, NK_LIT_BSTR, st, p_prev_end(p), 0, 0, 0, 0, lit, 0)
+        return p_new_sym(mut p, NK_LIT_BSTR, st, p_prev_end(p), bid, 0, 0, 0, 0, 0)
     }
     if k == TK_CSTR {
         let lit = p.lx.tok_sym[p.pos]
@@ -3203,6 +3224,7 @@ fn parse_view_element(mut p: ParseCtx) -> i64 {
 //   bits 16.. : STRUCT_* flags shifted left by 16 (STRUCT_PACKED, STRUCT_VALUE)
 fn parse_item_attrs(mut p: ParseCtx) -> i64 {
     var mask: i64 = 0
+    p.last_link_lib_sym = 0
     while p_at(p, TK_AT) || p_at(p, TK_ATBANG) {
         p.pos += 1
         let asym = p_ident_sym(mut p)
@@ -3233,6 +3255,15 @@ fn parse_item_attrs(mut p: ParseCtx) -> i64 {
             mask = mask | (STRUCT_PACKED << 16)
         } else if asym == SYM_VALUE {
             mask = mask | (STRUCT_VALUE << 16)
+        } else if asym == SYM_LINK && p_at(p, TK_LPAREN) {
+            p.pos += 1
+            if p_at(p, TK_STR) {
+                p.last_link_lib_sym = p_intern_str(mut p, p_text(p))
+                p.pos += 1
+            }
+            while !p_at(p, TK_RPAREN) && !p_eof(p) { p_bump(mut p) }
+            let _ = p_eat(mut p, TK_RPAREN)
+            continue
         } else if asym == SYM_REPR && p_at(p, TK_LPAREN) {
             p.pos += 1
             while !p_at(p, TK_RPAREN) && !p_eof(p) {
@@ -3328,6 +3359,10 @@ fn parse_fn_item(mut p: ParseCtx, flags_in: i64, owner_sym: i64) -> i64 {
     p_expect(mut p, TK_LPAREN, "`(`")
     let mark = p.kid_stk.len()
     while !p_at(p, TK_RPAREN) && !p_eof(p) {
+        if (flags & FN_EXTERN) != 0 && p_eat(mut p, TK_DOTDOTDOT) {
+            flags = flags | FN_VARIADIC
+            break
+        }
         let pst = p_start(p)
         var mode = PM_READ
         if p_eat(mut p, TK_MUT) { mode = PM_MUT }
@@ -3759,24 +3794,32 @@ fn parse_item(mut p: ParseCtx) -> i64 {
         return id
     }
     if k == TK_EXTERN {
+        let link_sym = p.last_link_lib_sym
+        p.last_link_lib_sym = 0
         p.pos += 1
         var abi_sym: i64 = SYM_C_UPPER
         if p_at(p, TK_STR) { abi_sym = p_intern_str(mut p, p_text(p)); p.pos += 1 }
+        // `extern struct Foo { ... }` or `extern "C" struct Foo { ... }`
+        if p_at(p, TK_STRUCT) {
+            let sid = parse_struct_item(mut p, is_pub | sflags | STRUCT_VALUE)
+            if drv_cnt > 0 { p_attach_derives(mut p, sid, drv_st_idx, drv_cnt) }
+            return sid
+        }
         let mark = p.kid_stk.len()
         if p_eat(mut p, TK_LBRACE) {
             while !p_at(p, TK_RBRACE) && !p_eof(p) {
                 let loop_pos = p.pos
-                if p_eat(mut p, TK_PUB) {}
-                if p_at(p, TK_FN) { let _pk = parse_fn_item(mut p, FN_EXTERN, 0); p.kid_stk.push(_pk) }
+                let mpub: i64 = if p_eat(mut p, TK_PUB) { FN_PUB } else { is_pub }
+                if p_at(p, TK_FN) { let _pk = parse_fn_item(mut p, FN_EXTERN | mpub, 0); p.kid_stk.push(_pk) }
                 else { p_bump(mut p) }
                 if p.pos == loop_pos { p_bump(mut p) }
             }
             p_expect(mut p, TK_RBRACE, "`}`")
         } else if p_at(p, TK_FN) {
-            let _pk = parse_fn_item(mut p, FN_EXTERN, 0)
+            let _pk = parse_fn_item(mut p, FN_EXTERN | is_pub, 0)
             p.kid_stk.push(_pk)
         }
-        let id = p_new_sym(mut p, NK_EXTERN, st, p_prev_end(p), 0, 0, 0, 0, abi_sym, 0)
+        let id = p_new_sym(mut p, NK_EXTERN, st, p_prev_end(p), 0, 0, 0, 0, abi_sym, link_sym)
         p_commit_kids(mut p, id, mark)
         return id
     }
@@ -3839,12 +3882,12 @@ fn emit_nul_diags_for_lx(lx: LexBuf, span_base: i64) {
     var ti: i64 = 0
     while ti < tc {
         let tk: i64 = lx.tok_kind[ti]
-        if (tk == TK_STR || tk == TK_CSTR || tk == TK_BSTR) && lx.tok_int[ti] != 0 {
+        if (tk == TK_STR || tk == TK_CSTR) && lx.tok_int[ti] != 0 {
             diag_error(
                 "embedded_nul",
                 "string literal cannot contain NUL byte (`\\0`); `str` is NUL-terminated",
                 span_base + lx.tok_start[ti], span_base + lx.tok_end[ti],
-                "use `Bytes` (`Bytes.new()` + `.push(0)`) for binary data containing NUL bytes"
+                "use a byte-string literal (`b\"...\\0...\"`) or `Bytes` for binary data containing NUL bytes"
             )
         }
         ti += 1
@@ -3861,7 +3904,9 @@ pub fn parse_file_into_ast(src: str, file_dir: str, span_base: i64) -> i64 {
     emit_nul_diags_for_lx(p.lx, span_base)
     var smap = Vec[i64].with_capacity(p.lx.lsym_off.len())
     let lit_base = lex_merge_syms_and_lits(p.lx, mut smap)
+    let blit_base = lex_merge_blits(p.lx)
     lex_remap_buf(mut p.lx, smap, lit_base)
+    lex_remap_blits(mut p.lx, blit_base)
     let tc = p.lx.tok_kind.len()
     ast_reserve(g_n_kind.len() + tc)
     g_p_has_include = 0
@@ -4119,6 +4164,13 @@ fn load_module_deps(mid: i64, entry_dir: str) with fs.Read {
             let uk: i64 = g_n_i0[it]
             let upath = ast_str0(it)
             if uk == USE_AUTO {
+                if g_n_sym1[it] == 0 && mod_intrinsic_bit(g_n_sym0[it]) != 0 {
+                    g_n_i0[it] = USE_INTRINSIC
+                    g_n_i1[it] = -1
+                    mod_enable_intrinsic(mid, g_n_sym0[it])
+                    i += 1
+                    continue
+                }
                 let tmod = ensure_module_loaded(upath, entry_dir)
                 if tmod >= 0 {
                     // Resolved as a module import (`use std.fs` or `use app.routes as r`)
@@ -4740,6 +4792,7 @@ fn par_parse_discovered_modules(mut dm: DiscoveredMods, prof: bool) with fs.Read
     }
     var sym_maps = Vec[SymMapBuf].with_capacity(n_chunks)
     var lit_bases = Vec[i64].with_capacity(n_chunks)
+    var blit_bases = Vec[i64].with_capacity(n_chunks)
     var node_cursor = g_n_kind.len()
     var ch_cursor = g_ch.len()
     ci = 0
@@ -4747,8 +4800,10 @@ fn par_parse_discovered_modules(mut dm: DiscoveredMods, prof: bool) with fs.Read
         emit_nul_diags_for_lx(ctxs[ci].lx, chunk_span[ci])
         var sm = Vec[i64].with_capacity(ctxs[ci].lx.lsym_off.len())
         let lb = lex_merge_syms_and_lits(ctxs[ci].lx, mut sm)
+        let bb = lex_merge_blits(ctxs[ci].lx)
         sym_maps.push(SymMapBuf { map: take sm })
         lit_bases.push(lb)
+        blit_bases.push(bb)
         if nw > 1 {
             let ntok = ctxs[ci].lx.tok_kind.len()
             let ncap = ntok + 256
@@ -4789,6 +4844,7 @@ fn par_parse_discovered_modules(mut dm: DiscoveredMods, prof: bool) with fs.Read
                 if slot >= n_chunks { break }
                 let idx = order[slot]
                 lex_remap_buf(mut ctxs[idx].lx, sym_maps[idx].map, lit_bases[idx])
+                lex_remap_blits(mut ctxs[idx].lx, blit_bases[idx])
                 parse_chunk_into(mut ctxs[idx])
             }
             if prof { p_wdt[wid] = (time.now_ns() - tw0) / 100000 }
@@ -4798,6 +4854,7 @@ fn par_parse_discovered_modules(mut dm: DiscoveredMods, prof: bool) with fs.Read
         ci = 0
         while ci < n_chunks {
             lex_remap_buf(mut ctxs[ci].lx, sym_maps[ci].map, lit_bases[ci])
+            lex_remap_blits(mut ctxs[ci].lx, blit_bases[ci])
             g_cur_parse_mod = ctxs[ci].cur_mod
             parse_chunk_into(mut ctxs[ci])
             ci += 1

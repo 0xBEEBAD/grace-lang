@@ -56,6 +56,7 @@ pub struct ElfLinkInput {
     pub glob_init_i64: Vec[i64],
     pub glob_ro_id: Vec[i64],
     pub ext_syms: StrVec,
+    pub link_libs: StrVec,
     pub musl: bool,
     pub pthread_create_global: i64,
     pub pthread_join_global: i64,
@@ -74,6 +75,7 @@ impl ElfLinkInput {
         let _glob_init_i64 = x64_take_vec(take self.glob_init_i64)
         let _glob_ro_id = x64_take_vec(take self.glob_ro_id)
         let _ext_syms = elf_take_strings(take self.ext_syms)
+        let _link_libs = elf_take_strings(take self.link_libs)
     }
 }
 
@@ -90,6 +92,7 @@ pub fn elf_input_new(entry_fn: i64, init_fn: i64) -> ElfLinkInput {
         glob_init_i64: Vec.with_capacity(16),
         glob_ro_id: Vec.with_capacity(16),
         ext_syms: StrVec.with_capacity(16),
+        link_libs: StrVec.new(),
         musl: false,
         pthread_create_global: -1,
         pthread_join_global: -1,
@@ -234,6 +237,29 @@ fn add_library(mut names: Bytes, mut needed: Vec[i64], name: str) {
     names.push(0)
 }
 
+fn elf_normalize_lib(name: str) -> str {
+    if str.contains(name, "/") || str.contains(name, ".so") { return str.concat(name, "") }
+    if str.starts_with(name, "lib") { return str.concat(name, ".so") }
+    str.concat("lib", str.concat(name, ".so"))
+}
+
+fn add_library_uniq(mut names: Bytes, mut needed: Vec[i64], mut seen: StrVec, name: str) {
+    if str.len(name) == 0 { return }
+    var i: i64 = 0
+    while i < seen.len() {
+        if str.eq(seen.get(i), name) { return }
+        i += 1
+    }
+    seen.push(name)
+    add_library(mut names, mut needed, name)
+}
+
+fn elf_next_vdelta(prev_last_vpage: i64, prev_vdelta: i64, seg_off: i64) -> i64 {
+    let cand_vpage = (ELF_BASE_VADDR + seg_off + prev_vdelta) & -ELF_PAGE_SIZE
+    if cand_vpage <= prev_last_vpage { return prev_vdelta + ELF_PAGE_SIZE }
+    prev_vdelta
+}
+
 /// Links `inp` into a complete Linux x86_64 ELF-64 executable byte buffer.
 /// Returns empty `Bytes` on invalid function indices or out-of-range relocations.
 pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
@@ -366,17 +392,23 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
 
     if is_dyn {
         dynstr.push(0) // Index 0 = ""
+        var seen_libs = StrVec.with_capacity(8)
         if inp.musl {
-            add_library(mut dynstr, mut needed, "libc.so")
+            add_library_uniq(mut dynstr, mut needed, mut seen_libs, "libc.so")
         } else {
-            add_library(mut dynstr, mut needed, "libc.so.6")
-            add_library(mut dynstr, mut needed, "libdl.so.2")
+            add_library_uniq(mut dynstr, mut needed, mut seen_libs, "libc.so.6")
+            add_library_uniq(mut dynstr, mut needed, mut seen_libs, "libdl.so.2")
             for name in imports {
                 if name.starts_with("pthread_") {
-                    add_library(mut dynstr, mut needed, "libpthread.so.0")
+                    add_library_uniq(mut dynstr, mut needed, mut seen_libs, "libpthread.so.0")
                     break
                 }
             }
+        }
+        var lli: i64 = 0
+        while lli < inp.link_libs.len() {
+            add_library_uniq(mut dynstr, mut needed, mut seen_libs, elf_normalize_lib(inp.link_libs.get(lli)))
+            lli += 1
         }
 
         var ei: i64 = 0
@@ -446,6 +478,7 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
     let interp_sz = str.len(interp_str) + 1
 
     var seg2_off: i64 = 0
+    var seg2_vdelta: i64 = 0
     var seg2_vaddr: i64 = 0
     var seg2_sz: i64 = 0
     var interp_off: i64 = 0
@@ -469,31 +502,33 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
     }
 
     if has_ro {
-        seg2_off = align_up(rx_end, ELF_PAGE_SIZE)
-        seg2_vaddr = ELF_BASE_VADDR + seg2_off
+        let rx_last_vpage = (ELF_BASE_VADDR + rx_end - 1) & -ELF_PAGE_SIZE
+        seg2_off = rx_end
+        seg2_vdelta = elf_next_vdelta(rx_last_vpage, 0, seg2_off)
+        seg2_vaddr = ELF_BASE_VADDR + seg2_off + seg2_vdelta
         var cur = seg2_off
         if is_dyn {
             interp_off = cur
-            interp_vaddr = ELF_BASE_VADDR + interp_off
+            interp_vaddr = ELF_BASE_VADDR + interp_off + seg2_vdelta
             cur += interp_sz
 
             cur = align_up(cur, 4)
             hash_off = cur
-            hash_vaddr = ELF_BASE_VADDR + hash_off
+            hash_vaddr = ELF_BASE_VADDR + hash_off + seg2_vdelta
             cur += (2 + hash_nbucket + hash_nchain) * 4
 
             cur = align_up(cur, 8)
             dynsym_off = cur
-            dynsym_vaddr = ELF_BASE_VADDR + dynsym_off
+            dynsym_vaddr = ELF_BASE_VADDR + dynsym_off + seg2_vdelta
             cur += (1 + num_ext) * 24
 
             dynstr_off = cur
-            dynstr_vaddr = ELF_BASE_VADDR + dynstr_off
+            dynstr_vaddr = ELF_BASE_VADDR + dynstr_off + seg2_vdelta
             cur += dynstr.len()
 
             cur = align_up(cur, 8)
             rela_plt_off = cur
-            rela_plt_vaddr = ELF_BASE_VADDR + rela_plt_off
+            rela_plt_vaddr = ELF_BASE_VADDR + rela_plt_off + seg2_vdelta
             rela_plt_sz = num_ext * 24
             cur += rela_plt_sz
         }
@@ -502,13 +537,14 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
             cur = align_up(cur, 32)
         }
         rodata_off = cur
-        rodata_vaddr = ELF_BASE_VADDR + rodata_off
+        rodata_vaddr = ELF_BASE_VADDR + rodata_off + seg2_vdelta
         cur += inp.rodata.len()
         seg2_sz = cur - seg2_off
     }
 
     // Segment 3 (RW): [.dynamic + .got.plt] + .data + .bss (p_memsz > p_filesz)
     var seg3_off: i64 = 0
+    var seg3_vdelta: i64 = 0
     var seg3_vaddr: i64 = 0
     var seg3_filesz: i64 = 0
     var seg3_memsz: i64 = 0
@@ -523,23 +559,26 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
 
     if has_rw {
         let prev_end = if has_ro { seg2_off + seg2_sz } else { rx_end }
-        seg3_off = align_up(prev_end, ELF_PAGE_SIZE)
-        seg3_vaddr = ELF_BASE_VADDR + seg3_off
+        let prev_vdelta = if has_ro { seg2_vdelta } else { 0 }
+        let prev_last_vpage = (ELF_BASE_VADDR + prev_end - 1 + prev_vdelta) & -ELF_PAGE_SIZE
+        seg3_off = align_up(prev_end, if is_dyn { 8 } else { 16 })
+        seg3_vdelta = elf_next_vdelta(prev_last_vpage, prev_vdelta, seg3_off)
+        seg3_vaddr = ELF_BASE_VADDR + seg3_off + seg3_vdelta
         var cur = seg3_off
         if is_dyn {
             dyn_off = cur
-            dyn_vaddr = ELF_BASE_VADDR + dyn_off
+            dyn_vaddr = ELF_BASE_VADDR + dyn_off + seg3_vdelta
             dyn_sz = (needed.len() + 11) * 16 // DT_NEEDED entries, ten tags and DT_NULL
             cur += dyn_sz
 
             cur = align_up(cur, 8)
             got_plt_off = cur
-            got_plt_vaddr = ELF_BASE_VADDR + got_plt_off
+            got_plt_vaddr = ELF_BASE_VADDR + got_plt_off + seg3_vdelta
             cur += (3 + num_ext) * 8
         }
         cur = align_up(cur, 16)
         data_off = cur
-        data_vaddr = ELF_BASE_VADDR + data_off
+        data_vaddr = ELF_BASE_VADDR + data_off + seg3_vdelta
         cur += data_sz
 
         // Ensure at least 16 file-backed zero bytes in RW PT_LOAD when pure `.bss`
@@ -549,7 +588,7 @@ pub fn elf_link_bytes(inp: ElfLinkInput, use_ret_as_exit: bool) -> Bytes {
         }
         seg3_filesz = cur - seg3_off
         let bss_off_virt = align_up(cur, 16)
-        bss_vaddr = ELF_BASE_VADDR + bss_off_virt
+        bss_vaddr = ELF_BASE_VADDR + bss_off_virt + seg3_vdelta
         seg3_memsz = (bss_vaddr - seg3_vaddr) + bss_sz
     }
 

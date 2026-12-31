@@ -35,6 +35,7 @@ pub const USE_AUTO: i64      = 0    // s0=full_path, s1=alias_or_empty (resolved
 pub const USE_MODULE: i64    = 1    // s0=mod_path, s1=alias
 pub const USE_SYMBOL: i64    = 2    // s0=mod_path, s1="sym" or "sym=alias"
 pub const USE_GLOB: i64      = 3    // s0=mod_path, s1="*"
+pub const USE_INTRINSIC: i64 = 4    // s0=intrinsic name ("__mem", "__sys", ...)
 
 // Fn flags (bitmask in NK_FN.i0)
 pub const FN_PUB: i64        = 1
@@ -51,6 +52,7 @@ pub const FN_SERVER: i64     = 1024
 pub const FN_HAS_REQ: i64    = 2048
 pub const FN_HAS_ENS: i64    = 4096
 pub const FN_ABORT: i64      = 8192
+pub const FN_VARIADIC: i64   = 16384
 
 // Struct flags (bitmask in NK_STRUCT.i0; bit 0 remains is_pub)
 pub const STRUCT_PUB: i64    = 1
@@ -226,6 +228,9 @@ pub static mut g_ast_inited: i64 = 0
 pub static mut g_ast_lazy_strs: i64 = 0
 static mut g_ast_strs_ready: i64 = 1
 static mut g_lit_pool: StrVec    = 0
+pub static mut g_blit_data: Bytes = 0 // NUL-safe byte-string literal pool (`b"..."`)
+pub static mut g_blit_off: Vec    = 0
+pub static mut g_blit_len: Vec    = 0
 pub static mut g_ast_become_cnt: i64 = 0
 pub static mut g_ast_tail_fns: HashMap = 0
 // Lightweight side tables for `@derive(...)` and `comptime for` (zero cost when absent)
@@ -302,6 +307,7 @@ pub static mut SYM_COLD: i64 = 0
 pub static mut SYM_HOT: i64 = 0
 pub static mut SYM_SERVER: i64 = 0
 pub static mut SYM_PACKED: i64 = 0
+pub static mut SYM_LINK: i64 = 0
 pub static mut SYM_VALUE: i64 = 0
 pub static mut SYM_REPR: i64 = 0
 pub static mut SYM_DERIVE: i64 = 0
@@ -491,6 +497,7 @@ pub static mut g_mod_root: Vec            = 0 // mod_id -> NK_MODULE AST node ID
 pub static mut g_mod_key_sym: Vec         = 0 // mod_id -> SymId of canonical module key
 pub static mut g_mod_is_std: Vec          = 0 // mod_id -> 1 if std.* or std/
 pub static mut g_mod_is_rt: Vec           = 0 // mod_id -> 1 if std.rt_*
+pub static mut g_mod_intrinsics: Vec      = 0 // mod_id -> bitmask of opted-in intrinsics (`use __mem`, ...)
 pub static mut g_mod_pfx_empty: Vec       = 0 // mod_id -> 1 if prefix is ""
 pub static mut g_mod_by_key: StrMap       = 0 // key -> mod_id
 pub static mut g_mod_sym_node: StrMap     = 0 // legacy (unused internally)
@@ -931,6 +938,7 @@ pub fn sym_init() {
     SYM_HOT = sym_intern_str("hot")
     SYM_SERVER = sym_intern_str("server")
     SYM_PACKED = sym_intern_str("packed")
+    SYM_LINK = sym_intern_str("link")
     SYM_VALUE = sym_intern_str("value")
     SYM_REPR = sym_intern_str("repr")
     SYM_DERIVE = sym_intern_str("derive")
@@ -1359,6 +1367,41 @@ pub fn ast_lit_pool_append(lits: StrVec) -> i64 {
     base
 }
 
+pub fn ast_blit_put(b: Bytes) -> i64 {
+    let id = g_blit_off.len()
+    g_blit_off.push(g_blit_data.len())
+    g_blit_len.push(b.len())
+    if b.len() > 0 { g_blit_data.push_bytes(b) }
+    id
+}
+
+pub fn ast_blit_append(data: Bytes, offs: Vec[i64], lens: Vec[i64]) -> i64 {
+    let base = g_blit_off.len()
+    let n = offs.len()
+    if n == 0 { return base }
+    let data_base = g_blit_data.len()
+    if data.len() > 0 { g_blit_data.push_bytes(data) }
+    var i: i64 = 0
+    while i < n {
+        g_blit_off.push(data_base + offs[i])
+        g_blit_len.push(lens[i])
+        i += 1
+    }
+    base
+}
+
+pub fn ast_blit_bytes(id: i64) -> Bytes {
+    if id < 0 || id >= g_blit_off.len() { return Bytes.new() }
+    let ln: i64 = g_blit_len[id]
+    if ln <= 0 { return Bytes.new() }
+    g_blit_data.slice_copy(g_blit_off[id], ln)
+}
+
+pub fn ast_blit_len(id: i64) -> i64 {
+    if id < 0 || id >= g_blit_len.len() { return 0 }
+    g_blit_len[id]
+}
+
 pub fn ast_sym_or_lit(s: i64) -> str {
     if s == 0 { return "" }
     if s > 0 { return g_sym_str.get(s) }
@@ -1435,6 +1478,9 @@ pub fn ast_init() {
         g_ch.clear()
         g_kid_stk.clear()
         g_lit_pool.clear()
+        g_blit_data.clear()
+        g_blit_off.clear()
+        g_blit_len.clear()
         g_cur_parse_mod = 0
         g_mod_count = 0
         g_mod_key.clear()
@@ -1449,6 +1495,7 @@ pub fn ast_init() {
         g_mod_key_sym.clear()
         g_mod_is_std.clear()
         g_mod_is_rt.clear()
+        g_mod_intrinsics.clear()
         g_mod_pfx_empty.clear()
         g_mod_by_key.clear()
         g_mod_sym_node.clear()
@@ -1557,6 +1604,9 @@ pub fn ast_init() {
     g_ch       = Vec.new()
     g_kid_stk  = Vec.with_capacity(1024)
     g_lit_pool = StrVec.with_capacity(1024)
+    g_blit_data = Bytes.with_capacity(64)
+    g_blit_off = Vec.with_capacity(16)
+    g_blit_len = Vec.with_capacity(16)
     g_cur_parse_mod = 0
 
     g_mod_count           = 0
@@ -1572,6 +1622,7 @@ pub fn ast_init() {
     g_mod_key_sym         = Vec.with_capacity(32)
     g_mod_is_std          = Vec.with_capacity(32)
     g_mod_is_rt           = Vec.with_capacity(32)
+    g_mod_intrinsics      = Vec.with_capacity(32)
     g_mod_pfx_empty       = Vec.with_capacity(32)
     g_mod_by_key          = StrMap.with_capacity(32)
     g_mod_sym_node        = StrMap.with_capacity(4)
@@ -1948,6 +1999,7 @@ pub fn mod_register_module(key: str) -> i64 {
     g_mod_key_sym.push(sym_intern_str(key))
     g_mod_is_std.push(if str.starts_with(key, "std.") { 1 } else { 0 })
     g_mod_is_rt.push(if str.starts_with(key, "std.rt_") { 1 } else { 0 })
+    g_mod_intrinsics.push(0)
     g_mod_pfx_empty.push(if str.len(pfx) == 0 { 1 } else { 0 })
     g_mod_by_key.insert(key, id)
     id
@@ -1958,6 +2010,28 @@ pub fn mod_set_fpath(mid: i64, fpath: str) {
     if g_mod_is_std[mid] == 0 && (str.starts_with(fpath, "std/") || str.find(fpath, "/std/") >= 0) {
         g_mod_is_std[mid] = 1
     }
+}
+
+pub fn mod_intrinsic_bit(sym: i64) -> i64 {
+    if sym == SYM_MEM { return 1 }
+    if sym == SYM_SYS { return 2 }
+    if sym == SYM_CPU { return 4 }
+    if sym == SYM_ATOMIC { return 8 }
+    0
+}
+
+pub fn mod_enable_intrinsic(mid: i64, sym: i64) {
+    if mid < 0 || mid >= g_mod_intrinsics.len() { return }
+    let bit = mod_intrinsic_bit(sym)
+    if bit != 0 {
+        g_mod_intrinsics[mid] = g_mod_intrinsics[mid] | bit
+    }
+}
+
+pub fn mod_has_intrinsic(mid: i64, sym: i64) -> bool {
+    if mid < 0 || mid >= g_mod_intrinsics.len() { return false }
+    let bit = mod_intrinsic_bit(sym)
+    bit != 0 && (g_mod_intrinsics[mid] & bit) != 0
 }
 
 pub fn mod_register_def_sym(mid: i64, sym: i64, node_id: i64, is_pub: i64) {

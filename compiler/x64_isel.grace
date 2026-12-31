@@ -1155,18 +1155,18 @@ fn emit_prologue(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocResult) {
     } else if !ra.omit_fp {
         push_r(mut a, RBP)
         mov_rr(mut a, RBP, RSP)
-        emit_stack_reserve(mut a, ra.frame_size)
-        // Save actually-used callee-saved GPRs at [rbp - 8], [rbp - 16], ...
-        var off: i64 = -8
+        // Save actually-used callee-saved GPRs via compact push (landing at [rbp-8], [rbp-16], ...)
+        var saved_bytes: i64 = 0
         var ci: i64 = 0
         while ci < 5 {
             let creg = x64_callee_saved_at(ci)
             if ((ra.used_callee_mask >> creg) & 1) != 0 {
-                mov_mr(mut a, RBP, off, creg)
-                off -= 8
+                push_r(mut a, creg)
+                saved_bytes += 8
             }
             ci += 1
         }
+        emit_stack_reserve(mut a, ra.frame_size - saved_bytes)
         if ra.jtab_hoist_reg >= 0 && ra.jtab_hoist_off != 0 {
             mov_mr(mut a, RBP, ra.jtab_hoist_off, ra.jtab_hoist_reg)
         }
@@ -1324,21 +1324,36 @@ fn emit_epilogue_teardown(mut a: X64Asm, ra: RegAllocResult) {
         }
         return
     }
-    var off: i64 = -8
+    if ra.jtab_hoist_reg >= 0 && ra.jtab_hoist_off != 0 {
+        mov_rm(mut a, ra.jtab_hoist_reg, RBP, ra.jtab_hoist_off)
+    }
+    var saved_bytes: i64 = 0
     var ci: i64 = 0
     while ci < 5 {
         let creg = x64_callee_saved_at(ci)
         if ((ra.used_callee_mask >> creg) & 1) != 0 {
-            mov_rm(mut a, creg, RBP, off)
-            off -= 8
+            saved_bytes += 8
         }
         ci += 1
     }
-    if ra.jtab_hoist_reg >= 0 && ra.jtab_hoist_off != 0 {
-        mov_rm(mut a, ra.jtab_hoist_reg, RBP, ra.jtab_hoist_off)
+    if saved_bytes == 0 {
+        if ra.frame_size > 0 {
+            a.code.push(0xC9) // 1-byte `leave` == `mov rsp, rbp; pop rbp`
+        } else {
+            pop_r(mut a, RBP)
+        }
+        return
     }
-    if ra.frame_size > 0 {
-        mov_rr(mut a, RSP, RBP)
+    if ra.frame_size > saved_bytes {
+        lea_rm(mut a, RSP, RBP, -saved_bytes)
+    }
+    ci = 4
+    while ci >= 0 {
+        let creg = x64_callee_saved_at(ci)
+        if ((ra.used_callee_mask >> creg) & 1) != 0 {
+            pop_r(mut a, creg)
+        }
+        ci -= 1
     }
     pop_r(mut a, RBP)
 }
@@ -2879,6 +2894,10 @@ fn isel_call(mut a: X64Asm, m: MirMod, mut ra: RegAllocResult, iid: i64, is_tail
     } else if op == MOP_CALL || op == MOP_TAILCALL {
         call_fn(mut a, m.in_imm[iid])
     } else {
+        if op == MOP_CALL_IND && m.in_sub[iid] != 0 {
+            if ra.uses_ymm && !register_ymm { vzeroupper(mut a) }
+            mov_ri64(mut a, RAX, flt_idx)
+        }
         call_r(mut a, R10)
     }
 
@@ -4977,8 +4996,14 @@ fn isel_terminator(
                 load_gpr_into(mut a, ra, rv, RAX)
             }
         }
-        emit_epilogue_teardown(mut a, ra)
-        ret(mut a)
+        if ra.epilogue_lbl >= 0 {
+            if bb != ra.epilogue_fall_bb {
+                jmp_lbl(mut a, ra.epilogue_lbl)
+            }
+        } else {
+            emit_epilogue_teardown(mut a, ra)
+            ret(mut a)
+        }
         return
     }
 
@@ -6424,6 +6449,8 @@ fn x64_codegen_fn_after_ra(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocR
     ra.jtab_hoist_reg = -1
     ra.jtab_hoist_idx = -1
     ra.jtab_hoist_off = 0
+    ra.epilogue_lbl = -1
+    ra.epilogue_fall_bb = -1
     while ra.bb_skipped.len() < n_rpo { ra.bb_skipped.push(0) }
     while ra.bb_jtab_idx.len() < n_rpo { ra.bb_jtab_idx.push(-1) }
     while ra.bb_unroll_hdr.len() < n_rpo { ra.bb_unroll_hdr.push(0) }
@@ -6568,8 +6595,44 @@ fn x64_codegen_fn_after_ra(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocR
         }
     }
 
-    // Emit every reachable, non-skipped block in hot-first order
+    // Share a single epilogue block when multiple MOP_RET sites exist with non-trivial teardown
     let n_emit = ra.emit_order.len()
+    if !ra.omit_fp && n_emit >= 2 {
+        var ret_cnt: i64 = 0
+        var ri: i64 = 0
+        while ri < n_emit {
+            let rbb = ra.rpo[ra.emit_order[ri]]
+            let term = m.bb_last[rbb]
+            if term >= 0 && m.in_op[term] == MOP_RET { ret_cnt += 1 }
+            ri += 1
+        }
+        if ret_cnt >= 2 {
+            var share_ep = false
+            if ra.push_pop_frame {
+                var np: i64 = 0
+                var ci: i64 = 0
+                while ci < 6 {
+                    if ((ra.used_callee_mask >> x64_callee_saved_at(ci)) & 1) != 0 { np += 1 }
+                    ci += 1
+                }
+                share_ep = np >= 2 || (ra.has_calls && (np & 1) == 0)
+            } else {
+                var ns: i64 = 0
+                var ci: i64 = 0
+                while ci < 5 {
+                    if ((ra.used_callee_mask >> x64_callee_saved_at(ci)) & 1) != 0 { ns += 1 }
+                    ci += 1
+                }
+                share_ep = ns > 0 || ra.jtab_hoist_reg >= 0
+            }
+            if share_ep {
+                ra.epilogue_lbl = x64_new_label(mut a)
+                ra.epilogue_fall_bb = ra.rpo[ra.emit_order[n_emit - 1]]
+            }
+        }
+    }
+
+    // Emit every reachable, non-skipped block in hot-first order
     var ei: i64 = 0
     while ei < n_emit {
         r = ra.emit_order[ei]
@@ -6660,6 +6723,13 @@ fn x64_codegen_fn_after_ra(mut a: X64Asm, m: MirMod, fid: i64, mut ra: RegAllocR
             return
         }
         ei += 1
+    }
+
+    // Emit shared epilogue block right after the last emitted block (zero jump for fallthrough)
+    if ra.epilogue_lbl >= 0 {
+        x64_bind_label(mut a, ra.epilogue_lbl)
+        emit_epilogue_teardown(mut a, ra)
+        ret(mut a)
     }
 
     // Emit deferred out-of-line PHI-copy trampolines at end of function
@@ -7141,6 +7211,11 @@ pub fn x64_codegen_shards_module_ex(
         inp.ext_syms.push(m.ext_syms.get(i))
         i += 1
     }
+    i = 0
+    while i < m.link_libs.len() {
+        inp.link_libs.push(m.link_libs.get(i))
+        i += 1
+    }
 
     let t2 = if t0 != 0 { time.now_ns() } else { 0 }
     let sz = elf_link_ex(inp, out_path, use_ret_as_exit)
@@ -7354,6 +7429,11 @@ pub fn x64_codegen_module_ex(
     i = 0
     while i < m.ext_syms.len() {
         inp.ext_syms.push(m.ext_syms.get(i))
+        i += 1
+    }
+    i = 0
+    while i < m.link_libs.len() {
+        inp.link_libs.push(m.link_libs.get(i))
         i += 1
     }
 

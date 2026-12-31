@@ -350,6 +350,25 @@ fn dynamic_module(musl: bool) -> MirMod {
     m
 }
 
+fn vaddr_to_off(elf: Bytes, vaddr: i64) -> i64 {
+    let phnum = elf.read_u16_le(56)
+    var i = 0
+    while i < phnum {
+        let ph = 64 + i * 56
+        if elf.read_u32_le(ph) == 1 {
+            let off = elf.read_u64_le(ph + 8)
+            let va = elf.read_u64_le(ph + 16)
+            let filesz = elf.read_u64_le(ph + 32)
+            if vaddr >= va && vaddr < va + filesz {
+                return off + (vaddr - va)
+            }
+        }
+        i += 1
+    }
+    assert(false, "vaddr not covered by any PT_LOAD")
+    0
+}
+
 fn check_dynamic(musl: bool) with fs.Read + fs.Write {
     let m = dynamic_module(musl)
     let err = mir_verify(m)
@@ -366,11 +385,26 @@ fn check_dynamic(musl: bool) with fs.Read + fs.Write {
     assert elf.read_u64_le(152) == str.len(interp) + 1
     assert elf.slice_copy(off, str.len(interp)).to_str() == interp
     assert elf[off + str.len(interp)] == 0
-    let base = elf.read_u64_le(80) - 64
     let dyn_ph = 64 + 5 * 56
     assert elf.read_u32_le(dyn_ph) == 2
     assert elf.read_u32_le(dyn_ph + 56) == 7 // PT_TLS
     assert elf.read_u32_le(dyn_ph + 112) == 0x6474E551
+    // Verify packed file offsets: no 64 KiB page gap wasted on disk, while keeping
+    // distinct 64 KiB virtual pages and p_offset % 65536 == p_vaddr % 65536.
+    assert elf.len() < 16384
+    var pi = 2
+    var prev_vpage = -1
+    while pi < 5 {
+        let ph = 64 + pi * 56
+        assert elf.read_u32_le(ph) == 1
+        let po = elf.read_u64_le(ph + 8)
+        let pv = elf.read_u64_le(ph + 16)
+        assert((po & 65535) == (pv & 65535))
+        let vp = pv >> 16
+        assert vp > prev_vpage
+        prev_vpage = (pv + elf.read_u64_le(ph + 40) - 1) >> 16
+        pi += 1
+    }
     var tags = Vec[i64].zeroed(24)
     var p = elf.read_u64_le(dyn_ph + 8)
     var needed = Vec[i64].new()
@@ -381,23 +415,26 @@ fn check_dynamic(musl: bool) with fs.Read + fs.Write {
         p += 16
     }
     assert needed.len() == (if musl { 1 } else { 2 })
-    let strings = tags[5] - base
+    let strings = vaddr_to_off(elf, tags[5])
     let libc = if musl { "libc.so" } else { "libc.so.6" }
     assert elf.slice_copy(strings + needed[0], str.len(libc)).to_str() == libc
     assert elf[strings + needed[0] + str.len(libc)] == 0
     if !musl { assert elf.slice_copy(strings + needed[1], 10).to_str() == "libdl.so.2" }
     assert tags[9] == 24 && tags[20] == 7 && tags[2] == 3 * 24 // three JUMP_SLOT relocations
     let got = tags[3]
-    let plt = elf.read_u64_le(got - base + 24)
-    assert elf.read_u32_le(plt - base) == 0xA9BF7BF0 // PLT0 saves x16 and LR
+    let got_off = vaddr_to_off(elf, got)
+    let plt = elf.read_u64_le(got_off + 24)
+    assert elf.read_u32_le(vaddr_to_off(elf, plt)) == 0xA9BF7BF0 // PLT0 saves x16 and LR
+    let rela_off = vaddr_to_off(elf, tags[23])
+    let sym_off = vaddr_to_off(elf, tags[6])
     var i = 0
     while i < 3 {
-        let rela = tags[23] - base + i * 24
+        let rela = rela_off + i * 24
         assert elf.read_u64_le(rela) == got + 24 + i * 8
-        assert elf.read_u64_le(got - base + 24 + i * 8) == plt
+        assert elf.read_u64_le(got_off + 24 + i * 8) == plt
         assert elf.read_u64_le(rela + 8) == (((i + 1) << 32) | 1026)
         assert elf.read_u64_le(rela + 16) == 0
-        let sym = tags[6] - base + (i + 1) * 24
+        let sym = sym_off + (i + 1) * 24
         let name = strings + elf.read_u32_le(sym)
         let expected = if i == 0 { "dlopen" } else if i == 1 { "dlsym" } else { "strlen" }
         assert elf.slice_copy(name, str.len(expected)).to_str() == expected

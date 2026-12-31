@@ -281,9 +281,10 @@ fn mach_code(
 
 // The dyld bytecode uses segment ordinals including __PAGEZERO. The GOT is
 // first in __DATA_CONST (segment 2). DO_BIND advances by one pointer.
-fn mach_bind(mut image: Bytes, imports: StrVec) {
+fn mach_bind(mut image: Bytes, imports: StrVec, flat_lookup: bool) {
     if imports.len() == 0 { return }
-    image.push(0x11) // library ordinal 1 (libSystem)
+    // Ordinal 1 (libSystem) for default builds; BIND_SPECIAL_DYLIB_FLAT_LOOKUP (-2) when extra dylibs are linked.
+    image.push(if flat_lookup { 0x3e } else { 0x11 })
     image.push(0x51) // BIND_TYPE_POINTER
     image.push(0x72) // SET_SEGMENT_AND_OFFSET_ULEB
     image.push(0)
@@ -301,7 +302,7 @@ fn mach_bind(mut image: Bytes, imports: StrVec) {
 
 // Include the local entry symbol plus undefined imports. Both __stubs and
 // __got refer to these nlist_64 records through the indirect symbol table.
-fn mach_symbols(mut hdr: Bytes, mut image: Bytes, imports: StrVec) {
+fn mach_symbols(mut hdr: Bytes, mut image: Bytes, imports: StrVec, flat_lookup: bool) {
     let n = imports.len()
     let symoff = image.len()
     var strings = Bytes.new()
@@ -311,10 +312,11 @@ fn mach_symbols(mut hdr: Bytes, mut image: Bytes, imports: StrVec) {
     image.push_u32_le(1)
     image.push_u32_le(0x010e) // N_SECT, section 1
     image.push_u64_le(MACH_BASE + MACH_START)
+    let undef_desc = if flat_lookup { 0x00000001 } else { 0x01000001 }
     var i = 0
     while i < n {
         image.push_u32_le(strings.len())
-        image.push_u32_le(0x01000001) // N_UNDF | N_EXT, library ordinal 1
+        image.push_u32_le(undef_desc) // N_UNDF | N_EXT
         image.push_u64_le(0)
         strings.push_str(imports.get(i))
         strings.push(0)
@@ -349,7 +351,24 @@ fn mach_symbols(mut hdr: Bytes, mut image: Bytes, imports: StrVec) {
     mach_pad(mut hdr, hdr.len() + 16) // no external or local relocation tables
 }
 
-fn mach_loader(mut hdr: Bytes) -> i64 {
+fn mach_normalize_lib(name: str) -> str {
+    if str.contains(name, "/") || str.contains(name, ".dylib") || str.contains(name, ".framework") { return str.concat(name, "") }
+    if str.starts_with(name, "lib") { return str.concat(name, ".dylib") }
+    str.concat("lib", str.concat(name, ".dylib"))
+}
+
+fn mach_emit_dylib(mut hdr: Bytes, dylib: str) {
+    let cmd_sz = mach_align(24 + str.len(dylib) + 1, 8)
+    mach_cmd(mut hdr, 0x0c, cmd_sz) // LC_LOAD_DYLIB
+    hdr.push_u32_le(24)
+    hdr.push_u32_le(2)
+    hdr.push_u32_le(0x10000)
+    hdr.push_u32_le(0x10000)
+    hdr.push_str(dylib)
+    mach_pad(mut hdr, mach_align(hdr.len() + 1, 8))
+}
+
+fn mach_loader(mut hdr: Bytes, link_libs: StrVec) -> i64 {
     mach_cmd(mut hdr, 0x0e, 32) // LC_LOAD_DYLINKER
     hdr.push_u32_le(12)
     hdr.push_str("/usr/lib/dyld")
@@ -369,13 +388,15 @@ fn mach_loader(mut hdr: Bytes) -> i64 {
     let uuid = hdr.len()
     mach_pad(mut hdr, uuid + 16)
 
-    mach_cmd(mut hdr, 0x0c, 56) // LC_LOAD_DYLIB
-    hdr.push_u32_le(24)
-    hdr.push_u32_le(2)
-    hdr.push_u32_le(0x10000)
-    hdr.push_u32_le(0x10000)
-    hdr.push_str("/usr/lib/libSystem.B.dylib")
-    mach_pad(mut hdr, mach_align(hdr.len() + 1, 8))
+    mach_emit_dylib(mut hdr, "/usr/lib/libSystem.B.dylib")
+    var li = 0
+    while li < link_libs.len() {
+        let dl = mach_normalize_lib(link_libs.get(li))
+        if !str.eq(dl, "/usr/lib/libSystem.B.dylib") {
+            mach_emit_dylib(mut hdr, dl)
+        }
+        li += 1
+    }
     uuid
 }
 
@@ -430,24 +451,25 @@ fn mach_sign(mut image: Bytes, uuid: i64, text_size: i64, page_shift: i64) {
 }
 
 fn mach_linkedit(
-    mut hdr: Bytes, mut image: Bytes, imports: StrVec, rebases: Bytes,
+    mut hdr: Bytes, mut image: Bytes, imports: StrVec, link_libs: StrVec, rebases: Bytes,
     vmaddr: i64, text_size: i64, page_shift: i64,
 ) -> str {
+    let flat_lookup = link_libs.len() > 0
     let page_size = 1 << page_shift
     let off = image.len()
     let segment = hdr.len()
     mach_segment(mut hdr, "__LINKEDIT", vmaddr, 0, off, 0, 1, 0, 0)
     image.push_bytes(rebases)
     let bind = image.len()
-    mach_bind(mut image, imports)
+    mach_bind(mut image, imports, flat_lookup)
     mach_cmd(mut hdr, 0x80000022, 48) // LC_DYLD_INFO_ONLY
     hdr.push_u32_le(if rebases.len() == 0 { 0 } else { off })
     hdr.push_u32_le(rebases.len())
     hdr.push_u32_le(if imports.len() == 0 { 0 } else { bind })
     hdr.push_u32_le(image.len() - bind)
     mach_pad(mut hdr, hdr.len() + 24) // no weak binds, lazy binds or exports
-    mach_symbols(mut hdr, mut image, imports)
-    let uuid = mach_loader(mut hdr)
+    mach_symbols(mut hdr, mut image, imports, flat_lookup)
+    let uuid = mach_loader(mut hdr, link_libs)
     let limit = image.len()
     let sig_size = 128 + 32 * (mach_align(limit, page_size) / page_size)
     if limit + sig_size > 0xffffffff { return "Mach-O image exceeds 32-bit file offsets" }
@@ -589,7 +611,7 @@ fn mach_link(m: MirMod, mut a: MachCode, start: MachCode, entry_fn: i64, init_fn
     hdr.push_u32_le(if a.x64 { 3 } else { 0 }) // CPU_SUBTYPE_X86_64_ALL / ARM64_ALL
     hdr.push_u32_le(2) // MH_EXECUTE
     hdr.push_u64_le(0) // ncmds and sizeofcmds
-    hdr.push_u32_le(0x200085) // MH_PIE | MH_TWOLEVEL | MH_DYLDLINK | MH_NOUNDEFS
+    hdr.push_u32_le(if m.link_libs.len() > 0 { 0x200005 } else { 0x200085 }) // MH_PIE | [MH_TWOLEVEL |] MH_DYLDLINK | MH_NOUNDEFS
     hdr.push_u32_le(0)
     mach_segment(mut hdr, "__PAGEZERO", 0, MACH_BASE, 0, 0, 0, 0, 0)
     mach_segment(mut hdr, "__TEXT", MACH_BASE, got, 0, got, 5, if n > 0 { 2 } else { 1 }, 0)
@@ -608,7 +630,7 @@ fn mach_link(m: MirMod, mut a: MachCode, start: MachCode, entry_fn: i64, init_fn
     mach_segment(mut hdr, "__DATA", MACH_BASE + data, vm_end - data, data, file_end - data, 3, sections, 0)
     if data_size > 0 { mach_section(mut hdr, "__DATA", "__data", data, data_size, 4, 0, 0, 0) }
     mach_section(mut hdr, "__DATA", "__bss", tls, end - tls, 6, 1, 0, 0)
-    let err = mach_linkedit(mut hdr, mut image, imports, rebases, MACH_BASE + vm_end, got, page_shift)
+    let err = mach_linkedit(mut hdr, mut image, imports, m.link_libs, rebases, MACH_BASE + vm_end, got, page_shift)
     if str.len(err) > 0 { return mach_error(mut a, err) }
     image
 }

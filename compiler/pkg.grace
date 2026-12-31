@@ -90,6 +90,52 @@ pub fn pkg_read_entry(pkg_root: str) -> str with fs.Read {
     ""
 }
 
+/// Parses top-level `libs: ["wayland-client", "m"]` from `<pkg_root>/package.grace`.
+pub fn pkg_read_libs(pkg_root: str) -> StrVec with fs.Read {
+    var out = StrVec.new()
+    if str.len(pkg_root) == 0 { return out }
+    let mpath = fs.path_join(pkg_root, "package.grace")
+    if !fs.is_file(mpath) { return out }
+    let lines = fs.read_text(mpath).lines()
+    var in_deps = false
+    var in_libs = false
+    for ln in lines {
+        let tr = ln.trim()
+        if str.starts_with(tr, "deps:") { in_deps = true; continue }
+        if in_deps {
+            if str.eq(tr, "}") { in_deps = false }
+            continue
+        }
+        var scan = ""
+        if !in_libs && str.starts_with(tr, "libs:") {
+            let lb = str.find(tr, "[")
+            if lb >= 0 {
+                scan = str.slice(tr, lb + 1, str.len(tr))
+                in_libs = true
+            }
+        } else if in_libs {
+            scan = tr
+        }
+        if in_libs && str.len(scan) > 0 {
+            let rb = str.find(scan, "]")
+            let chunk = if rb >= 0 { str.slice(scan, 0, rb) } else { scan }
+            var pos: i64 = 0
+            let clen = str.len(chunk)
+            while pos < clen {
+                let q1 = str.find_from(chunk, "\"", pos)
+                if q1 < 0 { break }
+                let q2 = str.find_from(chunk, "\"", q1 + 1)
+                if q2 < 0 { break }
+                let name = str.slice(chunk, q1 + 1, q2)
+                if str.len(name) > 0 { out.push(name) }
+                pos = q2 + 1
+            }
+            if rb >= 0 { in_libs = false }
+        }
+    }
+    out
+}
+
 pub fn pkg_resolve_default_entry(cwd: str) -> str with fs.Read {
     let root = pkg_find_root(cwd)
     if str.len(root) > 0 {

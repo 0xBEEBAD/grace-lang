@@ -712,9 +712,10 @@ pub struct MirMod {
     pub glob_init_i64: Vec[i64],
     pub glob_ro_id: Vec[i64],
 
-    // External symbols
+    // External symbols & native libraries
     pub ext_syms: StrVec,
     pub ext_sym_map: StrMap,
+    pub link_libs: StrVec,
     pub target_arch: i64,
 }
 
@@ -769,6 +770,7 @@ impl MirMod {
         let _glob_ro_id = mir_take_vec(take self.glob_ro_id)
         let _ext_syms = mir_take_strings(take self.ext_syms)
         let _ext_sym_map = mir_take_strmap(take self.ext_sym_map)
+        let _link_libs = mir_take_strings(take self.link_libs)
     }
 }
 
@@ -841,6 +843,7 @@ pub fn mir_new() -> MirMod {
 
         ext_syms: StrVec.with_capacity(32),
         ext_sym_map: StrMap.with_capacity(32),
+        link_libs: StrVec.new(),
         target_arch: MIR_ARCH_X64,
     }
 }
@@ -904,6 +907,7 @@ pub fn mir_empty_stub() -> MirMod {
 
         ext_syms: StrVec.new(),
         ext_sym_map: StrMap.new(),
+        link_libs: StrVec.new(),
         target_arch: MIR_ARCH_X64,
     }
 }
@@ -1021,6 +1025,16 @@ pub fn mir_add_global_ro(mut m: MirMod, name: str, size: i64, ro_id: i64) -> i64
 }
 
 /// Interns an external symbol name (e.g., `extern "C"` / `dlopen`) and returns its ID.
+pub fn mir_add_link_lib(mut m: MirMod, lib: str) {
+    if str.len(lib) == 0 { return }
+    var i: i64 = 0
+    while i < m.link_libs.len() {
+        if str.eq(m.link_libs.get(i), lib) { return }
+        i += 1
+    }
+    m.link_libs.push(lib)
+}
+
 pub fn mir_add_ext_sym(mut m: MirMod, name: str) -> i64 {
     if m.ext_sym_map.contains(name) {
         return m.ext_sym_map.get_or(name, -1)
@@ -6796,6 +6810,7 @@ pub fn mir_shard_new(
 
         ext_syms: StrVec.new(),
         ext_sym_map: StrMap.new(),
+        link_libs: StrVec.new(),
         target_arch: m.target_arch,
     }
 }

@@ -111,6 +111,9 @@ fn sc_walk_node(id: i64, mid: i64) -> bool {
     if k == NK_EXTERN {
         return sc_reject("contains extern FFI block")
     }
+    if k == NK_USE && g_n_i0[id] == USE_INTRINSIC {
+        return sc_reject("imports low-level compiler intrinsic")
+    }
 
     if k == NK_FN {
         let ncl = ast_clen(id)

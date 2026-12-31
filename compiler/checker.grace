@@ -4729,6 +4729,26 @@ fn chk_check_value_lazy(mut c: ChkCtx,
     act_ty: i64, act_tnode: i64, act_tup: i64, act_ity: i64, val_e: i64,
     site_node: i64, ctx_kind: i64, ctx_s0: i64, ctx_s1: i64, err_st: i64, err_en: i64
 ) {
+    if exp_ty_node >= 0 && g_n_kind[exp_ty_node] == NK_TY_FN && g_n_i1[exp_ty_node] != 0 && val_e >= 0 {
+        if g_n_kind[val_e] == NK_CLOSURE {
+            let pfx = chk_fmt_ctx(ctx_kind, ctx_s0, ctx_s1)
+            c_diag_error(mut c,
+                "c_fn_ptr_closure",
+                str.concat(pfx, "cannot use a closure where `extern \"C\" fn` is expected"),
+                err_st, err_en,
+                "pass a top-level function or `0` (null) instead of a closure"
+            )
+            return
+        }
+        if g_n_kind[val_e] == NK_LIT_INT && g_n_i0[val_e] == 0 {
+            return
+        }
+    }
+    if exp_ty_node >= 0 && g_n_kind[exp_ty_node] == NK_TY_ARRAY && val_e >= 0 {
+        let vk = g_n_kind[val_e]
+        if vk == NK_LIT_BSTR { return }
+        if vk == NK_LIT_INT && g_n_i0[val_e] == 0 { return }
+    }
     if exp_ty != TY_ANY && act_ty != TY_ANY {
         if exp_ty != act_ty {
             let pfx = chk_fmt_ctx(ctx_kind, ctx_s0, ctx_s1)
@@ -4788,6 +4808,11 @@ fn chk_check_value_against_type(mut c: ChkCtx,
     act_ty: i64, act_tnode: i64, act_tup: i64, act_ity: i64, val_e: i64,
     site_node: i64, msg_prefix: str, err_st: i64, err_en: i64
 ) {
+    if exp_ty_node >= 0 && g_n_kind[exp_ty_node] == NK_TY_ARRAY && val_e >= 0 {
+        let vk = g_n_kind[val_e]
+        if vk == NK_LIT_BSTR { return }
+        if vk == NK_LIT_INT && g_n_i0[val_e] == 0 { return }
+    }
     if exp_ty != TY_ANY && act_ty != TY_ANY {
         if exp_ty != act_ty {
             c_diag_error(mut c, 
@@ -5638,7 +5663,19 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
             return TY_ANY
         }
         let nfl = sym_flags(nsym)
-        if (nfl & SYMF_STD_INTRINSIC) != 0 && chk_is_std_mod(c.cur_mod) { return TY_ANY }
+        if (nfl & SYMF_STD_INTRINSIC) != 0 {
+            if chk_is_std_mod(c.cur_mod) || mod_has_intrinsic(c.cur_mod, nsym) { return TY_ANY }
+            if mod_intrinsic_bit(nsym) != 0 {
+                let iname = c_sym_str(c, nsym)
+                c_diag_error(mut c,
+                    "intrinsic_not_imported",
+                    str.concat("compiler intrinsic `", str.concat(iname, "` is not in scope")),
+                    g_n_start[e], g_n_end[e],
+                    str.concat("add `use ", str.concat(iname, "` at the top of the module to explicitly opt in"))
+                )
+                return TY_ANY
+            }
+        }
         if (nfl & SYMF_BUILTIN_NS) != 0 { return TY_ANY }
         var hint: str = "declare it locally or import it with `use`"
         if (nfl & SYMF_MOD_OWNED_RT) != 0 {
@@ -6105,10 +6142,12 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 if g_n_kind[ast_child(fn_node, pi)] == NK_PARAM { expected_params += 1 }
                 pi += 1
             }
-            if nargs != expected_params {
+            let is_var = (g_n_i0[fn_node] & FN_VARIADIC) != 0
+            if (is_var && nargs < expected_params) || (!is_var && nargs != expected_params) {
+                let quant = if is_var { "at least " } else { "" }
                 c_diag_error(mut c, 
                     "arity_mismatch",
-                    str.concat("function `", str.concat(c_sym_str(c, csym), str.concat("` expects ", str.concat(str.from_i64(expected_params), str.concat(" argument(s), got ", str.from_i64(nargs)))))),
+                    str.concat("function `", str.concat(c_sym_str(c, csym), str.concat("` expects ", str.concat(quant, str.concat(str.from_i64(expected_params), str.concat(" argument(s), got ", str.from_i64(nargs))))))),
                     g_n_start[e], g_n_end[e], ""
                 )
             }
@@ -6585,11 +6624,13 @@ fn check_expr_inner(mut c: ChkCtx, e: i64, discarded: bool) -> i64 {
                 pi += 1
             }
             expected_params -= chk_fn_skip_self
-            if nargs != expected_params {
+            let is_var = (g_n_i0[chk_fn_node] & FN_VARIADIC) != 0
+            if (is_var && nargs < expected_params) || (!is_var && nargs != expected_params) {
                 let lbl = if recv_is_path { str.concat(c_sym_str(c, recv_sym), str.concat(".", c_sym_str(c, msym))) } else { c_sym_str(c, msym) }
+                let quant = if is_var { "at least " } else { "" }
                 c_diag_error(mut c, 
                     "arity_mismatch",
-                    str.concat("function `", str.concat(lbl, str.concat("` expects ", str.concat(str.from_i64(expected_params), str.concat(" argument(s), got ", str.from_i64(nargs)))))),
+                    str.concat("function `", str.concat(lbl, str.concat("` expects ", str.concat(quant, str.concat(str.from_i64(expected_params), str.concat(" argument(s), got ", str.from_i64(nargs))))))),
                     g_n_start[e], g_n_end[e], ""
                 )
             }
@@ -8677,6 +8718,33 @@ fn chk_run_task(mut c: ChkCtx, task_idx: i64, tk: i64, nid: i64, owner: i64) {
         check_type_node(mut c, ty_n)
         if init_e >= 0 {
             let _ = check_expr(mut c, init_e, false)
+            if g_n_kind[nid] == NK_CONST {
+                let ik: i64 = g_n_kind[init_e]
+                if ik == NK_STRUCT_LIT || ik == NK_TUPLE || ik == NK_CLOSURE || ik == NK_INTERP_STR || ik == NK_VIEW {
+                    c_diag_error(mut c,
+                        "const_eval",
+                        str.concat("constant `", str.concat(c_sym_str(c, g_n_sym0[nid]), "` initializer cannot be evaluated at compile time")),
+                        g_n_start[nid], g_n_end[nid],
+                        "use a scalar, string, byte-string (`b\"...\"`), or fixed array literal of constant expressions"
+                    )
+                } else if ty_n >= 0 && g_n_kind[ty_n] == NK_TY_ARRAY && (ik == NK_ARRAY_LIT || ik == NK_LIT_BSTR) {
+                    let len_e = g_n_i1[ty_n]
+                    if len_e >= 0 {
+                        let decl_len = chk_eval_req_int(mut c, len_e, -1, -1, -1, 0)
+                        if c.ce_ok != 0 {
+                            let actual_len = if ik == NK_LIT_BSTR { ast_blit_len(g_n_i0[init_e]) } else { ast_clen(init_e) }
+                            if actual_len != decl_len {
+                                c_diag_error(mut c,
+                                    "const_array_len",
+                                    str.concat("constant array length mismatch: declared ", str.concat(str.from_i64(decl_len), str.concat(", got ", str.from_i64(actual_len)))),
+                                    g_n_start[init_e], g_n_end[init_e],
+                                    "match the array literal length to the declared `[T; N]` size"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if ty_n >= 0 {
                 chk_check_int_lit_range_ty(mut c, ty_n, init_e, g_n_start[nid], g_n_end[nid])
                 let rty = chk_refine_from_type_node(mut c, ty_n)
@@ -8793,7 +8861,11 @@ pub fn check_module(mod_node: i64) -> i64 {
             var cty = chk_ty_from_type_node(mut c0, ty_n)
             if cty == TY_ANY { cty = chk_infer_expr_ty(mut c0, g_n_i1[it]) }
             g_global_ty.insert(mk, cty)
-            let ctn = chk_tname_from_type_node(mut c0, ty_n)
+            var ctn = chk_tname_from_type_node(mut c0, ty_n)
+            if ctn == 0 && g_n_i1[it] >= 0 {
+                let iek = g_n_kind[g_n_i1[it]]
+                if iek == NK_ARRAY_LIT || iek == NK_LIT_BSTR { ctn = SYM_VEC }
+            }
             if ctn > 0 { g_global_tn.insert(mk, ctn) }
             let ctnode = chk_tnode_from_type_node(mut c0, ty_n)
             if ctnode != TNODE_NONE { g_global_tnode.insert(mk, ctnode) }

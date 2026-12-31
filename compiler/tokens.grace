@@ -119,6 +119,7 @@ pub const TK_PIPEEQ: i64 = 126
 pub const TK_CARETEQ: i64 = 127
 pub const TK_SHLEQ: i64 = 128
 pub const TK_SHREQ: i64 = 129
+pub const TK_DOTDOTDOT: i64 = 130
 
 // Global SoA Token Pools (zero per-token heap allocation!)
 pub static mut g_tok_kind: Vec = 0

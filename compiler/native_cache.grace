@@ -27,6 +27,11 @@ static mut g_bg_size:       i64 = 0
 static mut g_bg_lsize:      i64 = 0
 static mut g_bg_linux:      i64 = 0
 static mut g_bg_digest:     str = ""
+static mut g_cache_link_libs: str = ""
+
+pub fn native_cache_set_link_libs(libs_csv: str) {
+    g_cache_link_libs = str.concat(libs_csv, "")
+}
 
 // Hash independent, fixed-size leaves over the same read-only image. The root
 // covers its byte length and the ordered leaf digests, so scheduling, CPU count
@@ -184,6 +189,9 @@ fn program_cache_path(
     key.push_u64_le(level)
     key.push(if checked { 1 } else { 0 })
     key.push(if tests { 1 } else { 0 })
+    if !check_only && str.len(g_cache_link_libs) > 0 {
+        key_field(mut key, g_cache_link_libs)
+    }
     key.push_u64_le(g_mod_count)
     // The parser records modules in deterministic discovery order, including
     // implicit runtime modules. Reopening a source or include here would race
@@ -353,6 +361,9 @@ fn fast_manifest_path(
     key.push_u64_le(level)
     key.push(if checked { 1 } else { 0 })
     key.push(if tests { 1 } else { 0 })
+    if !check_only && str.len(g_cache_link_libs) > 0 {
+        key_field(mut key, g_cache_link_libs)
+    }
     let digest = crypto.sha256_bytes(key)
     fs.path_join(fs.path_join(root, "fast"), digest + ".gfast")
 }

@@ -5065,6 +5065,7 @@ fn opt_inline_fast(mut m: MirMod, fn_kind: Vec[i64], mut inlined_into: Bytes) ->
     var fn_size = Vec[i64].zeroed(n_fns)
     var fn_hot_size = Vec[i64].zeroed(n_fns)
     var fn_calls = Vec[i64].zeroed(n_fns)
+    var fn_addr_taken = Bytes.zeroed(n_fns)
     var fn_rec = Vec[i64].zeroed(n_fns)
 
     while round < 4 && total_inlined < ordinary_limit {
@@ -5080,6 +5081,7 @@ fn opt_inline_fast(mut m: MirMod, fn_kind: Vec[i64], mut inlined_into: Bytes) ->
             fn_size[fid] = 0
             fn_hot_size[fid] = 0
             fn_calls[fid] = 0
+            fn_addr_taken[fid] = 0
             fn_rec[fid] = 0
             fid += 1
         }
@@ -5103,6 +5105,11 @@ fn opt_inline_fast(mut m: MirMod, fn_kind: Vec[i64], mut inlined_into: Bytes) ->
                                 if tgt == fid { is_rec = 1 }
                                 if tgt >= 0 && tgt < n_fns {
                                     fn_calls[tgt] = fn_calls[tgt] + 1
+                                }
+                            } else if op == MOP_CONST_FN {
+                                let tgt = m.in_imm[ci]
+                                if tgt >= 0 && tgt < n_fns {
+                                    fn_addr_taken[tgt] = 1
                                 }
                             }
                             ci = m.in_next[ci]
@@ -5160,6 +5167,11 @@ fn opt_inline_fast(mut m: MirMod, fn_kind: Vec[i64], mut inlined_into: Bytes) ->
                                                        (ckind & FNK_STD_PREFIX) == 0 &&
                                                        ((fn_calls[callee] == 1 && chot > 0 && chot <= 320) ||
                                                         (fn_calls[callee] <= 2 && chot > 0 && chot <= 160))
+                                        let single_caller = allow_loop_hot &&
+                                                            fn_calls[callee] == 1 && fn_addr_taken[callee] == 0 &&
+                                                            (cflags & MF_EXPORT) == 0 &&
+                                                            (ckind & (FNK_STD_PREFIX | FNK_MAIN)) == 0 &&
+                                                            chot > 0 && chot <= 160
                                         let small_callee = !priority && csize > 0 && csize <= INLINE_SMALL_LIMIT
                                         let buf_init_const = !priority && (ckind & FNK_BUF_INIT) != 0 &&
                                                              m.bb_loop_depth[bb] == 0 && csize > 0 && csize <= 48 &&
@@ -5167,11 +5179,12 @@ fn opt_inline_fast(mut m: MirMod, fn_kind: Vec[i64], mut inlined_into: Bytes) ->
                                                              mir_is_const_i64(m, m.aux_a[m.in_aux_start[iid] + 1]) &&
                                                              mir_const_i64_val(m, m.aux_a[m.in_aux_start[iid] + 1]) <= 64
                                         let want_inline = ((cflags & MF_INLINE) != 0 && csize <= attr_limit) ||
-                                                          tiny_callee || small_callee || loop_hot || buf_init_const
+                                                          tiny_callee || small_callee || loop_hot || single_caller || buf_init_const
                                         let fits_budget =
                                             (if tiny_callee { true }
                                              else if buf_init_const { caller_hot + chot <= 1800 }
                                              else if loop_hot { caller_hot + chot <= 1400 }
+                                             else if single_caller { caller_hot + chot <= 1200 }
                                              else if small_callee { caller_hot + chot <= 1100 }
                                              else { caller_size + csize <= caller_limit }) &&
                                             (!priority || growth + csize <= INLINE_HOT_MAX_GROWTH)
@@ -22225,6 +22238,11 @@ fn opt_inline_scan_stats_shard(
                             if count_calls && tgt >= 0 && tgt < n_fns {
                                 shard_calls[base + tgt] = shard_calls[base + tgt] + 1
                             }
+                        } else if op == MOP_CONST_FN {
+                            let tgt = sh.in_imm[ci]
+                            if count_calls && tgt >= 0 && tgt < n_fns {
+                                shard_calls[base + tgt] = shard_calls[base + tgt] | (1 << 30)
+                            }
                         } else if op == MOP_RET {
                             n_rets += 1
                             if cbb == entry_bb && ci == sh.bb_last[cbb] { entry_ends_ret = true }
@@ -22321,6 +22339,7 @@ fn opt_inline_fast_sharded(
     var fn_size = Vec[i64].zeroed(n_fns)
     var fn_hot_size = Vec[i64].zeroed(n_fns)
     var fn_calls = Vec[i64].zeroed(n_fns)
+    var fn_addr_taken = Bytes.zeroed(n_fns)
     var fn_rec = Vec[i64].zeroed(n_fns)
     var tiny_kind = Bytes.zeroed(n_fns)
     var shard_calls = Vec[i64].new()
@@ -22475,12 +22494,16 @@ fn opt_inline_fast_sharded(
             var f: i64 = 0
             while f < n_fns {
                 var c: i64 = 0
+                var at: i64 = 0
                 var w: i64 = 0
                 while w < nw {
-                    c += shard_calls[w * n_fns + f]
+                    let sv = shard_calls[w * n_fns + f]
+                    c += sv & 0x3FFFFFFF
+                    if (sv >> 30) != 0 { at = 1 }
                     w += 1
                 }
                 fn_calls[f] = c
+                fn_addr_taken[f] = at
                 f += 1
             }
         }
@@ -22530,6 +22553,11 @@ fn opt_inline_fast_sharded(
                                                        (ckind & FNK_STD_PREFIX) == 0 &&
                                                        ((fn_calls[callee] == 1 && chot > 0 && chot <= 320) ||
                                                         (fn_calls[callee] <= 2 && chot > 0 && chot <= 160))
+                                        let single_caller = allow_loop_hot &&
+                                                            fn_calls[callee] == 1 && fn_addr_taken[callee] == 0 &&
+                                                            (cflags & MF_EXPORT) == 0 &&
+                                                            (ckind & (FNK_STD_PREFIX | FNK_MAIN)) == 0 &&
+                                                            chot > 0 && chot <= 160
                                         let small_callee = !priority && csize > 0 && csize <= INLINE_SMALL_LIMIT
                                         let buf_init_const = !priority && (ckind & FNK_BUF_INIT) != 0 &&
                                                              shards[cw].bb_loop_depth[bb] == 0 && csize > 0 && csize <= 48 &&
@@ -22537,11 +22565,12 @@ fn opt_inline_fast_sharded(
                                                              mir_is_const_i64(shards[cw], shards[cw].aux_a[shards[cw].in_aux_start[iid] + 1]) &&
                                                              mir_const_i64_val(shards[cw], shards[cw].aux_a[shards[cw].in_aux_start[iid] + 1]) <= 64
                                         let want_inline = ((cflags & MF_INLINE) != 0 && csize <= attr_limit) ||
-                                                          tiny_callee || small_callee || loop_hot || buf_init_const
+                                                          tiny_callee || small_callee || loop_hot || single_caller || buf_init_const
                                         let fits_budget =
                                             (if tiny_callee { true }
                                              else if buf_init_const { caller_hot + chot <= 1800 }
                                              else if loop_hot { caller_hot + chot <= 1400 }
+                                             else if single_caller { caller_hot + chot <= 1200 }
                                              else if small_callee { caller_hot + chot <= 1100 }
                                              else { caller_size + csize <= caller_limit }) &&
                                             (!priority || growth + csize <= INLINE_HOT_MAX_GROWTH)

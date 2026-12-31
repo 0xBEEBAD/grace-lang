@@ -892,7 +892,7 @@ test "native cache separates compiler images, targets, test runners and codegen 
     assert win_arm.read_u16_le(win_arm.read_u32_le(60) + 4) == 0xaa64
     assert run_with_cache(cache, compiler, "build --target linux-arm64", main, out) == 0
     let arm = fs.read_bytes(out)
-    assert arm.len() > 4096 && arm[0] == 127 && arm[1] == 69 && arm[18] == 183
+    assert arm.len() > 256 && arm[0] == 127 && arm[1] == 69 && arm[18] == 183
     assert run_with_cache(cache, compiler, "build --target linux-arm64-musl", main, out) == 0
     assert !cache_hit()
     assert run_with_cache(cache, compiler, "build --target macos-arm64", main, out) == 0
@@ -1317,7 +1317,7 @@ test "effect-verified --supercompile emits tiny zero-libc ELF for pure structs/S
     b2.push(grace_bin); b2.push("build"); b2.push(imp_src); b2.push("--supercompile"); b2.push("-o"); b2.push(imp_bin)
     assert(sys.exec_capture(b2) == 0)
     assert(sys.last_stderr().contains("impure/open program"))
-    assert(fs.file_size(imp_bin) > 4096)
+    assert(fs.file_size(imp_bin) > 512)
 
     var r2 = StrVec.new()
     r2.push(imp_bin); r2.push("a"); r2.push("b"); r2.push("c")

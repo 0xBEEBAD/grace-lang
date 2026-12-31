@@ -21,12 +21,18 @@ fn pad_to(mut elf: Bytes, end: i64) {
     if end > elf.len() { elf.push_bytes(Bytes.zeroed(end - elf.len())) }
 }
 
-fn segment(mut elf: Bytes, kind: i64, flags: i64, off: i64, filesz: i64, memsz: i64, alignment: i64) {
+fn next_vdelta(prev_last_vpage: i64, prev_vdelta: i64, seg_off: i64) -> i64 {
+    let cand_vpage = (BASE + seg_off + prev_vdelta) & -PAGE
+    if cand_vpage <= prev_last_vpage { return prev_vdelta + PAGE }
+    prev_vdelta
+}
+
+fn segment(mut elf: Bytes, kind: i64, flags: i64, off: i64, vaddr: i64, filesz: i64, memsz: i64, alignment: i64) {
     elf.push_u32_le(kind)
     elf.push_u32_le(flags)
     elf.push_u64_le(off)
-    elf.push_u64_le(BASE + off)
-    elf.push_u64_le(BASE + off)
+    elf.push_u64_le(vaddr)
+    elf.push_u64_le(vaddr)
     elf.push_u64_le(filesz)
     elf.push_u64_le(memsz)
     elf.push_u64_le(alignment)
@@ -94,10 +100,11 @@ fn startup(entry_fn: i64, init_fn: i64, returns_void: bool, dynamic: bool) -> Ar
 
 // AAPCS64 uses IP0 (x16) for the slot address and IP1 (x17) for the
 // destination. ADRP always counts 4 KiB pages, independent of PAGE.
-fn plt_jump(mut elf: Bytes, slot: i64) -> bool {
-    let pages = (slot >> 12) - (elf.len() >> 12)
+fn plt_jump(mut elf: Bytes, slot_vaddr: i64) -> bool {
+    let pc_vaddr = BASE + elf.len()
+    let pages = (slot_vaddr >> 12) - (pc_vaddr >> 12)
     if pages < 0 || pages >= 1048576 { return false }
-    let lo = slot & 4095
+    let lo = slot_vaddr & 4095
     elf.push_u32_le(0x90000010 | ((pages & 3) << 29) | ((pages >> 2) << 5)) // adrp x16
     elf.push_u32_le(0xF9400211 | ((lo >> 3) << 10)) // ldr x17, [x16, #lo]
     elf.push_u32_le(0x91000210 | (lo << 10))        // add x16, x16, #lo
@@ -105,15 +112,15 @@ fn plt_jump(mut elf: Bytes, slot: i64) -> bool {
     true
 }
 
-fn emit_plt(mut elf: Bytes, got: i64, count: i64) -> bool {
+fn emit_plt(mut elf: Bytes, got_vaddr: i64, count: i64) -> bool {
     // PLT0 saves the unresolved slot address and LR for ld.so's resolver.
     elf.push_u32_le(0xA9BF7BF0) // stp x16, x30, [sp, #-16]!
-    if !plt_jump(mut elf, got + 16) { return false }
+    if !plt_jump(mut elf, got_vaddr + 16) { return false }
     var i = 0
     while i < 3 { elf.push_u32_le(0xD503201F); i += 1 } // nop
     i = 0
     while i < count {
-        if !plt_jump(mut elf, got + 24 + i * 8) { return false }
+        if !plt_jump(mut elf, got_vaddr + 24 + i * 8) { return false }
         i += 1
     }
     true
@@ -143,10 +150,27 @@ fn bind_thread_hook(m: MirMod, mut imports: StrVec, mut values: Vec[i64], name: 
     values[id] = BASE + plt + PLT_HEADER + i * PLT_ENTRY
 }
 
+fn a64_normalize_lib(name: str) -> str {
+    if str.contains(name, "/") || str.contains(name, ".so") { return str.concat(name, "") }
+    if str.starts_with(name, "lib") { return str.concat(name, ".so") }
+    str.concat("lib", str.concat(name, ".so"))
+}
+
+fn dyn_needed_uniq(mut rw: Bytes, mut strings: Bytes, mut seen: StrVec, name: str) {
+    if str.len(name) == 0 { return }
+    var i = 0
+    while i < seen.len() {
+        if str.eq(seen.get(i), name) { return }
+        i += 1
+    }
+    seen.push(name)
+    dyn_entry(mut rw, 1, dyn_string(mut strings, name))
+}
+
 // Append read-only loader metadata after the program's constants and put
-// .dynamic and .got.plt before its writable globals. Return the GOT offset.
-fn dynamic_tables(mut ro: Bytes, mut rw: Bytes, imports: StrVec, musl: bool,
-                  interp: str, off: i64, plt: i64) -> i64 {
+// .dynamic and .got.plt before its writable globals. Return the GOT vaddr.
+fn dynamic_tables(mut ro: Bytes, mut rw: Bytes, imports: StrVec, link_libs: StrVec, musl: bool,
+                  interp: str, off: i64, ro_vdelta: i64, plt: i64) -> i64 {
     let n = imports.len()
     let _ = dyn_string(mut ro, interp)
     pad_to(mut ro, align_up(off + ro.len(), 4) - off)
@@ -163,18 +187,24 @@ fn dynamic_tables(mut ro: Bytes, mut rw: Bytes, imports: StrVec, musl: bool,
 
     var strings = Bytes.new()
     strings.push(0)
+    var seen_libs = StrVec.with_capacity(8)
     // DT_NEEDED. musl implements the loader and pthread APIs in libc.
     if musl {
-        dyn_entry(mut rw, 1, dyn_string(mut strings, "libc.so"))
+        dyn_needed_uniq(mut rw, mut strings, mut seen_libs, "libc.so")
     } else {
-        dyn_entry(mut rw, 1, dyn_string(mut strings, "libc.so.6"))
-        dyn_entry(mut rw, 1, dyn_string(mut strings, "libdl.so.2"))
+        dyn_needed_uniq(mut rw, mut strings, mut seen_libs, "libc.so.6")
+        dyn_needed_uniq(mut rw, mut strings, mut seen_libs, "libdl.so.2")
         for name in imports {
             if str.starts_with(name, "pthread_") {
-                dyn_entry(mut rw, 1, dyn_string(mut strings, "libpthread.so.0"))
+                dyn_needed_uniq(mut rw, mut strings, mut seen_libs, "libpthread.so.0")
                 break
             }
         }
+    }
+    var li = 0
+    while li < link_libs.len() {
+        dyn_needed_uniq(mut rw, mut strings, mut seen_libs, a64_normalize_lib(link_libs.get(li)))
+        li += 1
     }
     pad_to(mut ro, align_up(off + ro.len(), 8) - off)
     let symtab = off + ro.len()
@@ -191,33 +221,37 @@ fn dynamic_tables(mut ro: Bytes, mut rw: Bytes, imports: StrVec, musl: bool,
     ro.push_bytes(strings)
     pad_to(mut ro, align_up(off + ro.len(), 8) - off)
     let rela = off + ro.len()
-    let rw_off = align_up(rela + n * 24 + 8, PAGE) // .rela.plt then one TLS word
+    let ro_end = rela + n * 24 + 8 // .rela.plt then one TLS word
+    let ro_last_vpage = (BASE + ro_end - 1 + ro_vdelta) & -PAGE
+    let rw_off = align_up(ro_end, 16)
+    let rw_vdelta = next_vdelta(ro_last_vpage, ro_vdelta, rw_off)
+    let rw_vaddr = BASE + rw_off + rw_vdelta
 
-    dyn_entry(mut rw, 4, BASE + hash)    // DT_HASH
-    dyn_entry(mut rw, 5, BASE + strtab)  // DT_STRTAB
-    dyn_entry(mut rw, 6, BASE + symtab)  // DT_SYMTAB
-    dyn_entry(mut rw, 10, strings.len()) // DT_STRSZ
-    dyn_entry(mut rw, 11, 24)            // DT_SYMENT
-    dyn_entry(mut rw, 9, 24)             // DT_RELAENT
-    dyn_entry(mut rw, 2, n * 24)         // DT_PLTRELSZ
-    dyn_entry(mut rw, 20, 7)             // DT_PLTREL = DT_RELA
-    dyn_entry(mut rw, 23, BASE + rela)   // DT_JMPREL
-    let got = rw_off + rw.len() + 32 // two remaining Elf64_Dyn entries
-    dyn_entry(mut rw, 3, BASE + got)     // DT_PLTGOT
-    dyn_entry(mut rw, 0, 0)              // DT_NULL
-    rw.push_u64_le(BASE + rw_off) // _DYNAMIC
-    rw.push_u64_le(0)             // link_map
-    rw.push_u64_le(0)             // resolver
+    dyn_entry(mut rw, 4, BASE + hash + ro_vdelta)    // DT_HASH
+    dyn_entry(mut rw, 5, BASE + strtab + ro_vdelta)  // DT_STRTAB
+    dyn_entry(mut rw, 6, BASE + symtab + ro_vdelta)  // DT_SYMTAB
+    dyn_entry(mut rw, 10, strings.len())             // DT_STRSZ
+    dyn_entry(mut rw, 11, 24)                        // DT_SYMENT
+    dyn_entry(mut rw, 9, 24)                         // DT_RELAENT
+    dyn_entry(mut rw, 2, n * 24)                     // DT_PLTRELSZ
+    dyn_entry(mut rw, 20, 7)                         // DT_PLTREL = DT_RELA
+    dyn_entry(mut rw, 23, BASE + rela + ro_vdelta)   // DT_JMPREL
+    let got_vaddr = rw_vaddr + rw.len() + 32         // two remaining Elf64_Dyn entries
+    dyn_entry(mut rw, 3, got_vaddr)                  // DT_PLTGOT
+    dyn_entry(mut rw, 0, 0)                          // DT_NULL
+    rw.push_u64_le(rw_vaddr)                         // _DYNAMIC
+    rw.push_u64_le(0)                                // link_map
+    rw.push_u64_le(0)                                // resolver
     i = 0
     while i < n {
-        ro.push_u64_le(BASE + got + 24 + i * 8)
+        ro.push_u64_le(got_vaddr + 24 + i * 8)
         ro.push_u64_le(((i + 1) << 32) | 1026) // R_AARCH64_JUMP_SLOT
         ro.push_u64_le(0)
         rw.push_u64_le(BASE + plt) // unresolved slots all enter PLT0
         i += 1
     }
     ro.push_u64_le(0) // PT_TLS initialization image
-    got
+    got_vaddr
 }
 
 fn valid_ro(m: MirMod, id: i64) -> bool {
@@ -329,19 +363,30 @@ pub fn arm64_elf_link_bytes_ex(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_f
         bind_thread_hook(m, mut imports, mut values, "pthread_join", plt)
     }
     let rx_end = if dynamic { plt + PLT_HEADER + PLT_ENTRY * imports.len() } else { text_end }
-    let ro_off = align_up(rx_end, PAGE)
+    let has_ro = m.rodata.len() > 0 || dynamic
+    let rx_last_vpage = (BASE + rx_end - 1) & -PAGE
+    let ro_off = if has_ro { align_up(rx_end, 16) } else { rx_end }
+    let ro_vdelta = if has_ro { next_vdelta(rx_last_vpage, 0, ro_off) } else { 0 }
+    let ro_vaddr = BASE + ro_off + ro_vdelta
     let interp = if musl { "/lib/ld-musl-aarch64.so.1" } else { "/lib/ld-linux-aarch64.so.1" }
     let interp_off = ro_off + m.rodata.len()
+    let interp_vaddr = BASE + interp_off + ro_vdelta
     var ro = Bytes.new()
     var rw = Bytes.new()
-    var got = 0
-    if dynamic { got = dynamic_tables(mut ro, mut rw, imports, musl, interp, interp_off, plt) }
+    var got_vaddr = 0
+    if dynamic { got_vaddr = dynamic_tables(mut ro, mut rw, imports, m.link_libs, musl, interp, interp_off, ro_vdelta, plt) }
     let ro_end = interp_off + ro.len()
-    let rw_off = align_up(ro_end, PAGE)
+    let prev_end = if has_ro { ro_end } else { rx_end }
+    let prev_vdelta = if has_ro { ro_vdelta } else { 0 }
+    let prev_last_vpage = (BASE + prev_end - 1 + prev_vdelta) & -PAGE
+    let rw_off = align_up(prev_end, 16)
+    let rw_vdelta = next_vdelta(prev_last_vpage, prev_vdelta, rw_off)
+    let rw_vaddr = BASE + rw_off + rw_vdelta
 
     // Lay out initialized globals first, then zero-initialized globals. The
     // kernel zero-fills the tail of the RW segment beyond its last initializer.
     var globals = Vec[i64].zeroed(n)
+    var glob_foffs = Vec[i64].zeroed(n)
     var filesz = rw.len()
     var memsz = rw.len()
     var pass = 0
@@ -359,7 +404,8 @@ pub fn arm64_elf_link_bytes_ex(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_f
                 if size < 0 || size > 0xFFFFFFFF - memsz {
                     return link_error(mut a, "invalid size or global data exceeds the 4 GiB ADRP range")
                 }
-                globals[g] = BASE + rw_off + memsz
+                globals[g] = rw_vaddr + memsz
+                glob_foffs[g] = rw_off + memsz
                 if initialized { filesz = memsz + 8 }
                 memsz += if size < 8 { 8 } else { size }
             }
@@ -375,15 +421,15 @@ pub fn arm64_elf_link_bytes_ex(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_f
     header(mut elf, BASE + start_off, phnum)
     if dynamic {
         let len = str.len(interp) + 1
-        segment(mut elf, 6, 4, 64, phnum * 56, phnum * 56, 8) // PT_PHDR
-        segment(mut elf, 3, 4, interp_off, len, len, 1)       // PT_INTERP
+        segment(mut elf, 6, 4, 64, BASE + 64, phnum * 56, phnum * 56, 8) // PT_PHDR
+        segment(mut elf, 3, 4, interp_off, interp_vaddr, len, len, 1)    // PT_INTERP
     }
-    segment(mut elf, 1, 5, 0, rx_end, rx_end, PAGE)
-    if ro_end > ro_off { segment(mut elf, 1, 4, ro_off, ro_end - ro_off, ro_end - ro_off, PAGE) }
-    if filesz > 0 { segment(mut elf, 1, 6, rw_off, filesz, memsz, PAGE) }
+    segment(mut elf, 1, 5, 0, BASE, rx_end, rx_end, PAGE)
+    if ro_end > ro_off { segment(mut elf, 1, 4, ro_off, ro_vaddr, ro_end - ro_off, ro_end - ro_off, PAGE) }
+    if filesz > 0 { segment(mut elf, 1, 6, rw_off, rw_vaddr, filesz, memsz, PAGE) }
     if dynamic {
-        segment(mut elf, 2, 6, rw_off, got - rw_off, got - rw_off, 8) // PT_DYNAMIC
-        segment(mut elf, 7, 4, ro_end - 8, 8, 8, 8)                   // PT_TLS
+        segment(mut elf, 2, 6, rw_off, rw_vaddr, got_vaddr - rw_vaddr, got_vaddr - rw_vaddr, 8) // PT_DYNAMIC
+        segment(mut elf, 7, 4, ro_end - 8, BASE + ro_end - 8 + ro_vdelta, 8, 8, 8)               // PT_TLS
     }
     elf.push_u32_le(0x6474E551) // PT_GNU_STACK
     elf.push_u32_le(6)          // PF_R | PF_W
@@ -391,14 +437,14 @@ pub fn arm64_elf_link_bytes_ex(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_f
     elf.push_u64_le(16)
 
     pad_to(mut elf, start_off)
-    let start_err = append_code(mut elf, start, m, a, BASE + text_off, BASE + ro_off, globals, BASE + plt, slots)
+    let start_err = append_code(mut elf, start, m, a, BASE + text_off, ro_vaddr, globals, BASE + plt, slots)
     if str.len(start_err) != 0 { return link_error(mut a, start_err) }
     pad_to(mut elf, text_off)
-    let text_err = append_code(mut elf, a, m, a, BASE + text_off, BASE + ro_off, globals, BASE + plt, slots)
+    let text_err = append_code(mut elf, a, m, a, BASE + text_off, ro_vaddr, globals, BASE + plt, slots)
     if str.len(text_err) != 0 { return link_error(mut a, text_err) }
     if dynamic {
         pad_to(mut elf, plt)
-        if !emit_plt(mut elf, got, imports.len()) { return link_error(mut a, "GOT exceeds ADRP range") }
+        if !emit_plt(mut elf, got_vaddr, imports.len()) { return link_error(mut a, "GOT exceeds ADRP range") }
     }
     if ro_end > ro_off {
         pad_to(mut elf, ro_off)
@@ -415,9 +461,9 @@ pub fn arm64_elf_link_bytes_ex(m: MirMod, mut a: Arm64Asm, entry_fn: i64, init_f
         while g < n {
             let rid = m.glob_ro_id[g]
             if rid >= 0 {
-                elf.write_u64_le(globals[g] - BASE, BASE + ro_off + m.ro_offs[rid])
+                elf.write_u64_le(glob_foffs[g], ro_vaddr + m.ro_offs[rid])
             } else if values[g] != 0 {
-                elf.write_u64_le(globals[g] - BASE, values[g])
+                elf.write_u64_le(glob_foffs[g], values[g])
             }
             g += 1
         }

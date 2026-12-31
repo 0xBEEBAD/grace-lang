@@ -379,6 +379,8 @@ pub struct RegAllocResult {
     pub sw_other_bb: i64,
     pub sw_hdr_bb: i64,
     pub sw_ret_imm: i64,
+    pub epilogue_lbl: i64,
+    pub epilogue_fall_bb: i64,
 }
 
 fn ra_take_pc(take p: ParallelCopy) -> ParallelCopy { p }
@@ -1006,6 +1008,342 @@ fn run_linear_scan_res(
 // 4. Main Register Allocator Entrypoint (`x64_regalloc_fn`)
 // ===========================================================================
 
+fn x64_alloca_lookup_lv(res: RegAllocResult, v: i64, n_lv: i64, lv_alloca: Vec[i64]) -> i64 {
+    if v < 0 || v >= res.vreg_to_lv.len() { return -1 }
+    let lv = res.vreg_to_lv[v] - 1
+    if lv < 0 || lv >= n_lv { return -1 }
+    lv_alloca[lv]
+}
+
+// Sound 2D stack-slot coloring for strictly non-escaping `MOP_ALLOCA` instructions.
+// Any alloca whose pointer (or derived pointer) is passed to a call/syscall, stored as a
+// value into memory, returned, compared, or merged through a PHI is marked escaping and
+// gets its own non-overlapping slot. Disjoint non-escaping allocas share frame space.
+fn x64_color_allocas(m: MirMod, mut res: RegAllocResult, n_lv: i64, start_off: i64) -> i64 {
+    let n_a = res.alloca_iids.len()
+    var lv_alloca = Vec[i64].with_capacity(n_lv)
+    var i: i64 = 0
+    while i < n_lv { lv_alloca.push(-1); i += 1 }
+    var a_esc = Vec[i64].zeroed(n_a)
+    var a_lo = Vec[i64].with_capacity(n_a)
+    var a_hi = Vec[i64].with_capacity(n_a)
+    let inf_pos: i64 = 1 << 60
+    i = 0
+    while i < n_a {
+        a_lo.push(inf_pos)
+        a_hi.push(-1)
+        let aiid = res.alloca_iids[i]
+        let dst = m.in_dst[aiid]
+        if m.in_sub[aiid] > 16 || dst < 0 || dst >= res.vreg_to_lv.len() {
+            a_esc[i] = 1
+        } else {
+            let dlv = res.vreg_to_lv[dst] - 1
+            if dlv < 0 || dlv >= n_lv { a_esc[i] = 1 }
+            else { lv_alloca[dlv] = i }
+        }
+        i += 1
+    }
+
+    let n_rpo = res.cfg_n_rpo
+    var r: i64 = 0
+    while r < n_rpo {
+        let bb = res.rpo[r]
+        var iid = m.bb_first[bb]
+        while iid >= 0 {
+            if m.in_dead[iid] == 0 {
+                let op = m.in_op[iid]
+                if op != MOP_ALLOCA {
+                    let mask: i64 = res.op_mask_tbl[op]
+                    let p = res.inst_pos[iid]
+                    let aa = if (mask & 1) != 0 { x64_alloca_lookup_lv(res, m.in_a[iid], n_lv, lv_alloca) } else { -1 }
+                    let ab = if (mask & 2) != 0 { x64_alloca_lookup_lv(res, m.in_b[iid], n_lv, lv_alloca) } else { -1 }
+                    let ac = if (mask & 4) != 0 { x64_alloca_lookup_lv(res, m.in_c[iid], n_lv, lv_alloca) } else { -1 }
+                    let dst = m.in_dst[iid]
+                    let dlv = if dst >= 0 && dst < res.vreg_to_lv.len() { res.vreg_to_lv[dst] - 1 } else { -1 }
+                    if op == MOP_COPY {
+                        if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                            if dlv >= 0 && dlv < n_lv { lv_alloca[dlv] = aa }
+                            else { a_esc[aa] = 1 }
+                        }
+                    } else if op == MOP_LEA {
+                        if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                            if dlv >= 0 && dlv < n_lv { lv_alloca[dlv] = aa }
+                            else { a_esc[aa] = 1 }
+                        }
+                        if ab >= 0 { a_esc[ab] = 1 }
+                    } else if op == MOP_ADD || op == MOP_SUB {
+                        if aa >= 0 && ab >= 0 {
+                            a_esc[aa] = 1; a_esc[ab] = 1
+                        } else if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                            if dlv >= 0 && dlv < n_lv { lv_alloca[dlv] = aa }
+                            else { a_esc[aa] = 1 }
+                        } else if op == MOP_ADD && ab >= 0 {
+                            if p < a_lo[ab] { a_lo[ab] = p }
+                            if p > a_hi[ab] { a_hi[ab] = p }
+                            if dlv >= 0 && dlv < n_lv { lv_alloca[dlv] = ab }
+                            else { a_esc[ab] = 1 }
+                        } else if ab >= 0 {
+                            a_esc[ab] = 1
+                        }
+                    } else if op == MOP_LOAD || op == MOP_VLOAD || op == MOP_PREFETCH {
+                        if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                        }
+                    } else if op == MOP_LOAD_IDX {
+                        if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                        }
+                        if ab >= 0 { a_esc[ab] = 1 }
+                    } else if op == MOP_STORE || op == MOP_VSTORE {
+                        if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                        }
+                        if ab >= 0 { a_esc[ab] = 1 }
+                    } else if op == MOP_STORE_IDX {
+                        if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                        }
+                        if ab >= 0 { a_esc[ab] = 1 }
+                        if ac >= 0 { a_esc[ac] = 1 }
+                    } else if op == MOP_MEMCPY || op == MOP_MEMMOVE {
+                        if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                        }
+                        if ab >= 0 {
+                            if p < a_lo[ab] { a_lo[ab] = p }
+                            if p > a_hi[ab] { a_hi[ab] = p }
+                        }
+                        if ac >= 0 { a_esc[ac] = 1 }
+                    } else if op == MOP_MEMSET {
+                        if aa >= 0 {
+                            if p < a_lo[aa] { a_lo[aa] = p }
+                            if p > a_hi[aa] { a_hi[aa] = p }
+                        }
+                        if ab >= 0 { a_esc[ab] = 1 }
+                        if ac >= 0 { a_esc[ac] = 1 }
+                    } else {
+                        if aa >= 0 { a_esc[aa] = 1 }
+                        if ab >= 0 { a_esc[ab] = 1 }
+                        if ac >= 0 { a_esc[ac] = 1 }
+                        if (mask & 8) != 0 {
+                            let st = m.in_aux_start[iid]
+                            let ln = m.in_aux_len[iid]
+                            var k: i64 = 0
+                            while k < ln {
+                                let v = if op == MOP_PHI { m.aux_b[st + k] } else { m.aux_a[st + k] }
+                                let ax = x64_alloca_lookup_lv(res, v, n_lv, lv_alloca)
+                                if ax >= 0 { a_esc[ax] = 1 }
+                                k += 1
+                            }
+                        }
+                    }
+                }
+            }
+            iid = m.in_next[iid]
+        }
+        r += 1
+    }
+
+    // Backedge closure: catch loop-header PHIs taking late-derived pointers and extend
+    // any non-escaping alloca live inside a loop to cover the entire loop RPO span.
+    if res.cfg_has_back_edge {
+        var l_lo = Vec[i64].with_capacity(8)
+        var l_hi = Vec[i64].with_capacity(8)
+        r = 0
+        while r < n_rpo {
+            if res.cfg_is_loop_hdr[r] != 0 {
+                var piid = m.bb_first[res.rpo[r]]
+                while piid >= 0 && m.in_op[piid] == MOP_PHI {
+                    if m.in_dead[piid] == 0 {
+                        let st = m.in_aux_start[piid]
+                        let ln = m.in_aux_len[piid]
+                        var k: i64 = 0
+                        while k < ln {
+                            let ax = x64_alloca_lookup_lv(res, m.aux_b[st + k], n_lv, lv_alloca)
+                            if ax >= 0 { a_esc[ax] = 1 }
+                            k += 1
+                        }
+                    }
+                    piid = m.in_next[piid]
+                }
+            }
+            let ss = res.cfg_succ_start[r]
+            let sl = res.cfg_succ_len[r]
+            var sk: i64 = 0
+            while sk < sl {
+                let sr = res.cfg_succs[ss + sk]
+                if sr <= r {
+                    l_lo.push(res.bb_start[sr])
+                    l_hi.push(res.bb_end[r])
+                }
+                sk += 1
+            }
+            r += 1
+        }
+        let n_be = l_lo.len()
+        if n_be > 0 {
+            var changed = true
+            while changed {
+                changed = false
+                i = 0
+                while i < n_a {
+                    if a_esc[i] == 0 && a_hi[i] >= a_lo[i] {
+                        var bi: i64 = 0
+                        while bi < n_be {
+                            if a_lo[i] <= l_hi[bi] && a_hi[i] >= l_lo[bi] {
+                                if l_lo[bi] < a_lo[i] { a_lo[i] = l_lo[bi]; changed = true }
+                                if l_hi[bi] > a_hi[i] { a_hi[i] = l_hi[bi]; changed = true }
+                            }
+                            bi += 1
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+    }
+
+    // 1. Place escaping or over-aligned allocas sequentially (never overlapped).
+    var cur_off = start_off
+    var ne_idx = Vec[i64].with_capacity(n_a)
+    i = 0
+    while i < n_a {
+        if a_esc[i] != 0 {
+            let aiid = res.alloca_iids[i]
+            var sz = m.in_imm[aiid]
+            if sz <= 0 { sz = 8 }
+            var al = m.in_sub[aiid]
+            if al < 8 { al = 8 }
+            let base_align = if al > 16 { 16 } else { al }
+            cur_off = align_up(cur_off + sz, base_align)
+            res.alloca_off[aiid] = -cur_off
+            if al > 16 { cur_off += al - 16 }
+        } else {
+            ne_idx.push(i)
+        }
+        i += 1
+    }
+
+    let n_ne = ne_idx.len()
+    if n_ne == 0 { return cur_off }
+
+    // 2. Pack non-escaping allocas via greedy 2D first-fit (size descending).
+    var ii: i64 = 1
+    while ii < n_ne {
+        let key = ne_idx[ii]
+        var ksz = m.in_imm[res.alloca_iids[key]]
+        if ksz <= 0 { ksz = 8 }
+        var jj = ii - 1
+        while jj >= 0 {
+            let prev = ne_idx[jj]
+            var psz = m.in_imm[res.alloca_iids[prev]]
+            if psz <= 0 { psz = 8 }
+            if psz < ksz {
+                ne_idx[jj + 1] = prev
+                jj -= 1
+            } else {
+                break
+            }
+        }
+        ne_idx[jj + 1] = key
+        ii += 1
+    }
+
+    let pool_base = align_up(cur_off, 16)
+    var pool_max: i64 = 0
+    var p_off = Vec[i64].with_capacity(n_ne)
+    var p_end = Vec[i64].with_capacity(n_ne)
+    var p_lo = Vec[i64].with_capacity(n_ne)
+    var p_hi = Vec[i64].with_capacity(n_ne)
+
+    ii = 0
+    while ii < n_ne {
+        let idx = ne_idx[ii]
+        let aiid = res.alloca_iids[idx]
+        var sz = m.in_imm[aiid]
+        if sz <= 0 { sz = 8 }
+        var al = m.in_sub[aiid]
+        if al < 8 { al = 8 }
+        let base_align = if al > 16 { 16 } else { al }
+        let alloc_sz = align_up(sz, base_align)
+        var lo = a_lo[idx]
+        var hi = a_hi[idx]
+        if hi < lo {
+            lo = res.inst_pos[aiid]
+            hi = lo
+        }
+
+        var cand: i64 = 0
+        var placed = false
+        while !placed {
+            placed = true
+            var pi: i64 = 0
+            while pi < p_off.len() {
+                if p_lo[pi] <= hi && lo <= p_hi[pi] &&
+                   cand < p_end[pi] && p_off[pi] < cand + alloc_sz
+                {
+                    cand = align_up(p_end[pi], base_align)
+                    placed = false
+                    break
+                }
+                pi += 1
+            }
+        }
+        p_off.push(cand)
+        p_end.push(cand + alloc_sz)
+        p_lo.push(lo)
+        p_hi.push(hi)
+        res.alloca_off[aiid] = -(pool_base + cand + alloc_sz)
+        if cand + alloc_sz > pool_max { pool_max = cand + alloc_sz }
+        ii += 1
+    }
+    pool_base + pool_max
+}
+
+fn x64_assign_spill_slot(
+    mut res: RegAllocResult,
+    lv: i64,
+    vreg: i64,
+    mut slot_off: Vec[i64],
+    mut slot_end: Vec[i64],
+    mut slot_sz: Vec[i64],
+    cur_off: i64,
+) -> i64 {
+    let ssz = x64_ty_spill_size(res.lv_ty[lv])
+    let st = res.iv_start[lv]
+    let en = res.iv_end[lv]
+    var si: i64 = 0
+    while si < slot_off.len() {
+        if slot_sz[si] == ssz && slot_end[si] < st {
+            slot_end[si] = en
+            res.vreg_loc[vreg] = -si - 1
+            res.vreg_spill_off[vreg] = slot_off[si]
+            return cur_off
+        }
+        si += 1
+    }
+    let next_off = align_up(cur_off + ssz, ssz)
+    let off = -next_off
+    let idx = slot_off.len()
+    slot_off.push(off)
+    slot_end.push(en)
+    slot_sz.push(ssz)
+    res.vreg_loc[vreg] = -idx - 1
+    res.vreg_spill_off[vreg] = off
+    next_off
+}
+
 /// Runs exact SSA liveness analysis, Wimmer/Mössenböck linear-scan register
 /// allocation, and 16-byte-aligned stack frame layout for function `fid` of `m`.
 pub fn x64_regalloc_fn(m: MirMod, fid: i64) -> RegAllocResult {
@@ -1170,6 +1508,8 @@ pub fn x64_regalloc_new_sized(total_vregs: i64, total_insts: i64, total_bbs: i64
         sw_other_bb: -1,
         sw_hdr_bb: -1,
         sw_ret_imm: 0,
+        epilogue_lbl: -1,
+        epilogue_fall_bb: -1,
     }
     var oi: i64 = 0
     while oi < 256 {
@@ -2998,22 +3338,28 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
             res.scratch_off = -cur_off
         }
 
-        var ai: i64 = 0
-        while ai < res.alloca_iids.len() {
-            let aiid = res.alloca_iids[ai]
-            var sz = m.in_imm[aiid]
-            if sz <= 0 { sz = 8 }
-            var al = m.in_sub[aiid]
-            if al < 8 { al = 8 }
-            let base_align = if al > 16 { 16 } else { al }
-            cur_off = align_up(cur_off + sz, base_align)
-            res.alloca_off[aiid] = -cur_off
-            if al > 16 { cur_off += al - 16 }
-            ai += 1
+        if !res.fast_o0 && res.alloca_iids.len() >= 2 {
+            cur_off = x64_color_allocas(m, mut res, n_lv, cur_off)
+        } else {
+            var ai: i64 = 0
+            while ai < res.alloca_iids.len() {
+                let aiid = res.alloca_iids[ai]
+                var sz = m.in_imm[aiid]
+                if sz <= 0 { sz = 8 }
+                var al = m.in_sub[aiid]
+                if al < 8 { al = 8 }
+                let base_align = if al > 16 { 16 } else { al }
+                cur_off = align_up(cur_off + sz, base_align)
+                res.alloca_off[aiid] = -cur_off
+                if al > 16 { cur_off += al - 16 }
+                ai += 1
+            }
         }
     }
 
     // 7d. Populate `vreg_loc` & assign negative `RBP` offsets to spilled vregs
+    //     (reusing stack spill slots across disjoint live intervals at -O3!)
+    let color_spills = !res.fast_o0 && num_spills > 1
     var spill_slot: i64 = 0
     lv = 0
     while lv < n_lv {
@@ -3045,6 +3391,9 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
                     res.vreg_spill_off[vreg] = 0
                     res.vreg_remat_kind[vreg] = 2
                     res.vreg_remat_val[vreg] = res.alloca_off[di]
+                } else if color_spills {
+                    res.vreg_loc[vreg] = -1
+                    res.vreg_spill_off[vreg] = 1 // sentinel: needs colored spill slot
                 } else {
                     let ssz = x64_ty_spill_size(res.lv_ty[lv])
                     cur_off = align_up(cur_off + ssz, ssz)
@@ -3065,6 +3414,46 @@ fn x64_regalloc_core(m: MirMod, fid: i64, darwin: bool, mut res: RegAllocResult)
             }
         }
         lv += 1
+    }
+
+    if color_spills {
+        var sp_off = Vec[i64].with_capacity(16)
+        var sp_end = Vec[i64].with_capacity(16)
+        var sp_sz = Vec[i64].with_capacity(16)
+        var gi: i64 = 0
+        while gi < res.gpr_order.len() {
+            let glv = res.gpr_order[gi]
+            let gv = res.lv_to_vreg[glv]
+            if res.vreg_spill_off[gv] == 1 {
+                cur_off = x64_assign_spill_slot(mut res, glv, gv, mut sp_off, mut sp_end, mut sp_sz, cur_off)
+            }
+            gi += 1
+        }
+        var xi: i64 = 0
+        while xi < res.xmm_order.len() {
+            let xlv = res.xmm_order[xi]
+            let xv = res.lv_to_vreg[xlv]
+            if res.vreg_spill_off[xv] == 1 {
+                cur_off = x64_assign_spill_slot(mut res, xlv, xv, mut sp_off, mut sp_end, mut sp_sz, cur_off)
+            }
+            xi += 1
+        }
+        // Fallback safety pass in case any spilled vreg wasn't in gpr_order/xmm_order
+        lv = 0
+        while lv < n_lv {
+            let vreg = res.lv_to_vreg[lv]
+            if res.vreg_spill_off[vreg] == 1 {
+                let ssz = x64_ty_spill_size(res.lv_ty[lv])
+                cur_off = align_up(cur_off + ssz, ssz)
+                let idx = sp_off.len()
+                sp_off.push(-cur_off)
+                sp_end.push(1 << 60)
+                sp_sz.push(ssz)
+                res.vreg_loc[vreg] = -idx - 1
+                res.vreg_spill_off[vreg] = -cur_off
+            }
+            lv += 1
+        }
     }
 
     if !omit_fp && !push_pop_frame {
